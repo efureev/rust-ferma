@@ -5,7 +5,8 @@
 //! memory (warm tier). Over the warm budget the oldest blocks go to a worker
 //! thread that recompresses them with zstd and appends them to segment files
 //! (cold tier). Over the cold budget whole segments are deleted, oldest first.
-//! Reading back is synchronous and goes through a small cache of decoded blocks.
+//! Reading back is synchronous and goes through a small cache of decoded blocks
+//! that keeps the offset of every row, so reading a row costs O(1).
 
 pub mod row;
 
@@ -20,12 +21,19 @@ use ferma_core::{EvictedRow, Scrollback};
 
 /// Raw bytes collected before a block is compressed.
 pub const BLOCK_BYTES: usize = 64 * 1024;
-/// A segment file is closed and a new one started past this size.
-const SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
-const HEADER: &[u8; 8] = b"FRMH\x01\x00\x00\x00";
-const BLOCK_HEADER: usize = 4 + 4 + 8 + 4;
+/// Largest segment file; smaller when the cold budget is small (a quarter of it).
+const SEGMENT_MAX: u64 = 64 * 1024 * 1024;
+const SEGMENT_MIN: u64 = 256 * 1024;
+const HEADER: &[u8; 8] = b"FRMH\x02\x00\x00\x00";
+/// u32 compressed length | u32 crc32 | u64 first row | u32 rows | u32 raw length.
+const BLOCK_HEADER: usize = 4 + 4 + 8 + 4 + 4;
+/// A block never decompresses to more than this (a hostile header cannot ask for more).
+const RAW_MAX: usize = 64 * 1024 * 1024;
 /// Decoded blocks kept for scrolling (section 6.3).
 const CACHE_BLOCKS: usize = 4;
+/// Cold blocks indexed per session: the index lives in memory (about 64 B each),
+/// so it has its own bound besides the disk budget.
+const MAX_COLD_BLOCKS: usize = 64 * 1024;
 /// Text shown for rows whose block is lost (NFR-REL-6).
 pub const LOST_ROW: &str = "\x1b[2m[part of the history is unavailable]\x1b[0m";
 
@@ -54,6 +62,7 @@ struct Warm {
 struct Cold {
     first: u64,
     rows: u32,
+    raw_len: u32,
     segment: u32,
     offset: u64,
     len: u32,
@@ -62,7 +71,7 @@ struct Cold {
 /// Work for the history thread.
 enum Job {
     /// Recompress and append a block; the result comes back as `Written`.
-    Write { owner: u64, dir: PathBuf, segment: u32, first: u64, rows: u32, raw_len: u32, lz4: Vec<u8> },
+    Write { owner: u64, generation: u32, dir: PathBuf, segment: u32, first: u64, rows: u32, raw_len: u32, lz4: Vec<u8> },
     /// Delete a session's files (FR-HIS-5) or one segment.
     Remove(PathBuf),
 }
@@ -70,6 +79,7 @@ enum Job {
 /// Result of a write, picked up by the owning session.
 pub struct Written {
     owner: u64,
+    generation: u32,
     entry: Option<Cold>,
     first: u64,
     rows: u32,
@@ -97,7 +107,6 @@ impl Worker {
         Worker { tx, done }
     }
 
-    /// Results for `owner`, removed from the shared list.
     fn take(&self, owner: u64) -> Vec<Written> {
         let mut all = self.done.lock().unwrap();
         let (mine, rest): (Vec<Written>, Vec<Written>) = all.drain(..).partition(|w| w.owner == owner);
@@ -105,27 +114,38 @@ impl Worker {
         mine
     }
 
+    /// Deletes files on the history thread; when its queue is full, right here
+    /// (rare, and better than blocking the I/O thread on the queue).
     fn remove(&self, path: PathBuf) {
-        let _ = self.tx.send(Job::Remove(path));
+        if let Err(TrySendError::Full(Job::Remove(p)) | TrySendError::Disconnected(Job::Remove(p))) =
+            self.tx.try_send(Job::Remove(path))
+        {
+            remove_path(&p);
+        }
     }
+}
+
+fn remove_path(path: &Path) {
+    let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
 }
 
 fn run_worker(rx: Receiver<Job>, done: Arc<Mutex<Vec<Written>>>, wake: Box<dyn Fn() + Send>) {
     let mut open: Option<(PathBuf, File)> = None;
     while let Ok(job) = rx.recv() {
         match job {
-            Job::Write { owner, dir, segment, first, rows, raw_len, lz4 } => {
+            Job::Write { owner, generation, dir, segment, first, rows, raw_len, lz4 } => {
                 let path = dir.join(format!("seg{segment:06}.fz"));
                 let result = append_block(&mut open, &path, first, rows, raw_len, &lz4);
                 let w = match result {
                     Ok((offset, len)) => Written {
                         owner,
-                        entry: Some(Cold { first, rows, segment, offset, len }),
+                        generation,
+                        entry: Some(Cold { first, rows, raw_len, segment, offset, len }),
                         first,
                         rows,
                         error: None,
                     },
-                    Err(e) => Written { owner, entry: None, first, rows, error: Some(e.to_string()) },
+                    Err(e) => Written { owner, generation, entry: None, first, rows, error: Some(e.to_string()) },
                 };
                 done.lock().unwrap().push(w);
                 wake();
@@ -134,7 +154,7 @@ fn run_worker(rx: Receiver<Job>, done: Arc<Mutex<Vec<Written>>>, wake: Box<dyn F
                 if open.as_ref().is_some_and(|(p, _)| p.starts_with(&path)) {
                     open = None;
                 }
-                let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                remove_path(&path);
             }
         }
     }
@@ -156,13 +176,8 @@ fn append_block(
         }
         use std::os::unix::fs::OpenOptionsExt;
         // Readable only by the user; never through a symlink planted in the folder.
-        let mut f = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .read(true)
-            .mode(0o600)
-            .custom_flags(libc_o_nofollow())
-            .open(path)?;
+        let mut f =
+            OpenOptions::new().create(true).append(true).read(true).mode(0o600).custom_flags(O_NOFOLLOW).open(path)?;
         if f.metadata()?.len() == 0 {
             f.write_all(HEADER)?;
         }
@@ -175,23 +190,21 @@ fn append_block(
     head.extend_from_slice(&crc32fast::hash(&z).to_le_bytes());
     head.extend_from_slice(&first.to_le_bytes());
     head.extend_from_slice(&rows.to_le_bytes());
+    head.extend_from_slice(&raw_len.to_le_bytes());
     f.write_all(&head)?;
     f.write_all(&z)?;
     Ok((offset, z.len() as u32))
 }
 
-const fn libc_o_nofollow() -> i32 {
-    // O_NOFOLLOW on macOS and the BSDs.
-    0x0100
-}
+/// O_NOFOLLOW on macOS and the BSDs.
+const O_NOFOLLOW: i32 = 0x0100;
 
 /// Creates `dir` and its missing parents with mode 0700 and checks that the
-/// final folder belongs to this user and is not a symlink.
+/// final folder is a real directory owned by the owner of $HOME.
 fn private_dir(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let meta = std::fs::symlink_metadata(dir)?;
-    // A real directory, owned by the owner of $HOME (the daemon's user).
     let home_uid = std::env::var_os("HOME").and_then(|h| std::fs::metadata(h).ok()).map(|m| m.uid());
     if !meta.file_type().is_dir() || home_uid.is_some_and(|u| u != meta.uid()) {
         return Err(io::Error::other(format!("{} is not a private folder of this user", dir.display())));
@@ -199,7 +212,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn read_block(dir: &Path, c: &Cold, raw_cap: usize) -> io::Result<Vec<u8>> {
+fn read_block(dir: &Path, c: &Cold) -> io::Result<Vec<u8>> {
     let mut f = File::open(dir.join(format!("seg{:06}.fz", c.segment)))?;
     f.seek(SeekFrom::Start(c.offset))?;
     let mut head = [0u8; BLOCK_HEADER];
@@ -207,7 +220,8 @@ fn read_block(dir: &Path, c: &Cold, raw_cap: usize) -> io::Result<Vec<u8>> {
     let len = u32::from_le_bytes(head[0..4].try_into().unwrap());
     let crc = u32::from_le_bytes(head[4..8].try_into().unwrap());
     let first = u64::from_le_bytes(head[8..16].try_into().unwrap());
-    if len != c.len || first != c.first {
+    let raw_len = u32::from_le_bytes(head[20..24].try_into().unwrap());
+    if len != c.len || first != c.first || raw_len != c.raw_len || raw_len as usize > RAW_MAX {
         return Err(io::Error::other("block header does not match the index"));
     }
     let mut z = vec![0u8; len as usize];
@@ -215,7 +229,38 @@ fn read_block(dir: &Path, c: &Cold, raw_cap: usize) -> io::Result<Vec<u8>> {
     if crc32fast::hash(&z) != crc {
         return Err(io::Error::other("checksum mismatch"));
     }
-    zstd::bulk::decompress(&z, raw_cap)
+    zstd::bulk::decompress(&z, raw_len as usize)
+}
+
+/// Start offset of every row in a raw block.
+fn row_offsets(raw: &[u8]) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    while at < raw.len() {
+        out.push(at as u32);
+        let (mut n, mut shift, mut i) = (0u64, 0, at);
+        loop {
+            let Some(&b) = raw.get(i) else { return out };
+            i += 1;
+            n |= ((b & 0x7f) as u64) << shift;
+            shift += 7;
+            if b & 0x80 == 0 || shift > 56 {
+                break;
+            }
+        }
+        if n == 0 {
+            break;
+        }
+        at = i + n as usize;
+    }
+    out
+}
+
+struct Cached {
+    first: u64,
+    rows: u64,
+    raw: Vec<u8>,
+    offsets: Vec<u32>,
 }
 
 /// History of one session below the hot tier.
@@ -224,10 +269,11 @@ pub struct History {
     budgets: Budgets,
     dir: PathBuf,
     worker: Option<Worker>,
-    /// Rows being collected into the next block.
+    /// Changes on clear and restart: results of older writes are ignored.
+    generation: u32,
     building: Vec<u8>,
+    building_offsets: Vec<u32>,
     building_first: u64,
-    building_rows: u32,
     scratch: Vec<u8>,
     warm: VecDeque<Warm>,
     warm_bytes: usize,
@@ -237,12 +283,13 @@ pub struct History {
     cold_bytes: u64,
     segment: u32,
     segment_bytes: u64,
+    /// Segments below this number are deleted: late writes into them are lost rows.
+    first_segment: u32,
     /// First absolute row still available; everything older is gone.
     first: u64,
     /// One past the last row stored here.
     end: u64,
-    /// Decoded blocks: (first row, rows, raw bytes).
-    cache: VecDeque<(u64, u64, Arc<Vec<u8>>)>,
+    cache: VecDeque<Cached>,
     pub warning: Option<String>,
 }
 
@@ -254,9 +301,10 @@ impl History {
             budgets,
             dir,
             worker,
+            generation: 0,
             building: Vec::new(),
+            building_offsets: Vec::new(),
             building_first: 0,
-            building_rows: 0,
             scratch: Vec::new(),
             warm: VecDeque::new(),
             warm_bytes: 0,
@@ -265,6 +313,7 @@ impl History {
             cold_bytes: 0,
             segment: 0,
             segment_bytes: 0,
+            first_segment: 0,
             first: 0,
             end: 0,
             cache: VecDeque::new(),
@@ -277,38 +326,69 @@ impl History {
         (self.first, self.end)
     }
 
+    /// Bytes of memory held: warm blocks, blocks on their way to disk, the block
+    /// being built and the cold index.
     pub fn warm_bytes(&self) -> usize {
-        self.warm_bytes + self.building.capacity() + self.moving.iter().map(|b| b.lz4.len()).sum::<usize>()
+        self.warm_bytes
+            + self.building.capacity()
+            + self.building_offsets.capacity() * 4
+            + self.moving.iter().map(|b| b.lz4.len()).sum::<usize>()
+            + self.cold.len() * std::mem::size_of::<Cold>()
+    }
+
+    /// Bytes of sealed warm blocks only (what memory pressure can move to disk).
+    pub fn warm_only_bytes(&self) -> usize {
+        self.warm_bytes
     }
 
     pub fn cold_bytes(&self) -> u64 {
         self.cold_bytes
     }
 
+    /// History may go to disk (FR-HIS-4) and the disk has not failed.
+    pub fn disk_enabled(&self) -> bool {
+        self.budgets.disk && self.worker.is_some()
+    }
+
+    fn segment_limit(&self) -> u64 {
+        (self.budgets.cold / 4).clamp(SEGMENT_MIN, SEGMENT_MAX)
+    }
+
     fn seal(&mut self) {
-        if self.building_rows == 0 {
+        if self.building_offsets.is_empty() {
             return;
         }
         let lz4 = lz4_flex::block::compress(&self.building);
         self.warm_bytes += lz4.len();
         self.warm.push_back(Warm {
             first: self.building_first,
-            rows: self.building_rows,
+            rows: self.building_offsets.len() as u32,
             raw_len: self.building.len() as u32,
             lz4,
         });
         self.building.clear();
-        self.building_rows = 0;
+        self.building_offsets.clear();
+        if self.building.capacity() > BLOCK_BYTES * 2 {
+            self.building = Vec::new();
+        }
         self.enforce();
     }
 
-    /// Moves or drops the oldest warm blocks while over the warm budget. Stops when
-    /// the history thread is busy: the block stays warm and the next seal retries.
+    /// Moves or drops the oldest warm blocks while over the warm budget. When the
+    /// history thread is busy the block stays warm; if the disk stalls for long
+    /// (twice the budget), the oldest rows are dropped to keep memory bounded.
     fn enforce(&mut self) {
         while self.warm_bytes > self.budgets.warm && self.warm.len() > 1 {
             let b = self.warm.pop_front().unwrap();
             self.warm_bytes -= b.lz4.len();
             if !self.spill(b) {
+                if self.warm_bytes > self.budgets.warm * 2 {
+                    let b = self.warm.pop_front().unwrap();
+                    self.warm_bytes -= b.lz4.len();
+                    self.first = self.first.max(b.first + b.rows as u64);
+                    self.warning = Some("the disk is behind; the oldest history was dropped".into());
+                    continue;
+                }
                 break;
             }
         }
@@ -322,12 +402,13 @@ impl History {
             self.first = self.first.max(b.first + b.rows as u64);
             return true;
         };
-        if self.segment_bytes > SEGMENT_BYTES {
+        if self.segment_bytes > self.segment_limit() {
             self.segment += 1;
             self.segment_bytes = 0;
         }
         let job = Job::Write {
             owner: self.owner,
+            generation: self.generation,
             dir: self.dir.clone(),
             segment: self.segment,
             first: b.first,
@@ -342,15 +423,15 @@ impl History {
                 true
             }
             Err(TrySendError::Full(_)) => {
-                // The disk is behind: keep the block warm a little longer rather than
-                // block the I/O thread; the caller stops trying for now.
                 self.warm_bytes += b.lz4.len();
                 self.warm.push_front(b);
                 false
             }
             Err(TrySendError::Disconnected(_)) => {
-                self.first = self.first.max(b.first + b.rows as u64);
-                true
+                self.warm_bytes += b.lz4.len();
+                self.warm.push_front(b);
+                self.budgets.disk = false;
+                false
             }
         }
     }
@@ -359,19 +440,29 @@ impl History {
     pub fn collect(&mut self) {
         let Some(worker) = &self.worker else { return };
         for w in worker.take(self.owner) {
+            if w.generation != self.generation {
+                // Written before a clear or restart: those rows no longer exist.
+                continue;
+            }
             let pos = self.moving.iter().position(|b| b.first == w.first && b.rows == w.rows);
             let moved = pos.and_then(|i| self.moving.remove(i));
             match (w.entry, w.error) {
-                (Some(entry), _) => {
+                (Some(entry), _) if entry.segment >= self.first_segment => {
                     self.cold_bytes += entry.len as u64 + BLOCK_HEADER as u64;
                     self.cold.push_back(entry);
                 }
+                (Some(entry), _) => {
+                    // Landed in a segment deleted meanwhile (small cold budget).
+                    self.first = self.first.max(entry.first + entry.rows as u64);
+                }
                 (None, err) => {
-                    // NFR-REL-5: the disk failed; stop writing and keep what fits in memory.
+                    // NFR-REL-5: the disk failed. Stop writing; the block stays in memory.
                     self.budgets.disk = false;
                     self.warning = Some(format!("history is kept in memory only: {}", err.unwrap_or_default()));
                     if let Some(b) = moved {
-                        self.first = self.first.max(b.first + b.rows as u64);
+                        self.warm_bytes += b.lz4.len();
+                        let at = self.warm.iter().position(|x| x.first > b.first).unwrap_or(self.warm.len());
+                        self.warm.insert(at, b);
                     }
                 }
             }
@@ -379,30 +470,44 @@ impl History {
         self.trim_cold();
     }
 
-    /// Deletes whole segments, oldest first, while over the cold budget (FR-HIS-3).
+    /// Deletes whole segments, oldest first, while over the cold budget (FR-HIS-3)
+    /// or the index bound.
     fn trim_cold(&mut self) {
-        while self.cold_bytes > self.budgets.cold && !self.cold.is_empty() {
-            let seg = self.cold[0].segment;
-            if seg == self.segment {
-                // The current segment is still being written: start the next one.
-                self.segment += 1;
-                self.segment_bytes = 0;
-            }
-            while self.cold.front().is_some_and(|c| c.segment == seg) {
-                let c = self.cold.pop_front().unwrap();
-                self.cold_bytes -= c.len as u64 + BLOCK_HEADER as u64;
-                self.first = self.first.max(c.first + c.rows as u64);
-            }
-            if let Some(w) = &self.worker {
-                w.remove(self.dir.join(format!("seg{seg:06}.fz")));
-            }
+        while (self.cold_bytes > self.budgets.cold || self.cold.len() > MAX_COLD_BLOCKS) && !self.cold.is_empty() {
+            self.drop_oldest_segment();
         }
     }
 
-    /// Drops everything (Cmd+K, FR-IN-9) and deletes the files.
+    /// Deletes the oldest cold segment (also used for the cold budget of all sessions).
+    /// Returns its size in bytes.
+    pub fn drop_oldest_segment(&mut self) -> u64 {
+        let Some(seg) = self.cold.front().map(|c| c.segment) else { return 0 };
+        if seg >= self.segment {
+            // The segment being written: further blocks go to the next one.
+            self.segment = seg + 1;
+            self.segment_bytes = 0;
+        }
+        let mut freed = 0;
+        while self.cold.front().is_some_and(|c| c.segment == seg) {
+            let c = self.cold.pop_front().unwrap();
+            let size = c.len as u64 + BLOCK_HEADER as u64;
+            self.cold_bytes -= size;
+            freed += size;
+            self.first = self.first.max(c.first + c.rows as u64);
+        }
+        self.first_segment = self.first_segment.max(seg + 1);
+        self.cache.retain(|c| c.first >= self.first);
+        if let Some(w) = &self.worker {
+            w.remove(self.dir.join(format!("seg{seg:06}.fz")));
+        }
+        freed
+    }
+
+    /// Drops everything (Cmd+K, FR-IN-9, ED 3) and deletes the files.
     pub fn clear(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
         self.building.clear();
-        self.building_rows = 0;
+        self.building_offsets.clear();
         self.warm.clear();
         self.warm_bytes = 0;
         self.moving.clear();
@@ -414,6 +519,7 @@ impl History {
             w.remove(self.dir.clone());
         }
         self.segment += 1;
+        self.first_segment = self.segment;
         self.segment_bytes = 0;
     }
 
@@ -425,30 +531,41 @@ impl History {
     }
 
     /// Spills the oldest warm block (global warm budget, memory pressure). False
-    /// when there is nothing to spill or the history thread is busy.
+    /// when there is nothing to spill, no disk, or the history thread is busy.
     pub fn spill_oldest(&mut self) -> bool {
-        let Some(b) = self.warm.pop_front() else { return false };
+        if !self.disk_enabled() || self.warm.is_empty() {
+            return false;
+        }
+        let b = self.warm.pop_front().unwrap();
         self.warm_bytes -= b.lz4.len();
         self.spill(b)
     }
 
-    fn block_of(&mut self, abs: u64) -> Option<(u64, Arc<Vec<u8>>)> {
-        if let Some((first, _, data)) = self.cache.iter().find(|(f, n, _)| *f <= abs && abs < *f + *n) {
-            return Some((*first, Arc::clone(data)));
+    fn cached(&mut self, abs: u64) -> Option<usize> {
+        let i = self.cache.iter().position(|c| c.first <= abs && abs < c.first + c.rows)?;
+        // Most recently used at the back (section 6.3).
+        let c = self.cache.remove(i)?;
+        self.cache.push_back(c);
+        Some(self.cache.len() - 1)
+    }
+
+    fn load(&mut self, abs: u64) -> Option<usize> {
+        if let Some(i) = self.cached(abs) {
+            return Some(i);
         }
         let warm = self.warm.iter().chain(self.moving.iter()).find(|b| b.first <= abs && abs < b.first + b.rows as u64);
         let (first, rows, raw) = if let Some(b) = warm {
             (b.first, b.rows, lz4_flex::block::decompress(&b.lz4, b.raw_len as usize).ok()?)
         } else {
             let c = *self.cold.iter().find(|c| c.first <= abs && abs < c.first + c.rows as u64)?;
-            (c.first, c.rows, read_block(&self.dir, &c, BLOCK_BYTES * 2).ok()?)
+            (c.first, c.rows, read_block(&self.dir, &c).ok()?)
         };
-        let data = Arc::new(raw);
+        let offsets = row_offsets(&raw);
         if self.cache.len() >= CACHE_BLOCKS {
             self.cache.pop_front();
         }
-        self.cache.push_back((first, rows as u64, Arc::clone(&data)));
-        Some((first, data))
+        self.cache.push_back(Cached { first, rows: rows as u64, raw, offsets });
+        Some(self.cache.len() - 1)
     }
 
     /// Encoded row `abs` (flags, bytes); a placeholder when it was lost.
@@ -456,12 +573,17 @@ impl History {
         if abs < self.first || abs >= self.end {
             return None;
         }
-        if abs >= self.building_first && self.building_rows > 0 {
+        if abs >= self.building_first && !self.building_offsets.is_empty() {
             let i = (abs - self.building_first) as usize;
-            return row::rows(&self.building).nth(i).map(|(f, b)| (f, b.to_vec()));
+            let at = *self.building_offsets.get(i)? as usize;
+            return row::rows(&self.building[at..]).next().map(|(f, b)| (f, b.to_vec()));
         }
-        match self.block_of(abs) {
-            Some((first, data)) => row::rows(&data).nth((abs - first) as usize).map(|(f, b)| (f, b.to_vec())),
+        match self.load(abs) {
+            Some(ci) => {
+                let c = &self.cache[ci];
+                let at = *c.offsets.get((abs - c.first) as usize)? as usize;
+                row::rows(&c.raw[at..]).next().map(|(f, b)| (f, b.to_vec()))
+            }
             None => Some((0, LOST_ROW.as_bytes().to_vec())),
         }
     }
@@ -469,13 +591,21 @@ impl History {
 
 impl Scrollback for History {
     fn evict(&mut self, r: EvictedRow<'_>) {
-        if self.building_rows == 0 {
+        // Rows must be contiguous within a block: after a gap (rows dropped by
+        // the terminal) the next row starts a new block.
+        if !self.building_offsets.is_empty() && r.abs != self.end {
+            self.seal();
+        }
+        if self.warm.is_empty() && self.moving.is_empty() && self.cold.is_empty() && self.building_offsets.is_empty() {
+            self.first = r.abs;
+        }
+        if self.building_offsets.is_empty() {
             self.building_first = r.abs;
         }
+        self.building_offsets.push(self.building.len() as u32);
         let mut scratch = std::mem::take(&mut self.scratch);
         row::encode_row(&r, &mut self.building, &mut scratch);
         self.scratch = scratch;
-        self.building_rows += 1;
         self.end = r.abs + 1;
         if self.building.len() >= BLOCK_BYTES {
             self.seal();
@@ -485,8 +615,9 @@ impl Scrollback for History {
 
 impl Drop for History {
     fn drop(&mut self) {
-        // FR-HIS-5: files go with the session.
+        // FR-HIS-5: files go with the session; results for it are not needed.
         if let Some(w) = &self.worker {
+            w.take(self.owner);
             w.remove(self.dir.clone());
         }
     }
@@ -497,6 +628,16 @@ impl Drop for History {
 pub fn default_root() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute() && h.is_dir())?;
     Some(home.join("Library/Caches/Ferma/history"))
+}
+
+/// Deletes what an earlier daemon left under `root` (it exited or crashed before
+/// its worker removed the files). Call while holding the daemon lock.
+pub fn remove_stale(root: &Path) {
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for e in entries.flatten() {
+            remove_path(&e.path());
+        }
+    }
 }
 
 #[cfg(test)]

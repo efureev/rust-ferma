@@ -361,6 +361,11 @@ impl Terminal {
         self.st.primary.row(i)
     }
 
+    /// Flags (soft wrap) of hot history row `i`.
+    pub fn history_row_flags(&self, i: usize) -> RowFlags {
+        self.st.primary.flags(i)
+    }
+
     /// Absolute number of the oldest hot history row of the primary screen.
     pub fn first_abs_row(&self) -> u64 {
         self.st.primary.first_abs()
