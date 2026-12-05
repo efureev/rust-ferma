@@ -1,0 +1,356 @@
+//! Builds a frame from the mirror of the active session: tab bar, cells,
+//! selection, cursor and IME text. No AppKit here, so frames can be rendered
+//! offscreen in tests and examples.
+
+use ferma_core::{Attrs, CellKind, CursorShape, UnderlineStyle};
+use ferma_proto::{Mirror, Status};
+use ferma_render::{BOLD, ITALIC, Renderer, Rgba};
+
+use crate::theme::{Theme, mix};
+
+/// Window geometry in pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    pub width: f32,
+    pub height: f32,
+    pub pad: f32,
+    pub bar_h: f32,
+    pub cell_w: f32,
+    pub cell_h: f32,
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Layout {
+    pub fn new(width: f32, height: f32, cell: (f32, f32), scale: f32) -> Layout {
+        let pad = (6.0 * scale).round();
+        let bar_h = (cell.1 + 10.0 * scale).round();
+        let cols = (((width - 2.0 * pad) / cell.0).floor() as usize).max(2);
+        let rows = (((height - bar_h - 2.0 * pad) / cell.1).floor() as usize).max(1);
+        Layout { width, height, pad, bar_h, cell_w: cell.0, cell_h: cell.1, cols, rows }
+    }
+
+    pub fn grid_origin(&self) -> (f32, f32) {
+        (self.pad, self.bar_h + self.pad)
+    }
+
+    /// Cell under a point in pixels (clamped to the grid); None above the grid.
+    pub fn cell_at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let (ox, oy) = self.grid_origin();
+        if y < self.bar_h {
+            return None;
+        }
+        let col = ((x - ox) / self.cell_w).floor().max(0.0) as usize;
+        let row = ((y - oy) / self.cell_h).floor().max(0.0) as usize;
+        Some((col.min(self.cols - 1), row.min(self.rows - 1)))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Tab {
+    pub id: u32,
+    pub title: String,
+    pub status: Status,
+    pub exit_code: i32,
+    pub activity: bool,
+    pub attention: bool,
+}
+
+/// Where a tab is in the bar, for mouse hits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabHit {
+    pub id: u32,
+    pub x0: f32,
+    pub x1: f32,
+    pub close_x0: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectMode {
+    Char,
+    Word,
+    Line,
+}
+
+/// A selection in absolute rows (it survives scrolling and new output).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: (u64, usize),
+    pub head: (u64, usize),
+    pub rect: bool,
+    pub mode: SelectMode,
+}
+
+impl Selection {
+    pub fn ordered(&self) -> ((u64, usize), (u64, usize)) {
+        if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
+    }
+
+    pub fn contains(&self, row: u64, col: usize) -> bool {
+        let (a, b) = self.ordered();
+        if row < a.0 || row > b.0 {
+            return false;
+        }
+        if self.rect {
+            let (l, r) = (self.anchor.1.min(self.head.1), self.anchor.1.max(self.head.1));
+            return col >= l && col <= r;
+        }
+        (row > a.0 || col >= a.1) && (row < b.0 || col <= b.1)
+    }
+}
+
+pub struct Frame<'a> {
+    pub mirror: &'a Mirror,
+    pub theme: &'a Theme,
+    pub layout: Layout,
+    pub tabs: &'a [Tab],
+    pub active: u32,
+    pub hover_tab: Option<u32>,
+    pub selection: Option<Selection>,
+    pub focused: bool,
+    pub cursor_on: bool,
+    /// IME composition shown at the cursor.
+    pub marked: &'a str,
+    /// A message over the bottom of the screen (settings warnings, errors).
+    pub banner: Option<&'a str>,
+    /// A tab being renamed and the name typed so far (FR-TAB-6).
+    pub renaming: Option<(u32, &'a str)>,
+}
+
+fn status_mark(t: &Tab) -> (&'static str, Rgba) {
+    match t.status {
+        Status::Working => ("●", Rgba::rgb(0x61, 0xaf, 0xef)),
+        Status::Waiting => ("◆", Rgba::rgb(0xff, 0x9e, 0x3d)),
+        Status::TurnDone => ("✓", Rgba::rgb(0x98, 0xc3, 0x79)),
+        Status::Idle => ("○", Rgba::rgb(0x80, 0x80, 0x80)),
+        Status::Exited if t.exit_code == 0 => ("■", Rgba::rgb(0x80, 0x80, 0x80)),
+        Status::Exited => ("✗", Rgba::rgb(0xe0, 0x6c, 0x75)),
+        Status::Unknown => (" ", Rgba::rgb(0x80, 0x80, 0x80)),
+    }
+}
+
+/// Tab widths in cells (FR-TAB-8): shrink to a minimum, then scroll so that the
+/// active tab stays visible. Returns (first visible index, width of each tab).
+pub fn tab_strip(n: usize, active: usize, avail: usize) -> (usize, usize) {
+    const MIN: usize = 12;
+    const MAX: usize = 32;
+    if n == 0 {
+        return (0, MIN);
+    }
+    let w = (avail / n).clamp(MIN, MAX);
+    let fit = (avail / w).max(1);
+    let first = if active < fit { 0 } else { active + 1 - fit };
+    (first.min(n.saturating_sub(fit)), w)
+}
+
+fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
+    let l = f.layout;
+    let t = f.theme;
+    r.fill_px(0.0, 0.0, l.width, l.bar_h, t.bar);
+    let y_pad = ((l.bar_h - l.cell_h) / 2.0).floor();
+    r.set_origin(l.pad, y_pad);
+    let avail = ((l.width - 2.0 * l.pad) / l.cell_w) as usize;
+    let active = f.tabs.iter().position(|x| x.id == f.active).unwrap_or(0);
+    let (first, w) = tab_strip(f.tabs.len(), active, avail);
+    let mut col = 0;
+    for (i, tab) in f.tabs.iter().enumerate().skip(first) {
+        if col + w > avail {
+            break;
+        }
+        let is_active = tab.id == f.active;
+        let x0 = l.pad + col as f32 * l.cell_w;
+        if is_active {
+            r.fill_px(x0, 0.0, w as f32 * l.cell_w, l.bar_h, t.bar_active);
+        } else if tab.attention {
+            r.fill_px(x0, 0.0, w as f32 * l.cell_w, l.bar_h, mix(Rgba::rgb(0xff, 0x9e, 0x3d), t.bar, 0.25));
+        }
+        let (mark, color) = status_mark(tab);
+        r.text(col + 1, 0, mark, 0, color);
+        let fg = if is_active || tab.activity { t.bar_text } else { t.bar_dim };
+        let hovered = f.hover_tab == Some(tab.id);
+        let room = w - 4 - if hovered { 2 } else { 0 };
+        let number = if i < 9 { format!("{} ", i + 1) } else { String::new() };
+        let label = match f.renaming {
+            Some((id, name)) if id == tab.id => format!("{name}▏"),
+            _ => format!("{number}{}", tab.title),
+        };
+        for (c, ch) in (col + 3..).zip(label.chars().take(room)) {
+            let mut b = [0u8; 4];
+            r.text(c, 0, ch.encode_utf8(&mut b), if is_active { BOLD } else { 0 }, fg);
+        }
+        if label.chars().count() > room && room > 0 {
+            r.text(col + 3 + room - 1, 0, "…", 0, fg);
+        }
+        if hovered {
+            r.text(col + w - 2, 0, "×", 0, t.bar_text);
+        }
+        if tab.activity && !is_active {
+            r.text(col + w - 1, 0, "•", 0, t.bar_text);
+        }
+        // Separator.
+        r.fill_px(x0 + w as f32 * l.cell_w - 1.0, y_pad, 1.0, l.cell_h, t.bar_dim);
+        hits.push(TabHit { id: tab.id, x0, x1: x0 + w as f32 * l.cell_w, close_x0: x0 + (w - 3) as f32 * l.cell_w });
+        col += w;
+    }
+}
+
+/// Draws a whole frame. Returns where the tabs are.
+pub fn draw(r: &mut Renderer, f: &Frame<'_>) -> Vec<TabHit> {
+    let l = f.layout;
+    let t = f.theme;
+    let m = f.mirror;
+    r.begin(l.width, l.height, t.background);
+    let mut hits = Vec::new();
+    draw_tabs(r, f, &mut hits);
+    let (ox, oy) = l.grid_origin();
+    r.set_origin(ox, oy);
+    let mut text = String::new();
+    let rows = m.rows.min(l.rows);
+    let cols = m.cols.min(l.cols);
+    for y in 0..rows {
+        let abs = m.abs_row(y);
+        let row = m.row(y);
+        // Backgrounds as runs of one colour.
+        let mut x = 0;
+        while x < cols {
+            let bg_at = |x: usize| {
+                let (_, bg) = t.cell_colors(&m.style(row[x]));
+                if f.selection.is_some_and(|s| s.contains(abs, x)) { t.selection } else { bg }
+            };
+            let bg = bg_at(x);
+            let start = x;
+            while x < cols && bg_at(x) == bg {
+                x += 1;
+            }
+            if bg != t.background {
+                r.fill_cells(start, y, x - start, bg);
+            }
+        }
+        for (x, &cell) in row.iter().enumerate().take(cols) {
+            if cell.kind() == CellKind::WideTail {
+                continue;
+            }
+            let st = m.style(cell);
+            let (fg, _) = t.cell_colors(&st);
+            if !cell.is_empty() {
+                text.clear();
+                m.text(cell, &mut text);
+                let mut v = 0;
+                if st.attrs.contains(Attrs::BOLD) {
+                    v |= BOLD;
+                }
+                if st.attrs.contains(Attrs::ITALIC) {
+                    v |= ITALIC;
+                }
+                r.text(x, y, &text, v, fg);
+            }
+            let width = if cell.kind() == CellKind::Wide { 2 } else { 1 };
+            if st.attrs.underline() != UnderlineStyle::None || m.link(cell).is_some() {
+                r.line_cells(x, y, width, false, t.underline_color(&st, fg));
+            }
+            if st.attrs.contains(Attrs::STRIKE) {
+                r.line_cells(x, y, width, true, fg);
+            }
+        }
+    }
+    // Cursor.
+    let c = m.cursor;
+    if c.visible && f.cursor_on && c.y < rows && c.x < cols {
+        let (x, y) = (ox + c.x as f32 * l.cell_w, oy + c.y as f32 * l.cell_h);
+        let cell = m.row(c.y)[c.x];
+        let wide = if cell.kind() == CellKind::Wide { 2.0 } else { 1.0 };
+        let w = l.cell_w * wide;
+        let thick = (l.cell_w / 8.0).ceil().max(1.0);
+        if !f.focused {
+            r.overlay_px(x, y, w, thick, t.cursor);
+            r.overlay_px(x, y + l.cell_h - thick, w, thick, t.cursor);
+            r.overlay_px(x, y, thick, l.cell_h, t.cursor);
+            r.overlay_px(x + w - thick, y, thick, l.cell_h, t.cursor);
+        } else {
+            match c.shape {
+                CursorShape::Block => {
+                    r.fill_px(x, y, w, l.cell_h, t.cursor);
+                    if !cell.is_empty() {
+                        text.clear();
+                        m.text(cell, &mut text);
+                        r.text(c.x, c.y, &text, 0, t.background);
+                    }
+                }
+                CursorShape::Bar => r.overlay_px(x, y, thick * 2.0, l.cell_h, t.cursor),
+                CursorShape::Underline => r.overlay_px(x, y + l.cell_h - thick * 2.0, w, thick * 2.0, t.cursor),
+            }
+        }
+    }
+    // IME composition over the cursor (FR-IN-3).
+    if !f.marked.is_empty() && c.y < rows {
+        let mut x = c.x;
+        let n = f.marked.chars().count();
+        r.fill_cells(x, c.y, n.min(cols.saturating_sub(x)), t.background);
+        for ch in f.marked.chars() {
+            if x >= cols {
+                break;
+            }
+            let mut b = [0u8; 4];
+            r.text(x, c.y, ch.encode_utf8(&mut b), 0, t.foreground);
+            x += 1;
+        }
+        r.line_cells(c.x, c.y, x - c.x, false, t.foreground);
+    }
+    if let Some(msg) = f.banner {
+        let y = l.rows.saturating_sub(1);
+        let n = msg.chars().count().min(cols);
+        r.fill_cells(0, y, cols, Rgba::rgb(0x5a, 0x1e, 0x1e));
+        for (i, ch) in msg.chars().take(n).enumerate() {
+            let mut b = [0u8; 4];
+            r.text(i, y, ch.encode_utf8(&mut b), 0, Rgba::rgb(0xff, 0xff, 0xff));
+        }
+    }
+    hits
+}
+
+/// Word boundaries around a column (double click, FR-IN-8).
+pub fn word_at(m: &Mirror, y: usize, x: usize) -> (usize, usize) {
+    let row = m.row(y);
+    let is_word = |c: ferma_core::Cell| {
+        let mut s = String::new();
+        m.text(c, &mut s);
+        s.chars().next().is_some_and(|ch| ch.is_alphanumeric() || "_-./~:@%+".contains(ch))
+            || c.kind() == CellKind::WideTail
+    };
+    if x >= row.len() || !is_word(row[x]) {
+        return (x, x);
+    }
+    let mut a = x;
+    while a > 0 && is_word(row[a - 1]) {
+        a -= 1;
+    }
+    let mut b = x;
+    while b + 1 < row.len() && is_word(row[b + 1]) {
+        b += 1;
+    }
+    (a, b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn active_tab_stays_visible() {
+        // FR-TAB-8: 50 tabs in 120 columns.
+        let (first, w) = tab_strip(50, 49, 120);
+        assert_eq!(w, 12);
+        assert!(first + 120 / w > 49 && first <= 49);
+        assert_eq!(tab_strip(3, 0, 120), (0, 32));
+        assert_eq!(tab_strip(50, 0, 120).0, 0);
+    }
+
+    #[test]
+    fn selection_shapes() {
+        let s = Selection { anchor: (10, 5), head: (12, 2), rect: false, mode: SelectMode::Char };
+        assert!(s.contains(10, 5) && s.contains(11, 0) && s.contains(12, 2));
+        assert!(!s.contains(10, 4) && !s.contains(12, 3));
+        let r = Selection { rect: true, ..s };
+        assert!(r.contains(11, 3) && !r.contains(11, 6));
+    }
+}

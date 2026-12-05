@@ -1,0 +1,1036 @@
+//! Main-thread state of the window and everything the user does with it.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSPasteboard,
+    NSPasteboardTypeFileURL, NSPasteboardTypeString, NSWindow, NSWindowOcclusionState, NSWindowStyleMask,
+    NSWindowTabbingMode,
+};
+use objc2_core_foundation::CGSize;
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
+use objc2_quartz_core::CAMetalLayer;
+
+use ferma_app::draw::{self, Frame, Layout, SelectMode, Selection, TabHit};
+use ferma_app::keys::{self, Key, Mods};
+use ferma_app::theme::Theme;
+use ferma_client::Writer;
+use ferma_config::{Config, OptionAsMeta};
+use ferma_core::Modes;
+use ferma_proto::{Msg, Span, Status};
+use ferma_render::Renderer;
+
+use crate::net::{Note, SharedRef};
+use crate::notify;
+use crate::view::{FermaView, WindowDelegate};
+
+type Deferred = Box<dyn FnOnce(&mut App)>;
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static DEFERRED: RefCell<Vec<Deferred>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn install(app: App) {
+    APP.with(|a| *a.borrow_mut() = Some(app));
+}
+
+/// Runs `f` with the app unless it is already borrowed further up the stack
+/// (AppKit calls back into the view from inside our own calls).
+pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| {
+        let mut b = cell.try_borrow_mut().ok()?;
+        b.as_mut().map(f)
+    })
+}
+
+/// Like [`with`], but when the app is busy the call runs a moment later.
+pub fn later(f: impl FnOnce(&mut App) + 'static) {
+    let mut f = Some(f);
+    let done = APP.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut b) => {
+            if let Some(a) = b.as_mut() {
+                (f.take().unwrap())(a);
+            }
+            true
+        }
+        Err(_) => false,
+    });
+    if let Some(f) = f.filter(|_| !done) {
+        DEFERRED.with(|d| d.borrow_mut().push(Box::new(f)));
+        dispatch2::DispatchQueue::main().exec_async(run_deferred);
+    }
+}
+
+fn run_deferred() {
+    let pending: Vec<Deferred> = DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut()));
+    for f in pending {
+        later(f);
+    }
+}
+
+/// Called on the main thread when the network thread has news.
+pub fn wake() {
+    let confirms = with(|a| a.on_network()).unwrap_or_default();
+    for (session, what) in confirms {
+        if confirm_close(&what) {
+            with(|a| a.send(&Msg::TabClose { session, force: true }));
+        }
+    }
+}
+
+fn confirm_close(what: &str) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Close this tab?"));
+    alert.setInformativeText(&NSString::from_str(&format!("“{what}” is still running in it and will be stopped.")));
+    alert.addButtonWithTitle(&NSString::from_str("Close"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.runModal() == NSAlertFirstButtonReturn
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyOutcome {
+    Handled,
+    Interpret,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseKind {
+    Down,
+    Drag,
+    Up,
+    RightDown,
+    RightUp,
+    Move,
+}
+
+pub struct App {
+    mtm: MainThreadMarker,
+    config: Config,
+    theme: Theme,
+    renderer: Renderer,
+    window: Option<Retained<NSWindow>>,
+    view: Option<Retained<FermaView>>,
+    layer: Option<Retained<CAMetalLayer>>,
+    delegate: Option<Retained<WindowDelegate>>,
+    shared: SharedRef,
+    writer: Writer,
+    layout: Layout,
+    font_size: f32,
+    focused: bool,
+    visible: bool,
+    window_shown: bool,
+    selection: Option<Selection>,
+    selecting: bool,
+    marked: String,
+    hits: Vec<TabHit>,
+    hover_tab: Option<u32>,
+    drag_tab: Option<u32>,
+    scroll_accum: f64,
+    next_request: u32,
+    copy_request: Option<u32>,
+    sent_size: Option<(u32, u16, u16)>,
+    banner: Option<String>,
+    last_notified: HashMap<u32, Instant>,
+    mouse_button: Option<u8>,
+    connected: bool,
+    /// Tab being renamed (FR-TAB-6) and the name typed so far.
+    renaming: Option<(u32, String)>,
+}
+
+fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
+    e.modifierFlags()
+}
+
+/// Device-dependent bits of NSEvent modifier flags (left and right Option).
+const LEFT_OPTION: usize = 0x20;
+const RIGHT_OPTION: usize = 0x40;
+
+impl App {
+    pub fn new(mtm: MainThreadMarker, config: Config, warnings: Vec<String>, shared: SharedRef, writer: Writer) -> App {
+        let scale = objc2_app_kit::NSScreen::mainScreen(mtm).map_or(2.0, |s| s.backingScaleFactor()) as f32;
+        let renderer = Renderer::new(&config.font, config.font_size, scale).unwrap_or_else(|e| {
+            eprintln!("ferma: {e}");
+            std::process::exit(1)
+        });
+        let layout = Layout::new(800.0, 600.0, renderer.cell_size(), scale);
+        App {
+            mtm,
+            theme: Theme::from_config(&config),
+            font_size: config.font_size,
+            config,
+            renderer,
+            window: None,
+            view: None,
+            layer: None,
+            delegate: None,
+            shared,
+            writer,
+            layout,
+            focused: true,
+            visible: true,
+            window_shown: false,
+            selection: None,
+            selecting: false,
+            marked: String::new(),
+            hits: Vec::new(),
+            hover_tab: None,
+            drag_tab: None,
+            scroll_accum: 0.0,
+            next_request: 1,
+            copy_request: None,
+            sent_size: None,
+            banner: (!warnings.is_empty()).then(|| format!("settings: {}", warnings.join("; "))),
+            last_notified: HashMap::new(),
+            mouse_button: None,
+            connected: true,
+            renaming: None,
+        }
+    }
+
+    pub fn send(&mut self, m: &Msg<'_>) {
+        if self.connected && self.writer.send(m).is_err() {
+            self.connected = false;
+            self.banner = Some("connection to fermad lost; restart Ferma".into());
+        }
+    }
+
+    fn active(&self) -> u32 {
+        self.shared.lock().unwrap().active
+    }
+
+    // ---- window ----
+
+    pub fn open_window(&mut self) {
+        let mtm = self.mtm;
+        let rect = NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(960.0, 620.0));
+        let style = NSWindowStyleMask::Titled
+            | NSWindowStyleMask::Closable
+            | NSWindowStyleMask::Miniaturizable
+            | NSWindowStyleMask::Resizable;
+        // SAFETY: standard initializer; the window is kept alive by `self` (not released on close).
+        let window = unsafe {
+            let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            w.setReleasedWhenClosed(false);
+            w
+        };
+        window.setTitle(&NSString::from_str("Ferma"));
+        window.setTabbingMode(NSWindowTabbingMode::Disallowed);
+        window.setContentMinSize(NSSize::new(320.0, 160.0));
+        let view = FermaView::new(mtm, rect);
+        let layer = CAMetalLayer::new();
+        self.renderer.configure_layer(&layer);
+        view.setLayer(Some(&layer));
+        view.setWantsLayer(true);
+        view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+        let delegate = WindowDelegate::new(mtm);
+        window.setContentView(Some(&view));
+        window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        window.setAcceptsMouseMovedEvents(true);
+        window.center();
+        window.setFrameAutosaveName(&NSString::from_str("FermaMain"));
+        window.makeFirstResponder(Some(&view));
+        if std::env::var_os("FERMA_DEBUG").is_some() {
+            eprintln!("ferma: window number {}", window.windowNumber());
+        }
+        self.window = Some(window);
+        self.view = Some(view);
+        self.layer = Some(layer);
+        self.delegate = Some(delegate);
+        self.show_window();
+    }
+
+    pub fn show_window(&mut self) {
+        let Some(w) = self.window.clone() else { return };
+        w.makeKeyAndOrderFront(None);
+        NSApplication::sharedApplication(self.mtm).activate();
+        self.window_shown = true;
+        self.visible = true;
+        self.update_layout();
+        let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+        self.sent_size = None;
+        self.send(&Msg::WindowAttach { cols, rows });
+    }
+
+    pub fn hide_window(&mut self) {
+        if let Some(w) = &self.window {
+            w.orderOut(None);
+        }
+        self.window_shown = false;
+        // Background tabs and a hidden window get no frames (NFR-IDLE-3).
+        self.send(&Msg::Detach);
+    }
+
+    fn scale(&self) -> f32 {
+        self.window.as_ref().map_or(2.0, |w| w.backingScaleFactor() as f32)
+    }
+
+    fn update_layout(&mut self) {
+        let Some(view) = &self.view else { return };
+        let b = view.bounds();
+        let scale = self.scale();
+        let (w, h) = ((b.size.width as f32 * scale).round(), (b.size.height as f32 * scale).round());
+        self.layout = Layout::new(w.max(1.0), h.max(1.0), self.renderer.cell_size(), scale);
+        if let Some(layer) = &self.layer {
+            layer.setContentsScale(scale as f64);
+            layer.setDrawableSize(CGSize { width: w as f64, height: h as f64 });
+        }
+    }
+
+    /// Tells fermad the grid size of the active session when it changed.
+    fn sync_size(&mut self) {
+        let active = self.active();
+        if active == 0 {
+            return;
+        }
+        let want = (active, self.layout.cols as u16, self.layout.rows as u16);
+        let mirror_size = {
+            let s = self.shared.lock().unwrap();
+            (s.mirror.session, s.mirror.cols as u16, s.mirror.rows as u16)
+        };
+        if self.sent_size != Some(want)
+            || (mirror_size.0 == active && (mirror_size.1, mirror_size.2) != (want.1, want.2))
+        {
+            self.sent_size = Some(want);
+            self.send(&Msg::Resize { session: active, cols: want.1, rows: want.2 });
+        }
+    }
+
+    pub fn resized(&mut self) {
+        self.update_layout();
+        self.sync_size();
+        self.redraw(false);
+    }
+
+    pub fn backing_changed(&mut self) {
+        let scale = self.scale();
+        self.renderer.set_font(&self.config.font, self.font_size, scale);
+        self.resized();
+    }
+
+    pub fn focus_changed(&mut self, focused: bool) {
+        self.focused = focused;
+        if focused {
+            let active = self.active();
+            self.last_notified.remove(&active);
+        }
+        self.redraw(false);
+    }
+
+    pub fn occlusion_changed(&mut self) {
+        let visible =
+            self.window.as_ref().is_some_and(|w| w.occlusionState().contains(NSWindowOcclusionState::Visible));
+        self.visible = visible;
+        if visible {
+            // Draw what accumulated and give the credit back.
+            self.redraw(false);
+        }
+    }
+
+    // ---- drawing ----
+
+    /// Draws the frame when the window can be seen; returns a frame credit owed to fermad.
+    fn redraw(&mut self, network: bool) {
+        // A covered window draws nothing (NFR-IDLE-3); a debug snapshot draws anyway.
+        let debug = std::env::var_os("FERMA_DEBUG_SNAPSHOT").is_some();
+        if !self.window_shown || (!self.visible && !debug) {
+            return;
+        }
+        let Some(layer) = self.layer.clone() else { return };
+        let mut s = self.shared.lock().unwrap();
+        let owed = std::mem::take(&mut s.screen_pending);
+        let tabs = s.tabs.clone();
+        let active = s.active;
+        let frame = Frame {
+            mirror: &s.mirror,
+            theme: &self.theme,
+            layout: self.layout,
+            tabs: &tabs,
+            active,
+            hover_tab: self.hover_tab,
+            selection: self.selection,
+            focused: self.focused,
+            cursor_on: true,
+            marked: &self.marked,
+            banner: self.banner.as_deref(),
+            renaming: self.renaming.as_ref().map(|(id, s)| (*id, s.as_str())),
+        };
+        self.hits = draw::draw(&mut self.renderer, &frame);
+        drop(s);
+        self.renderer.present(&layer);
+        // FERMA_DEBUG_SNAPSHOT=<file.png>: the last frame as an image, for checks
+        // where the screen cannot be recorded.
+        if let Some(path) = std::env::var_os("FERMA_DEBUG_SNAPSHOT")
+            && let Some(rgba) = self.renderer.render_to_rgba()
+        {
+            let png = ferma_render::png::encode_rgba(self.layout.width as usize, self.layout.height as usize, &rgba);
+            let _ = std::fs::write(path, png);
+        }
+        if owed || network {
+            self.send(&Msg::FrameReady);
+        }
+    }
+
+    /// News from the network thread. Returns tab close confirmations to ask about.
+    pub fn on_network(&mut self) -> Vec<(u32, String)> {
+        let (notes, tabs_changed, screen) = {
+            let mut s = self.shared.lock().unwrap();
+            let notes = std::mem::take(&mut s.notes);
+            let tabs = std::mem::take(&mut s.tabs_changed);
+            (notes, tabs, s.screen_pending)
+        };
+        let mut confirms = Vec::new();
+        for n in notes {
+            match n {
+                Note::Text { request, text } if Some(request) == self.copy_request => {
+                    self.copy_request = None;
+                    set_clipboard(&text);
+                }
+                Note::Text { .. } => {}
+                Note::Clipboard(data) => {
+                    // OSC 52 write (FR-VT-7): allowed, with a notice.
+                    set_clipboard(&String::from_utf8_lossy(&data));
+                    self.banner = Some("a program copied text to the clipboard".into());
+                }
+                Note::Confirm { session, what } => confirms.push((session, what)),
+                Note::Error(e) => self.banner = Some(e),
+                Note::Disconnected => self.connected = false,
+                Note::Focus(session) => self.focus_session(session),
+                Note::Bell(session) => self.maybe_notify(session, None),
+                Note::Exited { session, code } => self.maybe_notify(session, Some(format!("exited with code {code}"))),
+                Note::StatusChanged { session, status, message } => {
+                    if matches!(status, Status::Waiting | Status::TurnDone) {
+                        self.maybe_notify(session, (!message.is_empty()).then_some(message));
+                    }
+                }
+                Note::Notification { session, title, body } => {
+                    let text = if title.is_empty() { body } else { format!("{title}: {body}") };
+                    self.maybe_notify(session, Some(text));
+                }
+            }
+        }
+        if tabs_changed {
+            self.tabs_changed();
+        }
+        if screen || tabs_changed {
+            self.sync_size();
+        }
+        self.redraw(screen);
+        confirms
+    }
+
+    fn tabs_changed(&mut self) {
+        let (title, waiting, empty) = {
+            let s = self.shared.lock().unwrap();
+            let title = s.tabs.iter().find(|t| t.id == s.active).map(|t| t.title.clone()).unwrap_or_default();
+            let waiting = s.tabs.iter().filter(|t| t.status == Status::Waiting).count();
+            (title, waiting, s.tabs.is_empty())
+        };
+        if let Some(w) = &self.window {
+            w.setTitle(&NSString::from_str(if title.is_empty() { "Ferma" } else { &title }));
+        }
+        notify::set_badge(self.mtm, waiting);
+        if empty && self.window_shown {
+            // The last tab closed: close the window, keep the app (FR-WIN-3).
+            self.hide_window();
+        }
+    }
+
+    /// FR-AG-5: notify when the session is not in front of the user, at most every N seconds.
+    fn maybe_notify(&mut self, session: u32, detail: Option<String>) {
+        if !self.config.notifications {
+            return;
+        }
+        let (tab, active) = {
+            let s = self.shared.lock().unwrap();
+            (s.tabs.iter().find(|t| t.id == session).cloned(), s.active)
+        };
+        let Some(tab) = tab else { return };
+        let seen = self.window_shown && self.focused && self.visible && active == session;
+        if seen {
+            return;
+        }
+        let now = Instant::now();
+        if let Some(t) = self.last_notified.get(&session)
+            && now.duration_since(*t) < Duration::from_secs_f64(self.config.notify_interval)
+        {
+            return;
+        }
+        let body = match (detail, tab.status) {
+            (Some(d), _) => d,
+            (None, Status::Waiting) => "waiting for input".into(),
+            (None, Status::TurnDone) => "finished its turn".into(),
+            (None, Status::Exited) => "exited".into(),
+            (None, _) => return,
+        };
+        self.last_notified.insert(session, now);
+        notify::post(session, &tab.title, &body);
+    }
+
+    // ---- keyboard ----
+
+    fn mods(&self, flags: NSEventModifierFlags) -> (Mods, bool) {
+        let raw = flags.0;
+        let option = flags.contains(NSEventModifierFlags::Option);
+        let meta = option
+            && match self.config.option_as_meta {
+                OptionAsMeta::Left => raw & LEFT_OPTION != 0,
+                OptionAsMeta::Right => raw & RIGHT_OPTION != 0,
+                OptionAsMeta::Both => true,
+                OptionAsMeta::None => false,
+            };
+        let mods = Mods {
+            shift: flags.contains(NSEventModifierFlags::Shift),
+            alt: meta,
+            ctrl: flags.contains(NSEventModifierFlags::Control),
+        };
+        (mods, option && !meta)
+    }
+
+    fn key_modes(&self) -> keys::Modes {
+        let s = self.shared.lock().unwrap();
+        keys::Modes { app_cursor: s.mirror.modes.contains(Modes::APP_CURSOR), kitty: s.mirror.kitty_flags }
+    }
+
+    pub fn key_down(&mut self, e: &NSEvent) -> KeyOutcome {
+        let flags = modifier_flags(e);
+        if flags.contains(NSEventModifierFlags::Command) {
+            return KeyOutcome::Handled;
+        }
+        self.banner = None;
+        if let Some((id, name)) = &mut self.renaming {
+            match e.keyCode() {
+                36 | 76 => {
+                    let (id, name) = (*id, name.trim().to_string());
+                    self.renaming = None;
+                    self.send(&Msg::Rename { session: id, name: &name });
+                }
+                53 => self.renaming = None,
+                51 => {
+                    name.pop();
+                }
+                _ => return KeyOutcome::Interpret,
+            }
+            self.redraw(false);
+            return KeyOutcome::Handled;
+        }
+        if !self.marked.is_empty() {
+            return KeyOutcome::Interpret;
+        }
+        let (mods, plain_option) = self.mods(flags);
+        let key = match e.keyCode() {
+            36 | 76 => Some(Key::Enter),
+            48 => Some(Key::Tab),
+            51 => Some(Key::Backspace),
+            53 => Some(Key::Escape),
+            117 => Some(Key::Delete),
+            114 => Some(Key::Insert),
+            115 => Some(Key::Home),
+            119 => Some(Key::End),
+            116 => Some(Key::PageUp),
+            121 => Some(Key::PageDown),
+            123 => Some(Key::Left),
+            124 => Some(Key::Right),
+            125 => Some(Key::Down),
+            126 => Some(Key::Up),
+            122 => Some(Key::F(1)),
+            120 => Some(Key::F(2)),
+            99 => Some(Key::F(3)),
+            118 => Some(Key::F(4)),
+            96 => Some(Key::F(5)),
+            97 => Some(Key::F(6)),
+            98 => Some(Key::F(7)),
+            100 => Some(Key::F(8)),
+            101 => Some(Key::F(9)),
+            109 => Some(Key::F(10)),
+            103 => Some(Key::F(11)),
+            111 => Some(Key::F(12)),
+            _ => None,
+        };
+        // Shift+PageUp/PageDown and Shift+Home/End scroll the history (FR-HIS-1).
+        if mods.shift && !mods.ctrl && !mods.alt {
+            let page = self.layout.rows.saturating_sub(1).max(1) as i64;
+            let delta = match key {
+                Some(Key::PageUp) => Some(page),
+                Some(Key::PageDown) => Some(-page),
+                Some(Key::Home) => Some(i64::MAX / 2),
+                Some(Key::End) => Some(i64::MIN / 2),
+                _ => None,
+            };
+            let alt_screen = self.shared.lock().unwrap().mirror.modes.contains(Modes::ALT_SCREEN);
+            if let Some(d) = delta
+                && !alt_screen
+            {
+                self.scroll_by(d);
+                return KeyOutcome::Handled;
+            }
+        }
+        let key = match key {
+            Some(k) => k,
+            None if mods.ctrl || mods.alt => {
+                let c = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
+                match c {
+                    Some(c) => Key::Char(c),
+                    None => return KeyOutcome::Interpret,
+                }
+            }
+            None => {
+                let _ = plain_option;
+                return KeyOutcome::Interpret;
+            }
+        };
+        let mut out = Vec::new();
+        if keys::encode(key, mods, self.key_modes(), &mut out) {
+            self.input(&out);
+        }
+        KeyOutcome::Handled
+    }
+
+    pub fn insert_text(&mut self, text: &str) {
+        if let Some((_, name)) = &mut self.renaming {
+            name.push_str(text);
+            self.redraw(false);
+            return;
+        }
+        self.marked.clear();
+        if !text.is_empty() {
+            self.input(text.as_bytes());
+        }
+        self.redraw(false);
+    }
+
+    pub fn set_marked(&mut self, text: String) {
+        self.marked = text;
+        self.redraw(false);
+    }
+
+    pub fn marked_len(&self) -> usize {
+        self.marked.encode_utf16().count()
+    }
+
+    /// Cursor cell in view points, for the IME candidate window.
+    pub fn cursor_rect_points(&self) -> NSRect {
+        let s = self.shared.lock().unwrap();
+        let c = s.mirror.cursor;
+        let scale = self.scale() as f64;
+        let (ox, oy) = self.layout.grid_origin();
+        let x = (ox + c.x as f32 * self.layout.cell_w) as f64 / scale;
+        let y = (oy + c.y as f32 * self.layout.cell_h) as f64 / scale;
+        NSRect::new(
+            NSPoint::new(x, y),
+            NSSize::new(self.layout.cell_w as f64 / scale, self.layout.cell_h as f64 / scale),
+        )
+    }
+
+    fn input(&mut self, bytes: &[u8]) {
+        let active = self.active();
+        if active == 0 {
+            return;
+        }
+        if self.selection.is_some() && !self.selecting {
+            self.selection = None;
+        }
+        self.send(&Msg::Input { session: active, bytes });
+    }
+
+    // ---- commands ----
+
+    pub fn copy(&mut self) {
+        let Some(sel) = self.selection else { return };
+        let (a, b) = sel.ordered();
+        let request = self.next_request;
+        self.next_request += 1;
+        self.copy_request = Some(request);
+        let span = Span {
+            from_row: a.0,
+            from_col: if sel.rect { sel.anchor.1.min(sel.head.1) } else { a.1 } as u16,
+            to_row: b.0,
+            to_col: if sel.rect { sel.anchor.1.max(sel.head.1) } else { b.1 } as u16,
+            rect: sel.rect,
+        };
+        let active = self.active();
+        self.send(&Msg::Copy { request, session: active, span });
+    }
+
+    pub fn paste(&mut self) {
+        let pb = NSPasteboard::generalPasteboard();
+        // SAFETY: a standard pasteboard type constant.
+        let Some(text) = pb.stringForType(unsafe { NSPasteboardTypeString }) else { return };
+        let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
+        let bytes = keys::paste_bytes(&text.to_string(), bracketed);
+        // FR-IN-6: large pastes go in portions; fermad queues them for the PTY.
+        for chunk in bytes.chunks(64 * 1024) {
+            self.input(chunk);
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        let s = self.shared.lock().unwrap();
+        let m = &s.mirror;
+        if m.rows == 0 {
+            return;
+        }
+        let first = m.first_abs;
+        let last = m.abs_row(m.rows - 1);
+        let cols = m.cols;
+        drop(s);
+        self.selection =
+            Some(Selection { anchor: (first, 0), head: (last, cols - 1), rect: false, mode: SelectMode::Line });
+        self.redraw(false);
+    }
+
+    pub fn drop_paths(&mut self, paths: &[String]) {
+        let text: Vec<String> = paths.iter().map(|p| keys::shell_quote(p)).collect();
+        if !text.is_empty() {
+            let joined = text.join(" ") + " ";
+            self.input(joined.as_bytes());
+        }
+    }
+
+    pub fn new_tab(&mut self) {
+        let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+        self.selection = None;
+        self.send(&Msg::TabNew { cols, rows });
+    }
+
+    pub fn close_tab(&mut self, force: bool) {
+        let active = self.active();
+        if active != 0 {
+            self.send(&Msg::TabClose { session: active, force });
+        }
+    }
+
+    pub fn clear_history(&mut self) {
+        let active = self.active();
+        self.selection = None;
+        self.send(&Msg::ClearHistory { session: active });
+    }
+
+    pub fn font_step(&mut self, step: f32) {
+        self.font_size = if step == 0.0 { self.config.font_size } else { (self.font_size + step).clamp(6.0, 72.0) };
+        let scale = self.scale();
+        self.renderer.set_font(&self.config.font, self.font_size, scale);
+        self.resized();
+    }
+
+    fn activate(&mut self, id: u32) {
+        self.selection = None;
+        self.marked.clear();
+        self.sent_size = None;
+        self.send(&Msg::TabActivate { session: id });
+    }
+
+    /// Shows a session: from a notification click or `fermactl focus`.
+    pub fn focus_session(&mut self, id: u32) {
+        self.activate(id);
+        if !self.window_shown {
+            self.show_window();
+        } else if let Some(w) = &self.window {
+            w.makeKeyAndOrderFront(None);
+            NSApplication::sharedApplication(self.mtm).activate();
+        }
+    }
+
+    pub fn cycle_tab(&mut self, dir: i64) {
+        let (ids, active) = {
+            let s = self.shared.lock().unwrap();
+            (s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), s.active)
+        };
+        if ids.is_empty() {
+            return;
+        }
+        let i = ids.iter().position(|&t| t == active).unwrap_or(0) as i64;
+        let n = ids.len() as i64;
+        self.activate(ids[((i + dir).rem_euclid(n)) as usize]);
+    }
+
+    /// Cmd+1..8 by number, Cmd+9 the last one (FR-TAB-4).
+    pub fn select_tab_number(&mut self, n: usize) {
+        let ids: Vec<u32> = self.shared.lock().unwrap().tabs.iter().map(|t| t.id).collect();
+        let target = if n == 9 { ids.last() } else { ids.get(n.saturating_sub(1)) };
+        if let Some(&id) = target {
+            self.activate(id);
+        }
+    }
+
+    /// Cmd+J: the next session waiting for input, in a circle (FR-AG-7).
+    pub fn next_waiting(&mut self) {
+        let (ids, active) = {
+            let s = self.shared.lock().unwrap();
+            (s.tabs.iter().filter(|t| t.status == Status::Waiting).map(|t| t.id).collect::<Vec<_>>(), s.active)
+        };
+        let all: Vec<u32> = self.shared.lock().unwrap().tabs.iter().map(|t| t.id).collect();
+        let pos = all.iter().position(|&t| t == active).unwrap_or(0);
+        let next = (1..=all.len()).map(|k| all[(pos + k) % all.len()]).find(|id| ids.contains(id));
+        if let Some(id) = next {
+            self.activate(id);
+        }
+    }
+
+    // ---- mouse ----
+
+    fn point_px(&self, e: &NSEvent) -> (f32, f32) {
+        let Some(view) = &self.view else { return (0.0, 0.0) };
+        let p = view.convertPoint_fromView(e.locationInWindow(), None);
+        let scale = self.scale();
+        (p.x as f32 * scale, p.y as f32 * scale)
+    }
+
+    fn mouse_report(
+        &mut self,
+        button: u8,
+        col: usize,
+        row: usize,
+        press: bool,
+        motion: bool,
+        flags: NSEventModifierFlags,
+    ) -> bool {
+        let modes = self.shared.lock().unwrap().mirror.modes;
+        let wanted = if motion {
+            modes.contains(Modes::MOUSE_DRAG) || modes.contains(Modes::MOUSE_MOTION)
+        } else {
+            modes.contains(Modes::MOUSE_CLICK)
+                || modes.contains(Modes::MOUSE_DRAG)
+                || modes.contains(Modes::MOUSE_MOTION)
+        };
+        // Shift keeps the mouse for selection (as in xterm).
+        if !wanted || flags.contains(NSEventModifierFlags::Shift) {
+            return false;
+        }
+        let mut b = button as u32 + if motion { 32 } else { 0 };
+        if flags.contains(NSEventModifierFlags::Option) {
+            b += 8;
+        }
+        if flags.contains(NSEventModifierFlags::Control) {
+            b += 16;
+        }
+        let (x, y) = (col + 1, row + 1);
+        let bytes = if modes.contains(Modes::MOUSE_SGR) {
+            format!("\x1b[<{b};{x};{y}{}", if press { 'M' } else { 'm' }).into_bytes()
+        } else {
+            let b = if press { b } else { 3 };
+            if x > 223 || y > 223 {
+                return true;
+            }
+            vec![0x1b, b'[', b'M', (32 + b) as u8, (32 + x) as u8, (32 + y) as u8]
+        };
+        self.input(&bytes);
+        true
+    }
+
+    pub fn mouse(&mut self, e: &NSEvent, kind: MouseKind) {
+        let (x, y) = self.point_px(e);
+        let flags = modifier_flags(e);
+        if y < self.layout.bar_h && !self.selecting {
+            self.tab_bar_mouse(x, kind, e.clickCount());
+            return;
+        }
+        if kind == MouseKind::Move {
+            if self.hover_tab.take().is_some() {
+                self.redraw(false);
+            }
+            return;
+        }
+        let Some((col, row)) = self.layout.cell_at(x, y) else { return };
+        let report = match kind {
+            MouseKind::Down => {
+                self.mouse_button = Some(0);
+                self.mouse_report(0, col, row, true, false, flags)
+            }
+            MouseKind::RightDown => {
+                self.mouse_button = Some(2);
+                self.mouse_report(2, col, row, true, false, flags)
+            }
+            MouseKind::Drag => self.mouse_report(self.mouse_button.unwrap_or(0), col, row, true, true, flags),
+            MouseKind::Up | MouseKind::RightUp => {
+                let b = self.mouse_button.take().unwrap_or(0);
+                self.mouse_report(b, col, row, false, false, flags)
+            }
+            MouseKind::Move => false,
+        };
+        if report || matches!(kind, MouseKind::RightDown | MouseKind::RightUp) {
+            return;
+        }
+        let (abs, m_cols) = {
+            let s = self.shared.lock().unwrap();
+            (s.mirror.abs_row(row.min(s.mirror.rows.saturating_sub(1))), s.mirror.cols)
+        };
+        match kind {
+            MouseKind::Down => {
+                let clicks = e.clickCount();
+                let rect = flags.contains(NSEventModifierFlags::Option);
+                self.selecting = true;
+                self.selection = match clicks {
+                    1 => Some(Selection { anchor: (abs, col), head: (abs, col), rect, mode: SelectMode::Char }),
+                    2 => {
+                        let s = self.shared.lock().unwrap();
+                        let (a, b) = draw::word_at(&s.mirror, row, col);
+                        Some(Selection { anchor: (abs, a), head: (abs, b), rect: false, mode: SelectMode::Word })
+                    }
+                    _ => Some(Selection {
+                        anchor: (abs, 0),
+                        head: (abs, m_cols.saturating_sub(1)),
+                        rect: false,
+                        mode: SelectMode::Line,
+                    }),
+                };
+            }
+            MouseKind::Drag => {
+                // Dragging above the grid scrolls back (FR-IN-8 autoscroll).
+                if y < self.layout.grid_origin().1 {
+                    self.scroll_by(1);
+                }
+                if let Some(sel) = &mut self.selection {
+                    sel.head = match sel.mode {
+                        SelectMode::Line => (abs, if abs >= sel.anchor.0 { m_cols.saturating_sub(1) } else { 0 }),
+                        _ => (abs, col),
+                    };
+                }
+            }
+            MouseKind::Up => {
+                self.selecting = false;
+                if self.selection.is_some_and(|s| s.mode == SelectMode::Char && s.anchor == s.head) {
+                    self.selection = None;
+                }
+                // Cmd+click opens a hyperlink (FR-IN-10).
+                if flags.contains(NSEventModifierFlags::Command) {
+                    let uri = {
+                        let s = self.shared.lock().unwrap();
+                        let cell = s.mirror.row(row)[col.min(s.mirror.cols - 1)];
+                        s.mirror.link(cell).map(|l| l.uri.to_string())
+                    };
+                    if let Some(uri) = uri {
+                        open_url(&uri);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.redraw(false);
+    }
+
+    fn tab_bar_mouse(&mut self, x: f32, kind: MouseKind, clicks: isize) {
+        let hit = self.hits.iter().find(|h| x >= h.x0 && x < h.x1).copied();
+        match kind {
+            MouseKind::Move => {
+                let id = hit.map(|h| h.id);
+                if id != self.hover_tab {
+                    self.hover_tab = id;
+                    self.redraw(false);
+                }
+            }
+            MouseKind::Down => {
+                let Some(h) = hit else {
+                    if clicks == 2 {
+                        self.new_tab();
+                    }
+                    return;
+                };
+                if x >= h.close_x0 && self.hover_tab == Some(h.id) {
+                    self.send(&Msg::TabClose { session: h.id, force: false });
+                    return;
+                }
+                if clicks == 2 {
+                    // FR-TAB-6: rename in place; Enter keeps, Esc cancels, empty resets.
+                    let title = self.shared.lock().unwrap().tabs.iter().find(|t| t.id == h.id).map(|t| t.title.clone());
+                    self.renaming = Some((h.id, title.unwrap_or_default()));
+                    self.redraw(false);
+                    return;
+                }
+                self.drag_tab = Some(h.id);
+                self.activate(h.id);
+            }
+            MouseKind::Drag => {
+                // FR-TAB-7: reorder by dragging.
+                if let (Some(id), Some(h)) = (self.drag_tab, hit)
+                    && h.id != id
+                {
+                    let index = self.hits.iter().position(|t| t.id == h.id).unwrap_or(0) as u32;
+                    self.send(&Msg::TabMove { session: id, index });
+                }
+            }
+            MouseKind::Up => self.drag_tab = None,
+            _ => {}
+        }
+    }
+
+    pub fn scroll(&mut self, e: &NSEvent) {
+        let dy = e.scrollingDeltaY();
+        let lines = if e.hasPreciseScrollingDeltas() {
+            self.scroll_accum += dy / (self.layout.cell_h as f64 / self.scale() as f64);
+            let n = self.scroll_accum.trunc();
+            self.scroll_accum -= n;
+            n as i64
+        } else {
+            dy.round() as i64
+        };
+        if lines == 0 {
+            return;
+        }
+        let modes = self.shared.lock().unwrap().mirror.modes;
+        let (x, y) = self.point_px(e);
+        if let Some((col, row)) = self.layout.cell_at(x, y)
+            && (modes.contains(Modes::MOUSE_CLICK)
+                || modes.contains(Modes::MOUSE_DRAG)
+                || modes.contains(Modes::MOUSE_MOTION))
+        {
+            let button = if lines > 0 { 64 } else { 65 };
+            for _ in 0..lines.unsigned_abs().min(10) {
+                self.mouse_report(button, col, row, true, false, modifier_flags(e));
+            }
+            return;
+        }
+        if modes.contains(Modes::ALT_SCREEN) {
+            // Full-screen programs without mouse support get arrow keys.
+            let key = if lines > 0 { Key::Up } else { Key::Down };
+            let mut out = Vec::new();
+            for _ in 0..lines.unsigned_abs().min(10) {
+                keys::encode(key, Mods::default(), self.key_modes(), &mut out);
+            }
+            self.input(&out);
+            return;
+        }
+        self.scroll_by(lines);
+    }
+
+    /// Moves the view into the history by `lines` (positive is back in time).
+    fn scroll_by(&mut self, lines: i64) {
+        let (offset, history, active) = {
+            let s = self.shared.lock().unwrap();
+            (s.mirror.offset as i64, s.mirror.history as i64, s.active)
+        };
+        let next = (offset + lines).clamp(0, history);
+        if next != offset {
+            self.send(&Msg::Viewport { session: active, offset: next as u32 });
+        }
+    }
+}
+
+fn set_clipboard(text: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: a standard pasteboard type constant.
+    pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+}
+
+fn open_url(uri: &str) {
+    if uri.starts_with("http://")
+        || uri.starts_with("https://")
+        || uri.starts_with("file://")
+        || uri.starts_with("mailto:")
+    {
+        let _ = std::process::Command::new("/usr/bin/open").arg(uri).spawn();
+    }
+}

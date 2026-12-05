@@ -1,0 +1,357 @@
+//! Objective-C classes (method names follow Objective-C selectors): the terminal view, the window delegate and the
+//! application delegate. They only forward to [`crate::app`].
+#![allow(non_snake_case)]
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2_app_kit::{
+    NSApplication, NSApplicationDelegate, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSResponder,
+    NSTextInputClient, NSView, NSWindowDelegate,
+};
+use objc2_foundation::{
+    NSArray, NSAttributedString, NSAttributedStringKey, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange,
+    NSRect, NSString, NSUInteger, NSURL,
+};
+
+use crate::app::{self, KeyOutcome};
+
+fn text_of(obj: &AnyObject) -> String {
+    if let Some(s) = obj.downcast_ref::<NSString>() {
+        return s.to_string();
+    }
+    if let Some(a) = obj.downcast_ref::<NSAttributedString>() {
+        return a.string().to_string();
+    }
+    String::new()
+}
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements; FermaView does not implement Drop.
+    #[unsafe(super(NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FermaView"]
+    pub struct FermaView;
+
+    impl FermaView {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, event: &NSEvent) {
+            if app::with(|a| a.key_down(event)) == Some(KeyOutcome::Interpret) {
+                let events = NSArray::from_retained_slice(&[event.retain()]);
+                self.interpretKeyEvents(&events);
+            }
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            app::with(|a| a.mouse(event, app::MouseKind::Down));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &NSEvent) {
+            app::with(|a| a.mouse(event, app::MouseKind::Drag));
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &NSEvent) {
+            app::with(|a| a.mouse(event, app::MouseKind::Up));
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &NSEvent) {
+            app::with(|a| a.mouse(event, app::MouseKind::RightDown));
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, event: &NSEvent) {
+            app::with(|a| a.mouse(event, app::MouseKind::RightUp));
+        }
+
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            app::with(|a| a.mouse(event, app::MouseKind::Move));
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            app::with(|a| a.scroll(event));
+        }
+
+        #[unsafe(method(viewDidChangeBackingProperties))]
+        fn backing_changed(&self) {
+            app::later(|a| a.backing_changed());
+        }
+
+        // ---- menu actions (first responder) ----
+
+        #[unsafe(method(copy:))]
+        fn copy(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.copy());
+        }
+
+        #[unsafe(method(paste:))]
+        fn paste(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.paste());
+        }
+
+        #[unsafe(method(selectAll:))]
+        fn select_all(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.select_all());
+        }
+
+        #[unsafe(method(newTab:))]
+        fn new_tab(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.new_tab());
+        }
+
+        #[unsafe(method(closeTab:))]
+        fn close_tab(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.close_tab(false));
+        }
+
+        #[unsafe(method(clearScrollback:))]
+        fn clear_scrollback(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.clear_history());
+        }
+
+        #[unsafe(method(biggerFont:))]
+        fn bigger_font(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.font_step(1.0));
+        }
+
+        #[unsafe(method(smallerFont:))]
+        fn smaller_font(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.font_step(-1.0));
+        }
+
+        #[unsafe(method(resetFont:))]
+        fn reset_font(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.font_step(0.0));
+        }
+
+        #[unsafe(method(nextTab:))]
+        fn next_tab(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.cycle_tab(1));
+        }
+
+        #[unsafe(method(previousTab:))]
+        fn previous_tab(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.cycle_tab(-1));
+        }
+
+        #[unsafe(method(nextWaiting:))]
+        fn next_waiting(&self, _sender: Option<&AnyObject>) {
+            app::with(|a| a.next_waiting());
+        }
+
+        #[unsafe(method(selectTabByTag:))]
+        fn select_tab_by_tag(&self, sender: Option<&AnyObject>) {
+            let tag: isize = match sender {
+                // SAFETY: menu items respond to -tag.
+                Some(s) => unsafe { msg_send![s, tag] },
+                None => 0,
+            };
+            app::with(|a| a.select_tab_number(tag as usize));
+        }
+    }
+
+    unsafe impl NSObjectProtocol for FermaView {}
+
+    // IME and dead keys (FR-IN-3).
+    unsafe impl NSTextInputClient for FermaView {
+        #[unsafe(method(insertText:replacementRange:))]
+        unsafe fn insertText_replacementRange(&self, string: &AnyObject, _range: NSRange) {
+            let text = text_of(string);
+            app::with(|a| a.insert_text(&text));
+        }
+
+        #[unsafe(method(doCommandBySelector:))]
+        unsafe fn doCommandBySelector(&self, _selector: Sel) {}
+
+        #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
+        unsafe fn setMarkedText_selectedRange_replacementRange(&self, string: &AnyObject, _sel: NSRange, _rep: NSRange) {
+            let text = text_of(string);
+            app::with(|a| a.set_marked(text));
+        }
+
+        #[unsafe(method(unmarkText))]
+        fn unmarkText(&self) {
+            app::with(|a| a.set_marked(String::new()));
+        }
+
+        #[unsafe(method(selectedRange))]
+        fn selectedRange(&self) -> NSRange {
+            NSRange::new(objc2_foundation::NSNotFound as usize, 0)
+        }
+
+        #[unsafe(method(markedRange))]
+        fn markedRange(&self) -> NSRange {
+            let n = app::with(|a| a.marked_len()).unwrap_or(0);
+            if n == 0 { NSRange::new(objc2_foundation::NSNotFound as usize, 0) } else { NSRange::new(0, n) }
+        }
+
+        #[unsafe(method(hasMarkedText))]
+        fn hasMarkedText(&self) -> bool {
+            app::with(|a| a.marked_len() > 0).unwrap_or(false)
+        }
+
+        #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
+        unsafe fn attributedSubstringForProposedRange_actualRange(
+            &self,
+            _range: NSRange,
+            _actual: *mut NSRange,
+        ) -> Option<Retained<NSAttributedString>> {
+            None
+        }
+
+        #[unsafe(method_id(validAttributesForMarkedText))]
+        fn validAttributesForMarkedText(&self) -> Retained<NSArray<NSAttributedStringKey>> {
+            NSArray::new()
+        }
+
+        #[unsafe(method(firstRectForCharacterRange:actualRange:))]
+        unsafe fn firstRectForCharacterRange_actualRange(&self, _range: NSRange, _actual: *mut NSRange) -> NSRect {
+            let local = app::with(|a| a.cursor_rect_points()).unwrap_or_default();
+            let in_window = self.convertRect_toView(local, None);
+            match self.window() {
+                Some(w) => w.convertRectToScreen(in_window),
+                None => in_window,
+            }
+        }
+
+        #[unsafe(method(characterIndexForPoint:))]
+        fn characterIndexForPoint(&self, _point: NSPoint) -> NSUInteger {
+            objc2_foundation::NSNotFound as usize
+        }
+    }
+
+    // Dropped files paste their paths (FR-IN-7).
+    unsafe impl NSDraggingDestination for FermaView {
+        #[unsafe(method(draggingEntered:))]
+        fn draggingEntered(&self, _sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            NSDragOperation::Copy
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn performDragOperation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+            drop_files(sender)
+        }
+    }
+);
+
+fn drop_files(sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+    let pb = sender.draggingPasteboard();
+    let classes = NSArray::from_slice(&[NSURL::class()]);
+    // SAFETY: NSURL is a class the pasteboard can read; no options.
+    let Some(items) = (unsafe { pb.readObjectsForClasses_options(&classes, None) }) else { return false };
+    let paths: Vec<String> = items
+        .iter()
+        .filter_map(|o| o.downcast::<NSURL>().ok())
+        .filter_map(|u| u.path().map(|p| p.to_string()))
+        .collect();
+    app::with(|a| a.drop_paths(&paths));
+    true
+}
+
+impl FermaView {
+    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<FermaView> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSView's designated initializer.
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FermaWindowDelegate"]
+    pub struct WindowDelegate;
+
+    unsafe impl NSObjectProtocol for WindowDelegate {}
+
+    unsafe impl NSWindowDelegate for WindowDelegate {
+        #[unsafe(method(windowDidResize:))]
+        fn windowDidResize(&self, _n: &NSNotification) {
+            app::later(|a| a.resized());
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn windowDidBecomeKey(&self, _n: &NSNotification) {
+            app::later(|a| a.focus_changed(true));
+        }
+
+        #[unsafe(method(windowDidResignKey:))]
+        fn windowDidResignKey(&self, _n: &NSNotification) {
+            app::later(|a| a.focus_changed(false));
+        }
+
+        #[unsafe(method(windowDidChangeOcclusionState:))]
+        fn windowDidChangeOcclusionState(&self, _n: &NSNotification) {
+            app::later(|a| a.occlusion_changed());
+        }
+
+        #[unsafe(method(windowDidChangeBackingProperties:))]
+        fn windowDidChangeBackingProperties(&self, _n: &NSNotification) {
+            app::later(|a| a.backing_changed());
+        }
+
+        #[unsafe(method(windowShouldClose:))]
+        fn windowShouldClose(&self, _sender: &objc2_app_kit::NSWindow) -> bool {
+            // FR-WIN-3: hide the window, keep the app and the sessions.
+            app::later(|a| a.hide_window());
+            false
+        }
+    }
+);
+
+impl WindowDelegate {
+    pub fn new(mtm: MainThreadMarker) -> Retained<WindowDelegate> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FermaAppDelegate"]
+    pub struct AppDelegate;
+
+    unsafe impl NSObjectProtocol for AppDelegate {}
+
+    unsafe impl NSApplicationDelegate for AppDelegate {
+        #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
+        fn applicationShouldTerminateAfterLastWindowClosed(&self, _app: &NSApplication) -> bool {
+            false
+        }
+
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn applicationShouldHandleReopen_hasVisibleWindows(&self, _app: &NSApplication, visible: bool) -> bool {
+            if !visible {
+                app::later(|a| a.show_window());
+            }
+            true
+        }
+    }
+);
+
+impl AppDelegate {
+    pub fn new(mtm: MainThreadMarker) -> Retained<AppDelegate> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}

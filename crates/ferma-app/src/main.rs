@@ -1,0 +1,161 @@
+//! ferma: the window client (docs/architecture.md, section 6).
+//!
+//! This binary is the platform layer of the window (AppKit, Metal, notifications),
+//! where `unsafe` is allowed with a `SAFETY:` comment (CLAUDE.md, invariant 7).
+#![allow(unsafe_code)]
+
+mod app;
+mod net;
+mod notify;
+mod view;
+
+use std::sync::{Arc, Mutex};
+
+use objc2::runtime::{ProtocolObject, Sel};
+use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2_app_kit::{NSAlert, NSApplication, NSApplicationActivationPolicy, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_foundation::NSString;
+
+use ferma_client::Conn;
+use ferma_proto::ClientKind;
+
+fn item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Option<Sel>,
+    key: &str,
+    mods: NSEventModifierFlags,
+) -> objc2::rc::Retained<NSMenuItem> {
+    // SAFETY: a plain menu item; the action goes to the first responder.
+    let i = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            action,
+            &NSString::from_str(key),
+        )
+    };
+    i.setKeyEquivalentModifierMask(mods);
+    i
+}
+
+fn submenu(
+    mtm: MainThreadMarker,
+    bar: &NSMenu,
+    title: &str,
+    items: Vec<objc2::rc::Retained<NSMenuItem>>,
+) -> objc2::rc::Retained<NSMenu> {
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+    for i in items {
+        menu.addItem(&i);
+    }
+    let holder = item(mtm, title, None, "", NSEventModifierFlags::empty());
+    holder.setSubmenu(Some(&menu));
+    bar.addItem(&holder);
+    menu
+}
+
+fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
+    let cmd = NSEventModifierFlags::Command;
+    let cmd_shift = NSEventModifierFlags::Command | NSEventModifierFlags::Shift;
+    let bar = NSMenu::new(mtm);
+    let sep = || NSMenuItem::separatorItem(mtm);
+    submenu(
+        mtm,
+        &bar,
+        "Ferma",
+        vec![
+            item(mtm, "Hide Ferma", Some(sel!(hide:)), "h", cmd),
+            sep(),
+            item(mtm, "Quit Ferma", Some(sel!(terminate:)), "q", cmd),
+        ],
+    );
+    submenu(
+        mtm,
+        &bar,
+        "Shell",
+        vec![
+            item(mtm, "New Tab", Some(sel!(newTab:)), "t", cmd),
+            item(mtm, "Close Tab", Some(sel!(closeTab:)), "w", cmd),
+            sep(),
+            item(mtm, "Clear Screen and History", Some(sel!(clearScrollback:)), "k", cmd),
+        ],
+    );
+    submenu(
+        mtm,
+        &bar,
+        "Edit",
+        vec![
+            item(mtm, "Copy", Some(sel!(copy:)), "c", cmd),
+            item(mtm, "Paste", Some(sel!(paste:)), "v", cmd),
+            item(mtm, "Select All", Some(sel!(selectAll:)), "a", cmd),
+        ],
+    );
+    submenu(
+        mtm,
+        &bar,
+        "View",
+        vec![
+            item(mtm, "Bigger", Some(sel!(biggerFont:)), "=", cmd),
+            item(mtm, "Smaller", Some(sel!(smallerFont:)), "-", cmd),
+            item(mtm, "Actual Size", Some(sel!(resetFont:)), "0", cmd),
+            sep(),
+            item(
+                mtm,
+                "Enter Full Screen",
+                Some(sel!(toggleFullScreen:)),
+                "f",
+                NSEventModifierFlags::Command | NSEventModifierFlags::Control,
+            ),
+        ],
+    );
+    let mut tabs = vec![
+        item(mtm, "Next Tab", Some(sel!(nextTab:)), "]", cmd_shift),
+        item(mtm, "Previous Tab", Some(sel!(previousTab:)), "[", cmd_shift),
+        item(mtm, "Next Session Waiting for Input", Some(sel!(nextWaiting:)), "j", cmd),
+        sep(),
+    ];
+    for n in 1..=9 {
+        let title = if n == 9 { "Last Tab".to_string() } else { format!("Tab {n}") };
+        let i = item(mtm, &title, Some(sel!(selectTabByTag:)), &n.to_string(), cmd);
+        i.setTag(n);
+        tabs.push(i);
+    }
+    let window = submenu(mtm, &bar, "Window", tabs);
+    app.setWindowsMenu(Some(&window));
+    app.setMainMenu(Some(&bar));
+}
+
+fn fatal(mtm: MainThreadMarker, text: &str) -> ! {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Ferma cannot start"));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.runModal();
+    std::process::exit(1)
+}
+
+fn main() {
+    let mtm = MainThreadMarker::new().expect("ferma runs on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let (config, warnings) = ferma_config::load();
+    let socket = ferma_client::socket_path();
+    let mut conn = match Conn::connect_or_spawn(&socket, &ferma_client::daemon_path()) {
+        Ok(c) => c,
+        Err(e) => fatal(mtm, &format!("fermad does not answer: {e}")),
+    };
+    if let Err(e) = conn.hello(ClientKind::Window) {
+        // NFR-REL-7: an old fermad keeps the sessions; the window says what to do.
+        fatal(mtm, &e.to_string());
+    }
+    let writer = conn.writer().unwrap_or_else(|e| fatal(mtm, &e.to_string()));
+    let shared = Arc::new(Mutex::new(net::Shared::default()));
+    net::spawn(conn, Arc::clone(&shared), app::wake);
+    app::install(app::App::new(mtm, config, warnings, shared, writer));
+    build_menu(mtm, &app);
+    let delegate = view::AppDelegate::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    notify::setup();
+    app::with(|a| a.open_window());
+    app.run();
+}

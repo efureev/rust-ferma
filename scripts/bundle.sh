@@ -1,0 +1,38 @@
+#!/bin/bash
+# Builds target/Ferma.app: the window, fermad and fermactl in one signed bundle.
+# Notifications (FR-AG-5) need the bundle identifier; the Dock badge works either way.
+#
+#   scripts/bundle.sh            release build, ad-hoc signature
+#   SIGN_ID="Developer ID Application: ..." scripts/bundle.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cargo build --release -p ferma-app -p ferma-daemon -p fermactl
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+app=target/Ferma.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp target/release/ferma target/release/fermad target/release/fermactl "$app/Contents/MacOS/"
+cat > "$app/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>dev.ferma.Ferma</string>
+  <key>CFBundleName</key><string>Ferma</string>
+  <key>CFBundleDisplayName</key><string>Ferma</string>
+  <key>CFBundleExecutable</key><string>ferma</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+</dict>
+</plist>
+PLIST
+codesign --force --sign "${SIGN_ID:--}" --options runtime --timestamp=none "$app/Contents/MacOS/fermactl" "$app/Contents/MacOS/fermad"
+codesign --force --sign "${SIGN_ID:--}" --options runtime --timestamp=none "$app"
+codesign --verify --deep --strict "$app"
+echo "$app ($version)"

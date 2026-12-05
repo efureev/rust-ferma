@@ -1,0 +1,33 @@
+[package]
+name = "ferma-app"
+description = "The Ferma window: tabs, rendering of the active session, input, IME, selection."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ferma"
+path = "src/main.rs"
+
+[dependencies]
+ferma-client = { path = "../ferma-client" }
+ferma-config = { path = "../ferma-config" }
+ferma-core = { path = "../ferma-core" }
+ferma-proto = { path = "../ferma-proto" }
+ferma-pty = { path = "../ferma-pty" }
+ferma-render = { path = "../ferma-render" }
+# AppKit directly instead of winit (ADR-0011): one objc2 version, full control of
+# NSTextInputClient (IME) and raw key events (Option as Meta).
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-quartz-core = "0.3"
+objc2-core-foundation = "0.3"
+objc2-user-notifications = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"

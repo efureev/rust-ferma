@@ -1,0 +1,268 @@
+//! Key encoding for the program in the terminal: xterm sequences (FR-IN-1),
+//! Option as Meta (FR-IN-2), Ctrl combinations (FR-IN-4) and the kitty keyboard
+//! protocol "disambiguate" flag (FR-VT-8).
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    /// A text key; the character without modifiers applied (lowercase letter).
+    Char(char),
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Insert,
+    Delete,
+    /// F1..F20.
+    F(u8),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    /// Option used as Meta.
+    pub alt: bool,
+    pub ctrl: bool,
+}
+
+impl Mods {
+    /// xterm modifier parameter: 1 + shift + 2 alt + 4 ctrl.
+    fn param(self) -> u8 {
+        1 + self.shift as u8 + 2 * self.alt as u8 + 4 * self.ctrl as u8
+    }
+
+    fn any(self) -> bool {
+        self.shift || self.alt || self.ctrl
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modes {
+    pub app_cursor: bool,
+    /// Kitty keyboard flags of the session; bit 0 is "disambiguate".
+    pub kitty: u8,
+}
+
+const KITTY_DISAMBIGUATE: u8 = 1;
+
+fn csi_u(out: &mut Vec<u8>, code: u32, mods: Mods) {
+    if mods.any() {
+        out.extend_from_slice(format!("\x1b[{code};{}u", mods.param()).as_bytes());
+    } else {
+        out.extend_from_slice(format!("\x1b[{code}u").as_bytes());
+    }
+}
+
+/// Appends the bytes for a key press. False when the key sends nothing.
+pub fn encode(key: Key, mods: Mods, m: Modes, out: &mut Vec<u8>) -> bool {
+    let kitty = m.kitty & KITTY_DISAMBIGUATE != 0;
+    let cursor = |out: &mut Vec<u8>, c: u8| {
+        if mods.any() {
+            out.extend_from_slice(format!("\x1b[1;{}{}", mods.param(), c as char).as_bytes());
+        } else if m.app_cursor {
+            out.extend_from_slice(&[0x1b, b'O', c]);
+        } else {
+            out.extend_from_slice(&[0x1b, b'[', c]);
+        }
+    };
+    let tilde = |out: &mut Vec<u8>, n: u8| {
+        if mods.any() {
+            out.extend_from_slice(format!("\x1b[{n};{}~", mods.param()).as_bytes());
+        } else {
+            out.extend_from_slice(format!("\x1b[{n}~").as_bytes());
+        }
+    };
+    match key {
+        Key::Up => cursor(out, b'A'),
+        Key::Down => cursor(out, b'B'),
+        Key::Right => cursor(out, b'C'),
+        Key::Left => cursor(out, b'D'),
+        Key::Home => cursor(out, b'H'),
+        Key::End => cursor(out, b'F'),
+        Key::Insert => tilde(out, 2),
+        Key::Delete => tilde(out, 3),
+        Key::PageUp => tilde(out, 5),
+        Key::PageDown => tilde(out, 6),
+        Key::F(n @ 1..=4) => {
+            let c = b"PQRS"[n as usize - 1];
+            if mods.any() {
+                out.extend_from_slice(format!("\x1b[1;{}{}", mods.param(), c as char).as_bytes());
+            } else {
+                out.extend_from_slice(&[0x1b, b'O', c]);
+            }
+        }
+        Key::F(n @ 5..=20) => {
+            const CODES: [u8; 16] = [15, 17, 18, 19, 20, 21, 23, 24, 25, 26, 28, 29, 31, 32, 33, 34];
+            tilde(out, CODES[n as usize - 5]);
+        }
+        Key::F(_) => return false,
+        Key::Enter => {
+            if kitty && mods.any() {
+                csi_u(out, 13, mods);
+            } else {
+                if mods.alt {
+                    out.push(0x1b);
+                }
+                out.push(b'\r');
+            }
+        }
+        Key::Tab => {
+            if kitty && (mods.ctrl || mods.alt) {
+                csi_u(out, 9, mods);
+            } else if mods.shift {
+                out.extend_from_slice(b"\x1b[Z");
+            } else {
+                out.push(b'\t');
+            }
+        }
+        Key::Backspace => {
+            if kitty && mods.any() {
+                csi_u(out, 127, mods);
+            } else {
+                if mods.alt {
+                    out.push(0x1b);
+                }
+                out.push(if mods.ctrl { 0x08 } else { 0x7f });
+            }
+        }
+        Key::Escape => {
+            if kitty {
+                csi_u(out, 27, mods);
+            } else {
+                if mods.alt {
+                    out.push(0x1b);
+                }
+                out.push(0x1b);
+            }
+        }
+        Key::Char(c) => {
+            if kitty && (mods.ctrl || mods.alt) {
+                csi_u(out, c.to_lowercase().next().unwrap_or(c) as u32, mods);
+                return true;
+            }
+            if mods.ctrl {
+                let Some(b) = ctrl_byte(c) else { return false };
+                if mods.alt {
+                    out.push(0x1b);
+                }
+                out.push(b);
+                return true;
+            }
+            if mods.alt {
+                out.push(0x1b);
+            }
+            let mut buf = [0u8; 4];
+            let c = if mods.shift { c.to_uppercase().next().unwrap_or(c) } else { c };
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+        }
+    }
+    true
+}
+
+/// The C0 byte Ctrl produces with a key, as in xterm.
+fn ctrl_byte(c: char) -> Option<u8> {
+    Some(match c.to_ascii_lowercase() {
+        c @ 'a'..='z' => c as u8 - b'a' + 1,
+        '@' | ' ' | '2' => 0,
+        '[' | '3' => 0x1b,
+        '\\' | '4' => 0x1c,
+        ']' | '5' => 0x1d,
+        '^' | '6' => 0x1e,
+        '_' | '-' | '7' => 0x1f,
+        '?' | '8' => 0x7f,
+        _ => return None,
+    })
+}
+
+/// Paste text for the program: in bracketed paste mode (2004) the text is wrapped
+/// and every ESC inside it removed, so pasted text cannot end the paste (FR-IN-5).
+pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    if !bracketed {
+        return text.into_bytes();
+    }
+    let mut out = Vec::with_capacity(text.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend(text.bytes().filter(|&b| b != 0x1b));
+    out.extend_from_slice(b"\x1b[201~");
+    out
+}
+
+/// A path quoted for the shell, for dropped files (FR-IN-7).
+pub fn shell_quote(path: &str) -> String {
+    if !path.is_empty() && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+,:@%".contains(&b)) {
+        return path.to_string();
+    }
+    format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn enc(key: Key, mods: Mods, m: Modes) -> String {
+        let mut out = Vec::new();
+        encode(key, mods, m, &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    const NONE: Mods = Mods { shift: false, alt: false, ctrl: false };
+    const SHIFT: Mods = Mods { shift: true, alt: false, ctrl: false };
+    const CTRL: Mods = Mods { shift: false, alt: false, ctrl: true };
+    const ALT: Mods = Mods { shift: false, alt: true, ctrl: false };
+
+    #[test]
+    fn cursor_keys_follow_application_mode_and_modifiers() {
+        // FR-IN-1.
+        assert_eq!(enc(Key::Up, NONE, Modes::default()), "\x1b[A");
+        assert_eq!(enc(Key::Up, NONE, Modes { app_cursor: true, kitty: 0 }), "\x1bOA");
+        assert_eq!(enc(Key::Left, CTRL, Modes::default()), "\x1b[1;5D");
+        assert_eq!(enc(Key::PageDown, SHIFT, Modes::default()), "\x1b[6;2~");
+        assert_eq!(enc(Key::F(1), NONE, Modes::default()), "\x1bOP");
+        assert_eq!(enc(Key::F(5), NONE, Modes::default()), "\x1b[15~");
+        assert_eq!(enc(Key::F(12), ALT, Modes::default()), "\x1b[24;3~");
+    }
+
+    #[test]
+    fn ctrl_and_meta() {
+        // FR-IN-2, FR-IN-4: Ctrl+V reaches the program as 0x16.
+        assert_eq!(enc(Key::Char('v'), CTRL, Modes::default()), "\x16");
+        assert_eq!(enc(Key::Char('c'), CTRL, Modes::default()), "\x03");
+        assert_eq!(enc(Key::Char('b'), ALT, Modes::default()), "\x1bb");
+        assert_eq!(enc(Key::Backspace, ALT, Modes::default()), "\x1b\x7f");
+        assert_eq!(enc(Key::Tab, SHIFT, Modes::default()), "\x1b[Z");
+    }
+
+    #[test]
+    fn kitty_disambiguate_makes_shift_enter_distinct() {
+        // FR-VT-8: Shift+Enter in Claude Code.
+        let k = Modes { app_cursor: false, kitty: 1 };
+        assert_eq!(enc(Key::Enter, SHIFT, k), "\x1b[13;2u");
+        assert_eq!(enc(Key::Enter, NONE, k), "\r");
+        assert_eq!(enc(Key::Escape, NONE, k), "\x1b[27u");
+        assert_eq!(enc(Key::Char('c'), CTRL, k), "\x1b[99;5u");
+        assert_eq!(enc(Key::Char('a'), SHIFT, k), "A", "shifted text stays text");
+        assert_eq!(enc(Key::Enter, SHIFT, Modes::default()), "\r");
+    }
+
+    #[test]
+    fn bracketed_paste_strips_escape() {
+        // FR-IN-5.
+        assert_eq!(paste_bytes("a\x1b[201~b\nc", true), b"\x1b[200~a[201~b\rc\x1b[201~".to_vec());
+        assert_eq!(paste_bytes("x\r\ny", false), b"x\ry".to_vec());
+    }
+
+    #[test]
+    fn dropped_paths_are_quoted() {
+        // FR-IN-7.
+        assert_eq!(shell_quote("/tmp/a.txt"), "/tmp/a.txt");
+        assert_eq!(shell_quote("/tmp/my file's.png"), "'/tmp/my file'\\''s.png'");
+    }
+}
