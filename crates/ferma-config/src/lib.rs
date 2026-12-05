@@ -39,6 +39,12 @@ pub struct Config {
     pub command: Vec<String>,
     pub cursor_blink: bool,
     pub history_rows: usize,
+    /// FR-HIS-3 budgets: warm per session and for all sessions, cold per session (bytes).
+    pub warm_bytes: usize,
+    pub warm_total_bytes: usize,
+    pub cold_bytes: u64,
+    /// FR-HIS-4: history may go to disk.
+    pub history_disk: bool,
     /// FR-SES-4 grace periods.
     pub kill_grace: f64,
     /// FR-AG-2 silence threshold.
@@ -59,6 +65,10 @@ impl Default for Config {
             command: Vec::new(),
             cursor_blink: false,
             history_rows: 2000,
+            warm_bytes: 8 << 20,
+            warm_total_bytes: 64 << 20,
+            cold_bytes: 1 << 30,
+            history_disk: true,
             kill_grace: 3.0,
             idle_after: 5.0,
             notifications: true,
@@ -217,6 +227,12 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("command", Str(s)) => c.command = vec![s],
         ("cursor_blink", Bool(b)) => c.cursor_blink = b,
         ("history.hot_rows", Num(n)) if (100.0..=100_000.0).contains(&n) => c.history_rows = n as usize,
+        ("history.warm_mb", Num(n)) if (1.0..=4096.0).contains(&n) => c.warm_bytes = (n * 1048576.0) as usize,
+        ("history.warm_total_mb", Num(n)) if (1.0..=16384.0).contains(&n) => {
+            c.warm_total_bytes = (n * 1048576.0) as usize
+        }
+        ("history.cold_mb", Num(n)) if (0.0..=1_048_576.0).contains(&n) => c.cold_bytes = (n * 1048576.0) as u64,
+        ("history.disk", Bool(b)) => c.history_disk = b,
         ("session.kill_grace", Num(n)) if (0.1..=60.0).contains(&n) => c.kill_grace = n,
         ("session.idle_after", Num(n)) if (0.5..=3600.0).contains(&n) => c.idle_after = n,
         ("notifications.enabled", Bool(b)) => c.notifications = b,

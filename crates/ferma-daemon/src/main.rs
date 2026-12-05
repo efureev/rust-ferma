@@ -49,6 +49,8 @@ fn main() {
         kill_grace: std::time::Duration::from_secs_f64(config.kill_grace),
         idle_after: std::time::Duration::from_secs_f64(config.idle_after),
         history_rows: config.history_rows,
+        budgets: ferma_history::Budgets { warm: config.warm_bytes, cold: config.cold_bytes, disk: config.history_disk },
+        warm_total: config.warm_total_bytes,
         default_command: config.command.clone(),
         ..Settings::default()
     };

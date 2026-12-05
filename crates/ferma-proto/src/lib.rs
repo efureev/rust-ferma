@@ -6,7 +6,7 @@ pub mod screen;
 pub mod wire;
 
 pub use msg::{ClientKind, Event, List, ListBuf, Msg, SessionInfo, Span, Status, VERSION};
-pub use screen::{Mirror, ScreenUpdate, TableMark, encode_screen, view_row};
+pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};
 
 #[cfg(test)]
@@ -98,7 +98,7 @@ mod tests {
         let mut t = Terminal::new(10, 2, Config::default());
         t.advance(b"x", &mut NoScrollback);
         let mut out = Vec::new();
-        encode_screen(&mut out, 1, &t, 0, 0..0, true, &mut TableMark::default());
+        encode_screen(&mut out, 1, &t, 0, ViewInfo::hot(&t, 0), 0..0, true, &mut TableMark::default());
         // Patch cols (payload offset 4 session + 1 flags) to 65535.
         out[6 + 5..6 + 7].copy_from_slice(&u16::MAX.to_le_bytes());
         let mut r = FrameReader::default();
@@ -116,7 +116,7 @@ mod tests {
 
     fn mirror_of(t: &Terminal, mark: &mut TableMark, m: &mut Mirror, full: bool, rows: &[usize]) {
         let mut out = Vec::new();
-        encode_screen(&mut out, 9, t, 0, rows.iter().copied(), full, mark);
+        encode_screen(&mut out, 9, t, 0, ViewInfo::hot(t, 0), rows.iter().copied(), full, mark);
         let mut r = FrameReader::default();
         r.read_from(&mut &out[..]).unwrap();
         let (ty, p) = r.next_frame().unwrap().unwrap();

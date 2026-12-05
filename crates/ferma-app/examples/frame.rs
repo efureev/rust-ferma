@@ -3,7 +3,7 @@
 use ferma_app::draw::{Frame, Layout, SelectMode, Selection, Tab, draw};
 use ferma_app::theme::Theme;
 use ferma_core::{Config, NoScrollback, Terminal};
-use ferma_proto::{FrameReader, Mirror, Msg, Status, TableMark, encode_screen};
+use ferma_proto::{FrameReader, Mirror, Msg, Status, TableMark, ViewInfo, encode_screen};
 use ferma_render::{Renderer, png};
 
 fn main() {
@@ -16,7 +16,7 @@ fn main() {
     let mut term = Terminal::new(cols, rows, Config::default());
     term.advance(&bytes, &mut NoScrollback);
     let mut out = Vec::new();
-    encode_screen(&mut out, 1, &term, 0, 0..0, true, &mut TableMark::default());
+    encode_screen(&mut out, 1, &term, 0, ViewInfo::hot(&term, 0), 0..0, true, &mut TableMark::default());
     let mut reader = FrameReader::default();
     reader.read_from(&mut &out[..]).unwrap();
     let (t, p) = reader.next_frame().unwrap().unwrap();

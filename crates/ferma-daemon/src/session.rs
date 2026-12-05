@@ -5,7 +5,8 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
-use ferma_core::{Config, NoScrollback, Terminal};
+use ferma_core::{Config, Terminal};
+use ferma_history::{Budgets, History, Worker};
 use ferma_proto::{SessionInfo, Status};
 use ferma_pty::{Pty, Signal, SpawnSpec};
 
@@ -34,6 +35,8 @@ pub struct Session {
     pub id: u32,
     pub pty: Pty,
     pub term: Terminal,
+    /// Warm and cold tiers below the hot rows of `term`.
+    pub history: History,
     pub name: String,
     pub title: String,
     /// From OSC 7 when the shell reports it.
@@ -74,6 +77,9 @@ pub struct NewSession {
     pub rows: u16,
     pub socket: PathBuf,
     pub history_rows: usize,
+    pub history_dir: PathBuf,
+    pub budgets: Budgets,
+    pub worker: Option<Worker>,
 }
 
 /// Environment variables passed through from the daemon; the login shell builds the rest (FR-SES-3).
@@ -136,6 +142,7 @@ impl Session {
             id: n.id,
             pty,
             term: Terminal::new(n.cols as usize, n.rows as usize, config),
+            history: History::new(n.id as u64, n.history_dir, n.budgets, n.worker),
             name: n.name,
             title: String::new(),
             cwd: String::new(),
@@ -237,12 +244,53 @@ impl Session {
         changed
     }
 
+    /// Rows above the screen in all tiers.
+    pub fn rows_above(&self) -> usize {
+        let (first, end) = self.history.range();
+        self.term.history_len() + (end - first) as usize
+    }
+
+    /// Absolute number of the oldest row still available.
+    pub fn oldest_row(&self) -> u64 {
+        let (first, end) = self.history.range();
+        if end > first { first } else { self.term.first_abs_row() }
+    }
+
+    /// Encoded row `abs` from any tier, as terminal output.
+    pub fn encoded_row(&mut self, abs: u64, scratch: &mut Vec<u8>) -> Vec<u8> {
+        let first_hot = self.term.first_abs_row();
+        if abs < first_hot {
+            return self.history.row(abs).map(|(_, b)| b).unwrap_or_default();
+        }
+        let i = (abs - first_hot) as usize;
+        let hot = self.term.history_len();
+        let (cells, flags) = if i < hot {
+            (self.term.history_row(i), ferma_core::RowFlags::default())
+        } else if i - hot < self.term.rows() {
+            (self.term.row(i - hot), self.term.row_flags(i - hot))
+        } else {
+            return Vec::new();
+        };
+        let row = ferma_core::EvictedRow {
+            abs,
+            cells,
+            flags,
+            styles: self.term.styles(),
+            graphemes: self.term.graphemes(),
+            links: self.term.links(),
+        };
+        let mut out = Vec::new();
+        ferma_history::row::encode_row(&row, &mut out, scratch);
+        // Drop the length and flags prefix: only the row's own bytes.
+        ferma_history::row::rows(&out).next().map(|(_, b)| b.to_vec()).unwrap_or_default()
+    }
+
     pub fn resize(&mut self, cols: u16, rows: u16) {
         let (cols, rows) = (cols.clamp(1, 1000), rows.clamp(1, 500));
         if (cols as usize, rows as usize) == (self.term.cols(), self.term.rows()) {
             return;
         }
-        self.term.resize(cols as usize, rows as usize, &mut NoScrollback);
+        self.term.resize(cols as usize, rows as usize, &mut self.history);
         let _ = self.pty.resize(cols, rows);
         self.changed = true;
     }

@@ -18,6 +18,7 @@ path = "src/main.rs"
 ferma-client = { path = "../ferma-client" }
 ferma-config = { path = "../ferma-config" }
 ferma-core = { path = "../ferma-core" }
+ferma-history = { path = "../ferma-history" }
 ferma-proto = { path = "../ferma-proto" }
 ferma-pty = { path = "../ferma-pty" }
 # Event loop without a runtime (ADR-0005): kqueue, no threads of its own.

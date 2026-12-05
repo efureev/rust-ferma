@@ -52,16 +52,42 @@ pub fn view_row(term: &Terminal, offset: usize, y: usize) -> (&[Cell], RowFlags)
     }
 }
 
+/// What the client is told about the view: rows above the screen in all tiers,
+/// how far it is scrolled back, and the absolute number of the oldest row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ViewInfo {
+    pub history: usize,
+    pub offset: usize,
+    pub first_abs: u64,
+}
+
+impl ViewInfo {
+    /// Only the terminal's own (hot) history.
+    pub fn hot(term: &Terminal, offset: usize) -> ViewInfo {
+        ViewInfo {
+            history: term.history_len(),
+            offset: offset.min(term.history_len()),
+            first_abs: term.first_abs_row(),
+        }
+    }
+}
+
 /// Appends one `Screen` frame with the given view rows of `term`.
+///
+/// Rows come from `term` scrolled back by `source_offset` (0 when `term` is a
+/// scratch screen built from deeper history); the header carries `view`.
+#[allow(clippy::too_many_arguments)]
 pub fn encode_screen(
     out: &mut Vec<u8>,
     session: u32,
     term: &Terminal,
-    offset: usize,
+    source_offset: usize,
+    view: ViewInfo,
     rows: impl Iterator<Item = usize>,
     full: bool,
     mark: &mut TableMark,
 ) {
+    let offset = source_offset;
     let start = begin_frame(out, SCREEN_TYPE);
     // A mark ahead of the tables (a terminal replaced after a panic) also starts over.
     let behind = term.styles().len() < mark.styles as usize
@@ -79,7 +105,7 @@ pub fn encode_screen(
     let c = term.cursor();
     let offset = offset.min(term.history_len());
     // Scrolled back: the cursor row moves down by the offset; off screen when past the bottom.
-    let cy = c.y + offset;
+    let cy = c.y + view.offset;
     let visible = c.visible && cy < nrows;
     put_u16(out, c.x as u16);
     put_u16(out, cy.min(nrows - 1) as u16);
@@ -94,9 +120,9 @@ pub fn encode_screen(
     );
     put_u32(out, term.modes().raw());
     put_u8(out, term.kitty_keyboard_flags());
-    put_u32(out, term.history_len() as u32);
-    put_u32(out, offset as u32);
-    put_u64(out, term.first_abs_row());
+    put_u32(out, view.history as u32);
+    put_u32(out, view.offset as u32);
+    put_u64(out, view.first_abs);
 
     let styles = term.styles();
     put_u32(out, mark.styles);

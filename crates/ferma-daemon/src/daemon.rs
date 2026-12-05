@@ -12,12 +12,17 @@ use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM};
 use signal_hook_mio::v1_0::Signals;
 
 use ferma_core::{Event as CoreEvent, Modes, NoScrollback, Terminal};
-use ferma_proto::{ClientKind, Event, FrameReader, ListBuf, Msg, Span, Status, TableMark, VERSION, encode_screen};
+use ferma_history::{Budgets, Worker};
+use ferma_proto::{
+    ClientKind, Event, FrameReader, ListBuf, Msg, Span, Status, TableMark, VERSION, ViewInfo, encode_screen,
+};
 
 use crate::session::{NewSession, Session, Source};
 
 const LISTENER: Token = Token(0);
 const SIGNALS: Token = Token(1);
+/// The history thread finished a write.
+const WAKER: Token = Token(2);
 const SESSION_BASE: usize = 1 << 20;
 const CLIENT_BASE: usize = 2 << 20;
 
@@ -40,6 +45,11 @@ pub struct Settings {
     /// Silence after which a session counts as idle (FR-AG-2).
     pub idle_after: Duration,
     pub history_rows: usize,
+    /// FR-HIS-3 budgets of one session and the warm budget of all sessions.
+    pub budgets: Budgets,
+    pub warm_total: usize,
+    /// Where cold history goes (docs/architecture.md, section 8).
+    pub history_root: PathBuf,
     /// Exit when nothing is connected and no session runs (FR-SES-7).
     pub exit_when_unused: bool,
     pub default_command: Vec<String>,
@@ -52,6 +62,9 @@ impl Default for Settings {
             kill_grace: Duration::from_secs(3),
             idle_after: Duration::from_secs(5),
             history_rows: 2000,
+            budgets: Budgets::default(),
+            warm_total: 64 << 20,
+            history_root: ferma_history::default_root(),
             exit_when_unused: true,
             default_command: Vec::new(),
         }
@@ -75,6 +88,8 @@ struct Client {
     offset: usize,
     /// Screen size of the last update sent; another size needs a full update.
     size: (usize, usize),
+    /// The last update came from the scratch screen of deep history.
+    deep: bool,
     /// Absolute number of the row under the screen when the last update was sent:
     /// a scrolled-back view moves with new output to stay on the same rows (FR-HIS-1).
     bottom: u64,
@@ -99,6 +114,7 @@ impl Client {
             offset: 0,
             size: (0, 0),
             bottom: 0,
+            deep: false,
             closing: false,
         }
     }
@@ -134,6 +150,8 @@ pub struct Daemon {
     poll: Poll,
     listener: UnixListener,
     signals: Signals,
+    worker: Worker,
+    _waker: std::sync::Arc<mio::Waker>,
     sessions: Vec<Option<Session>>,
     clients: Vec<Option<Client>>,
     /// Tabs of the window in order (FR-TAB-9).
@@ -191,10 +209,17 @@ impl Daemon {
         poll.registry().register(&mut listener, LISTENER, Interest::READABLE)?;
         let mut signals = Signals::new([SIGCHLD, SIGTERM, SIGINT, SIGHUP])?;
         poll.registry().register(&mut signals, SIGNALS, Interest::READABLE)?;
+        let waker = std::sync::Arc::new(mio::Waker::new(poll.registry(), WAKER)?);
+        let w = std::sync::Arc::clone(&waker);
+        let worker = Worker::start(Box::new(move || {
+            let _ = w.wake();
+        }));
         Ok(Daemon {
             poll,
             listener,
             signals,
+            worker,
+            _waker: waker,
             sessions: Vec::new(),
             clients: Vec::new(),
             tabs: Vec::new(),
@@ -236,6 +261,11 @@ impl Daemon {
                 match ev.token() {
                     LISTENER => self.accept(),
                     SIGNALS => self.signals(),
+                    WAKER => {
+                        for s in self.sessions.iter_mut().flatten() {
+                            s.history.collect();
+                        }
+                    }
                     Token(t) if t >= CLIENT_BASE => {
                         let slot = t - CLIENT_BASE;
                         if ev.is_readable() || ev.is_read_closed() {
@@ -625,7 +655,7 @@ impl Daemon {
                 }
             }
             Msg::Viewport { session, offset } => {
-                let max = self.session(session).map_or(0, |s| s.term.history_len());
+                let max = self.session(session).map_or(0, |s| s.rows_above());
                 if let Some(c) = self.client(slot)
                     && c.view == Some(session)
                 {
@@ -636,9 +666,7 @@ impl Daemon {
             Msg::Copy { request, session, span } => {
                 let text = self
                     .session(session)
-                    .and_then(|s| {
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy_text(&s.term, span))).ok()
-                    })
+                    .and_then(|s| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy_text(s, span))).ok())
                     .unwrap_or_default();
                 self.reply(slot, &Msg::Text { request, utf8: &text });
             }
@@ -649,6 +677,8 @@ impl Daemon {
                         s.term.advance(b"\x1b[H\x1b[2J\x1b[3J", &mut NoScrollback);
                         s.term.drain_events().for_each(drop);
                     });
+                    // FR-IN-9: warm and cold tiers too, files included.
+                    s.history.clear();
                     s.changed = true;
                     // Ask the program to redraw its screen (Ctrl+L).
                     s.writeq.push_back(0x0c);
@@ -763,6 +793,15 @@ impl Daemon {
             l.push_counter(&format!("session.{}.history_rows", s.id), s.term.history_len() as u64);
         }
         l.push_counter("memory.hot_bytes", hot);
+        let warm: usize = live.iter().map(|s| s.history.warm_bytes()).sum();
+        let cold: u64 = live.iter().map(|s| s.history.cold_bytes()).sum();
+        l.push_counter("memory.warm_bytes", warm as u64);
+        l.push_counter("disk.cold_bytes", cold);
+        for s in &live {
+            l.push_counter(&format!("session.{}.warm_bytes", s.id), s.history.warm_bytes() as u64);
+            l.push_counter(&format!("session.{}.cold_bytes", s.id), s.history.cold_bytes());
+            l.push_counter(&format!("session.{}.rows_above", s.id), s.rows_above() as u64);
+        }
     }
 
     fn broadcast_event(&mut self, session: u32, event: Event<'_>) {
@@ -838,6 +877,9 @@ impl Daemon {
             rows: rows.clamp(1, 500),
             socket: self.settings.socket.clone(),
             history_rows: self.settings.history_rows,
+            history_dir: self.settings.history_root.join(format!("{}-{id}", std::process::id())),
+            budgets: self.settings.budgets,
+            worker: Some(self.worker.clone()),
         })?;
         // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
         s.default_shell = use_default;
@@ -951,7 +993,7 @@ impl Daemon {
                         self.counters.bytes_read += n as u64;
                         let data = &self.buf[..n];
                         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            s.term.advance(data, &mut NoScrollback);
+                            s.term.advance(data, &mut s.history);
                         }));
                         if ok.is_err() {
                             recover_from_panic(s);
@@ -984,6 +1026,22 @@ impl Daemon {
         }
         for id in panicked {
             self.screen_reset(id);
+        }
+        self.enforce_warm_total();
+    }
+
+    /// The warm budget of all sessions (FR-HIS-3): the session with the most warm
+    /// history moves its oldest block to disk until the total fits.
+    fn enforce_warm_total(&mut self) {
+        loop {
+            let total: usize = self.sessions.iter().flatten().map(|s| s.history.warm_bytes()).sum();
+            if total <= self.settings.warm_total {
+                return;
+            }
+            let Some(s) = self.sessions.iter_mut().flatten().max_by_key(|s| s.history.warm_bytes()) else { return };
+            if !s.history.spill_oldest() {
+                return;
+            }
         }
     }
 
@@ -1223,12 +1281,13 @@ impl Daemon {
     /// One screen update per client with credit (section 5.3).
     fn send_frames(&mut self, now: Instant) {
         let mut panicked = Vec::new();
-        for c in self.clients.iter_mut().flatten() {
+        let (clients, sessions) = (&mut self.clients, &mut self.sessions);
+        for c in clients.iter_mut().flatten() {
             let Some(id) = c.view else { continue };
             if !c.credit || !(c.need_full || c.changed) {
                 continue;
             }
-            let Some(s) = self.sessions.iter().flatten().find(|s| s.id == id) else {
+            let Some(s) = sessions.iter_mut().flatten().find(|s| s.id == id) else {
                 c.view = None;
                 continue;
             };
@@ -1239,21 +1298,37 @@ impl Daemon {
                 continue;
             }
             let (cols, rows) = (s.term.cols(), s.term.rows());
-            let history = s.term.history_len();
-            let bottom = s.term.first_abs_row() + history as u64;
+            let hot = s.term.history_len();
+            let bottom = s.term.first_abs_row() + hot as u64;
+            let above = s.rows_above();
             if c.offset > 0 && bottom > c.bottom {
-                c.offset = (c.offset + (bottom - c.bottom) as usize).min(history);
+                c.offset = (c.offset + (bottom - c.bottom) as usize).min(above);
                 c.need_full = true;
             }
+            c.offset = c.offset.min(above);
             if c.dirty.len() != rows || c.size != (cols, rows) {
                 c.dirty = vec![false; rows];
                 c.need_full = true;
             }
+            let view = ViewInfo { history: above, offset: c.offset, first_abs: s.oldest_row() };
+            // Deeper than the hot rows: the view is replayed from warm and cold blocks
+            // into a scratch screen with its own tables.
+            let deep = c.offset > hot;
+            if deep || c.deep {
+                c.need_full = true;
+                c.mark.reset();
+            }
+            c.deep = deep;
             let before = c.out.len();
             let dirty = &c.dirty;
             let (out, mark, full, offset) = (&mut c.out, &mut c.mark, c.need_full, c.offset);
             let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                encode_screen(out, id, &s.term, offset, (0..rows).filter(|&y| dirty[y]), full, mark);
+                if deep {
+                    let scratch = history_view(s, offset);
+                    encode_screen(out, id, &scratch, 0, view, 0..0, true, mark);
+                } else {
+                    encode_screen(out, id, &s.term, offset, view, (0..rows).filter(|&y| dirty[y]), full, mark);
+                }
             }));
             if ok.is_err() {
                 c.out.truncate(before);
@@ -1279,6 +1354,29 @@ impl Daemon {
     }
 }
 
+/// A screen of the session's rows `offset` rows back, built from any tier.
+fn history_view(s: &mut Session, offset: usize) -> Terminal {
+    use std::io::Write as _;
+    let (cols, rows) = (s.term.cols(), s.term.rows());
+    let above = s.rows_above();
+    let top = s.oldest_row() + (above - offset.min(above)) as u64;
+    let mut t = Terminal::new(cols, rows, ferma_core::Config { max_history: 0, ..ferma_core::Config::default() });
+    // No autowrap: a row from before a narrower resize must not spill into the next.
+    t.advance(b"\x1b[?7l\x1b[?25l", &mut NoScrollback);
+    let (mut scratch, mut buf) = (Vec::new(), Vec::new());
+    for y in 0..rows {
+        let bytes = s.encoded_row(top + y as u64, &mut scratch);
+        buf.clear();
+        let _ = write!(buf, "\x1b[{};1H\x1b[0m", y + 1);
+        buf.extend_from_slice(&bytes);
+        buf.extend_from_slice(b"\x1b[0m\x1b]8;;\x1b\\");
+        t.advance(&buf, &mut NoScrollback);
+    }
+    t.drain_events().for_each(drop);
+    t.clear_responses();
+    t
+}
+
 /// Runs per-session work inside the panic boundary (ADR-0007). On a panic the
 /// screen starts over; false tells the caller to resend it to viewers.
 fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {
@@ -1299,42 +1397,59 @@ fn printable(s: &str, max: usize) -> String {
 fn recover_from_panic(s: &mut Session) {
     let (cols, rows) = (s.term.cols(), s.term.rows());
     s.term = Terminal::new(cols, rows, ferma_core::Config::default());
+    s.history.restart_at(0);
     s.term.advance(b"\x1b[2m[ferma: the screen was reset after an internal error]\x1b[0m\r\n", &mut NoScrollback);
     s.panics += 1;
     log!("session {}: panic while parsing output; screen reset", s.id);
 }
 
-/// Text between two absolute positions (FR-IN-8): soft wraps join rows, trailing
-/// spaces are trimmed, a rectangle takes the same columns from every row.
-pub fn copy_text(term: &Terminal, span: Span) -> String {
-    let first = term.first_abs_row();
-    let h = term.history_len() as u64;
-    let last = first + h + term.rows() as u64;
+/// Text between two absolute positions (FR-IN-8) in any tier: soft wraps join
+/// rows, trailing spaces are trimmed, a rectangle takes the same columns from
+/// every row.
+pub fn copy_text(s: &mut Session, span: Span) -> String {
+    let first_hot = s.term.first_abs_row();
+    let last = first_hot + (s.term.history_len() + s.term.rows()) as u64;
     let (from, to) = if (span.from_row, span.from_col) <= (span.to_row, span.to_col) {
         ((span.from_row, span.from_col as usize), (span.to_row, span.to_col as usize))
     } else {
         ((span.to_row, span.to_col as usize), (span.from_row, span.from_col as usize))
     };
+    // A copy is limited to what a person would select: a million rows at most.
+    let to = (to.0.min(from.0 + 1_000_000), to.1);
     let (lo, hi) = (from.1.min(to.1), from.1.max(to.1));
     let mut out = String::new();
-    let mut row = from.0.max(first);
+    let mut row = from.0.max(s.oldest_row());
     while row <= to.0 && row < last {
-        let i = (row - first) as usize;
-        let (cells, flags) = if (i as u64) < h {
-            (term.history_row(i), ferma_core::RowFlags::default())
+        let (line, wrapped) = if row < first_hot {
+            // Warm or cold: text of the encoded row, columns as characters.
+            let (flags, bytes) = s.history.row(row).unwrap_or_default();
+            let text: Vec<char> = ferma_history::row::row_text(&bytes).chars().collect();
+            let (a, b) = if span.rect {
+                (lo, hi + 1)
+            } else {
+                (if row == from.0 { from.1 } else { 0 }, if row == to.0 { to.1 + 1 } else { usize::MAX })
+            };
+            let (a, b) = (a.min(text.len()), b.min(text.len()));
+            (text[a..b].iter().collect::<String>(), flags & ferma_history::row::WRAPPED != 0 && !span.rect)
         } else {
-            let y = i - h as usize;
-            (term.row(y), term.row_flags(y))
+            let term = &s.term;
+            let i = (row - first_hot) as usize;
+            let h = term.history_len();
+            let (cells, flags) = if i < h {
+                (term.history_row(i), ferma_core::RowFlags::default())
+            } else {
+                (term.row(i - h), term.row_flags(i - h))
+            };
+            let (a, b) = if span.rect {
+                (lo, hi + 1)
+            } else {
+                (if row == from.0 { from.1 } else { 0 }, if row == to.0 { to.1 + 1 } else { cells.len() })
+            };
+            let (a, b) = (a.min(cells.len()), b.min(cells.len()));
+            let mut line = String::new();
+            ferma_core::cells_to_text(&cells[a..b], term.graphemes(), &mut line);
+            (line, flags.contains(ferma_core::RowFlags::WRAPPED) && !span.rect && b == cells.len())
         };
-        let (a, b) = if span.rect {
-            (lo, hi + 1)
-        } else {
-            (if row == from.0 { from.1 } else { 0 }, if row == to.0 { to.1 + 1 } else { cells.len() })
-        };
-        let (a, b) = (a.min(cells.len()), b.min(cells.len()));
-        let mut line = String::new();
-        ferma_core::cells_to_text(&cells[a..b], term.graphemes(), &mut line);
-        let wrapped = flags.contains(ferma_core::RowFlags::WRAPPED) && !span.rect && b == cells.len();
         if wrapped {
             out.push_str(&line);
         } else {

@@ -15,8 +15,14 @@ struct Daemon {
 
 impl Daemon {
     fn start(extra: &[&str]) -> Daemon {
+        Daemon::start_with(extra, "")
+    }
+
+    /// With a settings file (FR-CFG-1) written into the test's home.
+    fn start_with(extra: &[&str], config: &str) -> Daemon {
         let dir = std::env::temp_dir().join(format!("fermad-test-{}-{}", std::process::id(), rand()));
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), config).unwrap();
         let socket = dir.join("fermad.sock");
         let child = Command::new(env!("CARGO_BIN_EXE_fermad"))
             .args(["--foreground", "--stay", "--socket"])
@@ -24,7 +30,7 @@ impl Daemon {
             .args(extra)
             .env("SHELL", "/bin/sh")
             .env("HOME", &dir)
-            .env("FERMA_CONFIG", dir.join("none.toml"))
+            .env("FERMA_CONFIG", dir.join("config.toml"))
             .stdin(Stdio::null())
             // FERMA_TEST_LOG=1 shows the daemon log.
             .stderr(if std::env::var_os("FERMA_TEST_LOG").is_some() { Stdio::inherit() } else { Stdio::null() })
@@ -493,6 +499,68 @@ fn scrolled_view_stays_on_its_rows_while_output_continues() {
     }
     let after: Vec<String> = (0..m.rows).map(|y| m.row_text(y)).collect();
     assert_eq!(before, after.join("\n"), "the view moved");
+}
+
+#[test]
+fn deep_history_scrolls_and_copies_across_tiers() {
+    // FR-HIS-2, FR-HIS-5, AT-3 in small: 300 000 lines (random tails, so lz4 does
+    // not squeeze them under the budget) with 1 MB warm budget and 100 hot rows;
+    // the first lines come back from disk.
+    let d = Daemon::start_with(
+        &[],
+        "[history]
+hot_rows = 100
+warm_mb = 1
+",
+    );
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &[
+            "sh",
+            "-c",
+            "awk 'BEGIN{srand(1); for(i=0;i<300000;i++) printf \"line %d of the long output %08x\\n\", i, int(rand()*2147483647)}'; echo done; sleep 60",
+        ],
+    );
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "done");
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    wait_for("cold segment files", Duration::from_secs(10), || {
+        std::fs::read_dir(&cache).map(|r| r.flatten().any(|e| e.path().is_dir())).unwrap_or(false)
+    });
+    // Scroll to the very beginning.
+    v.send(&Msg::Viewport { session: id, offset: u32::MAX }).unwrap();
+    let top = screen_until(&mut v, &mut m, "line 0 of the long output");
+    assert!(top.starts_with("line 0 of the long output"), "{top}");
+    assert!(top.lines().nth(1).unwrap().starts_with("line 1 of the long output"), "{top}");
+    assert!(m.history > 299_000, "rows above: {}", m.history);
+    // Copy rows 0..2 by absolute number: from the cold tier.
+    let first = m.abs_row(0);
+    v.send(&Msg::Copy {
+        request: 7,
+        session: id,
+        span: ferma_proto::Span { from_row: first, from_col: 0, to_row: first + 2, to_col: 59, rect: false },
+    })
+    .unwrap();
+    let text = loop {
+        match v.recv().unwrap() {
+            Msg::Text { request: 7, utf8 } => break utf8.to_string(),
+            Msg::Screen(_) => v.send(&Msg::FrameReady).unwrap(),
+            _ => {}
+        }
+    };
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "{text}");
+    for (i, l) in lines.iter().enumerate() {
+        assert!(l.starts_with(&format!("line {i} of the long output ")), "{text}");
+    }
+    // FR-HIS-5: the files go with the session.
+    c.send(&Msg::Kill { session: id }).unwrap();
+    wait_for("the history files to go", Duration::from_secs(10), || {
+        std::fs::read_dir(&cache).map(|r| r.flatten().next().is_none()).unwrap_or(true)
+    });
 }
 
 #[test]
