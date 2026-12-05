@@ -15,3 +15,4 @@
 | [0008](0008-own-pty-layer-on-rustix.md) | Своя обёртка PTY на rustix |
 | [0009](0009-agent-status-via-hooks.md) | Статусы агентов через хуки и fermactl |
 | [0010](0010-macos-first.md) | Сначала macOS |
+| [0011](0011-appkit-without-winit.md) | Окно на AppKit через objc2, без winit |
