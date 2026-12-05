@@ -531,7 +531,7 @@ warm_mb = 1
         std::fs::read_dir(&cache).map(|r| r.flatten().any(|e| e.path().is_dir())).unwrap_or(false)
     });
     // Scroll to the very beginning.
-    v.send(&Msg::Viewport { session: id, offset: u32::MAX }).unwrap();
+    v.send(&Msg::Viewport { session: id, offset: u64::MAX }).unwrap();
     let top = screen_until(&mut v, &mut m, "line 0 of the long output");
     assert!(top.starts_with("line 0 of the long output"), "{top}");
     assert!(top.lines().nth(1).unwrap().starts_with("line 1 of the long output"), "{top}");
@@ -556,11 +556,9 @@ warm_mb = 1
     for (i, l) in lines.iter().enumerate() {
         assert!(l.starts_with(&format!("line {i} of the long output ")), "{text}");
     }
-    // FR-HIS-5: the files go with the session.
+    // FR-HIS-5: the files go with the session (the daemon's own folder may stay).
     c.send(&Msg::Kill { session: id }).unwrap();
-    wait_for("the history files to go", Duration::from_secs(10), || {
-        std::fs::read_dir(&cache).map(|r| r.flatten().next().is_none()).unwrap_or(true)
-    });
+    wait_for("the history files to go", Duration::from_secs(10), || files_under(&cache) == 0);
 }
 
 #[test]
@@ -589,6 +587,68 @@ fn resizing_to_the_same_size_sends_nothing() {
 }
 
 #[test]
+fn deep_history_view_keeps_the_live_modes() {
+    // Review: a scrolled-back view sent the scratch screen's modes, so a paste lost
+    // its brackets and keys their application mode.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "printf '\\033[?2004h\\033[?1h'; seq 1 3000; echo done; sleep 60"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "done");
+    v.send(&Msg::Viewport { session: id, offset: 2000 }).unwrap();
+    screen_until(&mut v, &mut m, "\n");
+    assert!(m.offset > 100, "the view is in warm history");
+    assert!(m.modes.contains(ferma_core::Modes::BRACKETED_PASTE));
+    assert!(m.modes.contains(ferma_core::Modes::APP_CURSOR));
+}
+
+#[test]
+fn clear_removes_the_whole_history() {
+    // Review: ED 3 (`clear`) left warm rows and broke their numbering.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &["sh", "-c", "seq 1 3000; read x; printf '\\033[H\\033[2J\\033[3J'; echo after; sleep 60"],
+    );
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "3000");
+    assert!(m.history > 2900);
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    screen_until(&mut v, &mut m, "after");
+    wait_for("the history to be gone", Duration::from_secs(5), || {
+        if let Ok(Msg::Screen(u)) = v.recv() {
+            m.apply(&u).unwrap();
+            v.send(&Msg::FrameReady).unwrap();
+        }
+        m.history < 10
+    });
+}
+
+#[test]
+fn shutdown_leaves_no_history_files() {
+    // Review: the worker never ran before exit and files stayed forever (FR-HIS-5).
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\nwarm_mb = 1\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    new_session(
+        &mut c,
+        &[
+            "sh",
+            "-c",
+            "awk 'BEGIN{srand(2); for(i=0;i<200000;i++) printf \"%d %08x\\n\", i, int(rand()*2147483647)}'; sleep 60",
+        ],
+    );
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    wait_for("cold files", Duration::from_secs(10), || files_under(&cache) > 0);
+    c.send(&Msg::Shutdown).unwrap();
+    wait_for("the files to go", Duration::from_secs(10), || files_under(&cache) == 0);
+}
+
+#[test]
 fn bad_requests_get_errors() {
     // Review: unknown session input, a client-set exit status, a huge argv count.
     let d = Daemon::start(&[]);
@@ -607,6 +667,11 @@ fn bad_requests_get_errors() {
     expect_error(&mut c);
     assert!(started.elapsed() < Duration::from_secs(1));
     assert!(list(&mut c).is_empty(), "no session was started");
+}
+
+fn files_under(dir: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries.flatten().map(|e| if e.path().is_dir() { files_under(&e.path()) } else { 1 }).sum()
 }
 
 fn footprint(c: &mut Conn) -> u64 {
