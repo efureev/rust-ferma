@@ -1,0 +1,23 @@
+[package]
+name = "ferma-render"
+description = "Metal renderer with a CoreText glyph atlas: cells, rectangles, cursor."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Framework bindings with their default (all) features: picking features one by
+# one saves little compile time and breaks on every binding update.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+dispatch2 = "0.3"

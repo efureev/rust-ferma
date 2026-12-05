@@ -203,6 +203,7 @@ dependencies = [
 name = "ferma-render"
 version = "0.1.0"
 dependencies = [
+ "dispatch2",
  "objc2",
  "objc2-core-foundation",
  "objc2-core-graphics",

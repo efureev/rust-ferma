@@ -1,0 +1,510 @@
+//! Metal renderer (docs/architecture.md, section 6.3). The caller describes a
+//! frame as rectangles and text in cell coordinates; glyphs are rasterized once
+//! by CoreText into atlases and drawn as instanced quads in one render pass.
+#![allow(unsafe_code)]
+
+mod font;
+pub mod png;
+
+use std::collections::HashMap;
+use std::ptr::NonNull;
+
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_foundation::NSString;
+use objc2_metal::{
+    MTLBlendFactor, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
+    MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
+    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
+    MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+};
+use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
+
+pub use font::{BOLD, Fonts, ITALIC};
+
+const SHADER: &str = include_str!("shader.metal");
+
+/// The shader compiled at build time (build.rs). Compiling the source at start
+/// costs the window about 100 MB of peak memory that malloc keeps afterwards.
+#[cfg(ferma_metallib)]
+const METALLIB: Option<&[u8]> = Some(include_bytes!(concat!(env!("OUT_DIR"), "/shader.metallib")));
+#[cfg(not(ferma_metallib))]
+const METALLIB: Option<&[u8]> = None;
+
+/// A colour as red, green, blue, alpha.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Rgba(pub [u8; 4]);
+
+impl Rgba {
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+        Rgba([r, g, b, 255])
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct Instance {
+    rect: [f32; 4],
+    uv: [u16; 4],
+    color: [u8; 4],
+    mode: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<Instance>() == 32);
+
+#[derive(Clone, Copy, Debug)]
+struct Glyph {
+    x: u16,
+    y: u16,
+    w: u16,
+    h: u16,
+    left: i16,
+    top: i16,
+    colored: bool,
+}
+
+/// Rows of glyphs packed left to right.
+struct Shelf {
+    size: usize,
+    x: usize,
+    y: usize,
+    row_h: usize,
+}
+
+impl Shelf {
+    fn new(size: usize) -> Shelf {
+        Shelf { size, x: 0, y: 0, row_h: 0 }
+    }
+
+    fn place(&mut self, w: usize, h: usize) -> Option<(usize, usize)> {
+        if w > self.size || h > self.size {
+            return None;
+        }
+        if self.x + w > self.size {
+            self.x = 0;
+            self.y += self.row_h;
+            self.row_h = 0;
+        }
+        if self.y + h > self.size {
+            return None;
+        }
+        let at = (self.x, self.y);
+        self.x += w;
+        self.row_h = self.row_h.max(h);
+        Some(at)
+    }
+}
+
+type Device = ProtocolObject<dyn MTLDevice>;
+type Texture = ProtocolObject<dyn MTLTexture>;
+type Buffer = ProtocolObject<dyn MTLBuffer>;
+type CommandBuffer = ProtocolObject<dyn MTLCommandBuffer>;
+
+const MASK_START: usize = 1024;
+const COLOR_START: usize = 512;
+const ATLAS_MAX: usize = 4096;
+
+pub struct Renderer {
+    device: Retained<Device>,
+    queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+    pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    mask: Retained<Texture>,
+    color: Retained<Texture>,
+    mask_shelf: Shelf,
+    color_shelf: Shelf,
+    chars: HashMap<(char, u8), Option<Glyph>>,
+    clusters: HashMap<Box<str>, [Option<Option<Glyph>>; 4]>,
+    fonts: Fonts,
+    font_name: String,
+    font_size: f32,
+    scale: f32,
+    backgrounds: Vec<Instance>,
+    glyphs: Vec<Instance>,
+    overlays: Vec<Instance>,
+    buffers: [Option<(Retained<Buffer>, usize)>; 2],
+    in_flight: [Option<Retained<CommandBuffer>>; 2],
+    next: usize,
+    clear: Rgba,
+    origin: (f32, f32),
+    width: f32,
+    height: f32,
+}
+
+fn new_texture(device: &Device, format: MTLPixelFormat, size: usize) -> Option<Retained<Texture>> {
+    // SAFETY: a plain 2D texture descriptor; sizes are within Metal's limits (<= 4096).
+    unsafe {
+        let d =
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(format, size, size, false);
+        d.setUsage(MTLTextureUsage::ShaderRead);
+        device.newTextureWithDescriptor(&d)
+    }
+}
+
+fn region(x: usize, y: usize, w: usize, h: usize) -> MTLRegion {
+    MTLRegion { origin: MTLOrigin { x, y, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } }
+}
+
+impl Renderer {
+    /// `font` and `size` (points) as configured; `scale` is the backing scale factor.
+    pub fn new(font: &str, size: f32, scale: f32) -> Result<Renderer, String> {
+        let device = MTLCreateSystemDefaultDevice().ok_or("no Metal device")?;
+        let queue = device.newCommandQueue().ok_or("no command queue")?;
+        let library = match METALLIB {
+            Some(bytes) => device.newLibraryWithData_error(&dispatch2::DispatchData::from_static_bytes(bytes)),
+            None => device.newLibraryWithSource_options_error(&NSString::from_str(SHADER), None),
+        }
+        .map_err(|e| format!("shader: {}", e.localizedDescription()))?;
+        let vs = library.newFunctionWithName(&NSString::from_str("vs")).ok_or("no vertex function")?;
+        let fs = library.newFunctionWithName(&NSString::from_str("fs")).ok_or("no fragment function")?;
+        let desc = MTLRenderPipelineDescriptor::new();
+        desc.setVertexFunction(Some(&vs));
+        desc.setFragmentFunction(Some(&fs));
+        // SAFETY: index 0 always exists in the colour attachment array.
+        let att = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+        att.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        att.setBlendingEnabled(true);
+        att.setSourceRGBBlendFactor(MTLBlendFactor::One);
+        att.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+        att.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+        att.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+        let pipeline = device
+            .newRenderPipelineStateWithDescriptor_error(&desc)
+            .map_err(|e| format!("pipeline: {}", e.localizedDescription()))?;
+        let mask = new_texture(&device, MTLPixelFormat::R8Unorm, MASK_START).ok_or("no texture")?;
+        let color = new_texture(&device, MTLPixelFormat::BGRA8Unorm, COLOR_START).ok_or("no texture")?;
+        Ok(Renderer {
+            device,
+            queue,
+            pipeline,
+            mask,
+            color,
+            mask_shelf: Shelf::new(MASK_START),
+            color_shelf: Shelf::new(COLOR_START),
+            chars: HashMap::new(),
+            clusters: HashMap::new(),
+            fonts: Fonts::load(font, size, scale),
+            font_name: font.to_string(),
+            font_size: size,
+            scale,
+            backgrounds: Vec::new(),
+            glyphs: Vec::new(),
+            overlays: Vec::new(),
+            buffers: [None, None],
+            in_flight: [None, None],
+            next: 0,
+            clear: Rgba::rgb(0, 0, 0),
+            origin: (0.0, 0.0),
+            width: 1.0,
+            height: 1.0,
+        })
+    }
+
+    /// Changes the font or the screen scale; the glyph cache starts over.
+    pub fn set_font(&mut self, font: &str, size: f32, scale: f32) {
+        if font == self.font_name && size == self.font_size && scale == self.scale {
+            return;
+        }
+        self.fonts = Fonts::load(font, size, scale);
+        self.font_name = font.to_string();
+        self.font_size = size;
+        self.scale = scale;
+        self.reset_atlas(MASK_START, COLOR_START);
+    }
+
+    pub fn font_size(&self) -> f32 {
+        self.font_size
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Cell size in pixels.
+    pub fn cell_size(&self) -> (f32, f32) {
+        (self.fonts.cell_w, self.fonts.cell_h)
+    }
+
+    /// Bytes of GPU memory held by the atlases.
+    pub fn atlas_bytes(&self) -> usize {
+        self.mask.width() * self.mask.height() + self.color.width() * self.color.height() * 4
+    }
+
+    fn reset_atlas(&mut self, mask: usize, color: usize) {
+        if let Some(t) = new_texture(&self.device, MTLPixelFormat::R8Unorm, mask) {
+            self.mask = t;
+            self.mask_shelf = Shelf::new(mask);
+        }
+        if let Some(t) = new_texture(&self.device, MTLPixelFormat::BGRA8Unorm, color) {
+            self.color = t;
+            self.color_shelf = Shelf::new(color);
+        }
+        self.chars.clear();
+        self.clusters.clear();
+    }
+
+    /// Starts a frame of `width` x `height` pixels.
+    pub fn begin(&mut self, width: f32, height: f32, clear: Rgba) {
+        self.width = width.max(1.0);
+        self.height = height.max(1.0);
+        self.clear = clear;
+        self.backgrounds.clear();
+        self.glyphs.clear();
+        self.overlays.clear();
+    }
+
+    /// Pixel position of cell (0, 0).
+    pub fn set_origin(&mut self, x: f32, y: f32) {
+        self.origin = (x, y);
+    }
+
+    fn cell_xy(&self, col: f32, row: f32) -> (f32, f32) {
+        (self.origin.0 + col * self.fonts.cell_w, self.origin.1 + row * self.fonts.cell_h)
+    }
+
+    /// A filled rectangle in pixels, drawn under text.
+    pub fn fill_px(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+        if c.0[3] == 0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.backgrounds.push(Instance { rect: [x, y, w, h], uv: [0; 4], color: c.0, mode: 0 });
+    }
+
+    /// A filled rectangle in pixels, drawn over text (cursor, selection marks).
+    pub fn overlay_px(&mut self, x: f32, y: f32, w: f32, h: f32, c: Rgba) {
+        if c.0[3] == 0 || w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        self.overlays.push(Instance { rect: [x, y, w, h], uv: [0; 4], color: c.0, mode: 0 });
+    }
+
+    /// Background of `n` cells.
+    pub fn fill_cells(&mut self, col: usize, row: usize, n: usize, c: Rgba) {
+        let (x, y) = self.cell_xy(col as f32, row as f32);
+        self.fill_px(x, y, n as f32 * self.fonts.cell_w, self.fonts.cell_h, c);
+    }
+
+    /// Underline or strike-through line over `n` cells.
+    pub fn line_cells(&mut self, col: usize, row: usize, n: usize, strike: bool, c: Rgba) {
+        let (x, y) = self.cell_xy(col as f32, row as f32);
+        let t = self.fonts.underline_thickness;
+        let off = if strike { (self.fonts.baseline * 0.65).round() } else { self.fonts.underline_pos };
+        self.overlays.push(Instance {
+            rect: [x, y + off, n as f32 * self.fonts.cell_w, t],
+            uv: [0; 4],
+            color: c.0,
+            mode: 0,
+        });
+    }
+
+    /// Text of one cell (a character or a cluster) in a font variant.
+    pub fn text(&mut self, col: usize, row: usize, text: &str, variant: u8, fg: Rgba) {
+        let mut chars = text.chars();
+        let glyph = match (chars.next(), chars.next()) {
+            (None, _) => return,
+            (Some(' '), None) => return,
+            (Some(c), None) => self.char_glyph(c, variant),
+            _ => self.cluster_glyph(text, variant),
+        };
+        let Some(g) = glyph else { return };
+        let (x, y) = self.cell_xy(col as f32, row as f32);
+        let gx = x + g.left as f32;
+        let gy = y + self.fonts.baseline - g.top as f32;
+        self.glyphs.push(Instance {
+            rect: [gx, gy, g.w as f32, g.h as f32],
+            uv: [g.x, g.y, g.w, g.h],
+            color: fg.0,
+            mode: if g.colored { 2 } else { 1 },
+        });
+    }
+
+    fn char_glyph(&mut self, c: char, variant: u8) -> Option<Glyph> {
+        if let Some(g) = self.chars.get(&(c, variant)) {
+            return *g;
+        }
+        let mut buf = [0u8; 4];
+        let g = self.rasterize(c.encode_utf8(&mut buf), variant);
+        self.chars.insert((c, variant), g);
+        g
+    }
+
+    fn cluster_glyph(&mut self, s: &str, variant: u8) -> Option<Glyph> {
+        let v = (variant & 3) as usize;
+        if let Some(slot) = self.clusters.get(s).and_then(|e| e[v]) {
+            return slot;
+        }
+        let g = self.rasterize(s, variant);
+        self.clusters.entry(s.into()).or_default()[v] = Some(g);
+        g
+    }
+
+    fn rasterize(&mut self, s: &str, variant: u8) -> Option<Glyph> {
+        let r = self.fonts.rasterize(s, variant)?;
+        for attempt in 0..2 {
+            let shelf = if r.colored { &mut self.color_shelf } else { &mut self.mask_shelf };
+            if let Some((x, y)) = shelf.place(r.width, r.height) {
+                self.upload(&r, x, y);
+                return Some(Glyph {
+                    x: x as u16,
+                    y: y as u16,
+                    w: r.width as u16,
+                    h: r.height as u16,
+                    left: r.left as i16,
+                    top: r.top as i16,
+                    colored: r.colored,
+                });
+            }
+            if attempt == 0 {
+                // Full: grow (up to the limit) and start the cache over. Glyphs
+                // already queued for this frame keep stale coordinates for one frame.
+                let m = (self.mask.width() * 2).min(ATLAS_MAX);
+                let c = (self.color.width() * 2).min(ATLAS_MAX);
+                self.reset_atlas(m, c);
+            }
+        }
+        None
+    }
+
+    fn upload(&mut self, r: &font::Raster, x: usize, y: usize) {
+        if r.colored {
+            // SAFETY: the region lies inside the texture (placed by the shelf) and the
+            // buffer holds width * height BGRA pixels.
+            unsafe {
+                self.color.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    region(x, y, r.width, r.height),
+                    0,
+                    NonNull::new_unchecked(r.bgra.as_ptr() as *mut _),
+                    r.width * 4,
+                );
+            }
+        } else {
+            let alpha: Vec<u8> = r.bgra.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+            // SAFETY: as above, one byte per pixel.
+            unsafe {
+                self.mask.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    region(x, y, r.width, r.height),
+                    0,
+                    NonNull::new_unchecked(alpha.as_ptr() as *mut _),
+                    r.width,
+                );
+            }
+        }
+    }
+
+    /// Writes the frame's instances into a reused shared buffer.
+    fn fill_buffer(&mut self) -> Option<(Retained<Buffer>, usize)> {
+        let i = self.next;
+        self.next ^= 1;
+        if let Some(cb) = self.in_flight[i].take() {
+            // The GPU may still read this buffer from two frames ago.
+            cb.waitUntilCompleted();
+        }
+        let count = self.backgrounds.len() + self.glyphs.len() + self.overlays.len();
+        let bytes = (count.max(1) * 32).next_power_of_two();
+        let fits = self.buffers[i].as_ref().is_some_and(|(_, cap)| *cap >= bytes && *cap <= bytes * 4);
+        if !fits {
+            let b = self.device.newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)?;
+            self.buffers[i] = Some((b, bytes));
+        }
+        let (buf, _) = self.buffers[i].clone()?;
+        let dst = buf.contents().as_ptr().cast::<Instance>();
+        let mut at = 0;
+        for list in [&self.backgrounds, &self.glyphs, &self.overlays] {
+            // SAFETY: the buffer has room for `count` instances and is not used by the GPU (waited above).
+            unsafe { std::ptr::copy_nonoverlapping(list.as_ptr(), dst.add(at), list.len()) };
+            at += list.len();
+        }
+        Some((buf, count))
+    }
+
+    fn encode(&mut self, target: &Texture, cb: &CommandBuffer) -> Option<()> {
+        let (buf, count) = self.fill_buffer()?;
+        let pass = MTLRenderPassDescriptor::renderPassDescriptor();
+        // SAFETY: index 0 always exists.
+        let ca = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+        ca.setTexture(Some(target));
+        ca.setLoadAction(MTLLoadAction::Clear);
+        ca.setStoreAction(MTLStoreAction::Store);
+        let [r, g, b, a] = self.clear.0;
+        ca.setClearColor(MTLClearColor {
+            red: r as f64 / 255.0,
+            green: g as f64 / 255.0,
+            blue: b as f64 / 255.0,
+            alpha: a as f64 / 255.0,
+        });
+        let enc = cb.renderCommandEncoderWithDescriptor(&pass)?;
+        enc.setRenderPipelineState(&self.pipeline);
+        let viewport = [self.width, self.height];
+        // SAFETY: buffer 0 holds `count` instances; buffer 1 is 8 bytes of constants
+        // copied by Metal; textures stay alive until the command buffer completes.
+        unsafe {
+            enc.setVertexBuffer_offset_atIndex(Some(&buf), 0, 0);
+            enc.setVertexBytes_length_atIndex(NonNull::new_unchecked(viewport.as_ptr() as *mut _), 8, 1);
+            enc.setFragmentTexture_atIndex(Some(&self.mask), 0);
+            enc.setFragmentTexture_atIndex(Some(&self.color), 1);
+            if count > 0 {
+                enc.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, count);
+            }
+        }
+        enc.endEncoding();
+        Some(())
+    }
+
+    /// Draws the frame into the layer's next drawable and presents it.
+    pub fn present(&mut self, layer: &CAMetalLayer) -> bool {
+        let Some(drawable) = layer.nextDrawable() else { return false };
+        let Some(cb) = self.queue.commandBuffer() else { return false };
+        let texture = drawable.texture();
+        if self.encode(&texture, &cb).is_none() {
+            return false;
+        }
+        let d: &ProtocolObject<dyn objc2_metal::MTLDrawable> = ProtocolObject::from_ref(&*drawable);
+        cb.presentDrawable(d);
+        cb.commit();
+        self.in_flight[self.next ^ 1] = Some(cb);
+        true
+    }
+
+    /// Draws the frame into memory: RGBA rows, top first (for tests and snapshots).
+    pub fn render_to_rgba(&mut self) -> Option<Vec<u8>> {
+        let (w, h) = (self.width as usize, self.height as usize);
+        // SAFETY: plain render target descriptor.
+        let tex = unsafe {
+            let d = MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                w,
+                h,
+                false,
+            );
+            d.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+            d.setStorageMode(MTLStorageMode::Shared);
+            self.device.newTextureWithDescriptor(&d)?
+        };
+        let cb = self.queue.commandBuffer()?;
+        self.encode(&tex, &cb)?;
+        cb.commit();
+        cb.waitUntilCompleted();
+        let mut bgra = vec![0u8; w * h * 4];
+        // SAFETY: the buffer holds w * h pixels of 4 bytes; the GPU work is complete.
+        unsafe {
+            tex.getBytes_bytesPerRow_fromRegion_mipmapLevel(
+                NonNull::new_unchecked(bgra.as_mut_ptr().cast()),
+                w * 4,
+                region(0, 0, w, h),
+                0,
+            );
+        }
+        for p in bgra.as_chunks_mut::<4>().0.iter_mut() {
+            p.swap(0, 2);
+        }
+        Some(bgra)
+    }
+
+    /// Configures a layer for this renderer (section 6.3: two drawables, framebuffer only).
+    pub fn configure_layer(&self, layer: &CAMetalLayer) {
+        layer.setDevice(Some(&self.device));
+        layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+        layer.setFramebufferOnly(true);
+        layer.setMaximumDrawableCount(2);
+        layer.setOpaque(true);
+    }
+}
