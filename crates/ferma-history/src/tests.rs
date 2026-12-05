@@ -118,7 +118,7 @@ fn over_the_cold_budget_the_oldest_rows_go() {
 fn a_busy_history_thread_does_not_hang_the_caller() {
     // Security review: with the queue full, spilling must give up, not spin.
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let worker = Worker { tx, done: Arc::new(Mutex::new(Vec::new())) };
+    let worker = Worker { tx, shared: Arc::new(Mutex::new(Shared::default())) };
     let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
     let mut h = History::new(11, temp_dir("busy"), budgets, Some(worker));
     let started = Instant::now();
@@ -169,11 +169,18 @@ fn feed_term(t: &mut Terminal, h: &mut History, prefix: &str, n: usize) {
 #[test]
 fn rows_after_a_gap_keep_their_numbers() {
     // Review: ED 3 drops hot rows without evicting them; the next rows must not
-    // be renumbered inside their block.
+    // be renumbered inside their block. A host that keeps its history across ED 3
+    // (the sink below ignores clear_history) sees exactly that gap.
+    struct KeepOnClear<'a>(&'a mut History);
+    impl Scrollback for KeepOnClear<'_> {
+        fn evict(&mut self, r: EvictedRow<'_>) {
+            self.0.evict(r);
+        }
+    }
     let mut h = History::new(20, temp_dir("gap"), Budgets::default(), None);
     let mut t = Terminal::new(40, 2, Config { max_history: 5, ..Config::default() });
     feed_term(&mut t, &mut h, "old", 100);
-    t.advance(b"\x1b[3J", &mut h);
+    t.advance(b"\x1b[3J", &mut KeepOnClear(&mut h));
     feed_term(&mut t, &mut h, "new", 50);
     let (first, end) = h.range();
     let start = (first..end).find(|&a| text(&mut h, a).starts_with("new")).expect("new rows");
@@ -235,4 +242,131 @@ fn a_small_cold_budget_keeps_rows_in_range_readable() {
     assert!(first > 0);
     let lost = (first..end).filter(|&a| h.row(a).is_some_and(|(_, b)| b == LOST_ROW.as_bytes())).count();
     assert_eq!(lost, 0, "{lost} rows in range are unavailable");
+}
+
+/// A worker that stops after its first write until the returned guard is dropped.
+fn held_worker() -> (Worker, std::sync::MutexGuard<'static, ()>) {
+    let gate: &'static Mutex<()> = Box::leak(Box::new(Mutex::new(())));
+    let guard = gate.lock().unwrap();
+    let worker = Worker::start(Box::new(move || drop(gate.lock())));
+    (worker, guard)
+}
+
+/// Waits until the worker has done every job queued so far (the queue is FIFO).
+fn drain(worker: &Worker) {
+    let mark = temp_dir("mark");
+    std::fs::write(&mark, b"").unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while worker.tx.try_send(Job::Remove(mark.clone())).is_err() {
+        assert!(Instant::now() < end, "the worker is stuck");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    while mark.exists() {
+        assert!(Instant::now() < end, "the worker is stuck");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Another session's block goes to the worker first, so the worker has another
+/// file open when it reaches the blocks of the session under test (as with many tabs).
+fn other_session_first(worker: &Worker) -> History {
+    let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
+    let mut other = History::new(99, temp_dir("other"), budgets, Some(worker.clone()));
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    while other.moving.is_empty() {
+        feed_term(&mut t, &mut other, "other", 500);
+    }
+    other
+}
+
+#[test]
+fn clearing_while_the_worker_is_busy_leaves_no_files() {
+    // FR-IN-9: blocks queued before Cmd+K must not bring the history back on disk.
+    let dir = temp_dir("busy-clear");
+    let (worker, guard) = held_worker();
+    let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
+    let _other = other_session_first(&worker);
+    let mut h = History::new(21, dir.clone(), budgets, Some(worker.clone()));
+    feed(&mut h, 0..400_000);
+    assert!(h.moving.len() >= 32, "the worker queue is full ({} blocks)", h.moving.len());
+    h.clear();
+    drop(guard);
+    drain(&worker);
+    h.collect();
+    assert!(!dir.exists(), "cleared history came back on disk");
+    assert_eq!(h.cold_bytes(), 0);
+}
+
+#[test]
+fn closing_while_the_worker_is_busy_leaves_no_files() {
+    // FR-HIS-5: the files go with the session even when writes were still queued.
+    let dir = temp_dir("busy-drop");
+    let (worker, guard) = held_worker();
+    let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
+    let _other = other_session_first(&worker);
+    let mut h = History::new(22, dir.clone(), budgets, Some(worker.clone()));
+    feed(&mut h, 0..400_000);
+    assert!(h.moving.len() >= 32, "the worker queue is full ({} blocks)", h.moving.len());
+    drop(h);
+    drop(guard);
+    drain(&worker);
+    assert!(!dir.exists(), "files of a closed session stayed");
+    let s = worker.lock();
+    assert!(s.done.iter().all(|w| w.owner != 22), "results of a closed session are kept");
+    assert!(!s.live.contains_key(&22));
+}
+
+#[test]
+fn clearing_empty_history_queues_no_work() {
+    // Review: a flood of ED 3 must not fill the worker queue or delete on the I/O thread.
+    let (worker, guard) = held_worker();
+    let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
+    let mut busy = History::new(23, temp_dir("busy-other"), budgets, Some(worker.clone()));
+    feed(&mut busy, 0..400_000);
+    assert!(busy.moving.len() >= 31, "the worker queue is full ({} blocks)", busy.moving.len());
+    let mut h = History::new(24, temp_dir("empty-clear"), budgets, Some(worker.clone()));
+    let started = Instant::now();
+    for _ in 0..100_000 {
+        h.clear();
+    }
+    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(worker.lock().removals.is_empty(), "an empty history queued deletions");
+    drop(guard);
+}
+
+#[test]
+fn without_disk_spilling_drops_the_oldest_block() {
+    // FR-HIS-4: the warm budget of all sessions holds for sessions without disk too.
+    let budgets = Budgets { warm: 8 << 20, cold: 0, disk: false };
+    let mut h = History::new(25, temp_dir("nodisk-spill"), budgets, None);
+    feed(&mut h, 0..60_000);
+    let before = h.warm_only_bytes();
+    assert!(before > 0);
+    assert!(h.spill_oldest(), "a block was dropped");
+    assert!(h.warm_only_bytes() < before);
+    let (first, end) = h.range();
+    assert!(first > 0, "the oldest rows are gone");
+    assert_eq!(text(&mut h, end - 1), format!("line {:06} tail", end - 1));
+}
+
+#[test]
+fn ed3_clears_the_history_at_once_and_keeps_what_follows() {
+    // Review round 2: ED 3 clears warm and cold rows when it is parsed, so rows
+    // printed after it in the same read stay.
+    let mut h = History::new(26, temp_dir("ed3"), Budgets::default(), None);
+    let mut t = Terminal::new(40, 2, Config { max_history: 5, ..Config::default() });
+    let mut out = Vec::new();
+    for i in 0..100 {
+        out.extend_from_slice(format!("old {i:06}\r\n").as_bytes());
+    }
+    out.extend_from_slice(b"\x1b[3J");
+    for i in 0..50 {
+        out.extend_from_slice(format!("new {i:06}\r\n").as_bytes());
+    }
+    t.advance(&out, &mut h);
+    let (first, end) = h.range();
+    // "old 000099" was on the screen when ED 3 came; the screen is not history.
+    assert_eq!(text(&mut h, first), "old 000099");
+    assert_eq!(text(&mut h, first + 1), "new 000000");
+    assert!(text(&mut h, end - 1).starts_with("new"));
 }

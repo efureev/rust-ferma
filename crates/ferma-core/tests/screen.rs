@@ -512,3 +512,51 @@ fn restored_cursor_stays_inside_margins_in_origin_mode() {
     assert_eq!(t.responses(), b"\x1b[1;1R");
     assert_eq!(t.cursor().y, 2);
 }
+
+#[test]
+fn hot_history_of_a_wide_screen_stays_within_its_byte_bound() {
+    // Invariant 4, ADR-0006: hot rows are limited in bytes too, whatever history.hot_rows says.
+    let mut t = ferma_core::Terminal::new(1000, 10, ferma_core::Config { max_history: 100_000, ..Default::default() });
+    let mut sink = Collect::default();
+    for i in 0..5000 {
+        t.advance(format!("{i}\r\n").as_bytes(), &mut sink);
+    }
+    assert!(t.heap_bytes() <= (16 << 20) + (1 << 20), "hot tier {} bytes", t.heap_bytes());
+    assert!(t.history_len() >= 2000, "the default 2000 rows still fit: {}", t.history_len());
+    // A narrow screen keeps the rows asked for.
+    let mut n = ferma_core::Terminal::new(20, 10, ferma_core::Config { max_history: 5000, ..Default::default() });
+    for i in 0..6000 {
+        n.advance(format!("{i}\r\n").as_bytes(), &mut sink);
+    }
+    assert_eq!(n.history_len(), 5000);
+}
+
+#[test]
+fn ed3_clears_only_rows_evicted_before_it() {
+    // Review: output after ESC[3J in the same read must stay in the history.
+    #[derive(Default)]
+    struct Rows(Vec<u64>);
+    impl ferma_core::Scrollback for Rows {
+        fn evict(&mut self, row: ferma_core::EvictedRow<'_>) {
+            self.0.push(row.abs);
+        }
+        fn clear_history(&mut self) {
+            self.0.clear();
+        }
+    }
+    let mut t = ferma_core::Terminal::new(10, 2, ferma_core::Config { max_history: 1, ..Default::default() });
+    let mut sink = Rows::default();
+    let mut out = String::new();
+    for i in 0..5 {
+        out.push_str(&format!("old {i}\r\n"));
+    }
+    out.push_str("\x1b[3J");
+    for i in 0..5 {
+        out.push_str(&format!("new {i}\r\n"));
+    }
+    t.advance(out.as_bytes(), &mut sink);
+    assert!(!sink.0.is_empty(), "rows after ED 3 reached the history");
+    // Rows 0..=3 were history when ED 3 came; row 4 was on the screen, which ED 3 keeps.
+    assert!(sink.0.iter().all(|&abs| abs >= 4), "rows from before ED 3 came back: {:?}", sink.0);
+    assert!(sink.0.contains(&5), "rows printed after ED 3 are kept: {:?}", sink.0);
+}

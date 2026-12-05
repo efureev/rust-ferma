@@ -427,4 +427,61 @@ mod tests {
         assert!(!q.chars().any(char::is_control), "{q:?}");
         assert_eq!(q, "$'/tmp/a\\x0arm -rf ~\\x1b[201~.txt'");
     }
+
+    #[test]
+    fn a_paste_goes_one_piece_at_a_time() {
+        // FR-IN-6: the next piece waits for fermad.
+        let mut q = PasteQueue::default();
+        let bytes = paste_bytes(&"x".repeat(3 * PASTE_PIECE), true);
+        assert!(q.push(5, &bytes).is_none());
+        let (s, first) = q.next_piece().unwrap();
+        assert_eq!(s, 5);
+        assert!(first.len() <= PASTE_PIECE);
+        assert!(q.next_piece().is_none(), "a second piece went out before the first was taken");
+        q.taken(5);
+        let mut sent = first;
+        while let Some((_, p)) = q.next_piece() {
+            sent.extend(p);
+            q.taken(5);
+        }
+        assert_eq!(sent, bytes);
+    }
+
+    #[test]
+    fn ctrl_c_ends_a_cut_bracketed_paste() {
+        // FR-IN-6: after Ctrl+C the program must not stay in paste mode, or the
+        // Ctrl+C itself would be pasted as text.
+        let mut q = PasteQueue::default();
+        q.push(2, &paste_bytes(&"y".repeat(2 * PASTE_PIECE), true));
+        q.next_piece().unwrap();
+        assert_eq!(q.cancel(), Some((2, &b"\x1b[201~"[..])));
+        assert!(q.next_piece().is_none(), "the rest was dropped");
+        assert_eq!(q.cancel(), None);
+        // A paste that ended completely needs nothing more.
+        q.push(2, &paste_bytes("short", true));
+        q.next_piece().unwrap();
+        assert_eq!(q.cancel(), None);
+    }
+
+    #[test]
+    fn a_paste_piece_never_cuts_a_marker() {
+        let mut q = PasteQueue::default();
+        let mut bytes = vec![b'a'; PASTE_PIECE - 3];
+        bytes.extend(paste_bytes("z", true));
+        q.push(1, &bytes);
+        let (_, p) = q.next_piece().unwrap();
+        assert_eq!(p.len(), PASTE_PIECE - 3, "the cut moved before the marker");
+        q.taken(1);
+        let (_, rest) = q.next_piece().unwrap();
+        assert!(rest.starts_with(b"\x1b[200~"));
+    }
+
+    #[test]
+    fn a_paste_into_another_tab_closes_the_first() {
+        let mut q = PasteQueue::default();
+        q.push(1, &paste_bytes(&"q".repeat(2 * PASTE_PIECE), true));
+        q.next_piece().unwrap();
+        assert_eq!(q.push(2, b"next"), Some((1, &b"\x1b[201~"[..])));
+        assert_eq!(q.next_piece().unwrap(), (2, b"next".to_vec()));
+    }
 }

@@ -753,3 +753,216 @@ fn idle_sessions_do_not_wake_the_daemon() {
     eprintln!("wakeups in {secs} s: {}", w1 - w0 - 1);
     assert!(w1 - w0 <= 2, "{} wakeups in {secs} s", w1 - w0);
 }
+
+fn counter(c: &mut Conn, name: &str) -> u64 {
+    c.send(&Msg::Stats).unwrap();
+    loop {
+        if let Msg::Counters(l) = c.recv().unwrap() {
+            return l.counters().map(Result::unwrap).find(|(k, _)| *k == name).map_or(0, |(_, v)| v);
+        }
+    }
+}
+
+#[test]
+fn a_bell_flood_in_a_background_tab_keeps_the_window_connected() {
+    // Review: every BEL was its own event; a window could not keep up and was dropped.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    let _front = new_session(&mut c, &["sh", "-c", "sleep 60"]);
+    let flood = new_session(&mut c, &["sh", "-c", "yes \"$(printf '\\007')\""]);
+    let (mut bells, mut events) = (0u64, 0u64);
+    let end = Instant::now() + Duration::from_secs(3);
+    w.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    while Instant::now() < end {
+        match w.recv() {
+            Ok(Msg::SessionEvent { session, event: Event::Bell }) if session == flood => bells += 1,
+            Ok(Msg::SessionEvent { .. }) => events += 1,
+            Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("the window lost its connection: {e}"),
+        }
+    }
+    let output = counter(&mut c, "output.bytes");
+    assert!(output > 1 << 20, "the flood ran ({output} bytes)");
+    // One event per read pass at most, not one per BEL byte.
+    assert!(bells * 1024 < output, "{bells} bell events for {output} bytes of output ({events} other events)");
+    w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    w.send(&Msg::List).unwrap();
+    loop {
+        match w.recv() {
+            Ok(Msg::Sessions(_)) => break,
+            Ok(_) => {}
+            Err(e) => panic!("the window lost its connection: {e}"),
+        }
+    }
+}
+
+#[test]
+fn replies_to_a_program_that_never_reads_stay_bounded() {
+    // Review, NFR-MEM-3: DA queries without reading the answers must not grow memory.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "stty raw -echo; yes \"$(printf '\\033[c')\""]);
+    wait_for("a lot of queries", Duration::from_secs(20), || counter(&mut c, "output.bytes") > 16 << 20);
+    let queued = counter(&mut c, &format!("session.{id}.input_queued_bytes"));
+    assert!(queued <= 2 << 20, "{queued} bytes of replies queued");
+}
+
+#[test]
+fn a_light_theme_reports_a_light_background() {
+    // FR-VT-6, FR-CFG-2: programs ask the background colour to pick theirs.
+    let d = Daemon::start_with(&[], "theme = \"light\"\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &["sh", "-c", "stty raw -echo; printf '\\033]11;?\\007'; head -c 24 | tr -dc 'a-z0-9:/'; echo; sleep 30"],
+    );
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "rgb:fafa/fafa/fafa");
+}
+
+#[test]
+fn a_paste_piece_is_answered_once_the_program_has_it() {
+    // FR-IN-6: the window sends the next piece only after PasteTaken, so Ctrl+C can stop the rest.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let reader = new_session(&mut c, &["sh", "-c", "stty raw -echo; cat > /dev/null"]);
+    let stuck = new_session(&mut c, &["sh", "-c", "stty raw -echo; sleep 60"]);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    let piece = vec![b'x'; 64 * 1024];
+    let taken = |w: &mut Conn, session: u32, within: Duration| {
+        w.set_read_timeout(Some(within)).unwrap();
+        let end = Instant::now() + within;
+        while Instant::now() < end {
+            match w.recv() {
+                Ok(Msg::PasteTaken { session: s }) if s == session => return true,
+                Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    };
+    w.send(&Msg::Paste { session: reader, bytes: &piece }).unwrap();
+    assert!(taken(&mut w, reader, Duration::from_secs(5)), "a reading program takes the piece");
+    w.send(&Msg::Paste { session: stuck, bytes: &piece }).unwrap();
+    assert!(!taken(&mut w, stuck, Duration::from_secs(1)), "the piece is not taken while the program does not read");
+    c.send(&Msg::Kill { session: stuck }).unwrap();
+    assert!(taken(&mut w, stuck, Duration::from_secs(5)), "closing the session releases the paste");
+}
+
+#[test]
+fn new_session_names_lose_control_characters() {
+    // Review: `fermactl new --name` stored the name as is, unlike rename.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut l = ListBuf::default();
+    l.push_str("sleep");
+    l.push_str("30");
+    c.send(&Msg::New { cwd: "/tmp", name: "a\u{1b}]0;x\u{7}b", argv: l.as_list(), cols: 40, rows: 10 }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Created { .. }) {}
+    c.send(&Msg::List).unwrap();
+    loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            let s = l.sessions().next().unwrap().unwrap();
+            assert_eq!(s.name, "a]0;xb");
+            break;
+        }
+    }
+}
+
+#[test]
+fn the_warm_budget_of_all_sessions_holds_without_disk() {
+    // FR-HIS-3, FR-HIS-4: without disk the oldest rows go instead.
+    let d = Daemon::start_with(&[], "[history]\nwarm_mb = 4\nwarm_total_mb = 4\ndisk = false\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let ids: Vec<u32> = (0..3)
+        .map(|_| new_session(&mut c, &["sh", "-c", "head -c 3000000 /dev/urandom | od -vAn -tx1; sleep 60"]))
+        .collect();
+    wait_for("the output", Duration::from_secs(60), || counter(&mut c, "output.bytes") > 3 * 9_000_000);
+    std::thread::sleep(Duration::from_millis(500));
+    let warm = counter(&mut c, "memory.warm_bytes");
+    assert!(warm <= (4 << 20) + (512 << 10), "warm tier of all sessions {warm} over 4 MiB");
+    for id in ids {
+        assert!(counter(&mut c, &format!("session.{id}.warm_bytes")) > 0, "every session keeps some history");
+    }
+}
+
+#[test]
+fn a_bell_flood_does_not_resend_the_tab_list() {
+    // Review: every pass with a BEL sent the whole tab list again; with many tabs
+    // that alone outran the window.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    for _ in 0..20 {
+        new_session(&mut c, &["sh", "-c", "sleep 60"]);
+    }
+    new_session(&mut c, &["sh", "-c", "yes \"$(printf '\\007')\""]);
+    let mut states = 0u64;
+    let end = Instant::now() + Duration::from_secs(3);
+    w.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    while Instant::now() < end {
+        match w.recv() {
+            Ok(Msg::WindowState { .. }) => states += 1,
+            Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("the window lost its connection: {e}"),
+        }
+    }
+    assert!(counter(&mut c, "output.bytes") > 1 << 20, "the flood ran");
+    assert!(states < 100, "{states} tab lists in 3 s");
+}
+
+#[test]
+fn output_after_clear_in_the_same_read_stays_in_history() {
+    // Review round 2: ED 3 dropped what followed it in the same 64 KiB read. The
+    // output comes from a file through cat, so it arrives in big reads.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &["sh", "-c", "f=$(mktemp); { printf 'x\\n\\033[3J'; seq 30000; } > $f; cat $f; rm -f $f; sleep 60"],
+    );
+    let key = format!("session.{id}.rows_above");
+    let mut above = 0;
+    let end = Instant::now() + Duration::from_secs(20);
+    while above < 29_980 && Instant::now() < end {
+        above = counter(&mut c, &key);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(above >= 29_980, "{above} rows above the screen, expected about 30000");
+}
+
+#[test]
+fn clearing_under_a_full_screen_program_clears_the_whole_history() {
+    // FR-IN-9, review round 3: Cmd+K while vim or less runs left the recent rows.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &["sh", "-c", "seq 100; printf '\\033[?1049h'; read x; printf '\\033[?1049l'; echo back; sleep 60"],
+    );
+    let key = format!("session.{id}.rows_above");
+    wait_for("history rows", Duration::from_secs(10), || counter(&mut c, &key) >= 80);
+    c.send(&Msg::ClearHistory { session: id }).unwrap();
+    wait_for("the history to go", Duration::from_secs(5), || counter(&mut c, &key) == 0);
+    // Leaving the full-screen program shows the primary screen as it was, and
+    // the cleared rows do not come back as history.
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    let screen = screen_until(&mut v, &mut m, "back");
+    assert!(screen.contains("100"), "the primary screen survived: {screen}");
+    assert!(counter(&mut c, &key) < 10, "cleared rows came back: {}", counter(&mut c, &key));
+}

@@ -43,6 +43,8 @@ mod tests {
             Msg::Kill { session: 7 },
             Msg::SetStatus { session: 1, status: Status::TurnDone, message: "готово" },
             Msg::Input { session: 2, bytes: b"\x1b[A" },
+            Msg::Paste { session: 2, bytes: b"text" },
+            Msg::PasteTaken { session: 2 },
             Msg::Copy {
                 request: 1,
                 session: 2,
@@ -60,6 +62,21 @@ mod tests {
         let list = sessions.as_list();
         let s = list.sessions().next().unwrap().unwrap();
         assert_eq!((s.id, s.name, s.status), (3, "агент", Status::Waiting));
+    }
+
+    #[test]
+    fn a_message_over_the_frame_limit_becomes_an_error() {
+        // Review: the receiver refuses frames over MAX_FRAME and drops the connection.
+        let big = "x".repeat(wire::MAX_FRAME + 1);
+        let mut out = Vec::new();
+        Msg::Kill { session: 1 }.encode(&mut out);
+        Msg::Text { request: 1, utf8: &big }.encode(&mut out);
+        let mut r = FrameReader::default();
+        r.read_from(&mut &out[..]).unwrap();
+        let (t, p) = r.next_frame().unwrap().unwrap();
+        assert!(matches!(Msg::decode(t, p).unwrap(), Msg::Kill { session: 1 }));
+        let (t, p) = r.next_frame().unwrap().unwrap();
+        assert!(matches!(Msg::decode(t, p).unwrap(), Msg::Error { .. }));
     }
 
     #[test]
