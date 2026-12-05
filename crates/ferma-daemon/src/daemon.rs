@@ -50,6 +50,7 @@ pub struct Settings {
     /// FR-HIS-3 budgets of one session and the warm budget of all sessions.
     pub budgets: Budgets,
     pub warm_total: usize,
+    pub cold_total: u64,
     /// Where cold history goes (docs/architecture.md, section 8); None keeps it in memory.
     pub history_root: Option<PathBuf>,
     /// Exit when nothing is connected and no session runs (FR-SES-7).
@@ -66,6 +67,7 @@ impl Default for Settings {
             history_rows: 2000,
             budgets: Budgets::default(),
             warm_total: 64 << 20,
+            cold_total: 10 << 30,
             history_root: ferma_history::default_root(),
             exit_when_unused: true,
             default_command: Vec::new(),
@@ -171,6 +173,8 @@ pub struct Daemon {
     quit: bool,
     /// Shutting down: sessions are being killed (FR-SES-4) until this deadline.
     stopping: Option<Instant>,
+    /// Memory pressure: warm history still has to go to disk.
+    pressure: bool,
 }
 
 fn session_token(slot: usize) -> Token {
@@ -242,6 +246,7 @@ impl Daemon {
             window_state_dirty: false,
             quit: false,
             stopping: None,
+            pressure: false,
         })
     }
 
@@ -269,15 +274,15 @@ impl Daemon {
                     LISTENER => self.accept(),
                     SIGNALS => self.signals(),
                     WAKER => {
-                        let pressure = MEMORY_PRESSURE.swap(false, std::sync::atomic::Ordering::AcqRel);
-                        if pressure {
+                        if MEMORY_PRESSURE.swap(false, std::sync::atomic::Ordering::AcqRel) {
                             log!("memory pressure: moving warm history to disk");
+                            self.pressure = true;
                         }
                         for s in self.sessions.iter_mut().flatten() {
                             s.history.collect();
-                            // Section 4.6: the whole warm tier goes to disk.
-                            while pressure && s.history.spill_oldest() {}
                         }
+                        self.relieve_pressure();
+                        self.enforce_cold_total();
                     }
                     Token(t) if t >= CLIENT_BASE => {
                         let slot = t - CLIENT_BASE;
@@ -315,6 +320,11 @@ impl Daemon {
             for g in ferma_pty::session_groups(s.pty.pid()) {
                 ferma_pty::signal_group(g, ferma_pty::Signal::Kill);
             }
+        }
+        // FR-HIS-5: the history thread may not get to the files before exit.
+        self.sessions.clear();
+        if let Some(root) = &self.settings.history_root {
+            ferma_history::remove_stale(root);
         }
         Ok(())
     }
@@ -672,7 +682,7 @@ impl Daemon {
                 if let Some(c) = self.client(slot)
                     && c.view == Some(session)
                 {
-                    c.offset = (offset as usize).min(max);
+                    c.offset = offset.min(max as u64) as usize;
                     c.need_full = true;
                 }
             }
@@ -1051,6 +1061,36 @@ impl Daemon {
         self.enforce_warm_total();
     }
 
+    /// Section 4.6: under memory pressure the warm tier goes to disk, block by block
+    /// as the history thread takes them (it wakes the loop after each write).
+    /// Sessions without disk keep theirs.
+    fn relieve_pressure(&mut self) {
+        if !self.pressure {
+            return;
+        }
+        let mut left = false;
+        for s in self.sessions.iter_mut().flatten() {
+            while s.history.spill_oldest() {}
+            left |= s.history.disk_enabled() && s.history.warm_only_bytes() > 0;
+        }
+        self.pressure = left;
+    }
+
+    /// The cold budget of all sessions (FR-HIS-3, 10 GB by default): the session
+    /// with the most cold history drops its oldest segment until the total fits.
+    fn enforce_cold_total(&mut self) {
+        loop {
+            let total: u64 = self.sessions.iter().flatten().map(|s| s.history.cold_bytes()).sum();
+            if total <= self.settings.cold_total {
+                return;
+            }
+            let Some(s) = self.sessions.iter_mut().flatten().max_by_key(|s| s.history.cold_bytes()) else { return };
+            if s.history.drop_oldest_segment() == 0 {
+                return;
+            }
+        }
+    }
+
     /// The warm budget of all sessions (FR-HIS-3): the session with the most warm
     /// history moves its oldest block to disk until the total fits.
     fn enforce_warm_total(&mut self) {
@@ -1166,7 +1206,8 @@ impl Daemon {
                         self.window_state_dirty = true;
                     }
                     CoreEvent::ClipboardWrite(data) => self.broadcast_event(id, Event::Clipboard(&data)),
-                    CoreEvent::ScrollbackCleared => {}
+                    // ED 3 (`clear` in a shell) clears all of the history, as in other terminals.
+                    CoreEvent::ScrollbackCleared => s.history.clear(),
                 }
             }
             if status_changed {
@@ -1337,7 +1378,13 @@ impl Daemon {
                 c.dirty = vec![false; rows];
                 c.need_full = true;
             }
-            let view = ViewInfo { history: above, offset: c.offset, first_abs: s.oldest_row() };
+            let view = ViewInfo {
+                history: above,
+                offset: c.offset,
+                first_abs: s.oldest_row(),
+                modes: s.term.modes(),
+                kitty: s.term.kitty_keyboard_flags(),
+            };
             // Deeper than the hot rows: the view is replayed from warm and cold blocks
             // into a scratch screen with its own tables.
             let deep = c.offset > hot;
@@ -1441,8 +1488,10 @@ pub fn copy_text(s: &mut Session, span: Span) -> String {
     } else {
         ((span.to_row, span.to_col as usize), (span.from_row, span.from_col as usize))
     };
-    // A copy is limited to what a person would select: a million rows at most.
+    // A copy is limited to what a person would select and to what fits in one
+    // message: a million rows and 12 MiB at most.
     let to = (to.0.min(from.0 + 1_000_000), to.1);
+    const MAX_BYTES: usize = 12 << 20;
     let (lo, hi) = (from.1.min(to.1), from.1.max(to.1));
     let mut out = String::new();
     let mut row = from.0.max(s.oldest_row());
@@ -1450,20 +1499,29 @@ pub fn copy_text(s: &mut Session, span: Span) -> String {
         let (line, wrapped) = if row < first_hot {
             // Warm or cold: text of the encoded row, columns as characters.
             let (flags, bytes) = s.history.row(row).unwrap_or_default();
-            let text: Vec<char> = ferma_history::row::row_text(&bytes).chars().collect();
             let (a, b) = if span.rect {
                 (lo, hi + 1)
             } else {
                 (if row == from.0 { from.1 } else { 0 }, if row == to.0 { to.1 + 1 } else { usize::MAX })
             };
-            let (a, b) = (a.min(text.len()), b.min(text.len()));
-            (text[a..b].iter().collect::<String>(), flags & ferma_history::row::WRAPPED != 0 && !span.rect)
+            // Columns as cells: wide characters take two, combining marks none.
+            use unicode_width::UnicodeWidthChar;
+            let mut col = 0;
+            let mut line = String::new();
+            for ch in ferma_history::row::row_text(&bytes).chars() {
+                let w = ch.width().unwrap_or(0);
+                if col >= a && col < b || (w == 0 && col > a && col <= b) {
+                    line.push(ch);
+                }
+                col += w;
+            }
+            (line, flags & ferma_history::row::WRAPPED != 0 && !span.rect)
         } else {
             let term = &s.term;
             let i = (row - first_hot) as usize;
             let h = term.history_len();
             let (cells, flags) = if i < h {
-                (term.history_row(i), ferma_core::RowFlags::default())
+                (term.history_row(i), term.history_row_flags(i))
             } else {
                 (term.row(i - h), term.row_flags(i - h))
             };
@@ -1484,6 +1542,14 @@ pub fn copy_text(s: &mut Session, span: Span) -> String {
             if row != to.0 {
                 out.push('\n');
             }
+        }
+        if out.len() > MAX_BYTES {
+            let mut cut = MAX_BYTES;
+            while !out.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            out.truncate(cut);
+            break;
         }
         row += 1;
     }

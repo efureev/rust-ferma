@@ -43,6 +43,7 @@ pub struct Config {
     pub warm_bytes: usize,
     pub warm_total_bytes: usize,
     pub cold_bytes: u64,
+    pub cold_total_bytes: u64,
     /// FR-HIS-4: history may go to disk.
     pub history_disk: bool,
     /// FR-SES-4 grace periods.
@@ -68,6 +69,7 @@ impl Default for Config {
             warm_bytes: 8 << 20,
             warm_total_bytes: 64 << 20,
             cold_bytes: 1 << 30,
+            cold_total_bytes: 10 << 30,
             history_disk: true,
             kill_grace: 3.0,
             idle_after: 5.0,
@@ -235,6 +237,9 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
             c.warm_total_bytes = (n * 1048576.0) as usize
         }
         ("history.cold_mb", Num(n)) if (0.0..=1_048_576.0).contains(&n) => c.cold_bytes = (n * 1048576.0) as u64,
+        ("history.cold_total_mb", Num(n)) if (0.0..=16_777_216.0).contains(&n) => {
+            c.cold_total_bytes = (n * 1048576.0) as u64
+        }
         ("history.disk", Bool(b)) => c.history_disk = b,
         ("session.kill_grace", Num(n)) if (0.1..=60.0).contains(&n) => c.kill_grace = n,
         ("session.idle_after", Num(n)) if (0.5..=3600.0).contains(&n) => c.idle_after = n,

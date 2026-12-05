@@ -25,4 +25,6 @@ ferma-pty = { path = "../ferma-pty" }
 mio = { version = "1", features = ["os-poll", "os-ext", "net"] }
 # SIGCHLD and termination signals as a pollable source.
 signal-hook = "0.3"
+# Cell widths when copying from warm and cold history.
+unicode-width = "0.2.3"
 signal-hook-mio = { version = "0.2", features = ["support-v1_0"] }

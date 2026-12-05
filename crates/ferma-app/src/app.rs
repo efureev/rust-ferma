@@ -1132,7 +1132,7 @@ impl App {
         };
         let next = (offset + lines).clamp(0, history);
         if next != offset {
-            self.send(&Msg::Viewport { session: active, offset: next as u32 });
+            self.send(&Msg::Viewport { session: active, offset: next as u64 });
         }
     }
 }

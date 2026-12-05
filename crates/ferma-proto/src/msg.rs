@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -363,7 +363,7 @@ pub enum Msg<'a> {
     /// Rows scrolled back from the bottom (0 = follow output).
     Viewport {
         session: u32,
-        offset: u32,
+        offset: u64,
     },
     Copy {
         request: u32,
@@ -544,7 +544,7 @@ impl<'a> Msg<'a> {
             }
             Msg::Viewport { session, offset } => {
                 put_u32(out, session);
-                put_u32(out, offset);
+                put_u64(out, offset);
             }
             Msg::Copy { request, session, span } => {
                 put_u32(out, request);
@@ -626,7 +626,7 @@ impl<'a> Msg<'a> {
             ATTACH => Msg::Attach { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             RESIZE => Msg::Resize { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             INPUT => Msg::Input { session: d.u32()?, bytes: d.bytes()? },
-            VIEWPORT => Msg::Viewport { session: d.u32()?, offset: d.u32()? },
+            VIEWPORT => Msg::Viewport { session: d.u32()?, offset: d.u64()? },
             COPY => Msg::Copy {
                 request: d.u32()?,
                 session: d.u32()?,

@@ -30,6 +30,11 @@ fn open_log() -> io::Result<File> {
     OpenOptions::new().create(true).append(true).open(path)
 }
 
+/// FNV-1a: a short stable name for a path.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
 fn secs(v: Option<String>) -> std::time::Duration {
     let s: f64 = v.and_then(|s| s.parse().ok()).unwrap_or_else(|| {
         eprintln!("{USAGE}");
@@ -51,6 +56,7 @@ fn main() {
         history_rows: config.history_rows,
         budgets: ferma_history::Budgets { warm: config.warm_bytes, cold: config.cold_bytes, disk: config.history_disk },
         warm_total: config.warm_total_bytes,
+        cold_total: config.cold_total_bytes,
         default_command: config.command.clone(),
         ..Settings::default()
     };
@@ -104,6 +110,15 @@ fn run(settings: Settings, foreground: bool) -> io::Result<()> {
         ferma_pty::redirect_stdio(&open_log()?)?;
     }
     let socket = settings.socket.clone();
+    let mut settings = settings;
+    // History of this daemon lives under a folder named after its socket, so two
+    // daemons (another socket, tests) never touch each other's files. Holding the
+    // lock, whatever is there belongs to an earlier run that did not clean up.
+    settings.history_root =
+        settings.history_root.take().map(|r| r.join(format!("{:016x}", fnv(socket.as_os_str().as_encoded_bytes()))));
+    if let Some(root) = &settings.history_root {
+        ferma_history::remove_stale(root);
+    }
     let result = Daemon::new(listener, settings).and_then(|mut d| d.run());
     let _ = std::fs::remove_file(&socket);
     drop(lock);

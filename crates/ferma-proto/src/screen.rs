@@ -4,7 +4,7 @@
 //! Layout of the payload:
 //! session u32 | flags u8 (1 full, 2 reset tables) | cols u16 | rows u16 |
 //! cursor x u16, y u16, flags u8 (1 visible, 2 blinking), shape u8 | modes u32 | kitty u8 |
-//! history u32 | offset u32 | first absolute row u64 |
+//! history u64 | offset u64 | first absolute row u64 |
 //! style base u32, count u32, 16 bytes each |
 //! grapheme base u32, count u32, (u16 len, UTF-8) each |
 //! link base u32, count u32, (u16 uri len, uri, u16 id len or 0xFFFF, id) each |
@@ -59,6 +59,10 @@ pub struct ViewInfo {
     pub history: usize,
     pub offset: usize,
     pub first_abs: u64,
+    /// Modes and kitty flags of the live session: a view of deep history is drawn
+    /// from a scratch screen, but keys and pastes still go to the live program.
+    pub modes: Modes,
+    pub kitty: u8,
 }
 
 impl ViewInfo {
@@ -68,6 +72,8 @@ impl ViewInfo {
             history: term.history_len(),
             offset: offset.min(term.history_len()),
             first_abs: term.first_abs_row(),
+            modes: term.modes(),
+            kitty: term.kitty_keyboard_flags(),
         }
     }
 }
@@ -118,10 +124,10 @@ pub fn encode_screen(
             CursorShape::Bar => 2,
         },
     );
-    put_u32(out, term.modes().raw());
-    put_u8(out, term.kitty_keyboard_flags());
-    put_u32(out, view.history as u32);
-    put_u32(out, view.offset as u32);
+    put_u32(out, view.modes.raw());
+    put_u8(out, view.kitty);
+    put_u64(out, view.history as u64);
+    put_u64(out, view.offset as u64);
     put_u64(out, view.first_abs);
 
     let styles = term.styles();
@@ -202,8 +208,8 @@ pub struct ScreenUpdate<'a> {
     pub cursor: CursorView,
     pub modes: Modes,
     pub kitty_flags: u8,
-    pub history: u32,
-    pub offset: u32,
+    pub history: u64,
+    pub offset: u64,
     /// Absolute number of the oldest hot history row; with `history` and `offset`
     /// it gives the absolute row of every view row (selection, `Copy`).
     pub first_abs: u64,
@@ -245,7 +251,7 @@ impl<'a> ScreenUpdate<'a> {
         };
         let modes = Modes::from_raw(d.u32()?);
         let kitty_flags = d.u8()?;
-        let (history, offset, first_abs) = (d.u32()?, d.u32()?, d.u64()?);
+        let (history, offset, first_abs) = (d.u64()?, d.u64()?, d.u64()?);
         let style_base = d.u32()?;
         let style_count = d.u32()?;
         let styles = d.raw(style_count as usize * STYLE_BYTES)?;

@@ -206,6 +206,7 @@ dependencies = [
  "mio",
  "signal-hook",
  "signal-hook-mio",
+ "unicode-width",
 ]
 
 [[package]]
