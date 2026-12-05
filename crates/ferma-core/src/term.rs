@@ -768,7 +768,9 @@ impl State {
         let n = n.min(cols - x);
         let row = self.grid_mut().vrow_mut(y);
         if row[x].kind() == CellKind::WideTail && x > 0 {
+            // The tail would be shifted away from its head: drop the whole character.
             row[x - 1] = Cell::blank(row[x - 1].style());
+            row[x] = Cell::blank(row[x].style());
         }
         row.copy_within(x..cols - n, x + n);
         row[x..x + n].fill(fill);
@@ -937,6 +939,10 @@ impl State {
                 self.cur.x = self.cur.x.min(self.cols - 1);
                 self.cur.y = self.cur.y.min(self.rows - 1);
                 self.modes.set(Modes::ORIGIN, s.origin);
+                if s.origin {
+                    // Margins may have moved since the save; origin mode keeps the cursor inside them.
+                    self.cur.y = self.cur.y.clamp(self.scroll_top, self.scroll_bottom);
+                }
                 self.charsets = s.charsets;
             }
             None => {

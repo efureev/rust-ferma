@@ -481,3 +481,34 @@ fn dirty_rows_track_changes() {
     feed(&mut t, "\x1b[4;1H\n");
     assert_eq!(t.dirty_rows().count(), 4, "a full scroll moves every row");
 }
+
+#[test]
+fn insert_on_wide_tail_clears_both_halves() {
+    // FR-VT-2: IRM insertion that lands on the right half of a wide character
+    // removes the whole character; no half is left on the line (found by fuzzing).
+    let mut t = term(8, 2);
+    feed(&mut t, "漢x\x1b[1;2H\x1b[4hu");
+    let kinds: Vec<CellKind> = t.row(0).iter().map(|c| c.kind()).collect();
+    assert!(!kinds.contains(&CellKind::Wide) && !kinds.contains(&CellKind::WideTail), "{kinds:?}");
+    assert_eq!(screen(&t), " u x");
+}
+
+#[test]
+fn insert_chars_on_wide_tail_clears_both_halves() {
+    // FR-VT-2: ICH at the right half of a wide character.
+    let mut t = term(8, 2);
+    feed(&mut t, "漢x\x1b[1;2H\x1b[2@");
+    let kinds: Vec<CellKind> = t.row(0).iter().map(|c| c.kind()).collect();
+    assert!(!kinds.contains(&CellKind::Wide) && !kinds.contains(&CellKind::WideTail), "{kinds:?}");
+    assert_eq!(screen(&t), "    x");
+}
+
+#[test]
+fn restored_cursor_stays_inside_margins_in_origin_mode() {
+    // FR-VT-2: DECRC with origin mode after DECSTBM moved the margins below the
+    // saved row; the cursor is clamped into the region, as in xterm (found by fuzzing).
+    let mut t = term(2, 5);
+    feed(&mut t, "\x1b[?6h\x1b7\x1b[3r\x1b8\x1b[6n");
+    assert_eq!(t.responses(), b"\x1b[1;1R");
+    assert_eq!(t.cursor().y, 2);
+}
