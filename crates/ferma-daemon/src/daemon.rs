@@ -34,6 +34,13 @@ const READ_BUDGET: usize = 64 * 1024;
 const MAX_CLIENT_BACKLOG: usize = 64 * 1024 * 1024;
 /// Input queued for a PTY that does not read (a stuck program); more is refused.
 const MAX_WRITE_QUEUE: usize = 128 * 1024 * 1024;
+/// Terminal replies (DA, DSR, OSC 10/11) are dropped while this much input waits:
+/// a program that floods queries and never reads its input cannot grow memory.
+const MAX_REPLY_QUEUE: usize = 1024 * 1024;
+/// Events that only matter as their latest value (bell, title, clipboard,
+/// notification) are not sent to a window this far behind; it would only fall
+/// further behind and be dropped.
+const LOSSY_BACKLOG: usize = 1024 * 1024;
 /// Synchronized output (mode 2026) holds frames at most this long.
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// Output right after input is treated as echo, not as work (status heuristic).
@@ -56,6 +63,8 @@ pub struct Settings {
     /// Exit when nothing is connected and no session runs (FR-SES-7).
     pub exit_when_unused: bool,
     pub default_command: Vec<String>,
+    /// Text, background and cursor colours of the theme, reported for OSC 10/11/12 (FR-VT-6).
+    pub colors: [[u8; 3]; 3],
 }
 
 impl Default for Settings {
@@ -71,6 +80,10 @@ impl Default for Settings {
             history_root: ferma_history::default_root(),
             exit_when_unused: true,
             default_command: Vec::new(),
+            colors: {
+                let c = ferma_core::Config::default();
+                [c.foreground, c.background, c.cursor]
+            },
         }
     }
 }
@@ -98,6 +111,8 @@ struct Client {
     /// a scrolled-back view moves with new output to stay on the same rows (FR-HIS-1).
     bottom: u64,
     closing: bool,
+    /// The tab list changed since the last `WindowState` this window got.
+    state_pending: bool,
 }
 
 impl Client {
@@ -120,6 +135,7 @@ impl Client {
             bottom: 0,
             deep: false,
             closing: false,
+            state_pending: false,
         }
     }
 
@@ -164,6 +180,10 @@ pub struct Daemon {
     next_id: u32,
     buf: Box<[u8]>,
     more: Vec<usize>,
+    /// Reused lists of the loop (CLAUDE.md, invariant 1).
+    more_spare: Vec<usize>,
+    dirty_rows: Vec<usize>,
+    spill_order: Vec<(Instant, usize)>,
     list: ListBuf,
     counters: Counters,
     settings: Settings,
@@ -238,6 +258,9 @@ impl Daemon {
             next_id: 1,
             buf: vec![0u8; READ_BUDGET].into_boxed_slice(),
             more: Vec::new(),
+            more_spare: Vec::new(),
+            dirty_rows: Vec::new(),
+            spill_order: Vec::new(),
             list: ListBuf::default(),
             counters: Counters::default(),
             settings,
@@ -469,6 +492,10 @@ impl Daemon {
         if let Some(mut c) = self.clients.get_mut(slot).and_then(Option::take) {
             let _ = self.poll.registry().deregister(&mut c.stream);
         }
+        // A client taking this slot later must not get answers meant for this one.
+        for s in self.sessions.iter_mut().flatten() {
+            s.paste_waiters.retain(|&w| w != slot);
+        }
     }
 
     fn client_flush(&mut self, slot: usize) {
@@ -572,7 +599,7 @@ impl Daemon {
                     return;
                 };
                 let cwd = if cwd.is_empty() { None } else { Some(PathBuf::from(cwd)) };
-                match self.new_session(argv, cwd, name.to_string(), cols, rows) {
+                match self.new_session(argv, cwd, printable(name, 256), cols, rows) {
                     // A new session from a script becomes a tab but does not take the
                     // user's focus (FR-CLI-2); `fermactl focus` shows it.
                     Ok(id) => self.reply(slot, &Msg::Created { session: id }),
@@ -635,6 +662,9 @@ impl Daemon {
                     return;
                 }
                 self.resize_session(session, cols, rows);
+                if let Some(s) = self.session(session) {
+                    s.last_shown = Instant::now();
+                }
                 if let Some(c) = self.client(slot) {
                     c.show(Some(session));
                 }
@@ -644,7 +674,13 @@ impl Daemon {
                     c.view = None;
                 }
             }
-            Msg::Input { session, bytes } => {
+            Msg::Input { session, bytes } | Msg::Paste { session, bytes } => {
+                let paste = matches!(m, Msg::Paste { .. });
+                if paste && self.slot_of(session).is_none() {
+                    // Answered so the window never waits; it drops the rest of the paste
+                    // when it hears the session closed.
+                    self.reply(slot, &Msg::PasteTaken { session });
+                }
                 if let Some(c) = self.client(slot)
                     && c.view == Some(session)
                     && c.offset != 0
@@ -660,7 +696,14 @@ impl Daemon {
                     let s = self.sessions[sl].as_mut().unwrap();
                     if s.writeq.len() + bytes.len() > MAX_WRITE_QUEUE {
                         self.reply_error(slot, "the program does not read its input");
+                        if paste {
+                            self.reply(slot, &Msg::PasteTaken { session });
+                        }
                         return;
+                    }
+                    if paste {
+                        // Answered once the piece has gone to the program (pty_write).
+                        s.paste_waiters.push(slot);
                     }
                     s.last_input = Instant::now();
                     if s.source == Source::Terminal {
@@ -698,6 +741,8 @@ impl Daemon {
                     let s = self.sessions[sl].as_mut().unwrap();
                     guarded(s, |s| {
                         s.term.advance(b"\x1b[H\x1b[2J\x1b[3J", &mut NoScrollback);
+                        // ED 3 keeps the history while a full-screen program runs; Cmd+K does not.
+                        s.term.clear_history();
                         s.term.drain_events().for_each(drop);
                     });
                     // FR-IN-9: warm and cold tiers too, files included.
@@ -814,6 +859,7 @@ impl Daemon {
             l.push_counter(&format!("session.{}.hot_bytes", s.id), s.term.heap_bytes() as u64);
             l.push_counter(&format!("session.{}.output_bytes", s.id), s.bytes_read);
             l.push_counter(&format!("session.{}.history_rows", s.id), s.term.history_len() as u64);
+            l.push_counter(&format!("session.{}.input_queued_bytes", s.id), s.writeq.len() as u64);
         }
         l.push_counter("memory.hot_bytes", hot);
         let warm: usize = live.iter().map(|s| s.history.warm_bytes()).sum();
@@ -835,6 +881,16 @@ impl Daemon {
         }
     }
 
+    /// An event that only matters as its latest value: a window far behind does
+    /// not get it (its tab state comes with the next `WindowState`).
+    fn broadcast_lossy(&mut self, session: u32, event: Event<'_>) {
+        for c in self.clients.iter_mut().flatten() {
+            if c.is_window() && c.out.len() - c.sent <= LOSSY_BACKLOG {
+                c.send(&Msg::SessionEvent { session, event });
+            }
+        }
+    }
+
     fn status_changed(&mut self, id: u32) {
         let Some(slot) = self.slot_of(id) else { return };
         let s = self.sessions[slot].as_ref().unwrap();
@@ -851,6 +907,7 @@ impl Daemon {
         if let Some(s) = self.session(id) {
             s.activity = false;
             s.attention = false;
+            s.last_shown = Instant::now();
         }
         for c in self.clients.iter_mut().flatten() {
             if c.is_window() {
@@ -860,18 +917,23 @@ impl Daemon {
         self.window_state_dirty = true;
     }
 
+    /// The tab list goes to windows that are not far behind; a window that is
+    /// gets the latest list once it has caught up (section 4.3).
     fn send_window_state(&mut self) {
-        if !self.window_state_dirty {
-            return;
+        if std::mem::take(&mut self.window_state_dirty) {
+            for c in self.clients.iter_mut().flatten().filter(|c| c.is_window()) {
+                c.state_pending = true;
+            }
         }
-        self.window_state_dirty = false;
-        if !self.clients.iter().flatten().any(Client::is_window) {
+        let ready = |c: &Client| c.state_pending && c.out.len() - c.sent <= LOSSY_BACKLOG;
+        if !self.clients.iter().flatten().any(ready) {
             return;
         }
         self.fill_list(true);
         let active = self.active;
         for c in self.clients.iter_mut().flatten() {
-            if c.is_window() {
+            if ready(c) {
+                c.state_pending = false;
                 c.send(&Msg::WindowState { active, tabs: self.list.as_list() });
             }
         }
@@ -899,7 +961,6 @@ impl Daemon {
             cols: cols.clamp(1, 1000),
             rows: rows.clamp(1, 500),
             socket: self.settings.socket.clone(),
-            history_rows: self.settings.history_rows,
             history_dir: self
                 .settings
                 .history_root
@@ -911,6 +972,12 @@ impl Daemon {
                 ..self.settings.budgets
             },
             worker: Some(self.worker.clone()),
+            config: ferma_core::Config {
+                max_history: self.settings.history_rows,
+                foreground: self.settings.colors[0],
+                background: self.settings.colors[1],
+                cursor: self.settings.colors[2],
+            },
         })?;
         // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
         s.default_shell = use_default;
@@ -936,6 +1003,12 @@ impl Daemon {
             let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
         }
         s.begin_kill(Instant::now(), grace);
+        // Nothing more goes to this program: a paste waiting for it moves on.
+        for w in std::mem::take(&mut s.paste_waiters) {
+            if let Some(c) = self.clients.get_mut(w).and_then(Option::as_mut) {
+                c.send(&Msg::PasteTaken { session: id });
+            }
+        }
         self.more.retain(|&m| m != slot);
         true
     }
@@ -971,9 +1044,8 @@ impl Daemon {
         let Some(s) = self.sessions.get_mut(slot).and_then(Option::as_mut) else { return };
         if fd < 0 {
             s.writeq.clear();
-            return;
         }
-        while !s.writeq.is_empty() {
+        while fd >= 0 && !s.writeq.is_empty() {
             let (a, _) = s.writeq.as_slices();
             let chunk = &a[..a.len().min(16 * 1024)];
             match s.pty.write(chunk) {
@@ -991,6 +1063,18 @@ impl Daemon {
         if s.writeq.capacity() > 1024 * 1024 && s.writeq.is_empty() {
             s.writeq = Default::default();
         }
+        if s.writeq.is_empty() && !s.paste_waiters.is_empty() {
+            // FR-IN-6: the paste piece went to the program; the window sends the next one.
+            let session = s.id;
+            for w in s.paste_waiters.drain(..) {
+                if let Some(c) = self.clients.get_mut(w).and_then(Option::as_mut) {
+                    c.send(&Msg::PasteTaken { session });
+                }
+            }
+        }
+        if fd < 0 {
+            return;
+        }
         let want = !s.writeq.is_empty();
         if want != s.write_registered {
             let interest = if want { Interest::READABLE | Interest::WRITABLE } else { Interest::READABLE };
@@ -1002,9 +1086,9 @@ impl Daemon {
     /// Reads up to the budget from each session with data; sessions that hit the
     /// budget stay in `more` for the next iteration.
     fn read_sessions(&mut self) {
-        let pending = std::mem::take(&mut self.more);
+        let mut pending = std::mem::replace(&mut self.more, std::mem::take(&mut self.more_spare));
         let mut panicked = Vec::new();
-        for slot in pending {
+        for &slot in &pending {
             let Some(s) = self.sessions.get_mut(slot).and_then(Option::as_mut) else { continue };
             if s.pty.is_closed() || s.eof {
                 continue;
@@ -1055,6 +1139,8 @@ impl Daemon {
                 self.more.push(slot);
             }
         }
+        pending.clear();
+        self.more_spare = pending;
         for id in panicked {
             self.screen_reset(id);
         }
@@ -1069,7 +1155,7 @@ impl Daemon {
             return;
         }
         let mut left = false;
-        for s in self.sessions.iter_mut().flatten() {
+        for s in self.sessions.iter_mut().flatten().filter(|s| s.history.disk_enabled()) {
             while s.history.spill_oldest() {}
             left |= s.history.disk_enabled() && s.history.warm_only_bytes() > 0;
         }
@@ -1091,19 +1177,37 @@ impl Daemon {
         }
     }
 
-    /// The warm budget of all sessions (FR-HIS-3): the session with the most warm
-    /// history moves its oldest block to disk until the total fits.
+    /// The warm budget of all sessions (FR-HIS-3, ADR-0006): sessions shown longest
+    /// ago move their oldest blocks to disk (or drop them without disk, FR-HIS-4)
+    /// until the total fits. Blocks on their way to disk count as freed.
     fn enforce_warm_total(&mut self) {
-        loop {
-            let total: usize = self.sessions.iter().flatten().map(|s| s.history.warm_bytes()).sum();
-            if total <= self.settings.warm_total {
-                return;
+        let mut total: usize = self.sessions.iter().flatten().map(|s| s.history.warm_bytes()).sum();
+        if total <= self.settings.warm_total {
+            return;
+        }
+        let now = Instant::now();
+        let mut order = std::mem::take(&mut self.spill_order);
+        order.clear();
+        for (i, s) in self.sessions.iter().enumerate() {
+            let Some(s) = s.as_ref().filter(|s| s.history.warm_only_bytes() > 0) else { continue };
+            let shown = self.clients.iter().flatten().any(|c| c.view == Some(s.id));
+            order.push((if shown { now } else { s.last_shown }, i));
+        }
+        order.sort_unstable();
+        for &(_, slot) in &order {
+            let s = self.sessions[slot].as_mut().unwrap();
+            while total > self.settings.warm_total {
+                let before = s.history.warm_only_bytes();
+                if !s.history.spill_oldest() {
+                    break;
+                }
+                total = total.saturating_sub(before - s.history.warm_only_bytes());
             }
-            let Some(s) = self.sessions.iter_mut().flatten().max_by_key(|s| s.history.warm_bytes()) else { return };
-            if !s.history.spill_oldest() {
-                return;
+            if total <= self.settings.warm_total {
+                break;
             }
         }
+        self.spill_order = order;
     }
 
     /// Every viewer of the session needs a full update with fresh tables.
@@ -1156,13 +1260,31 @@ impl Daemon {
                 continue;
             }
             if !s.term.responses().is_empty() {
-                s.writeq.extend(s.term.responses());
+                // NFR-SEC-4 keeps replies free of output data; this keeps their
+                // amount bounded when the program never reads them.
+                if s.writeq.len() < MAX_REPLY_QUEUE {
+                    s.writeq.extend(s.term.responses());
+                }
                 s.term.clear_responses();
                 self.pty_write(slot);
             }
             let s = self.sessions[slot].as_mut().unwrap();
             let id = s.id;
-            let events: Vec<CoreEvent> = s.term.drain_events().collect();
+            // Events of one pass are merged: a flood of BEL or titles costs one
+            // event per read, not one per byte.
+            let (mut title, mut cwd, mut bell, mut note, mut clip) = (None, None, false, None, None);
+            for e in s.term.drain_events() {
+                match e {
+                    CoreEvent::Title(t) => title = Some(t),
+                    CoreEvent::WorkingDirectory(p) => cwd = Some(p),
+                    CoreEvent::Bell => bell = true,
+                    CoreEvent::Notification { title, body } => note = Some((title, body)),
+                    CoreEvent::ClipboardWrite(data) => clip = Some(data),
+                    // ED 3 already cleared the history while it was parsed
+                    // (Scrollback::clear_history), before the rows that followed it.
+                    CoreEvent::ScrollbackCleared => {}
+                }
+            }
             let echo = now.duration_since(s.last_input) < ECHO_WINDOW;
             s.last_output = now;
             s.idle_armed = s.source == Source::Heuristic;
@@ -1173,42 +1295,40 @@ impl Daemon {
                 s.activity = true;
                 self.window_state_dirty = true;
             }
-            for e in events {
-                let s = self.sessions[slot].as_mut().unwrap();
-                match e {
-                    CoreEvent::Title(t) => {
-                        s.title = printable(&t, 256);
-                        let title = s.title.clone();
-                        self.broadcast_event(id, Event::Title(&title));
-                        self.window_state_dirty = true;
-                    }
-                    CoreEvent::WorkingDirectory(p) => {
-                        let p = printable(&p, 4096);
-                        s.cwd = p.clone();
-                        self.broadcast_event(id, Event::Cwd(&p));
-                    }
-                    CoreEvent::Bell => {
-                        if !shown {
-                            s.attention = true;
-                        }
-                        status_changed |= s.set_status(Status::Waiting, Source::Terminal, "");
-                        s.idle_armed = false;
-                        self.broadcast_event(id, Event::Bell);
-                        self.window_state_dirty = true;
-                    }
-                    CoreEvent::Notification { title, body } => {
-                        if !shown {
-                            s.attention = true;
-                        }
-                        status_changed |= s.set_status(Status::Waiting, Source::Terminal, &body);
-                        s.idle_armed = false;
-                        self.broadcast_event(id, Event::Notification { title: &title, body: &body });
-                        self.window_state_dirty = true;
-                    }
-                    CoreEvent::ClipboardWrite(data) => self.broadcast_event(id, Event::Clipboard(&data)),
-                    // ED 3 (`clear` in a shell) clears all of the history, as in other terminals.
-                    CoreEvent::ScrollbackCleared => s.history.clear(),
+            if let Some(t) = title.map(|t| printable(&t, 256)).filter(|t| *t != s.title) {
+                s.title.clone_from(&t);
+                self.broadcast_lossy(id, Event::Title(&t));
+                self.window_state_dirty = true;
+            }
+            let s = self.sessions[slot].as_mut().unwrap();
+            if let Some(p) = cwd {
+                let p = printable(&p, 4096);
+                s.cwd.clone_from(&p);
+                self.broadcast_lossy(id, Event::Cwd(&p));
+            }
+            let s = self.sessions[slot].as_mut().unwrap();
+            if bell {
+                if !shown && !s.attention {
+                    s.attention = true;
+                    self.window_state_dirty = true;
                 }
+                status_changed |= s.set_status(Status::Waiting, Source::Terminal, "");
+                s.idle_armed = false;
+                self.broadcast_lossy(id, Event::Bell);
+            }
+            let s = self.sessions[slot].as_mut().unwrap();
+            if let Some((title, body)) = note {
+                let (title, body) = (printable(&title, 256), printable(&body, 512));
+                if !shown && !s.attention {
+                    s.attention = true;
+                    self.window_state_dirty = true;
+                }
+                status_changed |= s.set_status(Status::Waiting, Source::Terminal, &body);
+                s.idle_armed = false;
+                self.broadcast_lossy(id, Event::Notification { title: &title, body: &body });
+            }
+            if let Some(data) = clip {
+                self.broadcast_lossy(id, Event::Clipboard(&data));
             }
             if status_changed {
                 self.status_changed(id);
@@ -1216,7 +1336,9 @@ impl Daemon {
             // Dirty rows go to every client that shows the session.
             let s = self.sessions[slot].as_mut().unwrap();
             let rows = s.term.rows();
-            let dirty: Vec<usize> = s.term.dirty_rows().collect();
+            let mut dirty = std::mem::take(&mut self.dirty_rows);
+            dirty.clear();
+            dirty.extend(s.term.dirty_rows());
             s.term.clear_dirty();
             s.changed = false;
             if s.term.modes().contains(Modes::SYNC_OUTPUT) {
@@ -1241,6 +1363,7 @@ impl Daemon {
                     c.need_full = true;
                 }
             }
+            self.dirty_rows = dirty;
         }
     }
 
@@ -1463,14 +1586,14 @@ fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {
 
 /// Text from programs and clients without control characters: titles, folders
 /// and names end up in other terminals (`fermactl list`) and in notifications.
-fn printable(s: &str, max: usize) -> String {
+pub(crate) fn printable(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 /// After a panic the screen state is suspect: start over with an empty screen (ADR-0007).
 fn recover_from_panic(s: &mut Session) {
     let (cols, rows) = (s.term.cols(), s.term.rows());
-    s.term = Terminal::new(cols, rows, ferma_core::Config::default());
+    s.term = Terminal::new(cols, rows, s.config.clone());
     s.history.restart_at(0);
     s.term.advance(b"\x1b[2m[ferma: the screen was reset after an internal error]\x1b[0m\r\n", &mut NoScrollback);
     s.panics += 1;

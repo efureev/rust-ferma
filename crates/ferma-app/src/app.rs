@@ -113,6 +113,10 @@ pub enum MouseKind {
 pub struct App {
     mtm: MainThreadMarker,
     config: Config,
+    /// FR-VT-11: the cursor is in its off phase of blinking.
+    blink_off: bool,
+    /// Ticks of an older blink run end on their own.
+    blink_gen: u64,
     theme: Theme,
     renderer: Renderer,
     window: Option<Retained<NSWindow>>,
@@ -143,7 +147,7 @@ pub struct App {
     /// Tab being renamed (FR-TAB-6) and the name typed so far.
     renaming: Option<(u32, String)>,
     /// Paste bytes not sent yet (FR-IN-6).
-    paste_queue: std::collections::VecDeque<u8>,
+    paste: keys::PasteQueue,
     /// Size of the mirror we last answered with a Resize (no storms).
     answered_size: Option<(u32, usize, usize)>,
 }
@@ -169,6 +173,8 @@ impl App {
             theme: Theme::from_config(&config),
             font_size: config.font_size,
             config,
+            blink_off: false,
+            blink_gen: 0,
             renderer,
             window: None,
             view: None,
@@ -195,7 +201,7 @@ impl App {
             mouse_button: None,
             connected: true,
             renaming: None,
-            paste_queue: std::collections::VecDeque::new(),
+            paste: keys::PasteQueue::default(),
             answered_size: None,
         }
     }
@@ -240,6 +246,7 @@ impl App {
         self.renderer.configure_layer(&layer);
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
+        // SAFETY: a standard pasteboard type constant.
         view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
         let delegate = WindowDelegate::new(mtm);
         window.setContentView(Some(&view));
@@ -335,13 +342,40 @@ impl App {
             let active = self.active();
             self.last_notified.remove(&active);
         }
+        self.blink_restart();
         self.redraw(false);
+    }
+
+    /// FR-VT-11: with `cursor_blink` on, the cursor blinks while the window has
+    /// focus and can be seen. Otherwise no timer runs at all (NFR-IDLE-2: at most
+    /// two wakeups a second while blinking).
+    fn blinking(&self) -> bool {
+        self.config.cursor_blink && self.focused && self.visible && self.window_shown
+    }
+
+    /// Shows the cursor and starts blinking over (after a key, a focus change).
+    fn blink_restart(&mut self) {
+        self.blink_off = false;
+        self.blink_gen = self.blink_gen.wrapping_add(1);
+        if self.blinking() {
+            schedule_blink(self.blink_gen);
+        }
+    }
+
+    pub fn blink_tick(&mut self, generation: u64) {
+        if generation != self.blink_gen || !self.blinking() {
+            return;
+        }
+        self.blink_off = !self.blink_off;
+        self.redraw(false);
+        schedule_blink(generation);
     }
 
     pub fn occlusion_changed(&mut self) {
         let visible =
             self.window.as_ref().is_some_and(|w| w.occlusionState().contains(NSWindowOcclusionState::Visible));
         self.visible = visible;
+        self.blink_restart();
         if visible {
             // Draw what accumulated and give the credit back.
             self.redraw(false);
@@ -371,7 +405,7 @@ impl App {
             hover_tab: self.hover_tab,
             selection: self.selection,
             focused: self.focused,
-            cursor_on: true,
+            cursor_on: !self.blink_off,
             marked: &self.marked,
             banner: self.banner.as_deref(),
             renaming: self.renaming.as_ref().map(|(id, s)| (*id, s.as_str())),
@@ -428,6 +462,16 @@ impl App {
                 Note::Error(e) => self.banner = Some(e),
                 Note::Disconnected => self.connected = false,
                 Note::Focus(session) => self.focus_session(session),
+                Note::PasteTaken(session) => {
+                    self.paste.taken(session);
+                    self.pump_paste();
+                }
+                Note::Closed(session) => {
+                    // The rest of a paste into a closed tab has nowhere to go.
+                    if self.paste.session() == Some(session) {
+                        let _ = self.paste.cancel();
+                    }
+                }
                 Note::Bell(session) => self.maybe_notify(session, None),
                 Note::Exited { session, code } => self.maybe_notify(session, Some(format!("exited with code {code}"))),
                 Note::StatusChanged { session, status, message } => {
@@ -617,7 +661,7 @@ impl App {
                     if let Some(c) = c.filter(|c| (*c as u32) < 0x20 || *c == '\x7f') {
                         if c == '\x03' {
                             // Ctrl+C also stops a paste in progress (FR-IN-6).
-                            self.paste_queue.clear();
+                            self.cancel_paste();
                         }
                         let mut b = [0u8; 4];
                         self.input(c.encode_utf8(&mut b).as_bytes());
@@ -630,7 +674,7 @@ impl App {
                 match c.filter(char::is_ascii).or_else(|| keys::qwerty(e.keyCode())) {
                     Some(c) => {
                         if mods.ctrl && c == 'c' {
-                            self.paste_queue.clear();
+                            self.cancel_paste();
                         }
                         Key::Char(c)
                     }
@@ -727,6 +771,10 @@ impl App {
         if active == 0 {
             return;
         }
+        if self.blink_off || self.blinking() {
+            // Typing shows the cursor at once.
+            self.blink_restart();
+        }
         if self.selection.is_some() && !self.selecting {
             self.selection = None;
         }
@@ -758,24 +806,31 @@ impl App {
         let Some(text) = pb.stringForType(unsafe { NSPasteboardTypeString }) else { return };
         let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
         let bytes = keys::paste_bytes(&text.to_string(), bracketed);
-        self.paste_queue.extend(bytes);
+        self.start_paste(&bytes);
+    }
+
+    fn start_paste(&mut self, bytes: &[u8]) {
+        let active = self.active();
+        if active == 0 {
+            return;
+        }
+        if let Some((session, end)) = self.paste.push(active, bytes) {
+            self.send(&Msg::Input { session, bytes: end });
+        }
         self.pump_paste();
     }
 
-    /// FR-IN-6: a large paste goes in portions between other events, so the window
-    /// stays responsive and Ctrl+C can drop the rest.
+    /// FR-IN-6: a large paste goes in pieces, the next one when fermad has passed
+    /// the previous one to the program, so Ctrl+C can drop the rest.
     pub fn pump_paste(&mut self) {
-        if self.paste_queue.is_empty() {
-            return;
+        if let Some((session, piece)) = self.paste.next_piece() {
+            self.send(&Msg::Paste { session, bytes: &piece });
         }
-        let n = self.paste_queue.len().min(256 * 1024);
-        let chunk: Vec<u8> = self.paste_queue.drain(..n).collect();
-        let active = self.active();
-        self.send(&Msg::Input { session: active, bytes: &chunk });
-        if !self.paste_queue.is_empty() {
-            dispatch2::DispatchQueue::main().exec_async(|| later(|a| a.pump_paste()));
-        } else {
-            self.paste_queue = std::collections::VecDeque::new();
+    }
+
+    fn cancel_paste(&mut self) {
+        if let Some((session, end)) = self.paste.cancel() {
+            self.send(&Msg::Input { session, bytes: end });
         }
     }
 
@@ -801,8 +856,7 @@ impl App {
             // Same path as a paste: wrapped when the program asked for bracketed paste.
             let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
             let bytes = keys::paste_bytes(&joined, bracketed);
-            self.paste_queue.extend(bytes);
-            self.pump_paste();
+            self.start_paste(&bytes);
         }
     }
 
@@ -1144,12 +1198,27 @@ fn set_clipboard(text: &str) {
     pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
 }
 
+/// Cmd+click on a link. A file link is shown in Finder, never opened: the
+/// visible text of a link can say anything, and opening could run the file.
 fn open_url(uri: &str) {
-    if uri.starts_with("http://")
-        || uri.starts_with("https://")
-        || uri.starts_with("file://")
-        || uri.starts_with("mailto:")
-    {
-        let _ = std::process::Command::new("/usr/bin/open").arg(uri).spawn();
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    if uri.starts_with("file://") {
+        cmd.arg("-R");
+    } else if !(uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("mailto:")) {
+        return;
     }
+    if let Ok(child) = cmd.arg(uri).spawn() {
+        reap(child);
+    }
+}
+
+fn schedule_blink(generation: u64) {
+    if let Ok(t) = dispatch2::DispatchTime::try_from(Duration::from_millis(500)) {
+        let _ = dispatch2::DispatchQueue::main().after(t, move || later(move |a| a.blink_tick(generation)));
+    }
+}
+
+/// Waits for a child on a small thread so that it does not stay a zombie.
+fn reap(mut child: std::process::Child) {
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || child.wait());
 }

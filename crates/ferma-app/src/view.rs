@@ -165,9 +165,12 @@ define_class!(
         }
     }
 
+    // SAFETY: NSObject already conforms to NSObjectProtocol; nothing is overridden.
     unsafe impl NSObjectProtocol for FermaView {}
 
     // IME and dead keys (FR-IN-3).
+    // SAFETY: every method below has the selector and argument types of the
+    // NSTextInputClient protocol; they run on the main thread only.
     unsafe impl NSTextInputClient for FermaView {
         #[unsafe(method(insertText:replacementRange:))]
         unsafe fn insertText_replacementRange(&self, string: &AnyObject, _range: NSRange) {
@@ -239,6 +242,8 @@ define_class!(
     }
 
     // Dropped files paste their paths (FR-IN-7).
+    // SAFETY: the methods below have the selectors and argument types of the
+    // protocol; they run on the main thread only.
     unsafe impl NSDraggingDestination for FermaView {
         #[unsafe(method(draggingEntered:))]
         fn draggingEntered(&self, _sender: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
@@ -281,8 +286,11 @@ define_class!(
     #[name = "FermaWindowDelegate"]
     pub struct WindowDelegate;
 
+    // SAFETY: NSObject already conforms to NSObjectProtocol; nothing is overridden.
     unsafe impl NSObjectProtocol for WindowDelegate {}
 
+    // SAFETY: the methods below have the selectors and argument types of the
+    // protocol; they run on the main thread only.
     unsafe impl NSWindowDelegate for WindowDelegate {
         #[unsafe(method(windowDidResize:))]
         fn windowDidResize(&self, _n: &NSNotification) {
@@ -333,8 +341,11 @@ define_class!(
     #[name = "FermaAppDelegate"]
     pub struct AppDelegate;
 
+    // SAFETY: NSObject already conforms to NSObjectProtocol; nothing is overridden.
     unsafe impl NSObjectProtocol for AppDelegate {}
 
+    // SAFETY: the methods below have the selectors and argument types of the
+    // protocol; they run on the main thread only.
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn applicationShouldTerminateAfterLastWindowClosed(&self, _app: &NSApplication) -> bool {

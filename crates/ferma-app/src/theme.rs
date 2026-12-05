@@ -63,12 +63,9 @@ fn rgb(c: [u8; 3]) -> Rgba {
 
 impl Theme {
     pub fn from_config(c: &Config) -> Theme {
-        let (base16, fg, bg, cursor, sel, bar, bar_active, bar_text, bar_dim) = match c.theme {
+        let (base16, sel, bar, bar_active, bar_text, bar_dim) = match c.theme {
             ThemeName::Dark => (
                 DARK16,
-                [0xd8, 0xd8, 0xd8],
-                [0x1e, 0x1e, 0x1e],
-                [0xd8, 0xd8, 0xd8],
                 [0x3e, 0x51, 0x6e],
                 [0x16, 0x16, 0x16],
                 [0x2a, 0x2a, 0x2a],
@@ -77,9 +74,6 @@ impl Theme {
             ),
             ThemeName::Light => (
                 LIGHT16,
-                [0x38, 0x3a, 0x42],
-                [0xfa, 0xfa, 0xfa],
-                [0x38, 0x3a, 0x42],
                 [0xc8, 0xd8, 0xf0],
                 [0xe6, 0xe6, 0xe6],
                 [0xfa, 0xfa, 0xfa],
@@ -100,10 +94,11 @@ impl Theme {
             let v = (8 + n * 10) as u8;
             *p = Rgba::rgb(v, v, v);
         }
+        let [fg, bg, cursor] = c.terminal_colors();
         Theme {
-            foreground: rgb(c.colors.foreground.unwrap_or(fg)),
-            background: rgb(c.colors.background.unwrap_or(bg)),
-            cursor: rgb(c.colors.cursor.unwrap_or(cursor)),
+            foreground: rgb(fg),
+            background: rgb(bg),
+            cursor: rgb(cursor),
             selection: rgb(c.colors.selection.unwrap_or(sel)),
             palette,
             bar: rgb(bar),

@@ -241,7 +241,12 @@ impl FrameReader {
 
     /// Returns memory after a burst of large frames.
     pub fn shrink(&mut self) {
-        if self.start == self.end && self.buf.len() > 256 * 1024 {
+        self.shrink_to(256 * 1024);
+    }
+
+    /// Frees the buffer when it is empty and larger than `limit`.
+    pub fn shrink_to(&mut self, limit: usize) {
+        if self.start == self.end && self.buf.len() > limit {
             self.buf = Vec::new();
             self.start = 0;
             self.end = 0;

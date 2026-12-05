@@ -58,6 +58,7 @@ fn main() {
         warm_total: config.warm_total_bytes,
         cold_total: config.cold_total_bytes,
         default_command: config.command.clone(),
+        colors: config.terminal_colors(),
         ..Settings::default()
     };
     let mut foreground = false;

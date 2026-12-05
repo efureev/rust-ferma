@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -353,6 +353,12 @@ pub enum Msg<'a> {
         session: u32,
         bytes: &'a [u8],
     },
+    /// A piece of a paste (FR-IN-6). The next piece waits for `PasteTaken`, so
+    /// at most one piece is queued and Ctrl+C can drop the rest.
+    Paste {
+        session: u32,
+        bytes: &'a [u8],
+    },
     Resize {
         session: u32,
         cols: u16,
@@ -426,6 +432,10 @@ pub enum Msg<'a> {
         session: u32,
         what: &'a str,
     },
+    /// The last `Paste` piece of this client went to the program (or the session is gone).
+    PasteTaken {
+        session: u32,
+    },
 }
 
 mod ty {
@@ -451,6 +461,7 @@ mod ty {
     pub const TAB_CLOSE: u16 = 20;
     pub const TAB_MOVE: u16 = 21;
     pub const SHUTDOWN: u16 = 22;
+    pub const PASTE: u16 = 23;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -462,6 +473,7 @@ mod ty {
     pub const TEXT: u16 = 108;
     pub const WINDOW_STATE: u16 = 109;
     pub const CONFIRM_CLOSE: u16 = 110;
+    pub const PASTE_TAKEN: u16 = 111;
 }
 
 pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
@@ -482,6 +494,7 @@ impl<'a> Msg<'a> {
             Msg::Attach { .. } => ATTACH,
             Msg::Detach => DETACH,
             Msg::Input { .. } => INPUT,
+            Msg::Paste { .. } => PASTE,
             Msg::Resize { .. } => RESIZE,
             Msg::FrameReady => FRAME_READY,
             Msg::Viewport { .. } => VIEWPORT,
@@ -504,6 +517,7 @@ impl<'a> Msg<'a> {
             Msg::Text { .. } => TEXT,
             Msg::WindowState { .. } => WINDOW_STATE,
             Msg::ConfirmClose { .. } => CONFIRM_CLOSE,
+            Msg::PasteTaken { .. } => PASTE_TAKEN,
         };
         let start = begin_frame(out, t);
         match *self {
@@ -523,7 +537,8 @@ impl<'a> Msg<'a> {
             | Msg::Focus { session }
             | Msg::ClearHistory { session }
             | Msg::TabActivate { session }
-            | Msg::Created { session } => put_u32(out, session),
+            | Msg::Created { session }
+            | Msg::PasteTaken { session } => put_u32(out, session),
             Msg::Rename { session, name } => {
                 put_u32(out, session);
                 put_str(out, name);
@@ -538,7 +553,7 @@ impl<'a> Msg<'a> {
                 put_u16(out, cols);
                 put_u16(out, rows);
             }
-            Msg::Input { session, bytes } => {
+            Msg::Input { session, bytes } | Msg::Paste { session, bytes } => {
                 put_u32(out, session);
                 put_bytes(out, bytes);
             }
@@ -592,6 +607,12 @@ impl<'a> Msg<'a> {
             }
         }
         end_frame(out, start);
+        if out.len() - start - 4 > MAX_FRAME {
+            // The receiver would refuse the frame and drop the connection; an
+            // error keeps the connection usable.
+            out.truncate(start);
+            Msg::Error { text: "message too large" }.encode(out);
+        }
     }
 
     pub fn decode(t: u16, payload: &'a [u8]) -> Result<Msg<'a>> {
@@ -626,6 +647,7 @@ impl<'a> Msg<'a> {
             ATTACH => Msg::Attach { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             RESIZE => Msg::Resize { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             INPUT => Msg::Input { session: d.u32()?, bytes: d.bytes()? },
+            PASTE => Msg::Paste { session: d.u32()?, bytes: d.bytes()? },
             VIEWPORT => Msg::Viewport { session: d.u32()?, offset: d.u64()? },
             COPY => Msg::Copy {
                 request: d.u32()?,
@@ -651,6 +673,7 @@ impl<'a> Msg<'a> {
             TEXT => Msg::Text { request: d.u32()?, utf8: d.str()? },
             WINDOW_STATE => Msg::WindowState { active: d.u32()?, tabs: List::decode(d)? },
             CONFIRM_CLOSE => Msg::ConfirmClose { session: d.u32()?, what: d.str()? },
+            PASTE_TAKEN => Msg::PasteTaken { session: d.u32()? },
             other => return Err(ProtoError::UnknownType(other)),
         })
     }

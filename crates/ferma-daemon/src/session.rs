@@ -66,6 +66,13 @@ pub struct Session {
     pub changed: bool,
     pub bytes_read: u64,
     pub panics: u32,
+    /// Settings of the screen, kept to rebuild it after a panic (ADR-0007).
+    pub config: Config,
+    /// Clients waiting for `PasteTaken` (FR-IN-6).
+    pub paste_waiters: Vec<usize>,
+    /// When the session was last shown; the warm budget of all sessions takes from
+    /// those shown longest ago (ADR-0006).
+    pub last_shown: Instant,
 }
 
 pub struct NewSession {
@@ -76,10 +83,10 @@ pub struct NewSession {
     pub cols: u16,
     pub rows: u16,
     pub socket: PathBuf,
-    pub history_rows: usize,
     pub history_dir: PathBuf,
     pub budgets: Budgets,
     pub worker: Option<Worker>,
+    pub config: Config,
 }
 
 /// Environment variables passed through from the daemon; the login shell builds the rest (FR-SES-3).
@@ -133,15 +140,14 @@ impl Session {
             // environment are the same as in an ordinary terminal.
             spec.args = ["-l", "-c", "exec \"$@\"", "ferma"].iter().map(OsString::from).collect();
             spec.args.extend(n.argv.iter().map(OsString::from));
-            n.argv.join(" ")
+            crate::daemon::printable(&n.argv.join(" "), 4096)
         };
         let pty = Pty::spawn(&spec)?;
         let now = Instant::now();
-        let config = Config { max_history: n.history_rows, ..Config::default() };
         Ok(Session {
             id: n.id,
             pty,
-            term: Terminal::new(n.cols as usize, n.rows as usize, config),
+            term: Terminal::new(n.cols as usize, n.rows as usize, n.config.clone()),
             history: History::new(n.id as u64, n.history_dir, n.budgets, n.worker),
             name: n.name,
             title: String::new(),
@@ -167,6 +173,9 @@ impl Session {
             changed: false,
             bytes_read: 0,
             panics: 0,
+            config: n.config,
+            paste_waiters: Vec::new(),
+            last_shown: now,
         })
     }
 

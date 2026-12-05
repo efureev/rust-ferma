@@ -28,7 +28,7 @@ impl Conn {
         if let Ok(c) = Conn::connect(path) {
             return Ok(c);
         }
-        Command::new(daemon)
+        let mut child = Command::new(daemon)
             .arg("--socket")
             .arg(path)
             .stdin(Stdio::null())
@@ -36,6 +36,10 @@ impl Conn {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| io::Error::new(e.kind(), format!("cannot start {}: {e}", daemon.display())))?;
+        // fermad stays our child after setsid: wait for it so that it does not
+        // remain a zombie if it exits first (it outlives fermactl, then launchd reaps it).
+        let _ =
+            std::thread::Builder::new().name("fermad-reaper".into()).stack_size(64 * 1024).spawn(move || child.wait());
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             match Conn::connect(path) {
@@ -64,6 +68,9 @@ impl Conn {
 
     /// Blocks until a whole message arrives.
     pub fn recv(&mut self) -> io::Result<Msg<'_>> {
+        // The buffer grows to the largest message; a big copy (up to 12 MiB) is given
+        // back, while full screens of a large window (up to about 4 MiB) keep it.
+        self.reader.shrink_to(8 << 20);
         while !self.reader.has_frame()? {
             if self.reader.read_from(&mut self.stream)? == 0 {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "fermad closed the connection"));

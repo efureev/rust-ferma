@@ -55,6 +55,22 @@ pub struct Config {
     pub notify_interval: f64,
 }
 
+impl Config {
+    /// Text, background and cursor colours after the theme and the overrides. The
+    /// window draws with them and fermad reports them to programs (OSC 10/11/12).
+    pub fn terminal_colors(&self) -> [[u8; 3]; 3] {
+        let base = match self.theme {
+            ThemeName::Dark => [[0xd8; 3], [0x1e; 3], [0xd8; 3]],
+            ThemeName::Light => [[0x38, 0x3a, 0x42], [0xfa; 3], [0x38, 0x3a, 0x42]],
+        };
+        [
+            self.colors.foreground.unwrap_or(base[0]),
+            self.colors.background.unwrap_or(base[1]),
+            self.colors.cursor.unwrap_or(base[2]),
+        ]
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {

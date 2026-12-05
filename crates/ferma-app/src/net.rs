@@ -13,13 +13,37 @@ use ferma_app::draw::Tab;
 #[derive(Debug)]
 pub enum Note {
     Bell(u32),
-    Notification { session: u32, title: String, body: String },
-    StatusChanged { session: u32, status: Status, message: String },
-    Exited { session: u32, code: i32 },
-    Clipboard { session: u32, data: Vec<u8> },
-    Text { request: u32, text: String },
-    Confirm { session: u32, what: String },
+    Notification {
+        session: u32,
+        title: String,
+        body: String,
+    },
+    StatusChanged {
+        session: u32,
+        status: Status,
+        message: String,
+    },
+    Exited {
+        session: u32,
+        code: i32,
+    },
+    Clipboard {
+        session: u32,
+        data: Vec<u8>,
+    },
+    Text {
+        request: u32,
+        text: String,
+    },
+    Confirm {
+        session: u32,
+        what: String,
+    },
     Focus(u32),
+    /// fermad passed the last paste piece to the program (FR-IN-6).
+    PasteTaken(u32),
+    /// The session is gone (its tab was closed).
+    Closed(u32),
     Error(String),
     Disconnected,
 }
@@ -108,6 +132,7 @@ pub fn spawn(mut conn: Conn, shared: SharedRef, wake: fn()) {
                             Event::Exited(code) => Some(Note::Exited { session, code }),
                             Event::Clipboard(data) => Some(Note::Clipboard { session, data: data.to_vec() }),
                             Event::Focus => Some(Note::Focus(session)),
+                            Event::Closed => Some(Note::Closed(session)),
                             _ => None,
                         };
                         if let Some(n) = note {
@@ -117,6 +142,7 @@ pub fn spawn(mut conn: Conn, shared: SharedRef, wake: fn()) {
                     Msg::Text { request, utf8 } => s.notes.push(Note::Text { request, text: utf8.into() }),
                     Msg::ConfirmClose { session, what } => s.notes.push(Note::Confirm { session, what: what.into() }),
                     Msg::Error { text } => s.notes.push(Note::Error(text.into())),
+                    Msg::PasteTaken { session } => s.notes.push(Note::PasteTaken(session)),
                     _ => {}
                 }
                 drop(s);

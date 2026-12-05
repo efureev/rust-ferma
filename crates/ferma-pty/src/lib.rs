@@ -465,8 +465,8 @@ impl Drop for RawMode {
     }
 }
 
-/// Peak resident memory of this process in bytes (`phys_footprint` would need
-/// proc_pid_rusage; this is enough for stats).
+/// Physical footprint of this process in bytes, as Activity Monitor shows it
+/// (`ri_phys_footprint` of proc_pid_rusage).
 pub fn self_footprint() -> u64 {
     // SAFETY: rusage_info_v2 is plain data; proc_pid_rusage writes at most its size.
     unsafe {

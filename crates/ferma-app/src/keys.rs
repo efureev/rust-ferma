@@ -250,6 +250,79 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     out
 }
 
+/// Largest piece of a paste in flight (docs/architecture.md, section 6.5).
+pub const PASTE_PIECE: usize = 64 * 1024;
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// A paste going out piece by piece (FR-IN-6): the next piece waits until fermad
+/// says the previous one reached the program, so at most one piece is queued
+/// anywhere and Ctrl+C drops the rest. The paste stays with the tab it began in.
+#[derive(Default)]
+pub struct PasteQueue {
+    session: u32,
+    queue: std::collections::VecDeque<u8>,
+    waiting: bool,
+    /// A bracketed paste was started and its end marker has not gone out.
+    open: bool,
+}
+
+impl PasteQueue {
+    pub fn session(&self) -> Option<u32> {
+        (!self.queue.is_empty() || self.open).then_some(self.session)
+    }
+
+    /// Adds bytes from [`paste_bytes`] for `session`. A paste still going to another
+    /// session is cancelled first: the bytes that close it come back.
+    pub fn push(&mut self, session: u32, bytes: &[u8]) -> Option<(u32, &'static [u8])> {
+        let cancelled = if self.session != session { self.cancel() } else { None };
+        self.session = session;
+        self.queue.extend(bytes);
+        cancelled
+    }
+
+    /// The next piece to send, unless one is in flight.
+    pub fn next_piece(&mut self) -> Option<(u32, Vec<u8>)> {
+        if self.waiting || self.queue.is_empty() {
+            return None;
+        }
+        let mut n = self.queue.len().min(PASTE_PIECE);
+        if n < self.queue.len() {
+            // Never cut a marker in two: ESC only comes in markers of a bracketed paste.
+            if let Some(k) = (1..PASTE_END.len()).find(|&k| n > k && self.queue[n - k] == 0x1b) {
+                n -= k;
+            }
+        }
+        let piece: Vec<u8> = self.queue.drain(..n).collect();
+        for w in piece.windows(PASTE_END.len()) {
+            match w {
+                b"\x1b[200~" => self.open = true,
+                b"\x1b[201~" => self.open = false,
+                _ => {}
+            }
+        }
+        if self.queue.is_empty() {
+            self.queue = Default::default();
+        }
+        self.waiting = true;
+        Some((self.session, piece))
+    }
+
+    /// fermad took the piece in flight.
+    pub fn taken(&mut self, session: u32) {
+        if session == self.session {
+            self.waiting = false;
+        }
+    }
+
+    /// Drops what is not sent yet. Returns the end marker when a bracketed paste
+    /// was cut, so the program leaves paste mode before the Ctrl+C that follows.
+    pub fn cancel(&mut self) -> Option<(u32, &'static [u8])> {
+        self.queue = Default::default();
+        self.waiting = false;
+        std::mem::take(&mut self.open).then_some((self.session, PASTE_END))
+    }
+}
+
 /// A path quoted for the shell, for dropped files (FR-IN-7). File names may hold
 /// newlines or ESC; those go as ANSI-C escapes (\xNN inside $'...') so that
 /// dropping a file can never press Enter or send a control sequence.

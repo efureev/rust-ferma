@@ -28,8 +28,11 @@ define_class!(
     #[name = "FermaNotificationDelegate"]
     pub struct NotificationDelegate;
 
+    // SAFETY: NSObject already conforms to NSObjectProtocol; nothing is overridden.
     unsafe impl NSObjectProtocol for NotificationDelegate {}
 
+    // SAFETY: both methods have the selectors and argument types of the
+    // UNUserNotificationCenterDelegate protocol and call each completion handler once.
     unsafe impl UNUserNotificationCenterDelegate for NotificationDelegate {
         #[unsafe(method(userNotificationCenter:willPresentNotification:withCompletionHandler:))]
         fn will_present(
