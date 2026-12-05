@@ -399,10 +399,16 @@ impl App {
                     set_clipboard(&text);
                 }
                 Note::Text { .. } => {}
-                Note::Clipboard(data) => {
-                    // OSC 52 write (FR-VT-7): allowed, with a notice.
-                    set_clipboard(&String::from_utf8_lossy(&data));
-                    self.banner = Some("a program copied text to the clipboard".into());
+                Note::Clipboard { session, data } => {
+                    // OSC 52 write (FR-VT-7): allowed with a notice, and only from the
+                    // tab in front of the user; background tabs cannot replace it.
+                    if session == self.active() && self.window_shown {
+                        set_clipboard(&String::from_utf8_lossy(&data));
+                        let n =
+                            self.shared.lock().unwrap().tabs.iter().position(|t| t.id == session).map_or(0, |i| i + 1);
+                        self.banner =
+                            Some(format!("the program in tab {n} copied {} bytes to the clipboard", data.len()));
+                    }
                 }
                 Note::Confirm { session, what } => confirms.push((session, what)),
                 Note::Error(e) => self.banner = Some(e),
@@ -695,7 +701,10 @@ impl App {
         let text: Vec<String> = paths.iter().map(|p| keys::shell_quote(p)).collect();
         if !text.is_empty() {
             let joined = text.join(" ") + " ";
-            self.input(joined.as_bytes());
+            // Same path as a paste: wrapped when the program asked for bracketed paste.
+            let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
+            let bytes = keys::paste_bytes(&joined, bracketed);
+            self.input(&bytes);
         }
     }
 

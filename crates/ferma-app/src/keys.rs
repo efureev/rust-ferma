@@ -195,10 +195,30 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     out
 }
 
-/// A path quoted for the shell, for dropped files (FR-IN-7).
+/// A path quoted for the shell, for dropped files (FR-IN-7). File names may hold
+/// newlines or ESC; those go as ANSI-C escapes (\xNN inside $'...') so that
+/// dropping a file can never press Enter or send a control sequence.
 pub fn shell_quote(path: &str) -> String {
     if !path.is_empty() && path.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-+,:@%".contains(&b)) {
         return path.to_string();
+    }
+    if path.chars().any(char::is_control) {
+        let mut out = String::from("$'");
+        for c in path.chars() {
+            match c {
+                '\'' => out.push_str("\\'"),
+                '\\' => out.push_str("\\\\"),
+                c if c.is_control() => {
+                    let mut b = [0u8; 4];
+                    for byte in c.encode_utf8(&mut b).bytes() {
+                        out.push_str(&format!("\\x{byte:02x}"));
+                    }
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('\'');
+        return out;
     }
     format!("'{}'", path.replace('\'', "'\\''"))
 }
@@ -242,7 +262,7 @@ mod tests {
 
     #[test]
     fn kitty_disambiguate_makes_shift_enter_distinct() {
-        // FR-VT-8: Shift+Enter in Claude Code.
+        // FR-VT-8: Shift+Enter in agent TUIs.
         let k = Modes { app_cursor: false, kitty: 1 };
         assert_eq!(enc(Key::Enter, SHIFT, k), "\x1b[13;2u");
         assert_eq!(enc(Key::Enter, NONE, k), "\r");
@@ -264,5 +284,9 @@ mod tests {
         // FR-IN-7.
         assert_eq!(shell_quote("/tmp/a.txt"), "/tmp/a.txt");
         assert_eq!(shell_quote("/tmp/my file's.png"), "'/tmp/my file'\\''s.png'");
+        // Security review: a newline or ESC in a name must not reach the shell raw.
+        let q = shell_quote("/tmp/a\nrm -rf ~\u{1b}[201~.txt");
+        assert!(!q.chars().any(char::is_control), "{q:?}");
+        assert_eq!(q, "$'/tmp/a\\x0arm -rf ~\\x1b[201~.txt'");
     }
 }

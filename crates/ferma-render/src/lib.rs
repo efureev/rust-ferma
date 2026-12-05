@@ -103,6 +103,9 @@ type CommandBuffer = ProtocolObject<dyn MTLCommandBuffer>;
 const MASK_START: usize = 1024;
 const COLOR_START: usize = 512;
 const ATLAS_MAX: usize = 4096;
+/// Distinct clusters cached before the cache and atlases start over.
+const MAX_CLUSTERS: usize = 4096;
+const MAX_CLUSTER_BYTES: usize = 64;
 
 pub struct Renderer {
     device: Retained<Device>,
@@ -328,6 +331,15 @@ impl Renderer {
     }
 
     fn cluster_glyph(&mut self, s: &str, variant: u8) -> Option<Glyph> {
+        // Clusters come from program output: bounded in length (as in ferma-core)
+        // and in number, so a stream of unique clusters cannot grow the cache.
+        if s.len() > MAX_CLUSTER_BYTES {
+            return None;
+        }
+        if self.clusters.len() >= MAX_CLUSTERS {
+            let (m, c) = (self.mask.width(), self.color.width());
+            self.reset_atlas(m, c);
+        }
         let v = (variant & 3) as usize;
         if let Some(slot) = self.clusters.get(s).and_then(|e| e[v]) {
             return slot;

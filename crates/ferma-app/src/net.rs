@@ -16,7 +16,7 @@ pub enum Note {
     Notification { session: u32, title: String, body: String },
     StatusChanged { session: u32, status: Status, message: String },
     Exited { session: u32, code: i32 },
-    Clipboard(Vec<u8>),
+    Clipboard { session: u32, data: Vec<u8> },
     Text { request: u32, text: String },
     Confirm { session: u32, what: String },
     Focus(u32),
@@ -106,7 +106,7 @@ pub fn spawn(mut conn: Conn, shared: SharedRef, wake: fn()) {
                                 Some(Note::StatusChanged { session, status, message: message.into() })
                             }
                             Event::Exited(code) => Some(Note::Exited { session, code }),
-                            Event::Clipboard(data) => Some(Note::Clipboard(data.to_vec())),
+                            Event::Clipboard(data) => Some(Note::Clipboard { session, data: data.to_vec() }),
                             Event::Focus => Some(Note::Focus(session)),
                             _ => None,
                         };
