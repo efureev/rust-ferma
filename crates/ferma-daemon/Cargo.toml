@@ -1,0 +1,27 @@
+[package]
+name = "ferma-daemon"
+description = "fermad: sessions, screens and tabs that outlive the window."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "fermad"
+path = "src/main.rs"
+
+[dependencies]
+ferma-client = { path = "../ferma-client" }
+ferma-config = { path = "../ferma-config" }
+ferma-core = { path = "../ferma-core" }
+ferma-proto = { path = "../ferma-proto" }
+ferma-pty = { path = "../ferma-pty" }
+# Event loop without a runtime (ADR-0005): kqueue, no threads of its own.
+mio = { version = "1", features = ["os-poll", "os-ext", "net"] }
+# SIGCHLD and termination signals as a pollable source.
+signal-hook = "0.3"
+signal-hook-mio = { version = "0.2", features = ["support-v1_0"] }

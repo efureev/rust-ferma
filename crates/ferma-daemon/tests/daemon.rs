@@ -1,0 +1,540 @@
+//! fermad end to end: a real daemon on a temporary socket, real shells in PTYs.
+
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use ferma_client::Conn;
+use ferma_proto::{ClientKind, Event, ListBuf, Mirror, Msg, Status, VERSION};
+
+struct Daemon {
+    child: Child,
+    socket: PathBuf,
+    dir: PathBuf,
+}
+
+impl Daemon {
+    fn start(extra: &[&str]) -> Daemon {
+        let dir = std::env::temp_dir().join(format!("fermad-test-{}-{}", std::process::id(), rand()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let socket = dir.join("fermad.sock");
+        let child = Command::new(env!("CARGO_BIN_EXE_fermad"))
+            .args(["--foreground", "--stay", "--socket"])
+            .arg(&socket)
+            .args(extra)
+            .env("SHELL", "/bin/sh")
+            .env("HOME", &dir)
+            .env("FERMA_CONFIG", dir.join("none.toml"))
+            .stdin(Stdio::null())
+            // FERMA_TEST_LOG=1 shows the daemon log.
+            .stderr(if std::env::var_os("FERMA_TEST_LOG").is_some() { Stdio::inherit() } else { Stdio::null() })
+            .spawn()
+            .unwrap();
+        let d = Daemon { child, socket, dir };
+        let end = Instant::now() + Duration::from_secs(5);
+        while Conn::connect(&d.socket).is_err() {
+            assert!(Instant::now() < end, "fermad did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        d
+    }
+
+    fn conn(&self, kind: ClientKind) -> Conn {
+        let mut c = Conn::connect(&self.socket).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.hello(kind).unwrap();
+        c
+    }
+
+    fn pid(&self) -> u32 {
+        self.child.id()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if let Ok(mut c) = Conn::connect(&self.socket) {
+            let _ = c.hello(ClientKind::Ctl);
+            let _ = c.send(&Msg::Shutdown);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Unique per test in this process: tests run in parallel and the clock is too coarse
+/// to tell them apart (two daemons on one socket shut each other down).
+fn rand() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn new_session(c: &mut Conn, argv: &[&str]) -> u32 {
+    let mut l = ListBuf::default();
+    for a in argv {
+        l.push_str(a);
+    }
+    c.send(&Msg::New { cwd: "/tmp", name: "", argv: l.as_list(), cols: 40, rows: 10 }).unwrap();
+    loop {
+        match c.recv().unwrap() {
+            Msg::Created { session } => return session,
+            Msg::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Row {
+    id: u32,
+    status: Status,
+    exit_code: i32,
+    pid: i32,
+}
+
+fn list(c: &mut Conn) -> Vec<Row> {
+    c.send(&Msg::List).unwrap();
+    loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            return l
+                .sessions()
+                .map(|s| {
+                    let s = s.unwrap();
+                    Row { id: s.id, status: s.status, exit_code: s.exit_code, pid: s.pid }
+                })
+                .collect();
+        }
+    }
+}
+
+fn wait_for(what: &str, timeout: Duration, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + timeout;
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success()
+}
+
+/// Reads updates until the mirror shows `needle`, giving credit after each frame.
+fn screen_until(c: &mut Conn, m: &mut Mirror, needle: &str) -> String {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < end, "screen never showed {needle:?}");
+        let mut got = false;
+        if let Msg::Screen(u) = c.recv().unwrap() {
+            m.apply(&u).unwrap();
+            got = true;
+        }
+        if got {
+            c.send(&Msg::FrameReady).unwrap();
+            let text: Vec<String> = (0..m.rows).map(|y| m.row_text(y)).collect();
+            let text = text.join("\n");
+            if text.contains(needle) {
+                return text;
+            }
+        }
+    }
+}
+
+#[test]
+fn session_runs_shows_screen_and_takes_input() {
+    // FR-SES-1, FR-SES-3, FR-CLI-6.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &["sh", "-c", "echo \"term=$TERM session=$FERMA_SESSION\"; read x; echo \"got $x\"; sleep 30"],
+    );
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, &format!("term=xterm-256color session={id}"));
+    v.send(&Msg::Input { session: id, bytes: "привет\r".as_bytes() }).unwrap();
+    screen_until(&mut v, &mut m, "got привет");
+    let rows = list(&mut c);
+    assert_eq!(rows.len(), 1);
+    assert!(alive(rows[0].pid));
+}
+
+#[test]
+fn kill_escalates_to_sigkill_for_programs_that_ignore_hangup() {
+    // FR-SES-4: SIGHUP, then SIGTERM, then SIGKILL; the session disappears.
+    let d = Daemon::start(&["--kill-grace", "0.3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "trap '' HUP TERM; echo ready; while :; do sleep 0.05; done"]);
+    std::thread::sleep(Duration::from_millis(300));
+    let pid = list(&mut c)[0].pid;
+    c.send(&Msg::Kill { session: id }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    assert!(list(&mut c).is_empty(), "the session leaves the list at once");
+    wait_for("the stubborn process to die", Duration::from_secs(5), || !alive(pid));
+}
+
+#[test]
+fn exit_codes_and_default_shell_exit() {
+    // FR-SES-5: a custom command stays with its code; the default shell's exit 0 closes the tab.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "exit 3"]);
+    wait_for("exit status", Duration::from_secs(5), || {
+        list(&mut c).iter().any(|r| r.id == id && r.status == Status::Exited && r.exit_code == 3)
+    });
+    let shell = new_session(&mut c, &[]);
+    c.send(&Msg::Input { session: shell, bytes: b"exit 0\r" }).unwrap();
+    wait_for("the shell tab to close", Duration::from_secs(5), || list(&mut c).iter().all(|r| r.id != shell));
+    assert!(list(&mut c).iter().any(|r| r.id == id), "the finished command stays");
+}
+
+#[test]
+fn statuses_follow_hooks_terminal_signals_and_silence() {
+    // FR-AG-2: explicit beats terminal signals, terminal signals beat heuristics.
+    let d = Daemon::start(&["--idle-after", "0.3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "echo hi; read x; printf '\\a'; read y; echo more; sleep 30"]);
+    let status = |c: &mut Conn| list(c).into_iter().find(|r| r.id == id).unwrap().status;
+    wait_for("idle after silence", Duration::from_secs(5), || status(&mut c) == Status::Idle);
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    wait_for("BEL means waiting", Duration::from_secs(5), || status(&mut c) == Status::Waiting);
+    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "" }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(status(&mut c), Status::Working, "silence does not override an explicit status");
+}
+
+#[test]
+fn frames_need_credit() {
+    // Section 5.3: without FrameReady there is at most one update in flight.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id =
+        new_session(&mut c, &["sh", "-c", "i=0; while [ $i -lt 3000 ]; do echo line $i; i=$((i+1)); done; sleep 30"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut frames = 0;
+    while let Ok(m) = v.recv() {
+        if matches!(m, Msg::Screen(_)) {
+            frames += 1;
+        }
+    }
+    assert_eq!(frames, 1);
+    v.send(&Msg::FrameReady).unwrap();
+    v.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    assert!(matches!(v.recv().unwrap(), Msg::Screen(_)));
+}
+
+#[test]
+fn old_protocol_gets_a_clear_message() {
+    // NFR-REL-7.
+    let d = Daemon::start(&[]);
+    let mut c = Conn::connect(&d.socket).unwrap();
+    c.send(&Msg::Hello { version: VERSION + 1, kind: ClientKind::Window }).unwrap();
+    match c.recv().unwrap() {
+        Msg::Error { text } => assert!(text.contains("protocol version"), "{text}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn window_tabs_are_kept_by_the_daemon() {
+    // FR-TAB-9, NFR-REL-1: tabs, order and the active tab survive the window.
+    let d = Daemon::start(&[]);
+    let tabs = |c: &mut Conn| -> (u32, Vec<u32>) {
+        loop {
+            if let Msg::WindowState { active, tabs } = c.recv().unwrap() {
+                return (active, tabs.sessions().map(|s| s.unwrap().id).collect());
+            }
+        }
+    };
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    let (active, first) = tabs(&mut w);
+    assert_eq!(first.len(), 1, "an empty window gets a shell");
+    assert_eq!(active, first[0]);
+    w.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    let (active, two) = tabs(&mut w);
+    assert_eq!(two.len(), 2);
+    assert_eq!(active, two[1]);
+    w.send(&Msg::TabMove { session: two[1], index: 0 }).unwrap();
+    let (_, moved) = tabs(&mut w);
+    assert_eq!(moved, vec![two[1], two[0]]);
+    drop(w);
+    let mut again = d.conn(ClientKind::Window);
+    again.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    let (active2, restored) = tabs(&mut again);
+    assert_eq!(restored, moved);
+    assert_eq!(active2, two[1]);
+    again.send(&Msg::TabClose { session: two[1], force: true }).unwrap();
+    let (active3, left) = loop {
+        let (a, t) = tabs(&mut again);
+        if t.len() == 1 {
+            break (a, t);
+        }
+    };
+    assert_eq!(left, vec![two[0]]);
+    assert_eq!(active3, two[0]);
+}
+
+#[test]
+fn closing_a_busy_tab_asks_first() {
+    // FR-TAB-3.
+    let d = Daemon::start(&[]);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    let id = loop {
+        if let Msg::WindowState { active, .. } = w.recv().unwrap() {
+            break active;
+        }
+    };
+    w.send(&Msg::Input { session: id, bytes: b"sleep 30\r" }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    w.send(&Msg::TabClose { session: id, force: false }).unwrap();
+    loop {
+        match w.recv().unwrap() {
+            Msg::ConfirmClose { session, what } => {
+                assert_eq!(session, id);
+                assert_eq!(what, "sleep");
+                break;
+            }
+            Msg::SessionEvent { event: Event::Closed, .. } => panic!("closed without asking"),
+            _ => {}
+        }
+    }
+}
+
+fn wakeups(c: &mut Conn) -> u64 {
+    c.send(&Msg::Stats).unwrap();
+    loop {
+        if let Msg::Counters(l) = c.recv().unwrap() {
+            return l.counters().map(Result::unwrap).find(|(k, _)| *k == "daemon.wakeups").unwrap().1;
+        }
+    }
+}
+
+fn pids_of(pattern: &str) -> Vec<i32> {
+    let out = Command::new("pgrep").args(["-f", pattern]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
+}
+
+#[test]
+fn quiet_program_in_synchronized_output_does_not_spin() {
+    // NFR-IDLE-1 (review): a program left mode 2026 on and went quiet.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    new_session(&mut c, &["sh", "-c", "printf '\\033[?2026h'; sleep 30"]);
+    std::thread::sleep(Duration::from_millis(800));
+    let w0 = wakeups(&mut c);
+    std::thread::sleep(Duration::from_secs(2));
+    let w1 = wakeups(&mut c);
+    assert!(w1 - w0 < 20, "{} wakeups in 2 s", w1 - w0);
+}
+
+#[test]
+fn killing_a_busy_session_does_not_spin() {
+    // NFR-IDLE-1 (review): the idle deadline of a session being killed.
+    let d = Daemon::start(&["--idle-after", "0.3", "--kill-grace", "1"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "trap '' HUP TERM; while :; do echo x; sleep 0.2; done"]);
+    std::thread::sleep(Duration::from_millis(500));
+    c.send(&Msg::Kill { session: id }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    let w0 = wakeups(&mut c);
+    std::thread::sleep(Duration::from_millis(1500));
+    let w1 = wakeups(&mut c);
+    assert!(w1 - w0 < 50, "{} wakeups while killing", w1 - w0);
+}
+
+#[test]
+fn kill_reaches_background_jobs_in_the_leader_group() {
+    // FR-SES-4 (review): count processes, not groups.
+    let d = Daemon::start(&["--kill-grace", "0.3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let marker = format!("sleep 1001.{}", std::process::id());
+    let script = format!("(trap '' HUP; exec {marker}) & sleep 2002");
+    let id = new_session(&mut c, &["sh", "-c", &script]);
+    wait_for("the background job", Duration::from_secs(5), || !pids_of(&marker).is_empty());
+    c.send(&Msg::Kill { session: id }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    wait_for("the background job to die", Duration::from_secs(5), || pids_of(&marker).is_empty());
+}
+
+#[test]
+fn shutdown_stops_programs_that_ignore_hangup() {
+    // FR-SES-4 on shutdown (review).
+    let d = Daemon::start(&["--kill-grace", "0.3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let marker = format!("sleep 1002.{}", std::process::id());
+    let script = format!("trap '' HUP TERM; {marker}; sleep 5");
+    new_session(&mut c, &["sh", "-c", &script]);
+    wait_for("the program", Duration::from_secs(5), || !pids_of(&marker).is_empty());
+    c.send(&Msg::Shutdown).unwrap();
+    wait_for("everything to stop", Duration::from_secs(5), || pids_of(&marker).is_empty());
+}
+
+#[test]
+fn closing_a_tab_with_a_custom_command_asks_first() {
+    // FR-TAB-3 (review): `exec "$@"` makes the command the session leader.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sleep", "500"]);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::TabClose { session: id, force: false }).unwrap();
+    loop {
+        match w.recv().unwrap() {
+            Msg::ConfirmClose { session, what } => {
+                assert_eq!((session, what), (id, "sleep"));
+                break;
+            }
+            Msg::SessionEvent { event: Event::Closed, .. } => panic!("closed without asking"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn another_viewer_changing_the_width_sends_a_full_screen() {
+    // Review: attach froze after another client changed only the width.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "echo hi; sleep 30"]);
+    let mut a = d.conn(ClientKind::Attach);
+    a.send(&Msg::Attach { session: id, cols: 80, rows: 24 }).unwrap();
+    let mut ma = Mirror::default();
+    screen_until(&mut a, &mut ma, "hi");
+    let mut b = d.conn(ClientKind::Attach);
+    b.send(&Msg::Attach { session: id, cols: 100, rows: 24 }).unwrap();
+    loop {
+        if let Msg::Screen(u) = a.recv().unwrap() {
+            ma.apply(&u).expect("the update for the new width applies");
+            a.send(&Msg::FrameReady).unwrap();
+            if ma.cols == 100 {
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn viewers_learn_that_a_session_closed() {
+    // Review: attach waited forever after kill.
+    let d = Daemon::start(&["--kill-grace", "0.3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "sleep 30"]);
+    let mut a = d.conn(ClientKind::Attach);
+    a.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    c.send(&Msg::Kill { session: id }).unwrap();
+    loop {
+        if let Msg::SessionEvent { session, event: Event::Closed } = a.recv().unwrap() {
+            assert_eq!(session, id);
+            break;
+        }
+    }
+}
+
+#[test]
+fn bad_requests_get_errors() {
+    // Review: unknown session input, a client-set exit status, a huge argv count.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let expect_error = |c: &mut Conn| match c.recv().unwrap() {
+        Msg::Error { .. } => {}
+        other => panic!("{other:?}"),
+    };
+    c.send(&Msg::Input { session: 999, bytes: b"x" }).unwrap();
+    expect_error(&mut c);
+    c.send(&Msg::SetStatus { session: 999, status: Status::Exited, message: "" }).unwrap();
+    expect_error(&mut c);
+    let started = Instant::now();
+    c.send(&Msg::New { cwd: "", name: "", argv: ferma_proto::List { count: u32::MAX, data: &[] }, cols: 10, rows: 5 })
+        .unwrap();
+    expect_error(&mut c);
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(list(&mut c).is_empty(), "no session was started");
+}
+
+fn footprint(c: &mut Conn) -> u64 {
+    c.send(&Msg::Stats).unwrap();
+    loop {
+        if let Msg::Counters(l) = c.recv().unwrap() {
+            return l.counters().map(Result::unwrap).find(|(k, _)| *k == "daemon.footprint_bytes").unwrap().1;
+        }
+    }
+}
+
+fn open_fds(pid: u32) -> usize {
+    let out = Command::new("lsof").args(["-p", &pid.to_string()]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().count()
+}
+
+fn children(pid: u32) -> usize {
+    let out = Command::new("pgrep").args(["-P", &pid.to_string()]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().count()
+}
+
+/// AT-8, NFR-REL-4: run with
+/// `cargo test -p ferma-daemon --release --test daemon -- --ignored --nocapture`.
+#[test]
+#[ignore = "acceptance run, about a minute"]
+fn thousand_sessions_leave_no_trace() {
+    let d = Daemon::start(&["--kill-grace", "0.5"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let cycle = |c: &mut Conn| {
+        let id = new_session(c, &["sh", "-c", "echo hi; sleep 30"]);
+        c.send(&Msg::Kill { session: id }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    for _ in 0..20 {
+        cycle(&mut c);
+    }
+    wait_for("warm-up sessions to go", Duration::from_secs(10), || children(d.pid()) == 0);
+    let (fds0, procs0, mem0) = (open_fds(d.pid()), children(d.pid()), footprint(&mut c));
+    for i in 0..1000 {
+        cycle(&mut c);
+        if i % 100 == 99 {
+            eprintln!("{} cycles, {} child processes", i + 1, children(d.pid()));
+        }
+    }
+    wait_for("all sessions to go", Duration::from_secs(20), || children(d.pid()) == 0);
+    let (fds1, procs1, mem1) = (open_fds(d.pid()), children(d.pid()), footprint(&mut c));
+    eprintln!("descriptors {fds0} -> {fds1}, child processes {procs0} -> {procs1}, footprint {mem0} -> {mem1}");
+    assert_eq!(fds1, fds0, "descriptors leak");
+    assert_eq!(procs1, procs0, "processes leak");
+    // Allocator caches may keep a little; a leak of 1000 sessions would be megabytes.
+    assert!(mem1 <= mem0 + 512 * 1024, "footprint grew from {mem0} to {mem1}");
+}
+
+/// AT-7, NFR-IDLE-1: 10 idle shells, the daemon must not wake up.
+/// `FERMA_IDLE_SECS=600 cargo test -p ferma-daemon --release --test daemon idle -- --ignored --nocapture`
+#[test]
+#[ignore = "acceptance run, minutes"]
+fn idle_sessions_do_not_wake_the_daemon() {
+    let secs: u64 = std::env::var("FERMA_IDLE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    for _ in 0..10 {
+        new_session(&mut c, &[]);
+    }
+    // Let the shells print their prompts and the idle deadlines pass.
+    std::thread::sleep(Duration::from_secs(8));
+    let wakeups = |c: &mut Conn| -> u64 {
+        c.send(&Msg::Stats).unwrap();
+        loop {
+            if let Msg::Counters(l) = c.recv().unwrap() {
+                return l.counters().map(Result::unwrap).find(|(k, _)| *k == "daemon.wakeups").unwrap().1;
+            }
+        }
+    };
+    let w0 = wakeups(&mut c);
+    std::thread::sleep(Duration::from_secs(secs));
+    let w1 = wakeups(&mut c);
+    // Each Stats request itself wakes the daemon once.
+    eprintln!("wakeups in {secs} s: {}", w1 - w0 - 1);
+    assert!(w1 - w0 <= 2, "{} wakeups in {secs} s", w1 - w0);
+}

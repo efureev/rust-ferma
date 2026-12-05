@@ -1,0 +1,296 @@
+//! One session: a process in a pseudo-terminal, its screen and metadata.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime};
+
+use ferma_core::{Config, NoScrollback, Terminal};
+use ferma_proto::{SessionInfo, Status};
+use ferma_pty::{Pty, Signal, SpawnSpec};
+
+/// Steps of FR-SES-4: hang up, then SIGTERM, then SIGKILL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KillStage {
+    HungUp,
+    Terminated,
+    Killed,
+}
+
+pub struct Kill {
+    pub stage: KillStage,
+    pub deadline: Instant,
+}
+
+/// Where the current status came from (FR-AG-2), strongest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Explicit,
+    Terminal,
+    Heuristic,
+}
+
+pub struct Session {
+    pub id: u32,
+    pub pty: Pty,
+    pub term: Terminal,
+    pub name: String,
+    pub title: String,
+    /// From OSC 7 when the shell reports it.
+    pub cwd: String,
+    pub start_cwd: PathBuf,
+    pub command: String,
+    /// Started as the default login shell (FR-SES-5 closes the tab on exit 0).
+    pub default_shell: bool,
+    pub status: Status,
+    pub source: Source,
+    pub status_message: String,
+    pub exit_code: Option<i32>,
+    pub kill: Option<Kill>,
+    pub started: SystemTime,
+    pub last_output: Instant,
+    pub last_input: Instant,
+    /// Idle heuristic armed: silence since `last_output`.
+    pub idle_armed: bool,
+    pub activity: bool,
+    pub attention: bool,
+    pub sync_since: Option<Instant>,
+    /// The master returned EOF or an error; no more reads.
+    pub eof: bool,
+    pub writeq: VecDeque<u8>,
+    pub write_registered: bool,
+    /// Output processed since the last frame: cursor or modes may have changed.
+    pub changed: bool,
+    pub bytes_read: u64,
+    pub panics: u32,
+}
+
+pub struct NewSession {
+    pub id: u32,
+    pub argv: Vec<String>,
+    pub cwd: PathBuf,
+    pub name: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub socket: PathBuf,
+    pub history_rows: usize,
+}
+
+/// Environment variables passed through from the daemon; the login shell builds the rest (FR-SES-3).
+const PASS_ENV: &[&str] =
+    &["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"];
+
+fn environment(id: u32, socket: &std::path::Path) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            let k = k.to_string_lossy();
+            PASS_ENV.contains(&k.as_ref()) || k == "LANG" || k.starts_with("LC_")
+        })
+        .collect();
+    let mut set = |k: &str, v: OsString| {
+        env.retain(|(key, _)| key != k);
+        env.push((k.into(), v));
+    };
+    if std::env::var_os("PATH").is_none() {
+        set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into());
+    }
+    if std::env::var_os("LANG").is_none() {
+        set("LANG", "en_US.UTF-8".into());
+    }
+    set("TERM", "xterm-256color".into());
+    set("COLORTERM", "truecolor".into());
+    set("TERM_PROGRAM", "Ferma".into());
+    set("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION").into());
+    set("FERMA_SESSION", id.to_string().into());
+    set("FERMA_SOCKET", socket.as_os_str().to_owned());
+    env
+}
+
+impl Session {
+    pub fn spawn(n: NewSession) -> std::io::Result<Session> {
+        let shell = ferma_pty::user_shell();
+        let shell_name = shell.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "sh".into());
+        let default_shell = n.argv.is_empty();
+        let mut spec = SpawnSpec {
+            program: shell.clone(),
+            env: environment(n.id, &n.socket),
+            cwd: Some(n.cwd.clone()),
+            cols: n.cols,
+            rows: n.rows,
+            ..SpawnSpec::default()
+        };
+        let command = if default_shell {
+            spec.arg0 = Some(format!("-{shell_name}").into());
+            shell.to_string_lossy().into_owned()
+        } else {
+            // Through the login shell, so that PATH and the rest of the user's
+            // environment are the same as in an ordinary terminal.
+            spec.args = ["-l", "-c", "exec \"$@\"", "ferma"].iter().map(OsString::from).collect();
+            spec.args.extend(n.argv.iter().map(OsString::from));
+            n.argv.join(" ")
+        };
+        let pty = Pty::spawn(&spec)?;
+        let now = Instant::now();
+        let config = Config { max_history: n.history_rows, ..Config::default() };
+        Ok(Session {
+            id: n.id,
+            pty,
+            term: Terminal::new(n.cols as usize, n.rows as usize, config),
+            name: n.name,
+            title: String::new(),
+            cwd: String::new(),
+            start_cwd: n.cwd,
+            command,
+            default_shell,
+            status: Status::Unknown,
+            source: Source::Heuristic,
+            status_message: String::new(),
+            exit_code: None,
+            kill: None,
+            started: SystemTime::now(),
+            last_output: now,
+            last_input: now - Duration::from_secs(60),
+            idle_armed: false,
+            activity: false,
+            attention: false,
+            sync_since: None,
+            eof: false,
+            writeq: VecDeque::new(),
+            write_registered: false,
+            changed: false,
+            bytes_read: 0,
+            panics: 0,
+        })
+    }
+
+    /// Current directory: OSC 7, else the foreground process, else where it started.
+    pub fn current_dir(&self) -> PathBuf {
+        if !self.cwd.is_empty() {
+            return PathBuf::from(&self.cwd);
+        }
+        let pid = self.pty.foreground_group().unwrap_or(self.pty.pid());
+        ferma_pty::process_cwd(pid).unwrap_or_else(|| self.start_cwd.clone())
+    }
+
+    /// What runs in the session and would be stopped by closing it (FR-TAB-3):
+    /// the command of a custom session, or the foreground job of the shell.
+    pub fn busy_with(&self) -> Option<String> {
+        if self.exit_code.is_some() {
+            return None;
+        }
+        if !self.default_shell {
+            let first = self.command.split_whitespace().next().unwrap_or(&self.command);
+            return Some(first.rsplit('/').next().unwrap_or(first).to_string());
+        }
+        self.foreground_name()
+    }
+
+    /// Name of the foreground process when it is not the session's own process.
+    pub fn foreground_name(&self) -> Option<String> {
+        let g = self.pty.foreground_group()?;
+        if g == self.pty.pid() {
+            return None;
+        }
+        ferma_pty::process_name(g)
+    }
+
+    pub fn info<'a>(&'a self, fg: &'a str, cwd: &'a str) -> SessionInfo<'a> {
+        SessionInfo {
+            id: self.id,
+            pid: self.pty.pid(),
+            status: self.status,
+            exit_code: self.exit_code.unwrap_or(0),
+            name: &self.name,
+            title: &self.title,
+            cwd,
+            command: &self.command,
+            foreground: fg,
+            cols: self.term.cols() as u16,
+            rows: self.term.rows() as u16,
+            started_unix: self.started.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            heap_bytes: self.term.heap_bytes() as u64,
+            activity: self.activity,
+            attention: self.attention,
+            status_message: &self.status_message,
+        }
+    }
+
+    /// Sets a status from a source; weaker sources do not override stronger ones.
+    /// Returns true when the status changed.
+    pub fn set_status(&mut self, status: Status, source: Source, message: &str) -> bool {
+        if self.status == Status::Exited {
+            return false;
+        }
+        let rank = |s: Source| match s {
+            Source::Explicit => 2,
+            Source::Terminal => 1,
+            Source::Heuristic => 0,
+        };
+        if rank(source) < rank(self.source) {
+            return false;
+        }
+        let changed = self.status != status || self.status_message != message;
+        self.status = status;
+        self.source = source;
+        self.status_message.clear();
+        self.status_message.push_str(message);
+        changed
+    }
+
+    pub fn resize(&mut self, cols: u16, rows: u16) {
+        let (cols, rows) = (cols.clamp(1, 1000), rows.clamp(1, 500));
+        if (cols as usize, rows as usize) == (self.term.cols(), self.term.rows()) {
+            return;
+        }
+        self.term.resize(cols as usize, rows as usize, &mut NoScrollback);
+        let _ = self.pty.resize(cols, rows);
+        self.changed = true;
+    }
+
+    /// Killing is over: the process is reaped and no other process group of the
+    /// session is left, or SIGKILL was sent a grace period ago.
+    pub fn kill_finished(&self, now: Instant) -> bool {
+        let Some(k) = &self.kill else { return false };
+        if k.stage == KillStage::Killed && now >= k.deadline {
+            return true;
+        }
+        // Count processes, not groups: a background job in the leader's own group
+        // must be gone too. The leader itself is a zombie by now (kept unreaped).
+        let pid = self.pty.pid();
+        self.exit_code.is_some() && !ferma_pty::session_members(pid).iter().any(|&(p, _)| p != pid)
+    }
+
+    /// Starts FR-SES-4: closing the master hangs up the foreground group.
+    pub fn begin_kill(&mut self, now: Instant, grace: Duration) {
+        if self.kill.is_some() {
+            return;
+        }
+        // Only groups with live members of this session: the leader stays a zombie
+        // until the session is forgotten, so its pid cannot belong to someone else.
+        let groups = ferma_pty::session_groups(self.pty.pid());
+        self.pty.close();
+        for g in groups {
+            ferma_pty::signal_group(g, Signal::Hangup);
+        }
+        self.idle_armed = false;
+        self.sync_since = None;
+        self.kill = Some(Kill { stage: KillStage::HungUp, deadline: now + grace });
+    }
+
+    /// Next escalation step when its deadline has passed.
+    pub fn escalate(&mut self, now: Instant, grace: Duration) {
+        let Some(k) = &mut self.kill else { return };
+        if now < k.deadline || k.stage == KillStage::Killed {
+            return;
+        }
+        let (sig, next) = match k.stage {
+            KillStage::HungUp => (Signal::Terminate, KillStage::Terminated),
+            _ => (Signal::Kill, KillStage::Killed),
+        };
+        for g in ferma_pty::session_groups(self.pty.pid()) {
+            ferma_pty::signal_group(g, sig);
+        }
+        k.stage = next;
+        k.deadline = now + grace;
+    }
+}

@@ -1,0 +1,19 @@
+[package]
+name = "fermactl"
+description = "Command line for Ferma sessions: list, new, kill, status, attach, stats."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferma-client = { path = "../ferma-client" }
+ferma-core = { path = "../ferma-core" }
+ferma-proto = { path = "../ferma-proto" }
+ferma-pty = { path = "../ferma-pty" }
+# SIGWINCH for attach.
+signal-hook = "0.3"

@@ -1,0 +1,1331 @@
+//! The event loop of fermad (docs/architecture.md, section 4).
+
+use std::io::{self, Write};
+use std::os::fd::RawFd;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use mio::net::{UnixListener, UnixStream};
+use mio::unix::SourceFd;
+use mio::{Events, Interest, Poll, Token};
+use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM};
+use signal_hook_mio::v1_0::Signals;
+
+use ferma_core::{Event as CoreEvent, Modes, NoScrollback, Terminal};
+use ferma_proto::{ClientKind, Event, FrameReader, ListBuf, Msg, Span, Status, TableMark, VERSION, encode_screen};
+
+use crate::session::{NewSession, Session, Source};
+
+const LISTENER: Token = Token(0);
+const SIGNALS: Token = Token(1);
+const SESSION_BASE: usize = 1 << 20;
+const CLIENT_BASE: usize = 2 << 20;
+
+/// Read at most this much from one PTY per loop iteration (section 4.2, NFR-PERF-6).
+const READ_BUDGET: usize = 64 * 1024;
+/// A client that does not read its socket is dropped past this much queued output.
+const MAX_CLIENT_BACKLOG: usize = 64 * 1024 * 1024;
+/// Input queued for a PTY that does not read (a stuck program); more is refused.
+const MAX_WRITE_QUEUE: usize = 128 * 1024 * 1024;
+/// Synchronized output (mode 2026) holds frames at most this long.
+const SYNC_LIMIT: Duration = Duration::from_millis(150);
+/// Output right after input is treated as echo, not as work (status heuristic).
+const ECHO_WINDOW: Duration = Duration::from_millis(150);
+
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub socket: PathBuf,
+    /// Grace periods of FR-SES-4.
+    pub kill_grace: Duration,
+    /// Silence after which a session counts as idle (FR-AG-2).
+    pub idle_after: Duration,
+    pub history_rows: usize,
+    /// Exit when nothing is connected and no session runs (FR-SES-7).
+    pub exit_when_unused: bool,
+    pub default_command: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            socket: PathBuf::new(),
+            kill_grace: Duration::from_secs(3),
+            idle_after: Duration::from_secs(5),
+            history_rows: 2000,
+            exit_when_unused: true,
+            default_command: Vec::new(),
+        }
+    }
+}
+
+struct Client {
+    stream: UnixStream,
+    reader: FrameReader,
+    out: Vec<u8>,
+    sent: usize,
+    write_registered: bool,
+    kind: Option<ClientKind>,
+    /// Session shown in this client.
+    view: Option<u32>,
+    credit: bool,
+    need_full: bool,
+    changed: bool,
+    dirty: Vec<bool>,
+    mark: TableMark,
+    offset: usize,
+    /// Screen size of the last update sent; another size needs a full update.
+    size: (usize, usize),
+    closing: bool,
+}
+
+impl Client {
+    fn new(stream: UnixStream) -> Client {
+        Client {
+            stream,
+            reader: FrameReader::default(),
+            out: Vec::new(),
+            sent: 0,
+            write_registered: false,
+            kind: None,
+            view: None,
+            credit: false,
+            need_full: false,
+            changed: false,
+            dirty: Vec::new(),
+            mark: TableMark::default(),
+            offset: 0,
+            size: (0, 0),
+            closing: false,
+        }
+    }
+
+    fn is_window(&self) -> bool {
+        self.kind == Some(ClientKind::Window)
+    }
+
+    fn send(&mut self, m: &Msg<'_>) {
+        m.encode(&mut self.out);
+    }
+
+    fn show(&mut self, session: Option<u32>) {
+        self.view = session;
+        self.need_full = true;
+        self.credit = true;
+        self.offset = 0;
+        self.mark.reset();
+    }
+}
+
+#[derive(Default)]
+struct Counters {
+    wakeups: u64,
+    bytes_read: u64,
+    frames: u64,
+    frame_bytes: u64,
+    sessions_started: u64,
+    panics: u64,
+}
+
+pub struct Daemon {
+    poll: Poll,
+    listener: UnixListener,
+    signals: Signals,
+    sessions: Vec<Option<Session>>,
+    clients: Vec<Option<Client>>,
+    /// Tabs of the window in order (FR-TAB-9).
+    tabs: Vec<u32>,
+    active: u32,
+    next_id: u32,
+    buf: Box<[u8]>,
+    more: Vec<usize>,
+    list: ListBuf,
+    counters: Counters,
+    settings: Settings,
+    started: Instant,
+    ever_connected: bool,
+    window_state_dirty: bool,
+    quit: bool,
+    /// Shutting down: sessions are being killed (FR-SES-4) until this deadline.
+    stopping: Option<Instant>,
+}
+
+fn session_token(slot: usize) -> Token {
+    Token(SESSION_BASE + slot)
+}
+
+fn client_token(slot: usize) -> Token {
+    Token(CLIENT_BASE + slot)
+}
+
+fn log(msg: std::fmt::Arguments<'_>) {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    eprintln!("{t} {msg}");
+}
+
+macro_rules! log {
+    ($($a:tt)*) => { log(format_args!($($a)*)) };
+}
+
+fn insert<T>(v: &mut Vec<Option<T>>, item: T) -> usize {
+    match v.iter().position(Option::is_none) {
+        Some(i) => {
+            v[i] = Some(item);
+            i
+        }
+        None => {
+            v.push(Some(item));
+            v.len() - 1
+        }
+    }
+}
+
+impl Daemon {
+    pub fn new(listener: std::os::unix::net::UnixListener, settings: Settings) -> io::Result<Daemon> {
+        listener.set_nonblocking(true)?;
+        let mut listener = UnixListener::from_std(listener);
+        let poll = Poll::new()?;
+        poll.registry().register(&mut listener, LISTENER, Interest::READABLE)?;
+        let mut signals = Signals::new([SIGCHLD, SIGTERM, SIGINT, SIGHUP])?;
+        poll.registry().register(&mut signals, SIGNALS, Interest::READABLE)?;
+        Ok(Daemon {
+            poll,
+            listener,
+            signals,
+            sessions: Vec::new(),
+            clients: Vec::new(),
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+            buf: vec![0u8; READ_BUDGET].into_boxed_slice(),
+            more: Vec::new(),
+            list: ListBuf::default(),
+            counters: Counters::default(),
+            settings,
+            started: Instant::now(),
+            ever_connected: false,
+            window_state_dirty: false,
+            quit: false,
+            stopping: None,
+        })
+    }
+
+    pub fn run(&mut self) -> io::Result<()> {
+        let mut events = Events::with_capacity(256);
+        log!("fermad {} listening on {}", env!("CARGO_PKG_VERSION"), self.settings.socket.display());
+        loop {
+            if self.quit && self.stopping.is_none() {
+                self.begin_stop();
+            }
+            if let Some(deadline) = self.stopping
+                && (self.sessions.iter().all(Option::is_none) || Instant::now() >= deadline)
+            {
+                break;
+            }
+            let timeout = self.timeout(Instant::now());
+            match self.poll.poll(&mut events, timeout) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+            self.counters.wakeups += 1;
+            for ev in events.iter() {
+                match ev.token() {
+                    LISTENER => self.accept(),
+                    SIGNALS => self.signals(),
+                    Token(t) if t >= CLIENT_BASE => {
+                        let slot = t - CLIENT_BASE;
+                        if ev.is_readable() || ev.is_read_closed() {
+                            self.client_read(slot);
+                        }
+                        if ev.is_writable() {
+                            self.client_flush(slot);
+                        }
+                    }
+                    Token(t) if t >= SESSION_BASE => {
+                        let slot = t - SESSION_BASE;
+                        if ev.is_writable() {
+                            self.pty_write(slot);
+                        }
+                        if (ev.is_readable() || ev.is_read_closed() || ev.is_error()) && !self.more.contains(&slot) {
+                            self.more.push(slot);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.read_sessions();
+            self.after_output(Instant::now());
+            self.maintenance(Instant::now());
+            self.send_frames(Instant::now());
+            self.flush_clients();
+            if self.should_exit() {
+                log!("no sessions and no clients; exiting");
+                break;
+            }
+        }
+        for s in self.sessions.iter_mut().flatten() {
+            s.begin_kill(Instant::now(), self.settings.kill_grace);
+            for g in ferma_pty::session_groups(s.pty.pid()) {
+                ferma_pty::signal_group(g, ferma_pty::Signal::Kill);
+            }
+        }
+        Ok(())
+    }
+
+    /// Shutdown: every session goes through the escalation of FR-SES-4 first.
+    fn begin_stop(&mut self) {
+        let grace = self.settings.kill_grace;
+        let now = Instant::now();
+        let ids: Vec<u32> = self.sessions.iter().flatten().map(|s| s.id).collect();
+        for id in ids {
+            self.close_session(id);
+        }
+        self.stopping = Some(now + grace * 2 + Duration::from_secs(1));
+        let _ = now;
+    }
+
+    fn should_exit(&self) -> bool {
+        if !self.settings.exit_when_unused {
+            return false;
+        }
+        let idle = self.sessions.iter().all(Option::is_none) && self.clients.iter().all(Option::is_none);
+        idle && (self.ever_connected || self.started.elapsed() > Duration::from_secs(10))
+    }
+
+    /// Nearest deadline: kill escalation, idle threshold, synchronized output limit.
+    fn timeout(&self, now: Instant) -> Option<Duration> {
+        if !self.more.is_empty() {
+            return Some(Duration::ZERO);
+        }
+        let mut next: Option<Instant> = None;
+        let mut at = |t: Instant| next = Some(next.map_or(t, |n| n.min(t)));
+        for s in self.sessions.iter().flatten() {
+            if let Some(k) = &s.kill {
+                at(k.deadline);
+                continue;
+            }
+            if s.idle_armed {
+                at(s.last_output + self.settings.idle_after);
+            }
+            // Only a limit still ahead; once it passed the held frame goes out and
+            // nothing is left to wait for (a quiet program that left 2026 on).
+            if let Some(t) = s.sync_since
+                && t + SYNC_LIMIT > now
+            {
+                at(t + SYNC_LIMIT);
+            }
+        }
+        if let Some(d) = self.stopping {
+            at(d);
+        }
+        if self.settings.exit_when_unused && !self.ever_connected {
+            at(self.started + Duration::from_secs(10));
+        }
+        next.map(|t| t.saturating_duration_since(now))
+    }
+
+    // ---- clients ----
+
+    fn accept(&mut self) {
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    // Only the same user may talk to fermad (NFR-SEC-1), even if the
+                    // directory permissions were changed.
+                    use std::os::fd::AsRawFd;
+                    if ferma_pty::peer_uid(stream.as_raw_fd()) != Some(ferma_pty::current_uid()) {
+                        log!("connection from another user refused");
+                        continue;
+                    }
+                    let slot = insert(&mut self.clients, Client::new(stream));
+                    let c = self.clients[slot].as_mut().unwrap();
+                    if let Err(e) = self.poll.registry().register(&mut c.stream, client_token(slot), Interest::READABLE)
+                    {
+                        log!("register client: {e}");
+                        self.clients[slot] = None;
+                    }
+                    self.ever_connected = true;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+                Err(e) => {
+                    log!("accept: {e}");
+                    return;
+                }
+            }
+        }
+    }
+
+    fn client_read(&mut self, slot: usize) {
+        let Some(c) = self.clients.get_mut(slot).and_then(Option::as_mut) else { return };
+        let mut reader = std::mem::take(&mut c.reader);
+        let mut closed = false;
+        // Read and handle in turns, so the buffer holds at most one frame.
+        'outer: loop {
+            let Some(c) = self.clients.get_mut(slot).and_then(Option::as_mut) else { return };
+            let more = match reader.read_from(&mut c.stream) {
+                Ok(0) => {
+                    closed = true;
+                    false
+                }
+                Ok(_) => true,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => false,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => true,
+                Err(_) => {
+                    closed = true;
+                    false
+                }
+            };
+            loop {
+                match reader.next_frame() {
+                    Ok(Some((t, payload))) => match Msg::decode(t, payload) {
+                        Ok(m) => self.handle(slot, m),
+                        Err(e) => self.reply_error(slot, &format!("bad message: {e}")),
+                    },
+                    Ok(None) => break,
+                    Err(e) => {
+                        log!("client {slot}: {e}");
+                        closed = true;
+                        break 'outer;
+                    }
+                }
+                if self.clients.get(slot).and_then(Option::as_ref).is_none() {
+                    return;
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        reader.shrink();
+        if let Some(c) = self.clients.get_mut(slot).and_then(Option::as_mut) {
+            c.reader = reader;
+            if closed {
+                c.closing = true;
+            }
+        }
+        if closed {
+            self.drop_client(slot);
+        }
+    }
+
+    fn drop_client(&mut self, slot: usize) {
+        if let Some(mut c) = self.clients.get_mut(slot).and_then(Option::take) {
+            let _ = self.poll.registry().deregister(&mut c.stream);
+        }
+    }
+
+    fn client_flush(&mut self, slot: usize) {
+        let Some(c) = self.clients.get_mut(slot).and_then(Option::as_mut) else { return };
+        while c.sent < c.out.len() {
+            match c.stream.write(&c.out[c.sent..]) {
+                Ok(0) => break,
+                Ok(n) => c.sent += n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    self.drop_client(slot);
+                    return;
+                }
+            }
+        }
+        if c.sent == c.out.len() {
+            c.out.clear();
+            c.sent = 0;
+            if c.out.capacity() > 1024 * 1024 {
+                c.out = Vec::new();
+            }
+        } else if c.out.len() - c.sent > MAX_CLIENT_BACKLOG {
+            log!("client {slot} does not read; dropping it");
+            self.drop_client(slot);
+            return;
+        }
+        let want = c.sent < c.out.len();
+        if want != c.write_registered {
+            let interest = if want { Interest::READABLE | Interest::WRITABLE } else { Interest::READABLE };
+            let _ = self.poll.registry().reregister(&mut c.stream, client_token(slot), interest);
+            c.write_registered = want;
+        }
+    }
+
+    fn flush_clients(&mut self) {
+        for slot in 0..self.clients.len() {
+            if self.clients[slot].as_ref().is_some_and(|c| !c.out.is_empty()) {
+                self.client_flush(slot);
+            }
+        }
+    }
+
+    fn client(&mut self, slot: usize) -> Option<&mut Client> {
+        self.clients.get_mut(slot).and_then(Option::as_mut)
+    }
+
+    fn reply(&mut self, slot: usize, m: &Msg<'_>) {
+        if let Some(c) = self.client(slot) {
+            c.send(m);
+        }
+    }
+
+    fn reply_error(&mut self, slot: usize, text: &str) {
+        self.reply(slot, &Msg::Error { text });
+    }
+
+    fn slot_of(&self, id: u32) -> Option<usize> {
+        self.sessions.iter().position(|s| s.as_ref().is_some_and(|s| s.id == id))
+    }
+
+    fn session(&mut self, id: u32) -> Option<&mut Session> {
+        let slot = self.slot_of(id)?;
+        self.sessions[slot].as_mut()
+    }
+
+    fn handle(&mut self, slot: usize, m: Msg<'_>) {
+        let kind = self.clients[slot].as_ref().and_then(|c| c.kind);
+        if kind.is_none() && !matches!(m, Msg::Hello { .. }) {
+            self.reply_error(slot, "expected Hello");
+            return;
+        }
+        match m {
+            Msg::Hello { version, kind } => {
+                if version != VERSION {
+                    let text = format!(
+                        "protocol version {version} is not supported by fermad {} (version {VERSION}); restart Ferma",
+                        env!("CARGO_PKG_VERSION")
+                    );
+                    self.reply_error(slot, &text);
+                    return;
+                }
+                if let Some(c) = self.client(slot) {
+                    c.kind = Some(kind);
+                    c.send(&Msg::Welcome { version: VERSION, daemon: env!("CARGO_PKG_VERSION") });
+                }
+            }
+            Msg::List => {
+                self.fill_list(false);
+                let c = self.clients[slot].as_mut().unwrap();
+                c.send(&Msg::Sessions(self.list.as_list()));
+            }
+            Msg::New { cwd, name, argv, cols, rows } => {
+                if argv.count > 4096 {
+                    self.reply_error(slot, "too many arguments");
+                    return;
+                }
+                let argv: Result<Vec<String>, _> = argv.strs().map(|s| s.map(str::to_string)).collect();
+                let Ok(argv) = argv else {
+                    self.reply_error(slot, "bad argument list");
+                    return;
+                };
+                let cwd = if cwd.is_empty() { None } else { Some(PathBuf::from(cwd)) };
+                match self.new_session(argv, cwd, name.to_string(), cols, rows) {
+                    // A new session from a script becomes a tab but does not take the
+                    // user's focus (FR-CLI-2); `fermactl focus` shows it.
+                    Ok(id) => self.reply(slot, &Msg::Created { session: id }),
+                    Err(e) => self.reply_error(slot, &format!("cannot start the session: {e}")),
+                }
+            }
+            Msg::Kill { session } => {
+                if self.close_session(session) {
+                    self.reply(slot, &Msg::Done);
+                } else {
+                    self.reply_error(slot, &format!("no session {session}"));
+                }
+            }
+            Msg::Rename { session, name } => match self.session(session) {
+                Some(s) => {
+                    s.name = name.chars().take(256).collect();
+                    self.window_state_dirty = true;
+                    self.reply(slot, &Msg::Done);
+                }
+                None => self.reply_error(slot, &format!("no session {session}")),
+            },
+            Msg::SetStatus { status: Status::Exited, .. } => {
+                self.reply_error(slot, "the exited status is set by fermad");
+            }
+            Msg::SetStatus { session, status, message } => {
+                let changed = match self.session(session) {
+                    Some(s) => {
+                        let msg: String = message.chars().take(512).collect();
+                        s.idle_armed = false;
+                        Some(s.set_status(status, Source::Explicit, &msg))
+                    }
+                    None => None,
+                };
+                match changed {
+                    Some(true) => {
+                        self.status_changed(session);
+                        self.reply(slot, &Msg::Done);
+                    }
+                    Some(false) => self.reply(slot, &Msg::Done),
+                    None => self.reply_error(slot, &format!("no session {session}")),
+                }
+            }
+            Msg::Focus { session } => {
+                if self.slot_of(session).is_some() && self.tabs.contains(&session) {
+                    self.activate(session);
+                    self.broadcast_event(session, Event::Focus);
+                    self.reply(slot, &Msg::Done);
+                } else {
+                    self.reply_error(slot, &format!("no session {session}"));
+                }
+            }
+            Msg::Stats => {
+                self.fill_stats();
+                let c = self.clients[slot].as_mut().unwrap();
+                c.send(&Msg::Counters(self.list.as_list()));
+            }
+            Msg::Attach { session, cols, rows } => {
+                if self.slot_of(session).is_none() {
+                    self.reply_error(slot, &format!("no session {session}"));
+                    return;
+                }
+                self.resize_session(session, cols, rows);
+                if let Some(c) = self.client(slot) {
+                    c.show(Some(session));
+                }
+            }
+            Msg::Detach => {
+                if let Some(c) = self.client(slot) {
+                    c.view = None;
+                }
+            }
+            Msg::Input { session, bytes } => {
+                if let Some(c) = self.client(slot)
+                    && c.view == Some(session)
+                    && c.offset != 0
+                {
+                    c.offset = 0;
+                    c.need_full = true;
+                }
+                let Some(sl) = self.slot_of(session) else {
+                    self.reply_error(slot, &format!("no session {session}"));
+                    return;
+                };
+                {
+                    let s = self.sessions[sl].as_mut().unwrap();
+                    if s.writeq.len() + bytes.len() > MAX_WRITE_QUEUE {
+                        self.reply_error(slot, "the program does not read its input");
+                        return;
+                    }
+                    s.last_input = Instant::now();
+                    if s.source == Source::Terminal {
+                        // The user answered: the terminal signal no longer holds.
+                        s.source = Source::Heuristic;
+                    }
+                    s.writeq.extend(bytes);
+                    self.pty_write(sl);
+                }
+            }
+            Msg::Resize { session, cols, rows } => self.resize_session(session, cols, rows),
+            Msg::FrameReady => {
+                if let Some(c) = self.client(slot) {
+                    c.credit = true;
+                }
+            }
+            Msg::Viewport { session, offset } => {
+                let max = self.session(session).map_or(0, |s| s.term.history_len());
+                if let Some(c) = self.client(slot)
+                    && c.view == Some(session)
+                {
+                    c.offset = (offset as usize).min(max);
+                    c.need_full = true;
+                }
+            }
+            Msg::Copy { request, session, span } => {
+                let text = self
+                    .session(session)
+                    .and_then(|s| {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy_text(&s.term, span))).ok()
+                    })
+                    .unwrap_or_default();
+                self.reply(slot, &Msg::Text { request, utf8: &text });
+            }
+            Msg::ClearHistory { session } => {
+                if let Some(sl) = self.slot_of(session) {
+                    let s = self.sessions[sl].as_mut().unwrap();
+                    guarded(s, |s| {
+                        s.term.advance(b"\x1b[H\x1b[2J\x1b[3J", &mut NoScrollback);
+                        s.term.drain_events().for_each(drop);
+                    });
+                    s.changed = true;
+                    // Ask the program to redraw its screen (Ctrl+L).
+                    s.writeq.push_back(0x0c);
+                    self.pty_write(sl);
+                    for c in self.clients.iter_mut().flatten() {
+                        if c.view == Some(session) {
+                            c.need_full = true;
+                            c.offset = 0;
+                        }
+                    }
+                }
+            }
+            Msg::WindowAttach { cols, rows } => {
+                if self.tabs.is_empty()
+                    && let Err(e) = self.new_session(Vec::new(), None, String::new(), cols, rows)
+                {
+                    self.reply_error(slot, &format!("cannot start the shell: {e}"));
+                }
+                if !self.tabs.contains(&self.active) {
+                    self.active = self.tabs.first().copied().unwrap_or(0);
+                }
+                let active = self.active;
+                self.resize_session(active, cols, rows);
+                if let Some(s) = self.session(active) {
+                    s.activity = false;
+                    s.attention = false;
+                }
+                let has_tab = self.tabs.contains(&active);
+                if let Some(c) = self.client(slot) {
+                    c.show(has_tab.then_some(active));
+                }
+                self.window_state_dirty = true;
+            }
+            Msg::TabNew { cols, rows } => {
+                let cwd = self.session(self.active).map(|s| s.current_dir());
+                match self.new_session(Vec::new(), cwd, String::new(), cols, rows) {
+                    Ok(id) => self.activate(id),
+                    Err(e) => self.reply_error(slot, &format!("cannot start the shell: {e}")),
+                }
+            }
+            Msg::TabActivate { session } => {
+                if self.tabs.contains(&session) {
+                    self.activate(session);
+                }
+            }
+            Msg::TabClose { session, force } => {
+                let busy = self.session(session).and_then(|s| s.busy_with());
+                match busy {
+                    Some(what) if !force => self.reply(slot, &Msg::ConfirmClose { session, what: &what }),
+                    _ => {
+                        self.close_session(session);
+                    }
+                }
+            }
+            Msg::TabMove { session, index } => {
+                if let Some(from) = self.tabs.iter().position(|&t| t == session) {
+                    self.tabs.remove(from);
+                    let to = (index as usize).min(self.tabs.len());
+                    self.tabs.insert(to, session);
+                    self.window_state_dirty = true;
+                }
+            }
+            Msg::Shutdown => {
+                log!("shutdown requested");
+                self.reply(slot, &Msg::Done);
+                self.quit = true;
+            }
+            _ => self.reply_error(slot, "unexpected message"),
+        }
+    }
+
+    fn fill_list(&mut self, tabs_only: bool) {
+        self.list.clear();
+        let mut ids: Vec<u32> = if tabs_only {
+            self.tabs.clone()
+        } else {
+            let mut v: Vec<u32> = self.tabs.clone();
+            v.extend(
+                self.sessions.iter().flatten().filter(|s| s.kill.is_none() && !self.tabs.contains(&s.id)).map(|s| s.id),
+            );
+            v
+        };
+        ids.dedup();
+        for id in ids {
+            let Some(slot) = self.slot_of(id) else { continue };
+            let s = self.sessions[slot].as_ref().unwrap();
+            let fg = s.foreground_name().unwrap_or_default();
+            let cwd = s.current_dir().to_string_lossy().into_owned();
+            self.list.push_session(&s.info(&fg, &cwd));
+        }
+    }
+
+    fn fill_stats(&mut self) {
+        let l = &mut self.list;
+        l.clear();
+        let live: Vec<&Session> = self.sessions.iter().flatten().collect();
+        l.push_counter("daemon.uptime_s", self.started.elapsed().as_secs());
+        l.push_counter("daemon.footprint_bytes", ferma_pty::self_footprint());
+        l.push_counter("daemon.wakeups", self.counters.wakeups);
+        l.push_counter("daemon.sessions", live.len() as u64);
+        l.push_counter("daemon.sessions_started", self.counters.sessions_started);
+        l.push_counter("daemon.clients", self.clients.iter().flatten().count() as u64);
+        l.push_counter("daemon.panics", self.counters.panics);
+        l.push_counter("output.bytes", self.counters.bytes_read);
+        l.push_counter("frames.sent", self.counters.frames);
+        l.push_counter("frames.bytes", self.counters.frame_bytes);
+        let mut hot = 0;
+        for s in &live {
+            hot += s.term.heap_bytes() as u64;
+            l.push_counter(&format!("session.{}.hot_bytes", s.id), s.term.heap_bytes() as u64);
+            l.push_counter(&format!("session.{}.output_bytes", s.id), s.bytes_read);
+            l.push_counter(&format!("session.{}.history_rows", s.id), s.term.history_len() as u64);
+        }
+        l.push_counter("memory.hot_bytes", hot);
+    }
+
+    fn broadcast_event(&mut self, session: u32, event: Event<'_>) {
+        for c in self.clients.iter_mut().flatten() {
+            if c.is_window() {
+                c.send(&Msg::SessionEvent { session, event });
+            }
+        }
+    }
+
+    fn status_changed(&mut self, id: u32) {
+        let Some(slot) = self.slot_of(id) else { return };
+        let s = self.sessions[slot].as_ref().unwrap();
+        let (status, message) = (s.status, s.status_message.clone());
+        self.broadcast_event(id, Event::Status { status, message: &message });
+        self.window_state_dirty = true;
+    }
+
+    fn activate(&mut self, id: u32) {
+        if !self.tabs.contains(&id) {
+            return;
+        }
+        self.active = id;
+        if let Some(s) = self.session(id) {
+            s.activity = false;
+            s.attention = false;
+        }
+        for c in self.clients.iter_mut().flatten() {
+            if c.is_window() {
+                c.show(Some(id));
+            }
+        }
+        self.window_state_dirty = true;
+    }
+
+    fn send_window_state(&mut self) {
+        if !self.window_state_dirty {
+            return;
+        }
+        self.window_state_dirty = false;
+        if !self.clients.iter().flatten().any(Client::is_window) {
+            return;
+        }
+        self.fill_list(true);
+        let active = self.active;
+        for c in self.clients.iter_mut().flatten() {
+            if c.is_window() {
+                c.send(&Msg::WindowState { active, tabs: self.list.as_list() });
+            }
+        }
+    }
+
+    // ---- sessions ----
+
+    fn new_session(
+        &mut self,
+        argv: Vec<String>,
+        cwd: Option<PathBuf>,
+        name: String,
+        cols: u16,
+        rows: u16,
+    ) -> io::Result<u32> {
+        let id = self.next_id;
+        let use_default = argv.is_empty();
+        let argv = if use_default { self.settings.default_command.clone() } else { argv };
+        let cwd = cwd.filter(|p| p.is_dir()).unwrap_or_else(ferma_pty::home_dir);
+        let mut s = Session::spawn(NewSession {
+            id,
+            argv,
+            cwd,
+            name,
+            cols: cols.clamp(1, 1000),
+            rows: rows.clamp(1, 500),
+            socket: self.settings.socket.clone(),
+            history_rows: self.settings.history_rows,
+        })?;
+        // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
+        s.default_shell = use_default;
+        self.next_id += 1;
+        let slot = insert(&mut self.sessions, s);
+        let fd = self.sessions[slot].as_ref().unwrap().pty.fd();
+        self.poll.registry().register(&mut SourceFd(&fd), session_token(slot), Interest::READABLE)?;
+        self.tabs.push(id);
+        self.counters.sessions_started += 1;
+        self.window_state_dirty = true;
+        log!("session {id} started");
+        Ok(id)
+    }
+
+    /// Removes the tab and starts killing the session (FR-SES-4). False when unknown.
+    fn close_session(&mut self, id: u32) -> bool {
+        let Some(slot) = self.slot_of(id) else { return false };
+        self.remove_tab(id);
+        let grace = self.settings.kill_grace;
+        let s = self.sessions[slot].as_mut().unwrap();
+        let fd = s.pty.fd();
+        if fd >= 0 {
+            let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+        }
+        s.begin_kill(Instant::now(), grace);
+        self.more.retain(|&m| m != slot);
+        true
+    }
+
+    fn remove_tab(&mut self, id: u32) {
+        if let Some(i) = self.tabs.iter().position(|&t| t == id) {
+            self.tabs.remove(i);
+            if self.active == id {
+                let next = self.tabs.get(i).or_else(|| self.tabs.get(i.wrapping_sub(1))).copied();
+                match next {
+                    Some(n) => self.activate(n),
+                    None => {
+                        self.active = 0;
+                        for c in self.clients.iter_mut().flatten() {
+                            if c.view == Some(id) {
+                                c.view = None;
+                            }
+                        }
+                    }
+                }
+            }
+            self.session_gone(id);
+            self.window_state_dirty = true;
+        }
+    }
+
+    fn pty_fd(&self, slot: usize) -> RawFd {
+        self.sessions[slot].as_ref().map_or(-1, |s| s.pty.fd())
+    }
+
+    fn pty_write(&mut self, slot: usize) {
+        let fd = self.pty_fd(slot);
+        let Some(s) = self.sessions.get_mut(slot).and_then(Option::as_mut) else { return };
+        if fd < 0 {
+            s.writeq.clear();
+            return;
+        }
+        while !s.writeq.is_empty() {
+            let (a, _) = s.writeq.as_slices();
+            let chunk = &a[..a.len().min(16 * 1024)];
+            match s.pty.write(chunk) {
+                Ok(n) => {
+                    s.writeq.drain(..n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(_) => {
+                    s.writeq.clear();
+                    break;
+                }
+            }
+        }
+        if s.writeq.capacity() > 1024 * 1024 && s.writeq.is_empty() {
+            s.writeq = Default::default();
+        }
+        let want = !s.writeq.is_empty();
+        if want != s.write_registered {
+            let interest = if want { Interest::READABLE | Interest::WRITABLE } else { Interest::READABLE };
+            let _ = self.poll.registry().reregister(&mut SourceFd(&fd), session_token(slot), interest);
+            s.write_registered = want;
+        }
+    }
+
+    /// Reads up to the budget from each session with data; sessions that hit the
+    /// budget stay in `more` for the next iteration.
+    fn read_sessions(&mut self) {
+        let pending = std::mem::take(&mut self.more);
+        let mut panicked = Vec::new();
+        for slot in pending {
+            let Some(s) = self.sessions.get_mut(slot).and_then(Option::as_mut) else { continue };
+            if s.pty.is_closed() || s.eof {
+                continue;
+            }
+            let mut budget = READ_BUDGET;
+            let mut again = false;
+            while budget > 0 {
+                let want = budget.min(self.buf.len());
+                match s.pty.read(&mut self.buf[..want]) {
+                    Ok(0) => {
+                        s.eof = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        budget -= n;
+                        s.bytes_read += n as u64;
+                        self.counters.bytes_read += n as u64;
+                        let data = &self.buf[..n];
+                        let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            s.term.advance(data, &mut NoScrollback);
+                        }));
+                        if ok.is_err() {
+                            recover_from_panic(s);
+                            self.counters.panics += 1;
+                            panicked.push(s.id);
+                        }
+                        s.changed = true;
+                        if budget == 0 {
+                            again = true;
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => {
+                        // EIO: every slave descriptor is closed.
+                        s.eof = true;
+                        break;
+                    }
+                }
+            }
+            if s.eof {
+                let fd = s.pty.fd();
+                if fd >= 0 {
+                    let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+                }
+            }
+            if again {
+                self.more.push(slot);
+            }
+        }
+        for id in panicked {
+            self.screen_reset(id);
+        }
+    }
+
+    /// Every viewer of the session needs a full update with fresh tables.
+    fn screen_reset(&mut self, id: u32) {
+        for c in self.clients.iter_mut().flatten() {
+            if c.view == Some(id) {
+                c.need_full = true;
+                c.mark.reset();
+            }
+        }
+    }
+
+    /// Resizes a session; its viewers get a full update at the new size.
+    fn resize_session(&mut self, id: u32, cols: u16, rows: u16) {
+        let Some(s) = self.session(id) else { return };
+        if !guarded(s, |s| s.resize(cols, rows)) {
+            self.counters.panics += 1;
+            self.screen_reset(id);
+        }
+        for c in self.clients.iter_mut().flatten() {
+            if c.view == Some(id) {
+                c.need_full = true;
+            }
+        }
+    }
+
+    /// Tells everyone who shows or lists the session that it is gone.
+    fn session_gone(&mut self, id: u32) {
+        for c in self.clients.iter_mut().flatten() {
+            if c.view == Some(id) || c.is_window() {
+                c.send(&Msg::SessionEvent { session: id, event: Event::Closed });
+            }
+            if c.view == Some(id) {
+                c.view = None;
+            }
+        }
+    }
+
+    /// Terminal responses, events, status heuristics and dirty rows after reading.
+    fn after_output(&mut self, now: Instant) {
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
+            if !s.changed {
+                continue;
+            }
+            if !s.term.responses().is_empty() {
+                s.writeq.extend(s.term.responses());
+                s.term.clear_responses();
+                self.pty_write(slot);
+            }
+            let s = self.sessions[slot].as_mut().unwrap();
+            let id = s.id;
+            let events: Vec<CoreEvent> = s.term.drain_events().collect();
+            let echo = now.duration_since(s.last_input) < ECHO_WINDOW;
+            s.last_output = now;
+            s.idle_armed = s.source == Source::Heuristic;
+            let mut status_changed = !echo && s.set_status(Status::Working, Source::Heuristic, "");
+            let shown = self.active == id && self.clients.iter().flatten().any(|c| c.view == Some(id));
+            let s = self.sessions[slot].as_mut().unwrap();
+            if !shown && !s.activity && !echo {
+                s.activity = true;
+                self.window_state_dirty = true;
+            }
+            for e in events {
+                let s = self.sessions[slot].as_mut().unwrap();
+                match e {
+                    CoreEvent::Title(t) => {
+                        s.title = t.chars().take(256).collect();
+                        let title = s.title.clone();
+                        self.broadcast_event(id, Event::Title(&title));
+                        self.window_state_dirty = true;
+                    }
+                    CoreEvent::WorkingDirectory(p) => {
+                        s.cwd = p.clone();
+                        self.broadcast_event(id, Event::Cwd(&p));
+                    }
+                    CoreEvent::Bell => {
+                        if !shown {
+                            s.attention = true;
+                        }
+                        status_changed |= s.set_status(Status::Waiting, Source::Terminal, "");
+                        s.idle_armed = false;
+                        self.broadcast_event(id, Event::Bell);
+                        self.window_state_dirty = true;
+                    }
+                    CoreEvent::Notification { title, body } => {
+                        if !shown {
+                            s.attention = true;
+                        }
+                        status_changed |= s.set_status(Status::Waiting, Source::Terminal, &body);
+                        s.idle_armed = false;
+                        self.broadcast_event(id, Event::Notification { title: &title, body: &body });
+                        self.window_state_dirty = true;
+                    }
+                    CoreEvent::ClipboardWrite(data) => self.broadcast_event(id, Event::Clipboard(&data)),
+                    CoreEvent::ScrollbackCleared => {}
+                }
+            }
+            if status_changed {
+                self.status_changed(id);
+            }
+            // Dirty rows go to every client that shows the session.
+            let s = self.sessions[slot].as_mut().unwrap();
+            let rows = s.term.rows();
+            let dirty: Vec<usize> = s.term.dirty_rows().collect();
+            s.term.clear_dirty();
+            s.changed = false;
+            if s.term.modes().contains(Modes::SYNC_OUTPUT) {
+                s.sync_since.get_or_insert(now);
+            } else {
+                s.sync_since = None;
+            }
+            for c in self.clients.iter_mut().flatten() {
+                if c.view != Some(id) {
+                    continue;
+                }
+                if c.dirty.len() != rows {
+                    c.dirty = vec![false; rows];
+                    c.need_full = true;
+                }
+                for &y in &dirty {
+                    c.dirty[y] = true;
+                }
+                c.changed = true;
+                if c.offset > 0 {
+                    // Scrolled back: output shifts history under the view.
+                    c.need_full = true;
+                }
+            }
+        }
+    }
+
+    fn signals(&mut self) {
+        let mut child = false;
+        for sig in self.signals.pending() {
+            match sig {
+                SIGCHLD => child = true,
+                SIGHUP => {}
+                _ => {
+                    log!("signal {sig}; exiting");
+                    self.quit = true;
+                }
+            }
+        }
+        if child {
+            self.reap();
+        }
+    }
+
+    fn reap(&mut self) {
+        let mut exited = Vec::new();
+        for s in self.sessions.iter_mut().flatten() {
+            if s.exit_code.is_some() {
+                continue;
+            }
+            // Not reaped yet: the zombie keeps the session id from being reused.
+            if let Some(code) = s.pty.exit_code() {
+                s.exit_code = Some(code);
+                exited.push(s.id);
+            }
+        }
+        for id in exited {
+            let Some(slot) = self.slot_of(id) else { continue };
+            // Drain what the process wrote before it exited.
+            if !self.more.contains(&slot) {
+                self.more.push(slot);
+            }
+            self.read_sessions();
+            self.after_output(Instant::now());
+            let s = self.sessions[slot].as_mut().unwrap();
+            let code = s.exit_code.unwrap_or(0);
+            log!("session {id} exited with {code}");
+            if s.kill.is_some() {
+                continue;
+            }
+            s.status = Status::Exited;
+            s.source = Source::Explicit;
+            s.idle_armed = false;
+            self.broadcast_event(id, Event::Exited(code));
+            let s = self.sessions[slot].as_mut().unwrap();
+            if s.default_shell && code == 0 {
+                // FR-SES-5: the user typed exit in the default shell.
+                self.close_session(id);
+            } else {
+                let note = format!("\r\n\x1b[0;2m[process exited with code {code}]\x1b[0m");
+                guarded(s, |s| s.term.advance(note.as_bytes(), &mut NoScrollback));
+                s.changed = true;
+                let fd = s.pty.fd();
+                if fd >= 0 {
+                    let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+                }
+                s.pty.close();
+                self.window_state_dirty = true;
+            }
+        }
+        self.after_output(Instant::now());
+    }
+
+    /// Deadlines: kill escalation, idle heuristic, finished kills.
+    fn maintenance(&mut self, now: Instant) {
+        let grace = self.settings.kill_grace;
+        let idle_after = self.settings.idle_after;
+        let mut idle = Vec::new();
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
+            if s.kill.is_some() {
+                if s.exit_code.is_none() {
+                    s.exit_code = s.pty.exit_code();
+                }
+                if s.kill_finished(now) {
+                    log!("session {} removed", s.id);
+                    let id = s.id;
+                    s.pty.reap();
+                    self.sessions[slot] = None;
+                    self.more.retain(|&m| m != slot);
+                    self.session_gone(id);
+                    continue;
+                }
+                s.escalate(now, grace);
+                continue;
+            }
+            if s.idle_armed && now >= s.last_output + idle_after {
+                s.idle_armed = false;
+                if s.set_status(Status::Idle, Source::Heuristic, "") {
+                    idle.push(s.id);
+                }
+            }
+        }
+        for id in idle {
+            self.status_changed(id);
+        }
+        self.send_window_state();
+    }
+
+    /// One screen update per client with credit (section 5.3).
+    fn send_frames(&mut self, now: Instant) {
+        let mut panicked = Vec::new();
+        for c in self.clients.iter_mut().flatten() {
+            let Some(id) = c.view else { continue };
+            if !c.credit || !(c.need_full || c.changed) {
+                continue;
+            }
+            let Some(s) = self.sessions.iter().flatten().find(|s| s.id == id) else {
+                c.view = None;
+                continue;
+            };
+            if let Some(t) = s.sync_since
+                && now < t + SYNC_LIMIT
+                && !c.need_full
+            {
+                continue;
+            }
+            let (cols, rows) = (s.term.cols(), s.term.rows());
+            if c.dirty.len() != rows || c.size != (cols, rows) {
+                c.dirty = vec![false; rows];
+                c.need_full = true;
+            }
+            let before = c.out.len();
+            let dirty = &c.dirty;
+            let (out, mark, full, offset) = (&mut c.out, &mut c.mark, c.need_full, c.offset);
+            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                encode_screen(out, id, &s.term, offset, (0..rows).filter(|&y| dirty[y]), full, mark);
+            }));
+            if ok.is_err() {
+                c.out.truncate(before);
+                panicked.push(id);
+                continue;
+            }
+            self.counters.frames += 1;
+            self.counters.frame_bytes += (c.out.len() - before) as u64;
+            c.dirty.iter_mut().for_each(|d| *d = false);
+            c.need_full = false;
+            c.changed = false;
+            c.credit = false;
+            c.size = (cols, rows);
+        }
+        for id in panicked {
+            if let Some(slot) = self.slot_of(id) {
+                recover_from_panic(self.sessions[slot].as_mut().unwrap());
+                self.counters.panics += 1;
+            }
+            self.screen_reset(id);
+        }
+    }
+}
+
+/// Runs per-session work inside the panic boundary (ADR-0007). On a panic the
+/// screen starts over; false tells the caller to resend it to viewers.
+fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *s))).is_ok();
+    if !ok {
+        recover_from_panic(s);
+    }
+    ok
+}
+
+/// After a panic the screen state is suspect: start over with an empty screen (ADR-0007).
+fn recover_from_panic(s: &mut Session) {
+    let (cols, rows) = (s.term.cols(), s.term.rows());
+    s.term = Terminal::new(cols, rows, ferma_core::Config::default());
+    s.term.advance(b"\x1b[2m[ferma: the screen was reset after an internal error]\x1b[0m\r\n", &mut NoScrollback);
+    s.panics += 1;
+    log!("session {}: panic while parsing output; screen reset", s.id);
+}
+
+/// Text between two absolute positions (FR-IN-8): soft wraps join rows, trailing
+/// spaces are trimmed, a rectangle takes the same columns from every row.
+pub fn copy_text(term: &Terminal, span: Span) -> String {
+    let first = term.first_abs_row();
+    let h = term.history_len() as u64;
+    let last = first + h + term.rows() as u64;
+    let (from, to) = if (span.from_row, span.from_col) <= (span.to_row, span.to_col) {
+        ((span.from_row, span.from_col as usize), (span.to_row, span.to_col as usize))
+    } else {
+        ((span.to_row, span.to_col as usize), (span.from_row, span.from_col as usize))
+    };
+    let (lo, hi) = (from.1.min(to.1), from.1.max(to.1));
+    let mut out = String::new();
+    let mut row = from.0.max(first);
+    while row <= to.0 && row < last {
+        let i = (row - first) as usize;
+        let (cells, flags) = if (i as u64) < h {
+            (term.history_row(i), ferma_core::RowFlags::default())
+        } else {
+            let y = i - h as usize;
+            (term.row(y), term.row_flags(y))
+        };
+        let (a, b) = if span.rect {
+            (lo, hi + 1)
+        } else {
+            (if row == from.0 { from.1 } else { 0 }, if row == to.0 { to.1 + 1 } else { cells.len() })
+        };
+        let (a, b) = (a.min(cells.len()), b.min(cells.len()));
+        let mut line = String::new();
+        ferma_core::cells_to_text(&cells[a..b], term.graphemes(), &mut line);
+        let wrapped = flags.contains(ferma_core::RowFlags::WRAPPED) && !span.rect && b == cells.len();
+        if wrapped {
+            out.push_str(&line);
+        } else {
+            out.push_str(line.trim_end());
+            if row != to.0 {
+                out.push('\n');
+            }
+        }
+        row += 1;
+    }
+    out
+}
