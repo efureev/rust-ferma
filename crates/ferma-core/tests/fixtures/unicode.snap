@@ -1,0 +1,42 @@
+size 100x30
+cursor 0,6 visible=true shape=Block
+modes autowrap
+kitty-keyboard 0
+history 0 rows
+--- screen
+   0|café 漢字 👩‍💻 ┌─┐
+   1|┌──┐
+   2|│  │
+   3|└──┘
+   4|bold red under rgb
+   5|link
+   6|
+   7|
+   8|
+   9|
+  10|
+  11|
+  12|
+  13|
+  14|
+  15|
+  16|
+  17|
+  18|
+  19|
+  20|
+  21|
+  22|
+  23|
+  24|
+  25|
+  26|
+  27|
+  28|
+  29|
+--- styles
+   4 0..8 fg=1 bold, 9..14 underline=curly, 15..18 fg=#0ac81e
+--- links
+   5 0..4 https://example.com
+--- wide
+   0 5 7 10

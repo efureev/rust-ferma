@@ -1,0 +1,73 @@
+size 100x30
+cursor 0,29 visible=true shape=Block
+modes autowrap
+kitty-keyboard 0
+history 920 rows
+h 915|lrwxr-xr-x    1 root   wheel         2 Nov  6 07:22 yaa -> aa
+h 916|-rwxr-xr-x   78 root   wheel    200560 Nov  6 07:22 yacc
+h 917|-r-xr-xr-x    2 root   wheel       553 Nov  6 07:22 yamlpp-events
+h 918|-r-xr-xr-x    2 root   wheel       553 Nov  6 07:22 yamlpp-events5.34
+h 919|-r-xr-xr-x    2 root   wheel       534 Nov  6 07:22 yamlpp-highlight
+--- screen
+   0|-r-xr-xr-x    2 root   wheel       534 Nov  6 07:22 yamlpp-highlight5.34
+   1|-r-xr-xr-x    2 root   wheel      3039 Nov  6 07:22 yamlpp-load
+   2|-r-xr-xr-x    2 root   wheel      4563 Nov  6 07:22 yamlpp-load-dump
+   3|-r-xr-xr-x    2 root   wheel      4563 Nov  6 07:22 yamlpp-load-dump5.34
+   4|-r-xr-xr-x    2 root   wheel      3039 Nov  6 07:22 yamlpp-load5.34
+   5|-r-xr-xr-x    2 root   wheel      2708 Nov  6 07:22 yamlpp-parse-emit
+   6|-r-xr-xr-x    2 root   wheel      2708 Nov  6 07:22 yamlpp-parse-emit5.34
+   7|-r-xr-xr-x    2 root   wheel      6616 Nov  6 07:22 yapp
+   8|-r-xr-xr-x    2 root   wheel      6616 Nov  6 07:22 yapp5.34
+   9|-rwxr-xr-x    1 root   wheel   3363136 Nov  6 07:22 yes
+  10|-rwxr-xr-x    3 root   wheel    311712 Nov  6 07:22 zcat
+  11|-rwxr-xr-x    2 root   wheel      3212 Nov  6 07:22 zcmp
+  12|-rwxr-xr-x    2 root   wheel      3212 Nov  6 07:22 zdiff
+  13|-rwxr-xr-x    6 root   wheel    251680 Nov  6 07:22 zegrep
+  14|-rwxr-xr-x    6 root   wheel    251680 Nov  6 07:22 zfgrep
+  15|-rwxr-xr-x    1 root   wheel      1390 Nov  6 07:22 zforce
+  16|-rwxr-xr-x    6 root   wheel    251680 Nov  6 07:22 zgrep
+  17|-rwxr-xr-x    1 root   wheel    617856 Nov  6 07:22 zip
+  18|-rwxr-xr-x    1 root   wheel    369456 Nov  6 07:22 zipcloak
+  19|-rwxr-xr-x    2 root   wheel     60065 Nov  6 07:22 zipdetails
+  20|-rwxr-xr-x    2 root   wheel     60065 Nov  6 07:22 zipdetails5.34
+  21|-rwxr-xr-x    1 root   wheel      2953 Nov  6 07:22 zipgrep
+  22|-rwxr-xr-x    2 root   wheel    682928 Nov  6 07:22 zipinfo
+  23|-rwxr-xr-x    1 root   wheel    336016 Nov  6 07:22 zipnote
+  24|-rwxr-xr-x    1 root   wheel    368928 Nov  6 07:22 zipsplit
+  25|-rwxr-xr-x    2 root   wheel      2018 Nov  6 07:22 zless
+  26|-rwxr-xr-x    2 root   wheel      2018 Nov  6 07:22 zmore
+  27|-rwxr-xr-x    1 root   wheel      3314 Nov  6 07:22 znew
+  28|-rwxr-xr-x    1 root   wheel    267472 Nov  6 07:22 zprint
+  29|
+--- styles
+   0 52..72 fg=1
+   1 52..63 fg=1
+   2 52..68 fg=1
+   3 52..72 fg=1
+   4 52..67 fg=1
+   5 52..69 fg=1
+   6 52..73 fg=1
+   7 52..56 fg=1
+   8 52..60 fg=1
+   9 52..55 fg=1
+  10 52..56 fg=1
+  11 52..56 fg=1
+  12 52..57 fg=1
+  13 52..58 fg=1
+  14 52..58 fg=1
+  15 52..58 fg=1
+  16 52..57 fg=1
+  17 52..55 fg=1
+  18 52..60 fg=1
+  19 52..62 fg=1
+  20 52..66 fg=1
+  21 52..59 fg=1
+  22 52..59 fg=1
+  23 52..59 fg=1
+  24 52..60 fg=1
+  25 52..57 fg=1
+  26 52..57 fg=1
+  27 52..56 fg=1
+  28 52..58 fg=1
+--- links
+--- wide

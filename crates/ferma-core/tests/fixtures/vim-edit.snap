@@ -1,0 +1,69 @@
+size 100x30
+cursor 73,13 visible=true shape=Block
+modes alt-screen app-cursor app-keypad autowrap bracketed-paste focus-events mouse-click mouse-drag mouse-sgr
+kitty-keyboard 0
+history 0 rows
+--- screen
+   0|        self.0 & other.0 == other.0               |    #[test]
+   1|    }                                             |    fn clear_history_frees_chunks() {
+   2|                                                  |        let mut g = Grid::new(2, 2, 1000);
+   3|    #[inline]                                     |        for _ in 0..500 {
+   4|    pub(crate) fn set(&mut self, other: RowFlags, |            g.push_line(Cell::EMPTY, &mut |_, _,
+   5|on: bool) {                                       |_| {});
+   6|        if on {                                   |        }
+   7|            self.0 |= other.0;                    |        assert!(g.chunks.len() > 1);
+   8|        } else {                                  |        g.clear_history();
+   9|            self.0 &= !other.0;                   |        assert_eq!(g.history_len(), 0);
+  10|        }                                         |        assert_eq!(g.chunks.len(), 1);
+  11|    }                                             |        assert_eq!(g.first_abs(), 500);
+  12|}                                                 |    }
+  13|                                                  |    new line é漢字 text
+  14|/// Receives rows leaving the grid: absolute row n|}
+  15|umber, cells, flags.                              |~
+  16|pub(crate) type Evict<'a> = &'a mut dyn FnMut(u64,|~
+  17| &[Cell], RowFlags);                              |~
+  18|                                                  |~
+  19|pub(crate) struct Grid {                          |~
+  20|    cols: usize,                                  |~
+  21|    rows: usize,                                  |~
+  22|    max_history: usize,                           |~
+  23|    chunks: Vec<Box<[Cell]>>,                     |~
+  24|    flags: Vec<RowFlags>,                         |~
+  25|    /// Physical slot of logical row 0.           |~
+  26|    start: usize,                                 |~
+  27|    /// Logical rows in use: history + visible.   |~
+  28|<tes/ferma-core/src/grid.rs [+] 40,5            5% <es/ferma-core/src/grid.rs [+] 361,26-23      Bot
+  29|
+--- styles
+   0 8..12 fg=1, 13..14 fg=1, 15..16 fg=130, 23..24 fg=1, 25..27 fg=130, 34..35 fg=1, 50..51 inverse, 55..62 fg=5
+   1 50..51 inverse, 55..57 fg=130, 58..84 fg=6
+   2 50..51 inverse, 59..62 fg=130, 63..66 fg=2, 69..70 fg=130, 71..77 fg=5, 77..80 fg=6, 81..82 fg=1, 84..85 fg=1, 87..91 fg=1
+   3 4..13 fg=5, 50..51 inverse, 59..62 fg=130, 65..67 fg=130, 68..69 fg=1, 71..74 fg=1
+   4 4..7 fg=130, 7..8 fg=5, 8..13 fg=130, 13..14 fg=5, 15..17 fg=130, 18..21 fg=6, 22..26 fg=2, 27..31 fg=1, 50..51 inverse, 65..74 fg=6, 75..81 fg=5, 88..92 fg=2, 93..94 fg=130
+   5 4..8 fg=2, 50..51 inverse, 52..53 fg=130
+   6 8..10 fg=130, 50..51 inverse
+   7 12..16 fg=1, 17..18 fg=1, 19..21 fg=130, 28..29 fg=1, 50..51 inverse, 59..66 fg=5, 76..79 fg=6, 82..83 fg=130, 84..85 fg=1
+   8 10..14 fg=130, 50..51 inverse, 61..74 fg=6
+   9 12..16 fg=1, 17..18 fg=1, 19..21 fg=130, 22..23 fg=130, 29..30 fg=1, 50..51 inverse, 59..69 fg=5, 72..83 fg=6, 87..88 fg=1
+  10 50..51 inverse, 59..69 fg=5, 79..82 fg=6, 86..87 fg=1
+  11 50..51 inverse, 59..69 fg=5, 72..81 fg=6, 85..88 fg=1
+  12 50..51 inverse
+  13 50..51 inverse
+  14 0..50 fg=5, 50..51 inverse
+  15 0..20 fg=5, 50..51 inverse, 51..100 fg=12
+  16 0..3 fg=130, 3..4 fg=5, 4..9 fg=130, 9..10 fg=5, 11..15 fg=130, 16..21 fg=6, 21..22 fg=130, 22..24 fg=5, 24..25 fg=130, 26..27 fg=130, 28..29 fg=2, 29..31 fg=5, 32..35 fg=2, 36..39 fg=130, 40..45 fg=2, 46..49 fg=2, 50..51 inverse, 51..100 fg=12
+  17 1..2 fg=2, 50..51 inverse, 51..100 fg=12
+  18 50..51 inverse, 51..100 fg=12
+  19 0..3 fg=130, 3..4 fg=5, 4..9 fg=130, 9..10 fg=5, 11..17 fg=130, 18..22 fg=6, 50..51 inverse, 51..100 fg=12
+  20 10..15 fg=2, 50..51 inverse, 51..100 fg=12
+  21 10..15 fg=2, 50..51 inverse, 51..100 fg=12
+  22 17..22 fg=2, 50..51 inverse, 51..100 fg=12
+  23 12..15 fg=2, 15..16 fg=130, 16..19 fg=2, 19..20 fg=130, 26..28 fg=130, 50..51 inverse, 51..100 fg=12
+  24 11..14 fg=2, 14..15 fg=130, 23..24 fg=130, 50..51 inverse, 51..100 fg=12
+  25 4..39 fg=5, 50..51 inverse, 51..100 fg=12
+  26 11..16 fg=2, 50..51 inverse, 51..100 fg=12
+  27 4..47 fg=5, 50..51 inverse, 51..100 fg=12
+  28 0..51 inverse, 51..100 bold inverse
+--- links
+--- wide
+  13 65 67

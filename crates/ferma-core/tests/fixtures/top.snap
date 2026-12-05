@@ -1,0 +1,40 @@
+size 100x30
+cursor 90,10 visible=true shape=Block
+modes alt-screen app-cursor app-keypad autowrap
+kitty-keyboard 0
+history 0 rows
+--- screen
+   0|Processes: 839 total, 3 running, 836 sleeping, 3457 threads                                17:33:46
+   1|Load Avg: 1.85, 1.89, 1.66  CPU usage: 7.65% user, 4.25% sys, 88.8% idle
+   2|SharedLibs: 1235M resident, 237M data, 851M linkedit.
+   3|MemRegions: 134869 total, 5157M resident, 573M private, 4954M shared.
+   4|PhysMem: 35G used (3849M wired, 982M compressor), 12G unused.
+   5|VM: 384T vsize, 57G framework vsize, 0(0) swapins, 0(0) swapouts.
+   6|Networks: packets: 2262930/2546M in, 451871/384M out.
+   7|Disks: 3678430/126G read, 2793130/79G written.
+   8|
+   9|PID    COMMAND      %CPU TIME     #TH  #WQ  #POR MEM   PURG CMPR PGRP  PPID  STATE   BOOSTS
+  10|77150  top          0.0  00:00.13 1/1  0    16   5216K 0B   0B   77150 77149 running *0[1]
+  11|
+  12|
+  13|
+  14|
+  15|
+  16|
+  17|
+  18|
+  19|
+  20|
+  21|
+  22|
+  23|
+  24|
+  25|
+  26|
+  27|
+  28|
+  29|
+--- styles
+   9 20..24 inverse
+--- links
+--- wide

@@ -1,0 +1,46 @@
+size 100x30
+cursor 1,14 visible=false shape=Block
+modes autowrap bracketed-paste focus-events
+kitty-keyboard 5
+history 0 rows
+--- screen
+   0|
+   1|────────────────────────────────────────────────────────────────────────────────────────────────────
+   2| Accessing workspace:
+   3|
+   4| /Volumes/dev/me/projects/ferma
+   5|
+   6| Quick safety check: Is this a project you created or one you trust? (Like your own code, a
+   7| well-known open source project, or work from your team). If not, take a moment to review what's in
+   8| this folder first.
+   9|
+  10| Claude Code'll be able to read, edit, and execute files here.
+  11|
+  12| Security guide
+  13|
+  14| ❯ No, exit
+  15|   Yes, I trust this folder
+  16|
+  17| Enter to confirm · Esc to cancel
+  18|
+  19|
+  20|
+  21|
+  22|
+  23|
+  24|
+  25|
+  26|
+  27|
+  28|
+  29|
+--- styles
+   1 0..100 fg=220
+   2 1..10 fg=220 bold, 11..21 fg=220 bold
+   4 1..31 bold
+  12 1..15 fg=246
+  14 1..2 fg=153, 3..6 fg=153, 7..11 fg=153
+  17 1..6 fg=246, 7..9 fg=246, 10..17 fg=246, 18..19 fg=246, 20..23 fg=246, 24..26 fg=246, 27..33 fg=246
+--- links
+  12 1..15 https://code.claude.com/docs/en/security
+--- wide
