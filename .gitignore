@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+*.profraw
+*.profdata
+.DS_Store
+/fuzz/artifacts/
+/fuzz/coverage/
+.claude/settings.local.json
