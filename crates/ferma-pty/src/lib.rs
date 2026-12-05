@@ -1,0 +1,547 @@
+//! Platform layer: pseudo-terminals, child processes, signals, process
+//! information and a few terminal helpers. All `unsafe` of the daemon and of
+//! `fermactl` lives here (CLAUDE.md, invariant 7).
+#![allow(unsafe_code)]
+
+use std::ffi::{CStr, OsStr, OsString};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+
+/// What to run in a new pseudo-terminal.
+#[derive(Clone, Debug, Default)]
+pub struct SpawnSpec {
+    pub program: PathBuf,
+    /// `argv[0]`; a login shell gets "-zsh".
+    pub arg0: Option<OsString>,
+    pub args: Vec<OsString>,
+    /// The whole environment of the child.
+    pub env: Vec<(OsString, OsString)>,
+    pub cwd: Option<PathBuf>,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+/// A child process attached to the slave side of a pseudo-terminal.
+/// The master is non-blocking and close-on-exec.
+pub struct Pty {
+    master: Option<File>,
+    child: Child,
+}
+
+fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
+    if r == -1 { Err(io::Error::last_os_error()) } else { Ok(r) }
+}
+
+fn winsize(cols: u16, rows: u16) -> libc::winsize {
+    libc::winsize { ws_row: rows.max(1), ws_col: cols.max(1), ws_xpixel: 0, ws_ypixel: 0 }
+}
+
+fn set_flags(fd: RawFd, nonblocking: bool) -> io::Result<()> {
+    // SAFETY: fcntl on a descriptor we own; no memory is passed.
+    unsafe {
+        let fl = cvt(libc::fcntl(fd, libc::F_GETFL))?;
+        let fl = if nonblocking { fl | libc::O_NONBLOCK } else { fl & !libc::O_NONBLOCK };
+        cvt(libc::fcntl(fd, libc::F_SETFL, fl))?;
+        let fd_fl = cvt(libc::fcntl(fd, libc::F_GETFD))?;
+        cvt(libc::fcntl(fd, libc::F_SETFD, fd_fl | libc::FD_CLOEXEC))?;
+    }
+    Ok(())
+}
+
+fn open_pair() -> io::Result<(File, File)> {
+    // SAFETY: posix_openpt returns a new descriptor or -1; ownership moves to OwnedFd.
+    let master = unsafe { OwnedFd::from_raw_fd(cvt(libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY))?) };
+    let m = master.as_raw_fd();
+    // Close-on-exec at once: a process spawned meanwhile from another thread
+    // would otherwise inherit the master and keep the terminal from hanging up.
+    set_flags(m, true)?;
+    let mut name = [0 as libc::c_char; 128];
+    // SAFETY: grantpt/unlockpt take the master descriptor. TIOCPTYGNAME writes at most
+    // 128 bytes into the buffer (the size macOS documents for it).
+    unsafe {
+        cvt(libc::grantpt(m))?;
+        cvt(libc::unlockpt(m))?;
+        cvt(libc::ioctl(m, libc::TIOCPTYGNAME as _, name.as_mut_ptr()))?;
+    }
+    // SAFETY: the kernel wrote a NUL-terminated path into the zeroed buffer.
+    let path = unsafe { CStr::from_ptr(name.as_ptr()) };
+    let slave = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags_noctty()
+        .open(Path::new(OsStr::from_bytes(path.to_bytes())))?;
+    Ok((File::from(master), slave))
+}
+
+trait NoCtty {
+    fn custom_flags_noctty(&mut self) -> &mut Self;
+}
+
+impl NoCtty for std::fs::OpenOptions {
+    fn custom_flags_noctty(&mut self) -> &mut Self {
+        use std::os::unix::fs::OpenOptionsExt;
+        self.custom_flags(libc::O_NOCTTY)
+    }
+}
+
+impl Pty {
+    pub fn spawn(spec: &SpawnSpec) -> io::Result<Pty> {
+        user_temp_dir();
+        let (master, slave) = open_pair()?;
+        let ws = winsize(spec.cols, spec.rows);
+        // SAFETY: TIOCSWINSZ reads a winsize struct that lives on the stack.
+        unsafe { cvt(libc::ioctl(master.as_raw_fd(), libc::TIOCSWINSZ, &ws))? };
+        // UTF-8 aware line editing (erase removes a whole character).
+        // SAFETY: termios is plain data filled by tcgetattr before use.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            cvt(libc::tcgetattr(slave.as_raw_fd(), &mut t))?;
+            t.c_iflag |= libc::IUTF8;
+            cvt(libc::tcsetattr(slave.as_raw_fd(), libc::TCSANOW, &t))?;
+        }
+        let mut cmd = Command::new(&spec.program);
+        if let Some(a0) = &spec.arg0 {
+            cmd.arg0(a0);
+        }
+        cmd.args(&spec.args).env_clear().envs(spec.env.iter().map(|(k, v)| (k, v)));
+        if let Some(cwd) = &spec.cwd {
+            cmd.current_dir(cwd);
+        }
+        cmd.stdin(Stdio::from(slave.try_clone()?)).stdout(Stdio::from(slave.try_clone()?)).stderr(Stdio::from(slave));
+        // SAFETY: runs in the child between fork and exec. setsid and ioctl are
+        // async-signal-safe and touch no memory of the parent; std has already
+        // made the slave the child's stdin.
+        unsafe {
+            cmd.pre_exec(|| {
+                // Ignored signals survive exec; a shell started by a launcher that
+                // ignores SIGHUP would outlive its closed terminal.
+                for sig in [
+                    libc::SIGHUP,
+                    libc::SIGINT,
+                    libc::SIGQUIT,
+                    libc::SIGTERM,
+                    libc::SIGPIPE,
+                    libc::SIGCHLD,
+                    libc::SIGALRM,
+                    libc::SIGTSTP,
+                    libc::SIGTTIN,
+                    libc::SIGTTOU,
+                    libc::SIGWINCH,
+                    libc::SIGUSR1,
+                    libc::SIGUSR2,
+                ] {
+                    libc::signal(sig, libc::SIG_DFL);
+                }
+                let mut empty: libc::sigset_t = std::mem::zeroed();
+                libc::sigemptyset(&mut empty);
+                libc::sigprocmask(libc::SIG_SETMASK, &empty, std::ptr::null_mut());
+                cvt(libc::setsid())?;
+                cvt(libc::ioctl(0, libc::TIOCSCTTY as _, 0))?;
+                Ok(())
+            });
+        }
+        let child = cmd.spawn()?;
+        Ok(Pty { master: Some(master), child })
+    }
+
+    /// Master descriptor for registration with a poller; -1 after [`Pty::close`].
+    pub fn fd(&self) -> RawFd {
+        self.master.as_ref().map_or(-1, |m| m.as_raw_fd())
+    }
+
+    pub fn pid(&self) -> i32 {
+        self.child.id() as i32
+    }
+
+    pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match &mut self.master {
+            Some(m) => m.read(buf),
+            None => Ok(0),
+        }
+    }
+
+    pub fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &mut self.master {
+            Some(m) => m.write(buf),
+            None => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+        }
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        let ws = winsize(cols, rows);
+        // SAFETY: TIOCSWINSZ reads a winsize struct on the stack; the kernel sends SIGWINCH.
+        unsafe { cvt(libc::ioctl(self.fd(), libc::TIOCSWINSZ, &ws))? };
+        Ok(())
+    }
+
+    /// Process group in the foreground of the terminal.
+    pub fn foreground_group(&self) -> Option<i32> {
+        self.master.as_ref()?;
+        // SAFETY: tcgetpgrp only reads the descriptor.
+        let g = unsafe { libc::tcgetpgrp(self.fd()) };
+        (g > 0).then_some(g)
+    }
+
+    /// Closes the master: the kernel sends SIGHUP to the session.
+    pub fn close(&mut self) {
+        self.master = None;
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.master.is_none()
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    /// Exit code of the child if it has exited (128 + signal when killed), without
+    /// reaping it: the zombie keeps its pid, and so its session and group ids,
+    /// from being reused until [`Pty::reap`].
+    pub fn exit_code(&self) -> Option<i32> {
+        // SAFETY: siginfo_t is plain data filled by waitid; WNOWAIT leaves the child waitable.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let r = libc::waitid(
+                libc::P_PID,
+                self.pid() as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+            );
+            if r != 0 || info.si_pid == 0 {
+                return None;
+            }
+            Some(match info.si_code {
+                libc::CLD_EXITED => info.si_status,
+                _ => 128 + info.si_status,
+            })
+        }
+    }
+
+    /// Collects the exited child. Call when the session is forgotten.
+    pub fn reap(&mut self) {
+        let _ = self.child.try_wait();
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Hangup,
+    Terminate,
+    Kill,
+}
+
+/// Sends a signal to a process group. Errors (group already gone) are ignored.
+pub fn signal_group(pgid: i32, sig: Signal) {
+    if pgid <= 1 {
+        return;
+    }
+    let s = match sig {
+        Signal::Hangup => libc::SIGHUP,
+        Signal::Terminate => libc::SIGTERM,
+        Signal::Kill => libc::SIGKILL,
+    };
+    // SAFETY: killpg has no memory arguments; pgid > 1 never targets init or "all".
+    unsafe {
+        libc::killpg(pgid, s);
+    }
+}
+
+/// Live processes of the session `sid` as (pid, process group). The caller keeps
+/// the session leader unreaped (see [`Pty::exit_code`]), so `sid` cannot be reused
+/// by an unrelated session while this matters.
+pub fn session_members(sid: i32) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    if sid <= 1 {
+        return out;
+    }
+    let mut pids = vec![0 as libc::pid_t; 8192];
+    let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+    // SAFETY: proc_listallpids writes at most `bytes` bytes into the buffer.
+    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
+    if n <= 0 {
+        return out;
+    }
+    for &pid in &pids[..(n as usize).min(pids.len())] {
+        if pid <= 1 {
+            continue;
+        }
+        // SAFETY: getsid and getpgid only read kernel state of the given pid.
+        let (s, g) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
+        if s == sid && g > 1 {
+            out.push((pid, g));
+        }
+    }
+    out
+}
+
+/// Process groups with live processes in the session `sid`.
+pub fn session_groups(sid: i32) -> Vec<i32> {
+    let mut groups: Vec<i32> = session_members(sid).into_iter().map(|(_, g)| g).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    groups
+}
+
+/// Current directory of a process (macOS `proc_pidinfo`).
+pub fn process_cwd(pid: i32) -> Option<PathBuf> {
+    // SAFETY: the struct is plain data; proc_pidinfo writes at most its size.
+    unsafe {
+        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let n = libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&mut info as *mut libc::proc_vnodepathinfo).cast(),
+            size,
+        );
+        if n != size {
+            return None;
+        }
+        let path = CStr::from_ptr(info.pvi_cdir.vip_path.as_ptr().cast());
+        Some(PathBuf::from(OsStr::from_bytes(path.to_bytes())))
+    }
+}
+
+/// Short name of a process executable.
+pub fn process_name(pid: i32) -> Option<String> {
+    let mut buf = [0u8; 256];
+    // SAFETY: proc_name writes at most the given size into the buffer.
+    let n = unsafe { libc::proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+/// Per-user temporary directory (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), not `$TMPDIR`.
+///
+/// Computed once. The first `confstr` call for this directory, made while another
+/// thread forks, gets the forked child killed with SIGKILL (seen on macOS 27 in
+/// parallel tests), so [`Pty::spawn`] makes sure it has run before forking.
+pub fn user_temp_dir() -> PathBuf {
+    static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(darwin_temp_dir).clone()
+}
+
+fn darwin_temp_dir() -> PathBuf {
+    let mut buf = [0u8; 1024];
+    // SAFETY: confstr writes at most buf.len() bytes including the terminating NUL.
+    let n = unsafe { libc::confstr(libc::_CS_DARWIN_USER_TEMP_DIR, buf.as_mut_ptr().cast(), buf.len()) };
+    if n == 0 || n > buf.len() {
+        return std::env::temp_dir();
+    }
+    PathBuf::from(OsStr::from_bytes(&buf[..n - 1]))
+}
+
+/// Login shell of the user: `$SHELL`, else the password database, else /bin/zsh.
+pub fn user_shell() -> PathBuf {
+    if let Some(s) = std::env::var_os("SHELL").filter(|s| !s.is_empty()) {
+        return PathBuf::from(s);
+    }
+    // SAFETY: getpwuid returns a pointer into static storage or NULL; we copy the string at once.
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if !pw.is_null() && !(*pw).pw_shell.is_null() {
+            let s = CStr::from_ptr((*pw).pw_shell);
+            return PathBuf::from(OsStr::from_bytes(s.to_bytes()));
+        }
+    }
+    PathBuf::from("/bin/zsh")
+}
+
+/// Home directory of the user.
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Starts a new session so the process outlives the terminal that launched it.
+pub fn detach_session() -> io::Result<()> {
+    // SAFETY: setsid has no arguments.
+    cvt(unsafe { libc::setsid() }).map(drop)
+}
+
+/// Redirects stdin to /dev/null and stdout and stderr to `log`.
+pub fn redirect_stdio(log: &File) -> io::Result<()> {
+    let null = File::open("/dev/null")?;
+    // SAFETY: dup2 onto the standard descriptors; both sources are open files we own.
+    unsafe {
+        cvt(libc::dup2(null.as_raw_fd(), 0))?;
+        cvt(libc::dup2(log.as_raw_fd(), 1))?;
+        cvt(libc::dup2(log.as_raw_fd(), 2))?;
+    }
+    Ok(())
+}
+
+/// User id of the process on the other end of a Unix socket.
+pub fn peer_uid(fd: RawFd) -> Option<u32> {
+    let (mut uid, mut gid) = (0, 0);
+    // SAFETY: getpeereid writes two integers we own.
+    (unsafe { libc::getpeereid(fd, &mut uid, &mut gid) } == 0).then_some(uid)
+}
+
+pub fn current_uid() -> u32 {
+    // SAFETY: getuid has no arguments and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+/// Size of the terminal on `fd` as (cols, rows).
+pub fn terminal_size(fd: RawFd) -> Option<(u16, u16)> {
+    // SAFETY: TIOCGWINSZ writes a winsize struct on the stack.
+    unsafe {
+        let mut ws: libc::winsize = std::mem::zeroed();
+        (libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 0).then_some((ws.ws_col, ws.ws_row))
+    }
+}
+
+pub fn is_terminal(fd: RawFd) -> bool {
+    // SAFETY: isatty only inspects the descriptor.
+    unsafe { libc::isatty(fd) == 1 }
+}
+
+/// Puts a terminal into raw mode until dropped.
+pub struct RawMode {
+    fd: RawFd,
+    saved: libc::termios,
+}
+
+impl RawMode {
+    pub fn enable(fd: RawFd) -> io::Result<RawMode> {
+        // SAFETY: termios is plain data filled by tcgetattr before use.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            cvt(libc::tcgetattr(fd, &mut t))?;
+            let saved = t;
+            libc::cfmakeraw(&mut t);
+            cvt(libc::tcsetattr(fd, libc::TCSANOW, &t))?;
+            Ok(RawMode { fd, saved })
+        }
+    }
+}
+
+impl Drop for RawMode {
+    fn drop(&mut self) {
+        // SAFETY: restores the attributes saved by enable on the same descriptor.
+        unsafe {
+            libc::tcsetattr(self.fd, libc::TCSANOW, &self.saved);
+        }
+    }
+}
+
+/// Peak resident memory of this process in bytes (`phys_footprint` would need
+/// proc_pid_rusage; this is enough for stats).
+pub fn self_footprint() -> u64 {
+    // SAFETY: rusage_info_v2 is plain data; proc_pid_rusage writes at most its size.
+    unsafe {
+        let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+        let p = (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>();
+        if libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, p) == 0 { info.ri_phys_footprint } else { 0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn read_until(p: &mut Pty, needle: &str, timeout: Duration) -> String {
+        let end = Instant::now() + timeout;
+        let mut out = Vec::new();
+        let mut buf = [0u8; 4096];
+        while Instant::now() < end {
+            match p.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => out.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(10)),
+                Err(e) => {
+                    out.extend_from_slice(format!("<{e}>").as_bytes());
+                    break;
+                }
+            }
+            if String::from_utf8_lossy(&out).contains(needle) {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    fn spec(args: &[&str]) -> SpawnSpec {
+        SpawnSpec {
+            program: "/bin/sh".into(),
+            args: args.iter().map(OsString::from).collect(),
+            env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+            cols: 77,
+            rows: 21,
+            ..SpawnSpec::default()
+        }
+    }
+
+    #[test]
+    fn child_sees_a_terminal_of_the_given_size() {
+        let mut p = Pty::spawn(&spec(&["-c", "stty size; tty; echo done"])).unwrap();
+        let out = read_until(&mut p, "done", Duration::from_secs(5));
+        assert!(out.contains("21 77"), "{out:?}");
+        assert!(out.contains("/dev/ttys"), "{out:?}");
+    }
+
+    #[test]
+    fn child_is_session_leader_with_controlling_terminal() {
+        let mut p = Pty::spawn(&spec(&["-c", "sleep 0.3; echo fg; sleep 5"])).unwrap();
+        read_until(&mut p, "fg", Duration::from_secs(5));
+        assert_eq!(p.foreground_group(), Some(p.pid()));
+        assert_eq!(session_groups(p.pid())[0], p.pid());
+        signal_group(p.pid(), Signal::Kill);
+        let end = Instant::now() + Duration::from_secs(5);
+        while p.try_wait().unwrap().is_none() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(p.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn closing_master_hangs_up_the_shell() {
+        let mut p = Pty::spawn(&spec(&["-c", "echo ready; while :; do sleep 1; done"])).unwrap();
+        read_until(&mut p, "ready", Duration::from_secs(5));
+        p.close();
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut status = None;
+        while status.is_none() && Instant::now() < end {
+            status = p.try_wait().unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(status.is_some(), "shell survived SIGHUP");
+    }
+
+    #[test]
+    fn resize_reaches_the_child() {
+        let mut p =
+            Pty::spawn(&spec(&["-c", "trap 'stty size; exit' WINCH; echo ready; while :; do sleep 0.05; done"]))
+                .unwrap();
+        read_until(&mut p, "ready", Duration::from_secs(5));
+        p.resize(100, 40).unwrap();
+        let out = read_until(&mut p, "40 100", Duration::from_secs(5));
+        assert!(out.contains("40 100"), "{out:?}");
+    }
+
+    #[test]
+    fn cwd_and_name_of_a_process() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let mut s = spec(&["-c", "echo ready; sleep 5"]);
+        s.cwd = Some(dir.clone());
+        let mut p = Pty::spawn(&s).unwrap();
+        read_until(&mut p, "ready", Duration::from_secs(5));
+        assert_eq!(process_cwd(p.pid()).unwrap().canonicalize().unwrap(), dir);
+        assert!(process_name(p.pid()).is_some());
+        signal_group(p.pid(), Signal::Kill);
+    }
+
+    #[test]
+    fn temp_dir_and_shell_are_known() {
+        assert!(user_temp_dir().is_absolute());
+        assert!(user_shell().is_absolute());
+        assert!(self_footprint() > 0);
+    }
+}
