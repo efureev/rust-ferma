@@ -1,0 +1,20 @@
+[package]
+name = "ferma-core"
+description = "Terminal state machine: bytes in, screen state out. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+unicode-width = "0.2.3"
+# Without "std" the OSC buffer is a fixed array instead of an unbounded Vec (memory budget).
+vte = { version = "0.15.0", default-features = false }
+
+[dev-dependencies]
+dhat = "0.3"
+proptest = { version = "1", default-features = false, features = ["std"] }

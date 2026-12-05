@@ -1,0 +1,426 @@
+//! Bytes in, screen out. Each test names the requirement it covers (docs/tz.md).
+
+mod common;
+
+use common::{Collect, feed, screen, term, term_with_history};
+use ferma_core::{Attrs, CellKind, Color, CursorShape, Event, Modes, NoScrollback, RowFlags, UnderlineStyle};
+
+#[test]
+fn prints_text_and_crlf() {
+    let mut t = term(10, 3);
+    feed(&mut t, "hello\r\nworld");
+    assert_eq!(screen(&t), "hello\nworld");
+    assert_eq!((t.cursor().x, t.cursor().y), (5, 1));
+}
+
+#[test]
+fn pending_wrap_waits_for_next_printable() {
+    // FR-VT-2: writing the last column does not wrap until another character arrives.
+    let mut t = term(5, 3);
+    feed(&mut t, "abcde");
+    assert_eq!((t.cursor().x, t.cursor().y), (4, 0));
+    feed(&mut t, "\r\n");
+    assert_eq!(screen(&t), "abcde");
+    feed(&mut t, "12345f");
+    assert_eq!(screen(&t), "abcde\n12345\nf");
+    assert!(t.row_flags(1).contains(RowFlags::WRAPPED));
+    assert!(!t.row_flags(0).contains(RowFlags::WRAPPED));
+}
+
+#[test]
+fn autowrap_off_overwrites_last_column() {
+    let mut t = term(5, 2);
+    feed(&mut t, "\x1b[?7labcdefg");
+    assert_eq!(screen(&t), "abcdg");
+}
+
+#[test]
+fn cursor_addressing_and_erase() {
+    let mut t = term(6, 3);
+    feed(&mut t, "aaaaaa\r\nbbbbbb\r\ncccccc");
+    feed(&mut t, "\x1b[2;3H\x1b[K");
+    assert_eq!(screen(&t), "aaaaaa\nbb\ncccccc");
+    feed(&mut t, "\x1b[1J");
+    assert_eq!(screen(&t), "\n\ncccccc");
+    feed(&mut t, "\x1b[2J");
+    assert_eq!(screen(&t), "");
+}
+
+#[test]
+fn erase_uses_background_colour() {
+    // BCE: erased cells keep the current background.
+    let mut t = term(4, 1);
+    feed(&mut t, "\x1b[44m\x1b[2K");
+    let style = t.styles().get(t.row(0)[0].style());
+    assert_eq!(style.bg, Color::indexed(4));
+}
+
+#[test]
+fn sgr_colours_and_attributes() {
+    // FR-VT-3
+    let mut t = term(10, 1);
+    feed(&mut t, "\x1b[1;3;4:3;38;5;200;48;2;1;2;3;58:2::9:8:7mX\x1b[0mY\x1b[38:2:10:20:30;91mZ");
+    let s = *t.styles().get(t.row(0)[0].style());
+    assert!(s.attrs.contains(Attrs::BOLD) && s.attrs.contains(Attrs::ITALIC));
+    assert_eq!(s.attrs.underline(), UnderlineStyle::Curly);
+    assert_eq!(s.fg, Color::indexed(200));
+    assert_eq!(s.bg, Color::rgb(1, 2, 3));
+    assert_eq!(s.underline_color, Color::rgb(9, 8, 7));
+    assert_eq!(t.row(0)[1].style().0, 0, "reset gives the default style");
+    let z = *t.styles().get(t.row(0)[2].style());
+    assert_eq!(z.fg, Color::indexed(9), "the later colour wins");
+}
+
+#[test]
+fn identical_styles_share_one_id() {
+    let mut t = term(4, 1);
+    feed(&mut t, "\x1b[31ma\x1b[0m\x1b[31mb");
+    assert_eq!(t.row(0)[0].style(), t.row(0)[1].style());
+    assert_eq!(t.styles().len(), 2);
+}
+
+#[test]
+fn style_table_stays_bounded_with_many_colours() {
+    // NFR-MEM-2: a truecolor gradient does not grow the style table without bound;
+    // history rows that hold too many distinct styles move to the scrollback sink.
+    let mut t = term(80, 24);
+    let mut sink = Collect::default();
+    let mut s = String::new();
+    for i in 0..200_000u32 {
+        s.push_str(&format!("\x1b[38;2;{};{};{}m#", i % 256, (i / 256) % 256, i / 65536));
+    }
+    t.advance(s.as_bytes(), &mut sink);
+    assert!(t.styles().len() <= 16 * 1024, "styles: {}", t.styles().len());
+    assert!(!sink.0.is_empty(), "crowded history was moved out");
+    // The visible cells still decode to the colours that were printed last.
+    let last = t.cursor();
+    let cell = t.row(last.y)[last.x];
+    let i = 199_999u32;
+    assert_eq!(
+        t.styles().get(cell.style()).fg,
+        Color::rgb((i % 256) as u8, ((i / 256) % 256) as u8, (i / 65536) as u8)
+    );
+}
+
+#[test]
+fn scrolling_fills_history_then_evicts_oldest() {
+    // FR-HIS-2: rows leaving hot history go to the scrollback sink in order.
+    let mut t = term_with_history(10, 3, 5);
+    let mut sink = Collect::default();
+    for i in 0..20 {
+        t.advance(format!("line{i}\r\n").as_bytes(), &mut sink);
+    }
+    assert_eq!(t.history_len(), 5);
+    let evicted: Vec<_> = sink.0.iter().map(|(_, s)| s.as_str()).collect();
+    assert_eq!(evicted, (0..13).map(|i| format!("line{i}")).collect::<Vec<_>>());
+    assert_eq!(sink.0[12].0, 12, "absolute row numbers");
+    let hist: Vec<String> = (0..5)
+        .map(|i| t.history_row(i).iter().map(|c| c.char().unwrap_or(' ')).collect::<String>().trim_end().to_string())
+        .collect();
+    assert_eq!(hist, ["line13", "line14", "line15", "line16", "line17"]);
+    assert_eq!(screen(&t), "line18\nline19");
+    assert_eq!(t.first_abs_row(), 13);
+}
+
+#[test]
+fn scroll_region_keeps_rows_outside() {
+    let mut t = term(5, 4);
+    feed(&mut t, "top\r\na\r\nb\r\nbot");
+    feed(&mut t, "\x1b[2;3r\x1b[3;1H\nc");
+    assert_eq!(screen(&t), "top\nb\nc\nbot");
+    assert_eq!(t.history_len(), 0, "region scrolls do not feed history");
+}
+
+#[test]
+fn insert_and_delete_lines() {
+    let mut t = term(3, 4);
+    feed(&mut t, "1\r\n2\r\n3\r\n4\x1b[2;1H\x1b[L");
+    assert_eq!(screen(&t), "1\n\n2\n3");
+    feed(&mut t, "\x1b[2M");
+    assert_eq!(screen(&t), "1\n3");
+}
+
+#[test]
+fn insert_delete_erase_chars() {
+    let mut t = term(6, 1);
+    feed(&mut t, "abcdef\x1b[1;2H\x1b[2@");
+    assert_eq!(screen(&t), "a  bcd");
+    feed(&mut t, "\x1b[3P");
+    assert_eq!(screen(&t), "acd");
+    feed(&mut t, "\x1b[1;1H\x1b[2X");
+    assert_eq!(screen(&t), "  d");
+}
+
+#[test]
+fn insert_mode_shifts_text() {
+    let mut t = term(6, 1);
+    feed(&mut t, "abc\x1b[1;1H\x1b[4hX\x1b[4lY");
+    assert_eq!(screen(&t), "XYbc");
+}
+
+#[test]
+fn alternate_screen_preserves_primary() {
+    // FR-VT-4, AT-5: the alternate screen does not touch primary content or history.
+    let mut t = term_with_history(8, 3, 10);
+    feed(&mut t, "shell$ \x1b[?1049h\x1b[Hvim here");
+    assert!(t.modes().contains(Modes::ALT_SCREEN));
+    assert_eq!(screen(&t), "vim here");
+    for _ in 0..10 {
+        feed(&mut t, "\r\n");
+    }
+    assert_eq!(t.history_len(), 0);
+    feed(&mut t, "\x1b[?1049l");
+    assert_eq!(screen(&t), "shell$");
+    assert_eq!((t.cursor().x, t.cursor().y), (7, 0));
+}
+
+#[test]
+fn wide_characters_take_two_cells_and_wrap_whole() {
+    // FR-VT-9
+    let mut t = term(5, 2);
+    feed(&mut t, "ab漢字");
+    assert_eq!(t.row(0)[2].kind(), CellKind::Wide);
+    assert_eq!(t.row(0)[3].kind(), CellKind::WideTail);
+    assert_eq!(screen(&t), "ab漢\n字");
+    // Overwriting half of a wide character clears the other half.
+    feed(&mut t, "\x1b[1;4Hx");
+    assert_eq!(screen(&t), "ab x\n字");
+}
+
+#[test]
+fn combining_marks_and_zwj_sequences_join_one_cell() {
+    // FR-VT-9
+    let mut t = term(10, 1);
+    feed(&mut t, "e\u{301}x👩\u{200D}💻y");
+    assert_eq!(screen(&t), "e\u{301}x👩\u{200D}💻y");
+    assert!(t.row(0)[0].grapheme_index().is_some());
+    assert_eq!(t.row(0)[2].kind(), CellKind::Wide);
+    assert_eq!(t.row(0)[4].char(), Some('y'));
+}
+
+#[test]
+fn tabs() {
+    let mut t = term(20, 1);
+    feed(&mut t, "a\tb\x1b[3g\x1b[1;4H\x1bH\r\tc");
+    assert_eq!(screen(&t), "a  c    b");
+}
+
+#[test]
+fn dec_special_graphics() {
+    // FR-VT-5
+    let mut t = term(6, 1);
+    feed(&mut t, "\x1b(0lqqk\x1b(Bq");
+    assert_eq!(screen(&t), "┌──┐q");
+}
+
+#[test]
+fn invalid_utf8_becomes_replacement() {
+    let mut t = term(6, 1);
+    t.advance(b"a\xffb", &mut NoScrollback);
+    assert_eq!(screen(&t), "a\u{FFFD}b");
+}
+
+#[test]
+fn utf8_split_across_reads_keeps_every_character() {
+    // A PTY read can end inside a multibyte character; nothing may be lost.
+    let data = "ae\u{301}e\u{301}x漢字y".as_bytes();
+    let mut whole = term(20, 1);
+    whole.advance(data, &mut NoScrollback);
+    for cut in 0..=data.len() {
+        for cut2 in cut..=data.len() {
+            let mut t = term(20, 1);
+            t.advance(&data[..cut], &mut NoScrollback);
+            t.advance(&data[cut..cut2], &mut NoScrollback);
+            t.advance(&data[cut2..], &mut NoScrollback);
+            assert_eq!(t.visible_text(), whole.visible_text(), "cuts at {cut} and {cut2}");
+        }
+    }
+    assert_eq!(screen(&whole), "ae\u{301}e\u{301}x漢字y");
+}
+
+#[test]
+fn repeat_last_character() {
+    let mut t = term(10, 1);
+    feed(&mut t, "x\x1b[4b");
+    assert_eq!(screen(&t), "xxxxx");
+}
+
+#[test]
+fn device_reports() {
+    // FR-VT-6
+    let mut t = term(10, 5);
+    feed(&mut t, "\x1b[3;4H\x1b[6n\x1b[5n\x1b[c\x1b[>c\x1b[>q");
+    let r = String::from_utf8(t.responses().to_vec()).unwrap();
+    assert_eq!(r, format!("\x1b[3;4R\x1b[0n\x1b[?62;22c\x1b[>1;10;0c\x1bP>|Ferma {}\x1b\\", env!("CARGO_PKG_VERSION")));
+    t.clear_responses();
+    assert!(t.responses().is_empty());
+}
+
+#[test]
+fn mode_reports() {
+    // FR-VT-6, FR-VT-4: programs detect synchronized output through DECRQM.
+    let mut t = term(10, 5);
+    feed(&mut t, "\x1b[?2026$p\x1b[?2026h\x1b[?2026$p\x1b[?9999$p\x1b[4$p");
+    let r = String::from_utf8(t.responses().to_vec()).unwrap();
+    assert_eq!(r, "\x1b[?2026;2$y\x1b[?2026;1$y\x1b[?9999;0$y\x1b[4;2$y");
+    assert!(t.modes().contains(Modes::SYNC_OUTPUT));
+}
+
+#[test]
+fn colour_queries_echo_terminator() {
+    let mut t = term(10, 5);
+    feed(&mut t, "\x1b]11;?\x07\x1b]10;?\x1b\\");
+    let r = String::from_utf8(t.responses().to_vec()).unwrap();
+    assert_eq!(r, "\x1b]11;rgb:1e1e/1e1e/1e1e\x07\x1b]10;rgb:d8d8/d8d8/d8d8\x1b\\");
+}
+
+#[test]
+fn kitty_keyboard_stack() {
+    // FR-VT-8: Shift+Enter needs the "disambiguate" flag.
+    let mut t = term(10, 5);
+    feed(&mut t, "\x1b[>1u");
+    assert_eq!(t.kitty_keyboard_flags(), 1);
+    feed(&mut t, "\x1b[>3u\x1b[?u");
+    assert_eq!(t.kitty_keyboard_flags(), 3);
+    feed(&mut t, "\x1b[<u");
+    assert_eq!(t.kitty_keyboard_flags(), 1);
+    feed(&mut t, "\x1b[=4;2u");
+    assert_eq!(t.kitty_keyboard_flags(), 5);
+    feed(&mut t, "\x1b[<5u");
+    assert_eq!(t.kitty_keyboard_flags(), 0);
+    assert_eq!(String::from_utf8(t.responses().to_vec()).unwrap(), "\x1b[?3u");
+    // The alternate screen has its own stack.
+    feed(&mut t, "\x1b[>1u\x1b[?1049h");
+    assert_eq!(t.kitty_keyboard_flags(), 0);
+    feed(&mut t, "\x1b[?1049l");
+    assert_eq!(t.kitty_keyboard_flags(), 1);
+}
+
+#[test]
+fn osc_events() {
+    // FR-VT-7
+    let mut t = term(10, 5);
+    feed(
+        &mut t,
+        "\x1b]0;my; title\x07\x1b]7;file://host/tmp/a%20b\x1b\\\x1b]9;done\x07\x1b]9;4;1;50\x07\x1b]777;notify;Agent;needs input\x07\x1b]52;c;aGVsbG8=\x07\x1b]52;c;?\x07\x07",
+    );
+    let ev: Vec<_> = t.drain_events().collect();
+    assert_eq!(
+        ev,
+        vec![
+            Event::Title("my; title".into()),
+            Event::WorkingDirectory("/tmp/a b".into()),
+            Event::Notification { title: String::new(), body: "done".into() },
+            Event::Notification { title: "Agent".into(), body: "needs input".into() },
+            Event::ClipboardWrite(b"hello".to_vec()),
+            Event::Bell,
+        ]
+    );
+}
+
+#[test]
+fn oversized_osc_is_ignored() {
+    // Memory budget: an OSC longer than the parser buffer is dropped, not stored.
+    let mut t = term(10, 2);
+    let big = "A".repeat(ferma_core::OSC_BUFFER * 2);
+    feed(&mut t, &format!("\x1b]52;c;{big}\x07ok"));
+    assert_eq!(t.drain_events().count(), 0);
+    assert_eq!(screen(&t), "ok");
+}
+
+#[test]
+fn hyperlinks() {
+    // FR-VT-7, FR-IN-10
+    let mut t = term(20, 1);
+    feed(&mut t, "\x1b]8;id=x;https://e.com/a;b\x1b\\link\x1b]8;;\x1b\\ no");
+    let id = t.row(0)[0].link();
+    assert_ne!(id, 0);
+    let link = t.links().get(id).unwrap();
+    assert_eq!(&*link.uri, "https://e.com/a;b");
+    assert_eq!(link.id.as_deref(), Some("x"));
+    assert_eq!(t.row(0)[3].link(), id);
+    assert_eq!(t.row(0)[5].link(), 0);
+}
+
+#[test]
+fn cursor_shape() {
+    // FR-VT-11
+    let mut t = term(4, 1);
+    feed(&mut t, "\x1b[6 q");
+    assert_eq!(t.cursor().shape, CursorShape::Bar);
+    assert!(!t.cursor().blinking);
+    feed(&mut t, "\x1b[?25l");
+    assert!(!t.cursor().visible);
+}
+
+#[test]
+fn resize_shrink_keeps_cursor_row_visible() {
+    // FR-VT-10: without reflow; rows above the cursor go to history.
+    let mut t = term_with_history(10, 5, 100);
+    feed(&mut t, "1\r\n2\r\n3\r\n4");
+    t.resize(10, 2, &mut NoScrollback);
+    assert_eq!(screen(&t), "3\n4");
+    assert_eq!(t.cursor().y, 1);
+    assert_eq!(t.history_len(), 2);
+    t.resize(4, 4, &mut NoScrollback);
+    assert_eq!(screen(&t), "1\n2\n3\n4", "growing pulls rows back from history");
+    assert_eq!(t.cursor().y, 3);
+}
+
+#[test]
+fn resize_shrink_drops_blank_rows_below_cursor_first() {
+    let mut t = term(10, 5);
+    feed(&mut t, "a\r\nb");
+    t.resize(10, 3, &mut NoScrollback);
+    assert_eq!(screen(&t), "a\nb");
+    assert_eq!(t.history_len(), 0);
+}
+
+#[test]
+fn clear_scrollback() {
+    // ED 3 drops hot history and tells the host to drop warm and cold tiers.
+    let mut t = term_with_history(10, 2, 100);
+    for _ in 0..50 {
+        feed(&mut t, "x\r\n");
+    }
+    assert!(t.history_len() > 0);
+    feed(&mut t, "\x1b[3J");
+    assert_eq!(t.history_len(), 0);
+    assert_eq!(t.drain_events().collect::<Vec<_>>(), vec![Event::ScrollbackCleared]);
+}
+
+#[test]
+fn origin_mode_addresses_relative_to_region() {
+    let mut t = term(5, 5);
+    feed(&mut t, "\x1b[2;4r\x1b[?6h\x1b[1;1HX\x1b[9;1HY\x1b[6n");
+    assert_eq!(screen(&t), "\nX\n\nY");
+    assert_eq!(String::from_utf8(t.responses().to_vec()).unwrap(), "\x1b[3;2R");
+}
+
+#[test]
+fn save_and_restore_cursor_with_style() {
+    let mut t = term(10, 3);
+    feed(&mut t, "\x1b[2;3H\x1b[31m\x1b7\x1b[0m\x1b[H\x1b8Z");
+    assert_eq!((t.cursor().x, t.cursor().y), (3, 1));
+    assert_eq!(t.styles().get(t.row(1)[2].style()).fg, Color::indexed(1));
+}
+
+#[test]
+fn full_reset() {
+    let mut t = term(5, 2);
+    feed(&mut t, "abc\x1b[?1049h\x1b[31mxyz\x1bc");
+    assert_eq!(screen(&t), "");
+    assert!(!t.modes().contains(Modes::ALT_SCREEN));
+    assert_eq!((t.cursor().x, t.cursor().y), (0, 0));
+}
+
+#[test]
+fn dirty_rows_track_changes() {
+    let mut t = term(5, 4);
+    t.clear_dirty();
+    feed(&mut t, "\x1b[3;1Hx");
+    assert_eq!(t.dirty_rows().collect::<Vec<_>>(), vec![2]);
+    t.clear_dirty();
+    feed(&mut t, "\x1b[4;1H\n");
+    assert_eq!(t.dirty_rows().count(), 4, "a full scroll moves every row");
+}
