@@ -1,0 +1,11 @@
+[package]
+name = "ferma-config"
+description = "Settings from ~/.config/ferma/config.toml (FR-CFG-1, FR-CFG-2)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
