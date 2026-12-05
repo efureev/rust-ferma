@@ -7,8 +7,12 @@
 процессах macOS. `portable-pty` скрывает эти детали за своим интерфейсом и тянет лишнее для Windows.
 
 ## Решение
-`ferma-pty` на `rustix` и `libc`: `posix_openpt`, запуск через `fork`/`execve` (или `posix_spawn`),
-сигналы группам, `proc_pidinfo`.
+`ferma-pty` на `libc`: `posix_openpt`, запуск через `std::process::Command` с `pre_exec` (`setsid`,
+`TIOCSCTTY`, сброс сигналов), сигналы группам, `proc_pidinfo`.
+
+Уточнение при реализации (этап 2): `rustix` не понадобился — нужных вызовов в нём либо нет
+(`TIOCPTYGNAME`, `proc_pidinfo`), либо они не короче прямых вызовов `libc`. `Command` берёт на себя
+подготовку argv, окружения и закрытие дескрипторов; свой `fork` не нужен.
 
 ## Последствия
 Немного `unsafe` в одном крейте, за трейтом `Pty`. Linux-реализация почти совпадает с macOS.
