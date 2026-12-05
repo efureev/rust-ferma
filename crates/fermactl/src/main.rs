@@ -154,7 +154,9 @@ fn list(json: bool) -> io::Result<()> {
                 Some(rest) if !home.is_empty() => format!("~{rest}"),
                 _ => s.cwd.to_string(),
             };
-            [s.id.to_string(), s.display_title(), cwd, status_label(s), s.command.to_string()]
+            // Never print control characters from programs into this terminal.
+            let clean = |t: &str| t.chars().map(|c| if c.is_control() { '?' } else { c }).collect::<String>();
+            [s.id.to_string(), clean(&s.display_title()), clean(&cwd), status_label(s), clean(s.command)]
         })
         .collect();
     let head = ["ID", "NAME", "FOLDER", "STATUS", "COMMAND"];

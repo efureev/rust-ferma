@@ -439,6 +439,63 @@ fn viewers_learn_that_a_session_closed() {
 }
 
 #[test]
+fn titles_and_names_lose_control_characters() {
+    // Security review: `fermactl list` prints them into a terminal.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "printf '\\033]2;a\\033[31mb\\007'; sleep 30"]);
+    c.send(&Msg::Rename { session: id, name: "x\u{1b}]52;c;AA\u{7}y" }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    wait_for("the title", Duration::from_secs(5), || {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                let s = l.sessions().next().unwrap().unwrap();
+                assert!(!s.name.contains('\u{1b}') && !s.title.contains('\u{1b}'), "{:?} {:?}", s.name, s.title);
+                return !s.title.is_empty();
+            }
+        }
+    });
+}
+
+#[test]
+fn scrolled_view_stays_on_its_rows_while_output_continues() {
+    // FR-HIS-1: new output does not move a view that looks at the history.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &[
+            "sh",
+            "-c",
+            "i=0; while [ $i -lt 100 ]; do echo row$i; i=$((i+1)); done; read x; echo more1; echo more2; sleep 30",
+        ],
+    );
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "row99");
+    v.send(&Msg::Viewport { session: id, offset: 50 }).unwrap();
+    let before = screen_until(&mut v, &mut m, "row49");
+    // Input from another client: this view keeps its offset and gets new output underneath.
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        v.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        match v.recv() {
+            Ok(Msg::Screen(u)) => {
+                m.apply(&u).unwrap();
+                v.send(&Msg::FrameReady).unwrap();
+            }
+            Ok(_) => {}
+            Err(_) => {}
+        }
+    }
+    let after: Vec<String> = (0..m.rows).map(|y| m.row_text(y)).collect();
+    assert_eq!(before, after.join("\n"), "the view moved");
+}
+
+#[test]
 fn bad_requests_get_errors() {
     // Review: unknown session input, a client-set exit status, a huge argv count.
     let d = Daemon::start(&[]);

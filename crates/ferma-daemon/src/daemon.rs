@@ -75,6 +75,9 @@ struct Client {
     offset: usize,
     /// Screen size of the last update sent; another size needs a full update.
     size: (usize, usize),
+    /// Absolute number of the row under the screen when the last update was sent:
+    /// a scrolled-back view moves with new output to stay on the same rows (FR-HIS-1).
+    bottom: u64,
     closing: bool,
 }
 
@@ -95,6 +98,7 @@ impl Client {
             mark: TableMark::default(),
             offset: 0,
             size: (0, 0),
+            bottom: 0,
             closing: false,
         }
     }
@@ -531,7 +535,7 @@ impl Daemon {
             }
             Msg::Rename { session, name } => match self.session(session) {
                 Some(s) => {
-                    s.name = name.chars().take(256).collect();
+                    s.name = printable(name, 256);
                     self.window_state_dirty = true;
                     self.reply(slot, &Msg::Done);
                 }
@@ -543,7 +547,7 @@ impl Daemon {
             Msg::SetStatus { session, status, message } => {
                 let changed = match self.session(session) {
                     Some(s) => {
-                        let msg: String = message.chars().take(512).collect();
+                        let msg = printable(message, 512);
                         s.idle_armed = false;
                         Some(s.set_status(status, Source::Explicit, &msg))
                     }
@@ -1048,12 +1052,13 @@ impl Daemon {
                 let s = self.sessions[slot].as_mut().unwrap();
                 match e {
                     CoreEvent::Title(t) => {
-                        s.title = t.chars().take(256).collect();
+                        s.title = printable(&t, 256);
                         let title = s.title.clone();
                         self.broadcast_event(id, Event::Title(&title));
                         self.window_state_dirty = true;
                     }
                     CoreEvent::WorkingDirectory(p) => {
+                        let p = printable(&p, 4096);
                         s.cwd = p.clone();
                         self.broadcast_event(id, Event::Cwd(&p));
                     }
@@ -1234,6 +1239,12 @@ impl Daemon {
                 continue;
             }
             let (cols, rows) = (s.term.cols(), s.term.rows());
+            let history = s.term.history_len();
+            let bottom = s.term.first_abs_row() + history as u64;
+            if c.offset > 0 && bottom > c.bottom {
+                c.offset = (c.offset + (bottom - c.bottom) as usize).min(history);
+                c.need_full = true;
+            }
             if c.dirty.len() != rows || c.size != (cols, rows) {
                 c.dirty = vec![false; rows];
                 c.need_full = true;
@@ -1256,6 +1267,7 @@ impl Daemon {
             c.changed = false;
             c.credit = false;
             c.size = (cols, rows);
+            c.bottom = bottom;
         }
         for id in panicked {
             if let Some(slot) = self.slot_of(id) {
@@ -1275,6 +1287,12 @@ fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {
         recover_from_panic(s);
     }
     ok
+}
+
+/// Text from programs and clients without control characters: titles, folders
+/// and names end up in other terminals (`fermactl list`) and in notifications.
+fn printable(s: &str, max: usize) -> String {
+    s.chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
 /// After a panic the screen state is suspect: start over with an empty screen (ADR-0007).
