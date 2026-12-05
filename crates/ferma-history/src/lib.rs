@@ -10,7 +10,7 @@
 
 pub mod row;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -86,11 +86,23 @@ pub struct Written {
     error: Option<String>,
 }
 
+/// State shared between sessions and the history thread.
+#[derive(Default)]
+struct Shared {
+    done: Vec<Written>,
+    /// Current generation of every live session. A write of an older generation
+    /// (the session was cleared) or of a session that is gone is skipped, so it
+    /// cannot bring deleted files back (FR-IN-9, FR-HIS-5).
+    live: HashMap<u64, u32>,
+    /// Deletions that did not fit in the full queue; done before the next write.
+    removals: Vec<PathBuf>,
+}
+
 /// The history thread, shared by all sessions of a daemon.
 #[derive(Clone)]
 pub struct Worker {
     tx: SyncSender<Job>,
-    done: Arc<Mutex<Vec<Written>>>,
+    shared: Arc<Mutex<Shared>>,
 }
 
 impl Worker {
@@ -98,29 +110,48 @@ impl Worker {
     /// loop can collect results (a mio Waker in fermad).
     pub fn start(wake: Box<dyn Fn() + Send>) -> Worker {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(32);
-        let done = Arc::new(Mutex::new(Vec::new()));
-        let out = Arc::clone(&done);
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let out = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("ferma-history".into())
             .spawn(move || run_worker(rx, out, wake))
             .expect("history thread");
-        Worker { tx, done }
+        Worker { tx, shared }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn take(&self, owner: u64) -> Vec<Written> {
-        let mut all = self.done.lock().unwrap();
-        let (mine, rest): (Vec<Written>, Vec<Written>) = all.drain(..).partition(|w| w.owner == owner);
-        *all = rest;
+        let mut s = self.lock();
+        let (mine, rest): (Vec<Written>, Vec<Written>) = s.done.drain(..).partition(|w| w.owner == owner);
+        s.done = rest;
         mine
     }
 
-    /// Deletes files on the history thread; when its queue is full, right here
-    /// (rare, and better than blocking the I/O thread on the queue).
+    /// Writes of `owner` older than `generation` are skipped from now on.
+    fn set_live(&self, owner: u64, generation: Option<u32>) {
+        let mut s = self.lock();
+        match generation {
+            Some(g) => {
+                s.live.insert(owner, g);
+            }
+            None => {
+                s.live.remove(&owner);
+                s.done.retain(|w| w.owner != owner);
+            }
+        }
+    }
+
+    /// Deletes files on the history thread, after the write it is busy with. When
+    /// its queue is full the deletion waits in `removals` (never blocks the I/O thread).
     fn remove(&self, path: PathBuf) {
-        if let Err(TrySendError::Full(Job::Remove(p)) | TrySendError::Disconnected(Job::Remove(p))) =
-            self.tx.try_send(Job::Remove(path))
-        {
-            remove_path(&p);
+        match self.tx.try_send(Job::Remove(path)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(Job::Remove(p))) => self.lock().removals.push(p),
+            Err(TrySendError::Disconnected(Job::Remove(p))) => remove_path(&p),
+            Err(_) => unreachable!("a remove job comes back as a remove job"),
         }
     }
 }
@@ -129,11 +160,28 @@ fn remove_path(path: &Path) {
     let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
 }
 
-fn run_worker(rx: Receiver<Job>, done: Arc<Mutex<Vec<Written>>>, wake: Box<dyn Fn() + Send>) {
+fn run_worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, wake: Box<dyn Fn() + Send>) {
     let mut open: Option<(PathBuf, File)> = None;
+    let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
+    // Deletions queued while the channel was full; they go before any later write.
+    let removals = |open: &mut Option<(PathBuf, File)>| {
+        let paths = std::mem::take(&mut lock().removals);
+        for p in paths {
+            if open.as_ref().is_some_and(|(o, _)| o.starts_with(&p)) {
+                *open = None;
+            }
+            remove_path(&p);
+        }
+    };
     while let Ok(job) = rx.recv() {
+        removals(&mut open);
         match job {
             Job::Write { owner, generation, dir, segment, first, rows, raw_len, lz4 } => {
+                let current = |s: &Shared| s.live.get(&owner) == Some(&generation);
+                if !current(&lock()) {
+                    // The session was cleared or closed after queueing this block.
+                    continue;
+                }
                 let path = dir.join(format!("seg{segment:06}.fz"));
                 let result = append_block(&mut open, &path, first, rows, raw_len, &lz4);
                 let w = match result {
@@ -147,7 +195,15 @@ fn run_worker(rx: Receiver<Job>, done: Arc<Mutex<Vec<Written>>>, wake: Box<dyn F
                     },
                     Err(e) => Written { owner, generation, entry: None, first, rows, error: Some(e.to_string()) },
                 };
-                done.lock().unwrap().push(w);
+                {
+                    let mut s = lock();
+                    if current(&s) {
+                        s.done.push(w);
+                    }
+                }
+                // Cleared or closed during the write: the block may have recreated
+                // the folder; the deletion queued meanwhile removes it right away.
+                removals(&mut open);
                 wake();
             }
             Job::Remove(path) => {
@@ -290,12 +346,17 @@ pub struct History {
     /// One past the last row stored here.
     end: u64,
     cache: VecDeque<Cached>,
+    /// Blocks were handed to the worker since the last clear: files may exist.
+    on_disk: bool,
     pub warning: Option<String>,
 }
 
 impl History {
     /// `dir` holds the session's segment files (created on first write).
     pub fn new(owner: u64, dir: PathBuf, budgets: Budgets, worker: Option<Worker>) -> History {
+        if let Some(w) = &worker {
+            w.set_live(owner, Some(0));
+        }
         History {
             owner,
             budgets,
@@ -317,6 +378,7 @@ impl History {
             first: 0,
             end: 0,
             cache: VecDeque::new(),
+            on_disk: false,
             warning: None,
         }
     }
@@ -418,6 +480,7 @@ impl History {
         };
         match worker.tx.try_send(job) {
             Ok(()) => {
+                self.on_disk = true;
                 self.segment_bytes += b.lz4.len() as u64;
                 self.moving.push_back(b);
                 true
@@ -505,9 +568,19 @@ impl History {
 
     /// Drops everything (Cmd+K, FR-IN-9, ED 3) and deletes the files.
     pub fn clear(&mut self) {
+        let empty = self.building_offsets.is_empty() && self.warm.is_empty() && self.moving.is_empty();
+        if empty && !self.on_disk {
+            // Nothing to drop: a flood of ED 3 costs nothing here.
+            self.first = self.end;
+            return;
+        }
         self.generation = self.generation.wrapping_add(1);
-        self.building.clear();
-        self.building_offsets.clear();
+        if let Some(w) = &self.worker {
+            w.set_live(self.owner, Some(self.generation));
+        }
+        // Freed, not kept: a cleared history holds no memory at all.
+        self.building = Vec::new();
+        self.building_offsets = Vec::new();
         self.warm.clear();
         self.warm_bytes = 0;
         self.moving.clear();
@@ -515,9 +588,12 @@ impl History {
         self.cold_bytes = 0;
         self.cache.clear();
         self.first = self.end;
-        if let Some(w) = &self.worker {
+        if self.on_disk
+            && let Some(w) = &self.worker
+        {
             w.remove(self.dir.clone());
         }
+        self.on_disk = false;
         self.segment += 1;
         self.first_segment = self.segment;
         self.segment_bytes = 0;
@@ -530,10 +606,11 @@ impl History {
         self.end = abs;
     }
 
-    /// Spills the oldest warm block (global warm budget, memory pressure). False
-    /// when there is nothing to spill, no disk, or the history thread is busy.
+    /// Spills the oldest warm block (global warm budget, memory pressure); without
+    /// disk the block is dropped (FR-HIS-4). False when there is nothing to spill
+    /// or the history thread is busy.
     pub fn spill_oldest(&mut self) -> bool {
-        if !self.disk_enabled() || self.warm.is_empty() {
+        if self.warm.is_empty() {
             return false;
         }
         let b = self.warm.pop_front().unwrap();
@@ -590,6 +667,11 @@ impl History {
 }
 
 impl Scrollback for History {
+    /// ED 3 (`clear` in a shell) clears all of the history, as in other terminals.
+    fn clear_history(&mut self) {
+        self.clear();
+    }
+
     fn evict(&mut self, r: EvictedRow<'_>) {
         // Rows must be contiguous within a block: after a gap (rows dropped by
         // the terminal) the next row starts a new block.
@@ -617,8 +699,10 @@ impl Drop for History {
     fn drop(&mut self) {
         // FR-HIS-5: files go with the session; results for it are not needed.
         if let Some(w) = &self.worker {
-            w.take(self.owner);
-            w.remove(self.dir.clone());
+            w.set_live(self.owner, None);
+            if self.on_disk {
+                w.remove(self.dir.clone());
+            }
         }
     }
 }

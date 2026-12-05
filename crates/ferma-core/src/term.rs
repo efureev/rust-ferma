@@ -71,6 +71,10 @@ impl EvictedRow<'_> {
 /// Receives rows that leave hot history (the warm tier lives outside this crate).
 pub trait Scrollback {
     fn evict(&mut self, row: EvictedRow<'_>);
+
+    /// ED 3: every row evicted so far is gone. Called at the moment the sequence
+    /// is parsed, so rows evicted later in the same `advance` stay.
+    fn clear_history(&mut self) {}
 }
 
 /// Drops evicted rows.
@@ -349,6 +353,12 @@ impl Terminal {
 
     pub fn row_flags(&self, y: usize) -> RowFlags {
         self.st.grid().vflags(y)
+    }
+
+    /// Drops the hot history of the primary screen whatever screen is shown
+    /// (Cmd+K, FR-IN-9). ED 3 from a program on the alternate screen keeps it.
+    pub fn clear_history(&mut self) {
+        self.st.primary.clear_history();
     }
 
     /// Hot history rows of the primary screen.
@@ -838,7 +848,7 @@ impl State {
         self.cur.pending_wrap = false;
     }
 
-    fn erase_display(&mut self, mode: u16) {
+    fn erase_display(&mut self, mode: u16, sink: &mut dyn Scrollback) {
         let (x, y, cols, rows, fill) = (self.cur.x, self.cur.y, self.cols, self.rows, self.cur.pen.erase);
         match mode {
             0 => {
@@ -860,6 +870,7 @@ impl State {
             }
             3 if self.alt.is_none() => {
                 self.primary.clear_history();
+                sink.clear_history();
                 self.events.push(Event::ScrollbackCleared);
             }
             _ => {}
@@ -1348,7 +1359,7 @@ impl State {
                     self.tab_forward();
                 }
             }
-            ([] | [b'?'], 'J') => self.erase_display(arg(params, 0, 0)),
+            ([] | [b'?'], 'J') => self.erase_display(arg(params, 0, 0), sink),
             ([] | [b'?'], 'K') => self.erase_line(arg(params, 0, 0)),
             ([], 'L') => self.insert_lines(n(1)),
             ([], 'M') => self.delete_lines(n(1)),

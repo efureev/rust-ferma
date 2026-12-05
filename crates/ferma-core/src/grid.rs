@@ -44,9 +44,16 @@ impl RowFlags {
 /// Receives rows leaving the grid: absolute row number, cells, flags.
 pub(crate) type Evict<'a> = &'a mut dyn FnMut(u64, &[Cell], RowFlags);
 
+/// Hot history of one screen never holds more than this many bytes of cells,
+/// whatever `history.hot_rows` says: rows are fewer when the screen is wide
+/// (invariant 4, ADR-0006). 2000 rows of 1000 columns still fit.
+pub(crate) const HOT_MAX_BYTES: usize = 16 << 20;
+
 pub(crate) struct Grid {
     cols: usize,
     rows: usize,
+    /// History rows asked for; `max_history` is what fits in `HOT_MAX_BYTES`.
+    want_history: usize,
     max_history: usize,
     chunks: Vec<Box<[Cell]>>,
     flags: Vec<RowFlags>,
@@ -59,6 +66,10 @@ pub(crate) struct Grid {
 }
 
 impl Grid {
+    fn history_for(want: usize, cols: usize) -> usize {
+        want.min(HOT_MAX_BYTES / (cols.max(1) * std::mem::size_of::<Cell>()))
+    }
+
     pub(crate) fn new(cols: usize, rows: usize, max_history: usize) -> Self {
         Self::with_len(cols, rows, max_history, rows, 0)
     }
@@ -69,7 +80,8 @@ impl Grid {
         Grid {
             cols,
             rows,
-            max_history,
+            want_history: max_history,
+            max_history: Self::history_for(max_history, cols),
             chunks,
             flags: vec![RowFlags::default(); n * CHUNK_ROWS],
             start: 0,
@@ -228,7 +240,7 @@ impl Grid {
         if h == 0 {
             return;
         }
-        let mut next = Grid::with_len(self.cols, self.rows, self.max_history, self.rows, self.first_abs + h as u64);
+        let mut next = Grid::with_len(self.cols, self.rows, self.want_history, self.rows, self.first_abs + h as u64);
         for y in 0..self.rows {
             next.row_mut(y).copy_from_slice(self.row(h + y));
             *next.flags_mut(y) = self.flags(h + y);
@@ -247,7 +259,7 @@ impl Grid {
             evict(self.first_abs + i as u64, self.row(i), self.flags(i));
         }
         let len = self.len - k;
-        let mut next = Grid::with_len(self.cols, self.rows, self.max_history, len, self.first_abs + k as u64);
+        let mut next = Grid::with_len(self.cols, self.rows, self.want_history, len, self.first_abs + k as u64);
         for i in 0..len {
             next.row_mut(i).copy_from_slice(self.row(k + i));
             *next.flags_mut(i) = self.flags(k + i);
@@ -270,14 +282,15 @@ impl Grid {
             let grow = rows - old_rows;
             len += grow - grow.min(self.history_len());
         }
-        let keep_start = len.saturating_sub(rows + self.max_history);
-        if self.max_history > 0 {
+        let keep = Self::history_for(self.want_history, cols);
+        let keep_start = len.saturating_sub(rows + keep);
+        if keep > 0 {
             for i in 0..keep_start.min(self.len) {
                 evict(self.first_abs + i as u64, self.row(i), self.flags(i));
             }
         }
         let mut next =
-            Grid::with_len(cols, rows, self.max_history, len - keep_start, self.first_abs + keep_start as u64);
+            Grid::with_len(cols, rows, self.want_history, len - keep_start, self.first_abs + keep_start as u64);
         let copy = cols.min(self.cols);
         for i in keep_start..len.min(self.len) {
             let dst = i - keep_start;
