@@ -19,6 +19,8 @@ pub const OSC_BUFFER: usize = 64 * 1024;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_REPEAT: usize = 65_535;
+/// Refused table inserts skipped after a compaction that freed no room.
+const COMPACTION_COOLDOWN: u32 = 1024;
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -477,6 +479,10 @@ struct State {
     last_cell: Option<(usize, usize)>,
     /// The previous codepoint was ZWJ: the next one joins the same cluster.
     join_next: bool,
+    /// Refused table inserts to skip before compacting again (see `relieve_tables`).
+    compaction_cooldown: u32,
+    /// Compactions run so far (tests and stats).
+    compactions: u64,
     scratch: String,
 }
 
@@ -518,6 +524,8 @@ impl State {
             last_char: None,
             last_cell: None,
             join_next: false,
+            compaction_cooldown: 0,
+            compactions: 0,
             scratch: String::new(),
         }
     }
@@ -1113,7 +1121,9 @@ impl State {
         if let Some(id) = self.styles.intern(style) {
             return id;
         }
-        self.relieve_tables(sink);
+        if !self.relieve_tables(sink) {
+            return StyleId::DEFAULT;
+        }
         self.styles.intern(style).unwrap_or(StyleId::DEFAULT)
     }
 
@@ -1121,7 +1131,9 @@ impl State {
         if let Some(i) = self.graphemes.intern(s) {
             return Some(i);
         }
-        self.relieve_tables(sink);
+        if !self.relieve_tables(sink) {
+            return None;
+        }
         self.graphemes.intern(s)
     }
 
@@ -1129,7 +1141,9 @@ impl State {
         if let Some(i) = self.links.intern(link.clone()) {
             return i;
         }
-        self.relieve_tables(sink);
+        if !self.relieve_tables(sink) {
+            return 0;
+        }
         self.links.intern(link).unwrap_or(0)
     }
 
@@ -1137,9 +1151,16 @@ impl State {
     /// (the live cells reference too many entries), moves half of hot history to the
     /// scrollback sink, where rows are stored by value, and compacts again. This keeps
     /// tables within budget and stops every new entry from triggering a compaction.
-    fn relieve_tables(&mut self, sink: &mut dyn Scrollback) {
+    ///
+    /// Returns false without doing anything while the cooldown after a compaction
+    /// that left the tables crowded lasts; the caller then drops the new entry.
+    fn relieve_tables(&mut self, sink: &mut dyn Scrollback) -> bool {
+        if self.compaction_cooldown > 0 {
+            self.compaction_cooldown -= 1;
+            return false;
+        }
         self.compact_tables();
-        if self.styles.crowded() || self.graphemes.crowded() || self.links.crowded() {
+        if self.tables_crowded() {
             let k = self.primary.history_len().div_ceil(2);
             let State { primary, styles, graphemes, links, .. } = self;
             primary.drop_oldest(k, &mut |abs, cells, flags| {
@@ -1147,6 +1168,16 @@ impl State {
             });
             self.compact_tables();
         }
+        if self.tables_crowded() {
+            // The live cells alone fill the budget (a screen of distinct entries):
+            // skip compactions for a while instead of scanning on every character.
+            self.compaction_cooldown = COMPACTION_COOLDOWN;
+        }
+        true
+    }
+
+    fn tables_crowded(&self) -> bool {
+        self.styles.crowded() || self.graphemes.crowded() || self.links.crowded()
     }
 
     fn pens_mut(&mut self) -> [Option<&mut Pen>; 3] {
@@ -1159,6 +1190,7 @@ impl State {
 
     /// Drops styles, graphemes and links that no cell or pen references, and renumbers cells.
     fn compact_tables(&mut self) {
+        self.compactions += 1;
         let mut used_s = vec![false; self.styles.len()];
         let mut used_g = vec![false; self.graphemes.len()];
         let mut used_l = vec![false; self.links.len()];
@@ -1456,6 +1488,31 @@ fn clear_wide_overlap(row: &mut [Cell], x: usize, width: usize) {
 mod tests {
     use super::*;
     use crate::style::Color;
+
+    /// A screen full of distinct clusters keeps the grapheme table at its budget;
+    /// refused inserts must not each pay for a full compaction.
+    #[test]
+    fn saturated_tables_do_not_compact_on_every_character() {
+        let mut t = Terminal::new(200, 60, Config { max_history: 0, ..Config::default() });
+        let marks = ['\u{300}', '\u{301}', '\u{302}', '\u{303}', '\u{304}', '\u{306}', '\u{307}', '\u{308}'];
+        let mut s = String::new();
+        let n = 100_000u32;
+        for i in 0..n {
+            s.push('a');
+            for k in 0..6 {
+                s.push(marks[((i >> (3 * k)) & 7) as usize]);
+            }
+            // Pad to 63 bytes: 12 000 cells of these far exceed the table budget.
+            for _ in 0..25 {
+                s.push('\u{30A}');
+            }
+        }
+        t.advance(s.as_bytes(), &mut NoScrollback);
+        // At most one compaction (a scan of the live cells) per KiB of input: linear cost.
+        let budget = (s.len() / 1024) as u64;
+        assert!(t.st.compactions <= budget, "{} compactions for {n} clusters, budget {budget}", t.st.compactions);
+        assert!(t.graphemes().heap_bytes() <= 512 * 1024);
+    }
 
     /// A combining mark that triggers compaction must not leave the cell with ids
     /// from before the renumbering.
