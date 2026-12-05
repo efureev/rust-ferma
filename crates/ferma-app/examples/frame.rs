@@ -59,7 +59,7 @@ fn main() {
         banner: None,
         renaming: None,
     };
-    draw(&mut r, &frame);
+    draw(&mut r, &frame, &mut Vec::new());
     let rgba = r.render_to_rgba().unwrap();
     std::fs::write(&args[2], png::encode_rgba(width as usize, height as usize, &rgba)).unwrap();
     println!("{}x{} px, grid {}x{}", width, height, layout.cols, layout.rows);

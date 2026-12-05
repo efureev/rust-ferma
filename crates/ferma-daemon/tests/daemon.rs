@@ -564,6 +564,31 @@ warm_mb = 1
 }
 
 #[test]
+fn resizing_to_the_same_size_sends_nothing() {
+    // Review: a client that asked again for a size it could not get caused a
+    // stream of full frames while idle.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "echo hi; sleep 30"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "hi");
+    v.set_read_timeout(Some(Duration::from_millis(700))).unwrap();
+    let mut frames = 0;
+    for _ in 0..20 {
+        v.send(&Msg::Resize { session: id, cols: 40, rows: 10 }).unwrap();
+    }
+    while let Ok(msg) = v.recv() {
+        if matches!(msg, Msg::Screen(_)) {
+            frames += 1;
+            v.send(&Msg::FrameReady).unwrap();
+        }
+    }
+    assert!(frames <= 1, "{frames} frames for a resize to the same size");
+}
+
+#[test]
 fn bad_requests_get_errors() {
     // Review: unknown session input, a client-set exit status, a huge argv count.
     let d = Daemon::start(&[]);

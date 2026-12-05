@@ -142,6 +142,10 @@ pub struct App {
     connected: bool,
     /// Tab being renamed (FR-TAB-6) and the name typed so far.
     renaming: Option<(u32, String)>,
+    /// Paste bytes not sent yet (FR-IN-6).
+    paste_queue: std::collections::VecDeque<u8>,
+    /// Size of the mirror we last answered with a Resize (no storms).
+    answered_size: Option<(u32, usize, usize)>,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
@@ -191,6 +195,8 @@ impl App {
             mouse_button: None,
             connected: true,
             renaming: None,
+            paste_queue: std::collections::VecDeque::new(),
+            answered_size: None,
         }
     }
 
@@ -289,21 +295,24 @@ impl App {
         }
     }
 
-    /// Tells fermad the grid size of the active session when it changed.
+    /// Tells fermad the grid size of the active session: when the window size
+    /// changed, or once when a full screen of another size arrives (another client
+    /// resized the session). Never twice for the same mirror size.
     fn sync_size(&mut self) {
         let active = self.active();
         if active == 0 {
             return;
         }
         let want = (active, self.layout.cols as u16, self.layout.rows as u16);
-        let mirror_size = {
+        let mirror = {
             let s = self.shared.lock().unwrap();
-            (s.mirror.session, s.mirror.cols as u16, s.mirror.rows as u16)
+            (s.mirror.session, s.mirror.cols, s.mirror.rows)
         };
-        if self.sent_size != Some(want)
-            || (mirror_size.0 == active && (mirror_size.1, mirror_size.2) != (want.1, want.2))
-        {
+        let window_changed = self.sent_size != Some(want);
+        let mirror_differs = mirror.0 == active && (mirror.1, mirror.2) != (want.1 as usize, want.2 as usize);
+        if window_changed || (mirror_differs && self.answered_size != Some(mirror)) {
             self.sent_size = Some(want);
+            self.answered_size = Some(mirror);
             self.send(&Msg::Resize { session: active, cols: want.1, rows: want.2 });
         }
     }
@@ -349,16 +358,16 @@ impl App {
             return;
         }
         let Some(layer) = self.layer.clone() else { return };
-        let mut s = self.shared.lock().unwrap();
-        let owed = std::mem::take(&mut s.screen_pending);
-        let tabs = s.tabs.clone();
-        let active = s.active;
+        let shared = std::sync::Arc::clone(&self.shared);
+        let mut guard = shared.lock().unwrap();
+        let owed = std::mem::take(&mut guard.screen_pending);
+        let s = &*guard;
         let frame = Frame {
             mirror: &s.mirror,
             theme: &self.theme,
             layout: self.layout,
-            tabs: &tabs,
-            active,
+            tabs: &s.tabs,
+            active: s.active,
             hover_tab: self.hover_tab,
             selection: self.selection,
             focused: self.focused,
@@ -367,8 +376,13 @@ impl App {
             banner: self.banner.as_deref(),
             renaming: self.renaming.as_ref().map(|(id, s)| (*id, s.as_str())),
         };
-        self.hits = draw::draw(&mut self.renderer, &frame);
-        drop(s);
+        draw::draw(&mut self.renderer, &frame, &mut self.hits);
+        if self.renderer.take_atlas_reset() {
+            // The glyph atlas started over mid-frame: draw it again with fresh places.
+            draw::draw(&mut self.renderer, &frame, &mut self.hits);
+            self.renderer.take_atlas_reset();
+        }
+        drop(guard);
         self.renderer.present(&layer);
         // FERMA_DEBUG_SNAPSHOT=<file.png>: the last frame as an image, for checks
         // where the screen cannot be recorded.
@@ -513,6 +527,15 @@ impl App {
     pub fn key_down(&mut self, e: &NSEvent) -> KeyOutcome {
         let flags = modifier_flags(e);
         if flags.contains(NSEventModifierFlags::Command) {
+            // Cmd+Home/End and Cmd+PgUp/PgDn move through the history (FR-HIS-1).
+            let page = self.layout.rows.saturating_sub(1).max(1) as i64;
+            match e.keyCode() {
+                115 => self.scroll_by(i64::MAX / 2),
+                119 => self.scroll_by(i64::MIN / 2),
+                116 => self.scroll_by(page),
+                121 => self.scroll_by(-page),
+                _ => {}
+            }
             return KeyOutcome::Handled;
         }
         self.banner = None;
@@ -586,9 +609,31 @@ impl App {
         let key = match key {
             Some(k) => k,
             None if mods.ctrl || mods.alt => {
+                let kitty = self.key_modes().kitty & 1 != 0;
+                // With Ctrl, AppKit already gives the control byte for the current
+                // layout (Ctrl+С on the Russian layout is 0x03): send it as is.
+                if mods.ctrl && !mods.alt && !kitty {
+                    let c = e.characters().and_then(|s| s.to_string().chars().next());
+                    if let Some(c) = c.filter(|c| (*c as u32) < 0x20 || *c == '\x7f') {
+                        if c == '\x03' {
+                            // Ctrl+C also stops a paste in progress (FR-IN-6).
+                            self.paste_queue.clear();
+                        }
+                        let mut b = [0u8; 4];
+                        self.input(c.encode_utf8(&mut b).as_bytes());
+                        return KeyOutcome::Handled;
+                    }
+                }
+                // Otherwise the key as on a Latin layout, so that Meta and the kitty
+                // protocol get the same letters whatever layout is on.
                 let c = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
-                match c {
-                    Some(c) => Key::Char(c),
+                match c.filter(char::is_ascii).or_else(|| keys::qwerty(e.keyCode())) {
+                    Some(c) => {
+                        if mods.ctrl && c == 'c' {
+                            self.paste_queue.clear();
+                        }
+                        Key::Char(c)
+                    }
                     None => return KeyOutcome::Interpret,
                 }
             }
@@ -610,11 +655,48 @@ impl App {
             self.redraw(false);
             return;
         }
+        let had_marked = !self.marked.is_empty();
         self.marked.clear();
         if !text.is_empty() {
             self.input(text.as_bytes());
         }
-        self.redraw(false);
+        if had_marked {
+            self.redraw(false);
+        }
+    }
+
+    /// AppKit commands from interpretKeyEvents for keys an input method passes on
+    /// (Korean IME: Enter after a syllable).
+    pub fn command(&mut self, selector: &str) {
+        let key = match selector {
+            "insertNewline:" | "insertLineBreak:" => Key::Enter,
+            "insertTab:" => Key::Tab,
+            "insertBacktab:" => {
+                self.input(b"\x1b[Z");
+                return;
+            }
+            "deleteBackward:" => Key::Backspace,
+            "deleteForward:" => Key::Delete,
+            "cancelOperation:" => Key::Escape,
+            "moveUp:" => Key::Up,
+            "moveDown:" => Key::Down,
+            "moveLeft:" => Key::Left,
+            "moveRight:" => Key::Right,
+            _ => return,
+        };
+        let mut out = Vec::new();
+        if keys::encode(key, Mods::default(), self.key_modes(), &mut out) {
+            self.input(&out);
+        }
+    }
+
+    /// The input method gives up composing: what was composed is kept (AppKit contract).
+    pub fn commit_marked(&mut self) {
+        let text = std::mem::take(&mut self.marked);
+        if !text.is_empty() {
+            self.input(text.as_bytes());
+            self.redraw(false);
+        }
     }
 
     pub fn set_marked(&mut self, text: String) {
@@ -676,9 +758,24 @@ impl App {
         let Some(text) = pb.stringForType(unsafe { NSPasteboardTypeString }) else { return };
         let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
         let bytes = keys::paste_bytes(&text.to_string(), bracketed);
-        // FR-IN-6: large pastes go in portions; fermad queues them for the PTY.
-        for chunk in bytes.chunks(64 * 1024) {
-            self.input(chunk);
+        self.paste_queue.extend(bytes);
+        self.pump_paste();
+    }
+
+    /// FR-IN-6: a large paste goes in portions between other events, so the window
+    /// stays responsive and Ctrl+C can drop the rest.
+    pub fn pump_paste(&mut self) {
+        if self.paste_queue.is_empty() {
+            return;
+        }
+        let n = self.paste_queue.len().min(256 * 1024);
+        let chunk: Vec<u8> = self.paste_queue.drain(..n).collect();
+        let active = self.active();
+        self.send(&Msg::Input { session: active, bytes: &chunk });
+        if !self.paste_queue.is_empty() {
+            dispatch2::DispatchQueue::main().exec_async(|| later(|a| a.pump_paste()));
+        } else {
+            self.paste_queue = std::collections::VecDeque::new();
         }
     }
 
@@ -704,7 +801,8 @@ impl App {
             // Same path as a paste: wrapped when the program asked for bracketed paste.
             let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
             let bytes = keys::paste_bytes(&joined, bracketed);
-            self.input(&bytes);
+            self.paste_queue.extend(bytes);
+            self.pump_paste();
         }
     }
 
@@ -846,6 +944,20 @@ impl App {
             self.tab_bar_mouse(x, kind, e.clickCount());
             return;
         }
+        // Selecting past the grid scrolls the history and keeps the selection at
+        // the edge row (FR-IN-8).
+        let (_, top) = self.layout.grid_origin();
+        let bottom = top + self.layout.rows as f32 * self.layout.cell_h;
+        let y = if self.selecting && kind == MouseKind::Drag {
+            if y < top {
+                self.scroll_by(1);
+            } else if y >= bottom {
+                self.scroll_by(-1);
+            }
+            y.clamp(top, bottom - 1.0)
+        } else {
+            y
+        };
         if kind == MouseKind::Move {
             if self.hover_tab.take().is_some() {
                 self.redraw(false);
@@ -885,7 +997,7 @@ impl App {
                     1 => Some(Selection { anchor: (abs, col), head: (abs, col), rect, mode: SelectMode::Char }),
                     2 => {
                         let s = self.shared.lock().unwrap();
-                        let (a, b) = draw::word_at(&s.mirror, row, col);
+                        let (a, b) = draw::word_at(&s.mirror, row.min(s.mirror.rows.saturating_sub(1)), col);
                         Some(Selection { anchor: (abs, a), head: (abs, b), rect: false, mode: SelectMode::Word })
                     }
                     _ => Some(Selection {
@@ -897,10 +1009,6 @@ impl App {
                 };
             }
             MouseKind::Drag => {
-                // Dragging above the grid scrolls back (FR-IN-8 autoscroll).
-                if y < self.layout.grid_origin().1 {
-                    self.scroll_by(1);
-                }
                 if let Some(sel) = &mut self.selection {
                     sel.head = match sel.mode {
                         SelectMode::Line => (abs, if abs >= sel.anchor.0 { m_cols.saturating_sub(1) } else { 0 }),
@@ -917,8 +1025,11 @@ impl App {
                 if flags.contains(NSEventModifierFlags::Command) {
                     let uri = {
                         let s = self.shared.lock().unwrap();
-                        let cell = s.mirror.row(row)[col.min(s.mirror.cols - 1)];
-                        s.mirror.link(cell).map(|l| l.uri.to_string())
+                        let m = &s.mirror;
+                        (row < m.rows && col < m.cols)
+                            .then(|| m.row(row)[col])
+                            .and_then(|cell| m.link(cell))
+                            .map(|l| l.uri.to_string())
                     };
                     if let Some(uri) = uri {
                         open_url(&uri);
@@ -966,8 +1077,7 @@ impl App {
                 if let (Some(id), Some(h)) = (self.drag_tab, hit)
                     && h.id != id
                 {
-                    let index = self.hits.iter().position(|t| t.id == h.id).unwrap_or(0) as u32;
-                    self.send(&Msg::TabMove { session: id, index });
+                    self.send(&Msg::TabMove { session: id, index: h.index as u32 });
                 }
             }
             MouseKind::Up => self.drag_tab = None,

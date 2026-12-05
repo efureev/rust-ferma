@@ -176,7 +176,10 @@ define_class!(
         }
 
         #[unsafe(method(doCommandBySelector:))]
-        unsafe fn doCommandBySelector(&self, _selector: Sel) {}
+        unsafe fn doCommandBySelector(&self, selector: Sel) {
+            let name = selector.name().to_string_lossy().into_owned();
+            app::with(|a| a.command(&name));
+        }
 
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
         unsafe fn setMarkedText_selectedRange_replacementRange(&self, string: &AnyObject, _sel: NSRange, _rep: NSRange) {
@@ -186,7 +189,7 @@ define_class!(
 
         #[unsafe(method(unmarkText))]
         fn unmarkText(&self) {
-            app::with(|a| a.set_marked(String::new()));
+            app::with(|a| a.commit_marked());
         }
 
         #[unsafe(method(selectedRange))]

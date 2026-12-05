@@ -1079,9 +1079,15 @@ impl Daemon {
     /// Resizes a session; its viewers get a full update at the new size.
     fn resize_session(&mut self, id: u32, cols: u16, rows: u16) {
         let Some(s) = self.session(id) else { return };
-        if !guarded(s, |s| s.resize(cols, rows)) {
+        let mut changed = false;
+        if !guarded(s, |s| changed = s.resize(cols, rows)) {
             self.counters.panics += 1;
             self.screen_reset(id);
+        }
+        if !changed {
+            // Same size: nothing to resend (a client asking again must not cause a
+            // stream of full frames).
+            return;
         }
         for c in self.clients.iter_mut().flatten() {
             if c.view == Some(id) {

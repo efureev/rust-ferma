@@ -25,8 +25,11 @@ impl Layout {
     pub fn new(width: f32, height: f32, cell: (f32, f32), scale: f32) -> Layout {
         let pad = (6.0 * scale).round();
         let bar_h = (cell.1 + 10.0 * scale).round();
-        let cols = (((width - 2.0 * pad) / cell.0).floor() as usize).max(2);
-        let rows = (((height - bar_h - 2.0 * pad) / cell.1).floor() as usize).max(1);
+        // fermad keeps screens within 1000 x 500 (ferma_proto MAX_COLS/MAX_ROWS); a
+        // larger window would ask for a size it never gets, frame after frame.
+        let cols = (((width - 2.0 * pad) / cell.0).floor() as usize).clamp(2, ferma_proto::screen::MAX_COLS as usize);
+        let rows =
+            (((height - bar_h - 2.0 * pad) / cell.1).floor() as usize).clamp(1, ferma_proto::screen::MAX_ROWS as usize);
         Layout { width, height, pad, bar_h, cell_w: cell.0, cell_h: cell.1, cols, rows }
     }
 
@@ -60,6 +63,8 @@ pub struct Tab {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TabHit {
     pub id: u32,
+    /// Position of the tab in the whole list (the bar may be scrolled).
+    pub index: usize,
     pub x0: f32,
     pub x1: f32,
     pub close_x0: f32,
@@ -137,7 +142,8 @@ pub fn tab_strip(n: usize, active: usize, avail: usize) -> (usize, usize) {
     if n == 0 {
         return (0, MIN);
     }
-    let w = (avail / n).clamp(MIN, MAX);
+    // At huge font sizes even one tab of the minimum width may not fit.
+    let w = (avail / n).clamp(MIN.min(avail.max(1)), MAX.max(MIN.min(avail.max(1))));
     let fit = (avail / w).max(1);
     let first = if active < fit { 0 } else { active + 1 - fit };
     (first.min(n.saturating_sub(fit)), w)
@@ -168,40 +174,56 @@ fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         r.text(col + 1, 0, mark, 0, color);
         let fg = if is_active || tab.activity { t.bar_text } else { t.bar_dim };
         let hovered = f.hover_tab == Some(tab.id);
-        let room = w - 4 - if hovered { 2 } else { 0 };
-        let number = if i < 9 { format!("{} ", i + 1) } else { String::new() };
-        let label = match f.renaming {
-            Some((id, name)) if id == tab.id => format!("{name}▏"),
-            _ => format!("{number}{}", tab.title),
-        };
-        for (c, ch) in (col + 3..).zip(label.chars().take(room)) {
-            let mut b = [0u8; 4];
-            r.text(c, 0, ch.encode_utf8(&mut b), if is_active { BOLD } else { 0 }, fg);
+        let room = w.saturating_sub(4 + if hovered { 2 } else { 0 });
+        // The label is drawn character by character: no strings built per frame.
+        let number = (i < 9).then(|| char::from_digit(i as u32 + 1, 10).unwrap_or(' '));
+        let renaming = f.renaming.filter(|(id, _)| *id == tab.id).map(|(_, n)| n);
+        let label_len;
+        {
+            let chars: Box<dyn Iterator<Item = char>> = match renaming {
+                Some(name) => Box::new(name.chars().chain(std::iter::once('▏'))),
+                None => Box::new(number.into_iter().chain(number.map(|_| ' ')).chain(tab.title.chars())),
+            };
+            let mut n = 0;
+            for (c, ch) in (col + 3..).zip(chars) {
+                if n < room {
+                    let mut b = [0u8; 4];
+                    r.text(c, 0, ch.encode_utf8(&mut b), if is_active { BOLD } else { 0 }, fg);
+                }
+                n += 1;
+            }
+            label_len = n;
         }
-        if label.chars().count() > room && room > 0 {
+        if label_len > room && room > 0 {
             r.text(col + 3 + room - 1, 0, "…", 0, fg);
         }
-        if hovered {
+        if hovered && w >= 6 {
             r.text(col + w - 2, 0, "×", 0, t.bar_text);
         }
-        if tab.activity && !is_active {
+        if tab.activity && !is_active && w >= 4 {
             r.text(col + w - 1, 0, "•", 0, t.bar_text);
         }
         // Separator.
         r.fill_px(x0 + w as f32 * l.cell_w - 1.0, y_pad, 1.0, l.cell_h, t.bar_dim);
-        hits.push(TabHit { id: tab.id, x0, x1: x0 + w as f32 * l.cell_w, close_x0: x0 + (w - 3) as f32 * l.cell_w });
+        hits.push(TabHit {
+            id: tab.id,
+            index: i,
+            x0,
+            x1: x0 + w as f32 * l.cell_w,
+            close_x0: x0 + w.saturating_sub(3) as f32 * l.cell_w,
+        });
         col += w;
     }
 }
 
-/// Draws a whole frame. Returns where the tabs are.
-pub fn draw(r: &mut Renderer, f: &Frame<'_>) -> Vec<TabHit> {
+/// Draws a whole frame; `hits` gets where the tabs are (reused between frames).
+pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     let l = f.layout;
     let t = f.theme;
     let m = f.mirror;
     r.begin(l.width, l.height, t.background);
-    let mut hits = Vec::new();
-    draw_tabs(r, f, &mut hits);
+    hits.clear();
+    draw_tabs(r, f, hits);
     let (ox, oy) = l.grid_origin();
     r.set_origin(ox, oy);
     let mut text = String::new();
@@ -281,23 +303,26 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) -> Vec<TabHit> {
             }
         }
     }
-    // IME composition over the cursor (FR-IN-3).
+    // IME composition over the cursor (FR-IN-3); wide characters take two cells.
     if !f.marked.is_empty() && c.y < rows {
+        use unicode_width::UnicodeWidthChar;
+        let n: usize = f.marked.chars().map(|ch| ch.width().unwrap_or(1).max(1)).sum();
+        r.fill_cells(c.x, c.y, n.min(cols.saturating_sub(c.x)), t.background);
         let mut x = c.x;
-        let n = f.marked.chars().count();
-        r.fill_cells(x, c.y, n.min(cols.saturating_sub(x)), t.background);
         for ch in f.marked.chars() {
-            if x >= cols {
+            let w = ch.width().unwrap_or(1).max(1);
+            if x + w > cols {
                 break;
             }
             let mut b = [0u8; 4];
             r.text(x, c.y, ch.encode_utf8(&mut b), 0, t.foreground);
-            x += 1;
+            x += w;
         }
         r.line_cells(c.x, c.y, x - c.x, false, t.foreground);
     }
     if let Some(msg) = f.banner {
-        let y = l.rows.saturating_sub(1);
+        // Over the window's grid, not the mirror's: visible even without a screen.
+        let (cols, y) = (l.cols, l.rows.saturating_sub(1));
         let n = msg.chars().count().min(cols);
         r.fill_cells(0, y, cols, Rgba::rgb(0x5a, 0x1e, 0x1e));
         for (i, ch) in msg.chars().take(n).enumerate() {
@@ -305,11 +330,13 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) -> Vec<TabHit> {
             r.text(i, y, ch.encode_utf8(&mut b), 0, Rgba::rgb(0xff, 0xff, 0xff));
         }
     }
-    hits
 }
 
 /// Word boundaries around a column (double click, FR-IN-8).
 pub fn word_at(m: &Mirror, y: usize, x: usize) -> (usize, usize) {
+    if y >= m.rows || m.cols == 0 {
+        return (x, x);
+    }
     let row = m.row(y);
     let is_word = |c: ferma_core::Cell| {
         let mut s = String::new();
@@ -343,6 +370,27 @@ mod tests {
         assert!(first + 120 / w > 49 && first <= 49);
         assert_eq!(tab_strip(3, 0, 120), (0, 32));
         assert_eq!(tab_strip(50, 0, 120).0, 0);
+    }
+
+    #[test]
+    fn tab_bar_fits_even_at_huge_fonts() {
+        // Review: fewer than 12 columns showed no tab at all.
+        assert_eq!(tab_strip(3, 2, 8), (2, 8));
+        assert_eq!(tab_strip(1, 0, 5), (0, 5));
+    }
+
+    #[test]
+    fn word_outside_the_mirror_is_empty() {
+        // Review: a click below the mirror's rows panicked.
+        let m = Mirror::default();
+        assert_eq!(word_at(&m, 5, 1), (1, 1));
+    }
+
+    #[test]
+    fn layout_stays_within_the_daemon_limits() {
+        // Review: a grid over 1000 x 500 asked for a size it never got, forever.
+        let l = Layout::new(20_000.0, 20_000.0, (7.0, 14.0), 2.0);
+        assert_eq!((l.cols, l.rows), (1000, 500));
     }
 
     #[test]

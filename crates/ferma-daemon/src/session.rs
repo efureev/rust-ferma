@@ -285,14 +285,16 @@ impl Session {
         ferma_history::row::rows(&out).next().map(|(_, b)| b.to_vec()).unwrap_or_default()
     }
 
-    pub fn resize(&mut self, cols: u16, rows: u16) {
+    /// Returns false when the size did not change.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> bool {
         let (cols, rows) = (cols.clamp(1, 1000), rows.clamp(1, 500));
         if (cols as usize, rows as usize) == (self.term.cols(), self.term.rows()) {
-            return;
+            return false;
         }
         self.term.resize(cols as usize, rows as usize, &mut self.history);
         let _ = self.pty.resize(cols, rows);
         self.changed = true;
+        true
     }
 
     /// Killing is over: the process is reaped and no other process group of the

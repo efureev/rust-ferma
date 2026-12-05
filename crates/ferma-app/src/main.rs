@@ -57,7 +57,6 @@ fn submenu(
 
 fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     let cmd = NSEventModifierFlags::Command;
-    let cmd_shift = NSEventModifierFlags::Command | NSEventModifierFlags::Shift;
     let bar = NSMenu::new(mtm);
     let sep = || NSMenuItem::separatorItem(mtm);
     submenu(
@@ -110,8 +109,8 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         ],
     );
     let mut tabs = vec![
-        item(mtm, "Next Tab", Some(sel!(nextTab:)), "]", cmd_shift),
-        item(mtm, "Previous Tab", Some(sel!(previousTab:)), "[", cmd_shift),
+        item(mtm, "Next Tab", Some(sel!(nextTab:)), "}", cmd),
+        item(mtm, "Previous Tab", Some(sel!(previousTab:)), "{", cmd),
         item(mtm, "Next Session Waiting for Input", Some(sel!(nextWaiting:)), "j", cmd),
         sep(),
     ];

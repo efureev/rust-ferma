@@ -166,6 +166,61 @@ pub fn encode(key: Key, mods: Mods, m: Modes, out: &mut Vec<u8>) -> bool {
     true
 }
 
+/// The character of a key on the US layout by its virtual key code, for Meta and
+/// the kitty protocol when the current layout is not Latin (Cyrillic, Greek...).
+pub fn qwerty(code: u16) -> Option<char> {
+    const KEYS: [(u16, char); 47] = [
+        (0, 'a'),
+        (1, 's'),
+        (2, 'd'),
+        (3, 'f'),
+        (4, 'h'),
+        (5, 'g'),
+        (6, 'z'),
+        (7, 'x'),
+        (8, 'c'),
+        (9, 'v'),
+        (11, 'b'),
+        (12, 'q'),
+        (13, 'w'),
+        (14, 'e'),
+        (15, 'r'),
+        (16, 'y'),
+        (17, 't'),
+        (18, '1'),
+        (19, '2'),
+        (20, '3'),
+        (21, '4'),
+        (22, '6'),
+        (23, '5'),
+        (24, '='),
+        (25, '9'),
+        (26, '7'),
+        (27, '-'),
+        (28, '8'),
+        (29, '0'),
+        (30, ']'),
+        (31, 'o'),
+        (32, 'u'),
+        (33, '['),
+        (34, 'i'),
+        (35, 'p'),
+        (37, 'l'),
+        (38, 'j'),
+        (39, '\''),
+        (40, 'k'),
+        (41, ';'),
+        (42, '\\'),
+        (43, ','),
+        (44, '/'),
+        (45, 'n'),
+        (46, 'm'),
+        (47, '.'),
+        (50, '`'),
+    ];
+    KEYS.iter().find(|(k, _)| *k == code).map(|(_, c)| *c)
+}
+
 /// The C0 byte Ctrl produces with a key, as in xterm.
 fn ctrl_byte(c: char) -> Option<u8> {
     Some(match c.to_ascii_lowercase() {
@@ -175,7 +230,7 @@ fn ctrl_byte(c: char) -> Option<u8> {
         '\\' | '4' => 0x1c,
         ']' | '5' => 0x1d,
         '^' | '6' => 0x1e,
-        '_' | '-' | '7' => 0x1f,
+        '_' | '-' | '/' | '7' => 0x1f,
         '?' | '8' => 0x7f,
         _ => return None,
     })
@@ -270,6 +325,16 @@ mod tests {
         assert_eq!(enc(Key::Char('c'), CTRL, k), "\x1b[99;5u");
         assert_eq!(enc(Key::Char('a'), SHIFT, k), "A", "shifted text stays text");
         assert_eq!(enc(Key::Enter, SHIFT, Modes::default()), "\r");
+    }
+
+    #[test]
+    fn latin_letters_by_key_code() {
+        // Review: Option-as-Meta on the Russian layout sent ESC + a Cyrillic letter.
+        assert_eq!(qwerty(8), Some('c'));
+        assert_eq!(qwerty(0), Some('a'));
+        assert_eq!(qwerty(36), None);
+        assert_eq!(enc(Key::Char(qwerty(11).unwrap()), ALT, Modes::default()), "\x1bb");
+        assert_eq!(enc(Key::Char('/'), CTRL, Modes::default()), "\x1f");
     }
 
     #[test]

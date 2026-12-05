@@ -168,6 +168,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-quartz-core",
  "objc2-user-notifications",
+ "unicode-width",
 ]
 
 [[package]]

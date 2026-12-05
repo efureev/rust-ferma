@@ -3,6 +3,7 @@
 //! by CoreText into atlases and drawn as instanced quads in one render pass.
 #![allow(unsafe_code)]
 
+mod boxes;
 mod font;
 pub mod png;
 
@@ -128,6 +129,9 @@ pub struct Renderer {
     in_flight: [Option<Retained<CommandBuffer>>; 2],
     next: usize,
     clear: Rgba,
+    /// The atlas started over during this frame: glyphs queued before it point
+    /// at old places, so the caller draws the frame once more.
+    atlas_reset: bool,
     origin: (f32, f32),
     width: f32,
     height: f32,
@@ -196,6 +200,7 @@ impl Renderer {
             in_flight: [None, None],
             next: 0,
             clear: Rgba::rgb(0, 0, 0),
+            atlas_reset: false,
             origin: (0.0, 0.0),
             width: 1.0,
             height: 1.0,
@@ -243,6 +248,12 @@ impl Renderer {
         }
         self.chars.clear();
         self.clusters.clear();
+        self.atlas_reset = true;
+    }
+
+    /// True once after the atlas was reset; see `atlas_reset`.
+    pub fn take_atlas_reset(&mut self) -> bool {
+        std::mem::take(&mut self.atlas_reset)
     }
 
     /// Starts a frame of `width` x `height` pixels.
@@ -302,6 +313,25 @@ impl Renderer {
     /// Text of one cell (a character or a cluster) in a font variant.
     pub fn text(&mut self, col: usize, row: usize, text: &str, variant: u8, fg: Rgba) {
         let mut chars = text.chars();
+        if let (Some(c), None) = (text.chars().next(), text.chars().nth(1))
+            && ('─'..='▟').contains(&c)
+        {
+            let (w, h) = (self.fonts.cell_w, self.fonts.cell_h);
+            let light = self.fonts.underline_thickness.max((self.scale).round());
+            if let Some(rects) = boxes::shapes(c, w, h, light) {
+                let (x, y) = self.cell_xy(col as f32, row as f32);
+                for [rx, ry, rw, rh, a] in rects {
+                    let alpha = (fg.0[3] as f32 * a / 255.0) as u8;
+                    self.glyphs.push(Instance {
+                        rect: [x + rx, y + ry, rw, rh],
+                        uv: [0; 4],
+                        color: [fg.0[0], fg.0[1], fg.0[2], alpha],
+                        mode: 0,
+                    });
+                }
+                return;
+            }
+        }
         let glyph = match (chars.next(), chars.next()) {
             (None, _) => return,
             (Some(' '), None) => return,
@@ -366,11 +396,14 @@ impl Renderer {
                 });
             }
             if attempt == 0 {
-                // Full: grow (up to the limit) and start the cache over. Glyphs
-                // already queued for this frame keep stale coordinates for one frame.
-                let m = (self.mask.width() * 2).min(ATLAS_MAX);
-                let c = (self.color.width() * 2).min(ATLAS_MAX);
-                self.reset_atlas(m, c);
+                // Full: grow only the atlas that overflowed (up to the limit) and start
+                // the cache over; the caller redraws the frame (take_atlas_reset).
+                let (m, c) = (self.mask.width(), self.color.width());
+                if r.colored {
+                    self.reset_atlas(m, (c * 2).min(ATLAS_MAX));
+                } else {
+                    self.reset_atlas((m * 2).min(ATLAS_MAX), c);
+                }
             }
         }
         None
