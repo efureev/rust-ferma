@@ -103,6 +103,16 @@ impl Modes {
     pub const MOUSE_SGR: Modes = Modes(1 << 15);
 
     #[inline]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Modes {
+        Modes(raw)
+    }
+
+    #[inline]
     pub const fn contains(self, other: Modes) -> bool {
         self.0 & other.0 == other.0
     }
@@ -156,7 +166,7 @@ pub enum CursorShape {
     Bar,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CursorView {
     pub x: usize,
     pub y: usize,
@@ -354,6 +364,13 @@ impl Terminal {
     /// Absolute number of the oldest hot history row of the primary screen.
     pub fn first_abs_row(&self) -> u64 {
         self.st.primary.first_abs()
+    }
+
+    /// Changes whenever the tables are compacted and their entries renumbered.
+    /// Between changes the tables only grow by appending, so a mirror that knows
+    /// the epoch and the table lengths can be brought up to date with new entries.
+    pub fn table_epoch(&self) -> u64 {
+        self.st.compactions
     }
 
     pub fn styles(&self) -> &StyleTable {

@@ -17,6 +17,16 @@ impl RowFlags {
     pub const WRAPPED: RowFlags = RowFlags(1);
 
     #[inline]
+    pub const fn raw(self) -> u8 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn from_raw(raw: u8) -> RowFlags {
+        RowFlags(raw)
+    }
+
+    #[inline]
     pub const fn contains(self, other: RowFlags) -> bool {
         self.0 & other.0 == other.0
     }

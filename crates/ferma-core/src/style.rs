@@ -24,6 +24,17 @@ impl Color {
         Color(0x0200_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32)
     }
 
+    /// Packed form for the wire protocol.
+    #[inline]
+    pub const fn raw(self) -> u32 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn from_raw(raw: u32) -> Color {
+        Color(raw)
+    }
+
     pub const fn kind(self) -> ColorKind {
         match self.0 >> 24 {
             1 => ColorKind::Indexed(self.0 as u8),
@@ -63,6 +74,16 @@ impl Attrs {
     pub const STRIKE: Attrs = Attrs(1 << 6);
     const UNDERLINE_SHIFT: u16 = 8;
     const UNDERLINE_MASK: u16 = 0b111 << Self::UNDERLINE_SHIFT;
+
+    #[inline]
+    pub const fn raw(self) -> u16 {
+        self.0
+    }
+
+    #[inline]
+    pub const fn from_raw(raw: u16) -> Attrs {
+        Attrs(raw)
+    }
 
     #[inline]
     pub const fn contains(self, other: Attrs) -> bool {

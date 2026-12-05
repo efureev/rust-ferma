@@ -1,0 +1,657 @@
+//! Messages of the protocol (docs/architecture.md, section 5). Decoded messages
+//! borrow from the frame buffer; encoding appends to a reused buffer.
+
+use crate::screen::ScreenUpdate;
+use crate::wire::*;
+
+/// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
+pub const VERSION: u16 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientKind {
+    Window = 1,
+    Ctl = 2,
+    Attach = 3,
+}
+
+/// Agent status of a session (FR-AG-1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Status {
+    #[default]
+    Unknown = 0,
+    Working = 1,
+    Waiting = 2,
+    TurnDone = 3,
+    Idle = 4,
+    Exited = 5,
+}
+
+impl Status {
+    pub fn from_u8(v: u8) -> Result<Status> {
+        Ok(match v {
+            0 => Status::Unknown,
+            1 => Status::Working,
+            2 => Status::Waiting,
+            3 => Status::TurnDone,
+            4 => Status::Idle,
+            5 => Status::Exited,
+            _ => return Err(ProtoError::BadValue),
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Unknown => "unknown",
+            Status::Working => "working",
+            Status::Waiting => "waiting",
+            Status::TurnDone => "turn-done",
+            Status::Idle => "idle",
+            Status::Exited => "exited",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Status> {
+        Some(match s {
+            "unknown" => Status::Unknown,
+            "working" => Status::Working,
+            "waiting" => Status::Waiting,
+            "turn-done" | "done" => Status::TurnDone,
+            "idle" => Status::Idle,
+            _ => return None,
+        })
+    }
+}
+
+/// Session row of `List` and tab of `WindowState`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SessionInfo<'a> {
+    pub id: u32,
+    pub pid: i32,
+    pub status: Status,
+    /// Exit code when `status` is `Exited`.
+    pub exit_code: i32,
+    /// Name given by the user; empty when none.
+    pub name: &'a str,
+    /// Title set by the program (OSC 0/2).
+    pub title: &'a str,
+    pub cwd: &'a str,
+    pub command: &'a str,
+    /// Process in the foreground of the terminal, when it is not the shell.
+    pub foreground: &'a str,
+    pub cols: u16,
+    pub rows: u16,
+    pub started_unix: u64,
+    pub heap_bytes: u64,
+    /// New output since the tab was last shown.
+    pub activity: bool,
+    /// BEL or a notification since the tab was last shown.
+    pub attention: bool,
+    pub status_message: &'a str,
+}
+
+impl<'a> SessionInfo<'a> {
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        put_u32(out, self.id);
+        put_i32(out, self.pid);
+        put_u8(out, self.status as u8);
+        put_i32(out, self.exit_code);
+        put_str(out, self.name);
+        put_str(out, self.title);
+        put_str(out, self.cwd);
+        put_str(out, self.command);
+        put_str(out, self.foreground);
+        put_u16(out, self.cols);
+        put_u16(out, self.rows);
+        put_u64(out, self.started_unix);
+        put_u64(out, self.heap_bytes);
+        put_u8(out, self.activity as u8 | (self.attention as u8) << 1);
+        put_str(out, self.status_message);
+    }
+
+    fn decode(d: &mut Dec<'a>) -> Result<Self> {
+        let id = d.u32()?;
+        let pid = d.i32()?;
+        let status = Status::from_u8(d.u8()?)?;
+        let exit_code = d.i32()?;
+        let (name, title, cwd, command, foreground) = (d.str()?, d.str()?, d.str()?, d.str()?, d.str()?);
+        let (cols, rows) = (d.u16()?, d.u16()?);
+        let (started_unix, heap_bytes) = (d.u64()?, d.u64()?);
+        let flags = d.u8()?;
+        let status_message = d.str()?;
+        Ok(SessionInfo {
+            id,
+            pid,
+            status,
+            exit_code,
+            name,
+            title,
+            cwd,
+            command,
+            foreground,
+            cols,
+            rows,
+            started_unix,
+            heap_bytes,
+            activity: flags & 1 != 0,
+            attention: flags & 2 != 0,
+            status_message,
+        })
+    }
+
+    /// Title shown on a tab (FR-TAB-5): user name, program title, folder and command.
+    pub fn display_title(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.to_string();
+        }
+        if !self.title.is_empty() {
+            return self.title.to_string();
+        }
+        let dir = std::path::Path::new(self.cwd).file_name().and_then(|s| s.to_str()).unwrap_or(self.cwd);
+        let cmd = if self.foreground.is_empty() {
+            self.command.rsplit('/').next().unwrap_or(self.command).trim_start_matches('-')
+        } else {
+            self.foreground
+        };
+        if dir.is_empty() { cmd.to_string() } else { format!("{dir} — {cmd}") }
+    }
+}
+
+/// A list of items encoded back to back; decoded lazily.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct List<'a> {
+    pub count: u32,
+    pub data: &'a [u8],
+}
+
+impl<'a> List<'a> {
+    fn decode(d: &mut Dec<'a>) -> Result<Self> {
+        Ok(List { count: d.u32()?, data: d.bytes()? })
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        put_u32(out, self.count);
+        put_bytes(out, self.data);
+    }
+
+    pub fn sessions(&self) -> impl Iterator<Item = Result<SessionInfo<'a>>> + 'a {
+        let mut d = Dec::new(self.data);
+        (0..self.count).map(move |_| SessionInfo::decode(&mut d))
+    }
+
+    pub fn strs(&self) -> impl Iterator<Item = Result<&'a str>> + 'a {
+        let mut d = Dec::new(self.data);
+        (0..self.count).map(move |_| d.str())
+    }
+
+    /// Pairs of a name and a number (`Stats`).
+    pub fn counters(&self) -> impl Iterator<Item = Result<(&'a str, u64)>> + 'a {
+        let mut d = Dec::new(self.data);
+        (0..self.count).map(move |_| Ok((d.str()?, d.u64()?)))
+    }
+}
+
+/// Builds a [`List`] in a scratch buffer.
+#[derive(Default)]
+pub struct ListBuf {
+    pub count: u32,
+    pub data: Vec<u8>,
+}
+
+impl ListBuf {
+    pub fn clear(&mut self) {
+        self.count = 0;
+        self.data.clear();
+    }
+
+    pub fn push_session(&mut self, s: &SessionInfo<'_>) {
+        s.encode(&mut self.data);
+        self.count += 1;
+    }
+
+    pub fn push_str(&mut self, s: &str) {
+        put_str(&mut self.data, s);
+        self.count += 1;
+    }
+
+    pub fn push_counter(&mut self, name: &str, v: u64) {
+        put_str(&mut self.data, name);
+        put_u64(&mut self.data, v);
+        self.count += 1;
+    }
+
+    pub fn as_list(&self) -> List<'_> {
+        List { count: self.count, data: &self.data }
+    }
+}
+
+/// Something that happened in a session (`SessionEvent`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event<'a> {
+    Title(&'a str),
+    Cwd(&'a str),
+    Bell,
+    Status {
+        status: Status,
+        message: &'a str,
+    },
+    Notification {
+        title: &'a str,
+        body: &'a str,
+    },
+    Clipboard(&'a [u8]),
+    Exited(i32),
+    /// The session is gone (tab removed).
+    Closed,
+    /// Output arrived while the session is not shown.
+    Activity,
+    /// `fermactl focus`: show this session.
+    Focus,
+}
+
+impl<'a> Event<'a> {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match *self {
+            Event::Title(s) => {
+                put_u8(out, 1);
+                put_str(out, s);
+            }
+            Event::Cwd(s) => {
+                put_u8(out, 2);
+                put_str(out, s);
+            }
+            Event::Bell => put_u8(out, 3),
+            Event::Status { status, message } => {
+                put_u8(out, 4);
+                put_u8(out, status as u8);
+                put_str(out, message);
+            }
+            Event::Notification { title, body } => {
+                put_u8(out, 5);
+                put_str(out, title);
+                put_str(out, body);
+            }
+            Event::Clipboard(b) => {
+                put_u8(out, 6);
+                put_bytes(out, b);
+            }
+            Event::Exited(code) => {
+                put_u8(out, 7);
+                put_i32(out, code);
+            }
+            Event::Closed => put_u8(out, 8),
+            Event::Activity => put_u8(out, 9),
+            Event::Focus => put_u8(out, 10),
+        }
+    }
+
+    fn decode(d: &mut Dec<'a>) -> Result<Self> {
+        Ok(match d.u8()? {
+            1 => Event::Title(d.str()?),
+            2 => Event::Cwd(d.str()?),
+            3 => Event::Bell,
+            4 => Event::Status { status: Status::from_u8(d.u8()?)?, message: d.str()? },
+            5 => Event::Notification { title: d.str()?, body: d.str()? },
+            6 => Event::Clipboard(d.bytes()?),
+            7 => Event::Exited(d.i32()?),
+            8 => Event::Closed,
+            9 => Event::Activity,
+            10 => Event::Focus,
+            _ => return Err(ProtoError::BadValue),
+        })
+    }
+}
+
+/// Text selection request (`Copy`): absolute rows, columns, rectangular or not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub from_row: u64,
+    pub from_col: u16,
+    pub to_row: u64,
+    pub to_col: u16,
+    pub rect: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Msg<'a> {
+    // ---- client -> fermad ----
+    Hello {
+        version: u16,
+        kind: ClientKind,
+    },
+    List,
+    New {
+        cwd: &'a str,
+        name: &'a str,
+        argv: List<'a>,
+        cols: u16,
+        rows: u16,
+    },
+    Kill {
+        session: u32,
+    },
+    Rename {
+        session: u32,
+        name: &'a str,
+    },
+    SetStatus {
+        session: u32,
+        status: Status,
+        message: &'a str,
+    },
+    Focus {
+        session: u32,
+    },
+    Stats,
+    /// Show a session in this client; screen updates follow.
+    Attach {
+        session: u32,
+        cols: u16,
+        rows: u16,
+    },
+    Detach,
+    Input {
+        session: u32,
+        bytes: &'a [u8],
+    },
+    Resize {
+        session: u32,
+        cols: u16,
+        rows: u16,
+    },
+    /// Credit for one more screen update (section 5.3).
+    FrameReady,
+    /// Rows scrolled back from the bottom (0 = follow output).
+    Viewport {
+        session: u32,
+        offset: u32,
+    },
+    Copy {
+        request: u32,
+        session: u32,
+        span: Span,
+    },
+    ClearHistory {
+        session: u32,
+    },
+    WindowAttach {
+        cols: u16,
+        rows: u16,
+    },
+    TabNew {
+        cols: u16,
+        rows: u16,
+    },
+    TabActivate {
+        session: u32,
+    },
+    TabClose {
+        session: u32,
+        force: bool,
+    },
+    TabMove {
+        session: u32,
+        index: u32,
+    },
+    Shutdown,
+    // ---- fermad -> client ----
+    Welcome {
+        version: u16,
+        daemon: &'a str,
+    },
+    Error {
+        text: &'a str,
+    },
+    Done,
+    Created {
+        session: u32,
+    },
+    Sessions(List<'a>),
+    Counters(List<'a>),
+    Screen(ScreenUpdate<'a>),
+    SessionEvent {
+        session: u32,
+        event: Event<'a>,
+    },
+    Text {
+        request: u32,
+        utf8: &'a str,
+    },
+    /// Tabs in order and the active one.
+    WindowState {
+        active: u32,
+        tabs: List<'a>,
+    },
+    /// `TabClose` needs a confirmation: something runs in the session.
+    ConfirmClose {
+        session: u32,
+        what: &'a str,
+    },
+}
+
+mod ty {
+    pub const HELLO: u16 = 1;
+    pub const LIST: u16 = 2;
+    pub const NEW: u16 = 3;
+    pub const KILL: u16 = 4;
+    pub const RENAME: u16 = 5;
+    pub const SET_STATUS: u16 = 6;
+    pub const FOCUS: u16 = 7;
+    pub const STATS: u16 = 8;
+    pub const ATTACH: u16 = 9;
+    pub const DETACH: u16 = 10;
+    pub const INPUT: u16 = 11;
+    pub const RESIZE: u16 = 12;
+    pub const FRAME_READY: u16 = 13;
+    pub const VIEWPORT: u16 = 14;
+    pub const COPY: u16 = 15;
+    pub const CLEAR_HISTORY: u16 = 16;
+    pub const WINDOW_ATTACH: u16 = 17;
+    pub const TAB_NEW: u16 = 18;
+    pub const TAB_ACTIVATE: u16 = 19;
+    pub const TAB_CLOSE: u16 = 20;
+    pub const TAB_MOVE: u16 = 21;
+    pub const SHUTDOWN: u16 = 22;
+    pub const WELCOME: u16 = 100;
+    pub const ERROR: u16 = 101;
+    pub const DONE: u16 = 102;
+    pub const CREATED: u16 = 103;
+    pub const SESSIONS: u16 = 104;
+    pub const COUNTERS: u16 = 105;
+    pub const SCREEN: u16 = 106;
+    pub const SESSION_EVENT: u16 = 107;
+    pub const TEXT: u16 = 108;
+    pub const WINDOW_STATE: u16 = 109;
+    pub const CONFIRM_CLOSE: u16 = 110;
+}
+
+pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
+
+impl<'a> Msg<'a> {
+    /// Appends one frame with this message to `out`.
+    pub fn encode(&self, out: &mut Vec<u8>) {
+        use ty::*;
+        let t = match self {
+            Msg::Hello { .. } => HELLO,
+            Msg::List => LIST,
+            Msg::New { .. } => NEW,
+            Msg::Kill { .. } => KILL,
+            Msg::Rename { .. } => RENAME,
+            Msg::SetStatus { .. } => SET_STATUS,
+            Msg::Focus { .. } => FOCUS,
+            Msg::Stats => STATS,
+            Msg::Attach { .. } => ATTACH,
+            Msg::Detach => DETACH,
+            Msg::Input { .. } => INPUT,
+            Msg::Resize { .. } => RESIZE,
+            Msg::FrameReady => FRAME_READY,
+            Msg::Viewport { .. } => VIEWPORT,
+            Msg::Copy { .. } => COPY,
+            Msg::ClearHistory { .. } => CLEAR_HISTORY,
+            Msg::WindowAttach { .. } => WINDOW_ATTACH,
+            Msg::TabNew { .. } => TAB_NEW,
+            Msg::TabActivate { .. } => TAB_ACTIVATE,
+            Msg::TabClose { .. } => TAB_CLOSE,
+            Msg::TabMove { .. } => TAB_MOVE,
+            Msg::Shutdown => SHUTDOWN,
+            Msg::Welcome { .. } => WELCOME,
+            Msg::Error { .. } => ERROR,
+            Msg::Done => DONE,
+            Msg::Created { .. } => CREATED,
+            Msg::Sessions(_) => SESSIONS,
+            Msg::Counters(_) => COUNTERS,
+            Msg::Screen(_) => SCREEN,
+            Msg::SessionEvent { .. } => SESSION_EVENT,
+            Msg::Text { .. } => TEXT,
+            Msg::WindowState { .. } => WINDOW_STATE,
+            Msg::ConfirmClose { .. } => CONFIRM_CLOSE,
+        };
+        let start = begin_frame(out, t);
+        match *self {
+            Msg::Hello { version, kind } => {
+                put_u16(out, version);
+                put_u8(out, kind as u8);
+            }
+            Msg::List | Msg::Stats | Msg::Detach | Msg::FrameReady | Msg::Done | Msg::Shutdown => {}
+            Msg::New { cwd, name, argv, cols, rows } => {
+                put_str(out, cwd);
+                put_str(out, name);
+                argv.encode(out);
+                put_u16(out, cols);
+                put_u16(out, rows);
+            }
+            Msg::Kill { session }
+            | Msg::Focus { session }
+            | Msg::ClearHistory { session }
+            | Msg::TabActivate { session }
+            | Msg::Created { session } => put_u32(out, session),
+            Msg::Rename { session, name } => {
+                put_u32(out, session);
+                put_str(out, name);
+            }
+            Msg::SetStatus { session, status, message } => {
+                put_u32(out, session);
+                put_u8(out, status as u8);
+                put_str(out, message);
+            }
+            Msg::Attach { session, cols, rows } | Msg::Resize { session, cols, rows } => {
+                put_u32(out, session);
+                put_u16(out, cols);
+                put_u16(out, rows);
+            }
+            Msg::Input { session, bytes } => {
+                put_u32(out, session);
+                put_bytes(out, bytes);
+            }
+            Msg::Viewport { session, offset } => {
+                put_u32(out, session);
+                put_u32(out, offset);
+            }
+            Msg::Copy { request, session, span } => {
+                put_u32(out, request);
+                put_u32(out, session);
+                put_u64(out, span.from_row);
+                put_u16(out, span.from_col);
+                put_u64(out, span.to_row);
+                put_u16(out, span.to_col);
+                put_u8(out, span.rect as u8);
+            }
+            Msg::WindowAttach { cols, rows } | Msg::TabNew { cols, rows } => {
+                put_u16(out, cols);
+                put_u16(out, rows);
+            }
+            Msg::TabClose { session, force } => {
+                put_u32(out, session);
+                put_u8(out, force as u8);
+            }
+            Msg::TabMove { session, index } => {
+                put_u32(out, session);
+                put_u32(out, index);
+            }
+            Msg::Welcome { version, daemon } => {
+                put_u16(out, version);
+                put_str(out, daemon);
+            }
+            Msg::Error { text } => put_str(out, text),
+            Msg::Sessions(l) | Msg::Counters(l) => l.encode(out),
+            Msg::Screen(u) => u.encode_raw(out),
+            Msg::SessionEvent { session, event } => {
+                put_u32(out, session);
+                event.encode(out);
+            }
+            Msg::Text { request, utf8 } => {
+                put_u32(out, request);
+                put_str(out, utf8);
+            }
+            Msg::WindowState { active, tabs } => {
+                put_u32(out, active);
+                tabs.encode(out);
+            }
+            Msg::ConfirmClose { session, what } => {
+                put_u32(out, session);
+                put_str(out, what);
+            }
+        }
+        end_frame(out, start);
+    }
+
+    pub fn decode(t: u16, payload: &'a [u8]) -> Result<Msg<'a>> {
+        use ty::*;
+        let mut d = Dec::new(payload);
+        let d = &mut d;
+        Ok(match t {
+            HELLO => {
+                let version = d.u16()?;
+                let kind = match d.u8()? {
+                    1 => ClientKind::Window,
+                    2 => ClientKind::Ctl,
+                    3 => ClientKind::Attach,
+                    _ => return Err(ProtoError::BadValue),
+                };
+                Msg::Hello { version, kind }
+            }
+            LIST => Msg::List,
+            STATS => Msg::Stats,
+            DETACH => Msg::Detach,
+            FRAME_READY => Msg::FrameReady,
+            DONE => Msg::Done,
+            SHUTDOWN => Msg::Shutdown,
+            NEW => Msg::New { cwd: d.str()?, name: d.str()?, argv: List::decode(d)?, cols: d.u16()?, rows: d.u16()? },
+            KILL => Msg::Kill { session: d.u32()? },
+            FOCUS => Msg::Focus { session: d.u32()? },
+            CLEAR_HISTORY => Msg::ClearHistory { session: d.u32()? },
+            TAB_ACTIVATE => Msg::TabActivate { session: d.u32()? },
+            CREATED => Msg::Created { session: d.u32()? },
+            RENAME => Msg::Rename { session: d.u32()?, name: d.str()? },
+            SET_STATUS => Msg::SetStatus { session: d.u32()?, status: Status::from_u8(d.u8()?)?, message: d.str()? },
+            ATTACH => Msg::Attach { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
+            RESIZE => Msg::Resize { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
+            INPUT => Msg::Input { session: d.u32()?, bytes: d.bytes()? },
+            VIEWPORT => Msg::Viewport { session: d.u32()?, offset: d.u32()? },
+            COPY => Msg::Copy {
+                request: d.u32()?,
+                session: d.u32()?,
+                span: Span {
+                    from_row: d.u64()?,
+                    from_col: d.u16()?,
+                    to_row: d.u64()?,
+                    to_col: d.u16()?,
+                    rect: d.bool()?,
+                },
+            },
+            WINDOW_ATTACH => Msg::WindowAttach { cols: d.u16()?, rows: d.u16()? },
+            TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
+            TAB_CLOSE => Msg::TabClose { session: d.u32()?, force: d.bool()? },
+            TAB_MOVE => Msg::TabMove { session: d.u32()?, index: d.u32()? },
+            WELCOME => Msg::Welcome { version: d.u16()?, daemon: d.str()? },
+            ERROR => Msg::Error { text: d.str()? },
+            SESSIONS => Msg::Sessions(List::decode(d)?),
+            COUNTERS => Msg::Counters(List::decode(d)?),
+            SCREEN => Msg::Screen(ScreenUpdate::decode(d)?),
+            SESSION_EVENT => Msg::SessionEvent { session: d.u32()?, event: Event::decode(d)? },
+            TEXT => Msg::Text { request: d.u32()?, utf8: d.str()? },
+            WINDOW_STATE => Msg::WindowState { active: d.u32()?, tabs: List::decode(d)? },
+            CONFIRM_CLOSE => Msg::ConfirmClose { session: d.u32()?, what: d.str()? },
+            other => return Err(ProtoError::UnknownType(other)),
+        })
+    }
+}

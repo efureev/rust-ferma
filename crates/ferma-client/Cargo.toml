@@ -1,0 +1,15 @@
+[package]
+name = "ferma-client"
+description = "Connection to fermad: find or start it, send and receive messages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferma-proto = { path = "../ferma-proto" }
+ferma-pty = { path = "../ferma-pty" }

@@ -18,7 +18,9 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = "fat"
 codegen-units = 1
-panic = "abort"
+# fermad isolates panics per session with catch_unwind (ADR-0007), which needs
+# unwinding; Cargo has no per-package panic strategy, so every binary unwinds.
+panic = "unwind"
 debug = "line-tables-only"
 
 [profile.bench]

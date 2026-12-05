@@ -1,0 +1,153 @@
+//! Wire protocol of Ferma (docs/architecture.md, section 5): frames, messages and
+//! screen updates. No I/O: the connection lives in `ferma-client`.
+
+pub mod msg;
+pub mod screen;
+pub mod wire;
+
+pub use msg::{ClientKind, Event, List, ListBuf, Msg, SessionInfo, Span, Status, VERSION};
+pub use screen::{Mirror, ScreenUpdate, TableMark, encode_screen, view_row};
+pub use wire::{FrameReader, ProtoError};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferma_core::{Config, NoScrollback, Terminal};
+
+    fn roundtrip(m: &Msg<'_>) -> Vec<u8> {
+        let mut out = Vec::new();
+        m.encode(&mut out);
+        let mut r = FrameReader::default();
+        r.read_from(&mut &out[..]).unwrap();
+        let (t, p) = r.next_frame().unwrap().unwrap();
+        let back = Msg::decode(t, p).unwrap();
+        let mut again = Vec::new();
+        back.encode(&mut again);
+        assert_eq!(out, again, "{m:?}");
+        out
+    }
+
+    #[test]
+    fn messages_roundtrip() {
+        let mut argv = ListBuf::default();
+        argv.push_str("claude");
+        argv.push_str("--resume");
+        let mut sessions = ListBuf::default();
+        sessions.push_session(&SessionInfo {
+            id: 3, name: "агент", status: Status::Waiting, ..SessionInfo::default()
+        });
+        let msgs = [
+            Msg::Hello { version: VERSION, kind: ClientKind::Ctl },
+            Msg::List,
+            Msg::New { cwd: "/tmp", name: "x", argv: argv.as_list(), cols: 80, rows: 24 },
+            Msg::Kill { session: 7 },
+            Msg::SetStatus { session: 1, status: Status::TurnDone, message: "готово" },
+            Msg::Input { session: 2, bytes: b"\x1b[A" },
+            Msg::Copy {
+                request: 1,
+                session: 2,
+                span: Span { from_row: 5, from_col: 1, to_row: 9, to_col: 3, rect: true },
+            },
+            Msg::Sessions(sessions.as_list()),
+            Msg::SessionEvent { session: 1, event: Event::Notification { title: "t", body: "b" } },
+            Msg::SessionEvent { session: 1, event: Event::Exited(-1) },
+            Msg::WindowState { active: 3, tabs: sessions.as_list() },
+            Msg::Error { text: "нет такой сессии" },
+        ];
+        for m in &msgs {
+            roundtrip(m);
+        }
+        let list = sessions.as_list();
+        let s = list.sessions().next().unwrap().unwrap();
+        assert_eq!((s.id, s.name, s.status), (3, "агент", Status::Waiting));
+    }
+
+    #[test]
+    fn frames_split_anywhere_are_reassembled() {
+        let mut out = Vec::new();
+        for i in 0..50u32 {
+            Msg::Kill { session: i }.encode(&mut out);
+        }
+        let mut r = FrameReader::default();
+        let mut got = Vec::new();
+        for chunk in out.chunks(7) {
+            r.read_from(&mut &chunk[..]).unwrap();
+            while let Some((t, p)) = r.next_frame().unwrap() {
+                if let Msg::Kill { session } = Msg::decode(t, p).unwrap() {
+                    got.push(session);
+                }
+            }
+        }
+        assert_eq!(got, (0..50).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_huge_length_header_does_not_allocate() {
+        // A hostile client announces a 1 GiB frame: the reader must not grow to it.
+        let mut r = FrameReader::default();
+        let mut data = vec![0u8; 64 * 1024];
+        data[..4].copy_from_slice(&(1u32 << 30).to_le_bytes());
+        r.read_from(&mut &data[..]).unwrap();
+        r.read_from(&mut &data[..]).unwrap();
+        assert!(r.capacity() <= 256 * 1024, "buffer grew to {}", r.capacity());
+        assert!(r.next_frame().is_err());
+    }
+
+    #[test]
+    fn oversized_screen_is_rejected() {
+        let mut t = Terminal::new(10, 2, Config::default());
+        t.advance(b"x", &mut NoScrollback);
+        let mut out = Vec::new();
+        encode_screen(&mut out, 1, &t, 0, 0..0, true, &mut TableMark::default());
+        // Patch cols (payload offset 4 session + 1 flags) to 65535.
+        out[6 + 5..6 + 7].copy_from_slice(&u16::MAX.to_le_bytes());
+        let mut r = FrameReader::default();
+        r.read_from(&mut &out[..]).unwrap();
+        let (ty, p) = r.next_frame().unwrap().unwrap();
+        assert!(Msg::decode(ty, p).is_err());
+    }
+
+    #[test]
+    fn oversized_frame_is_an_error() {
+        let mut r = FrameReader::default();
+        r.read_from(&mut &[0xff, 0xff, 0xff, 0x7f, 1, 0][..]).unwrap();
+        assert!(r.next_frame().is_err());
+    }
+
+    fn mirror_of(t: &Terminal, mark: &mut TableMark, m: &mut Mirror, full: bool, rows: &[usize]) {
+        let mut out = Vec::new();
+        encode_screen(&mut out, 9, t, 0, rows.iter().copied(), full, mark);
+        let mut r = FrameReader::default();
+        r.read_from(&mut &out[..]).unwrap();
+        let (ty, p) = r.next_frame().unwrap().unwrap();
+        let Msg::Screen(u) = Msg::decode(ty, p).unwrap() else { panic!() };
+        m.apply(&u).unwrap();
+    }
+
+    #[test]
+    fn mirror_follows_full_and_diff_updates() {
+        let mut t = Terminal::new(20, 4, Config::default());
+        let (mut mark, mut m) = (TableMark::default(), Mirror::default());
+        t.advance(
+            "\x1b[31mred\x1b[0m e\u{301} 漢\r\n\x1b]8;;https://e.x\x1b\\link\x1b]8;;\x1b\\".as_bytes(),
+            &mut NoScrollback,
+        );
+        mirror_of(&t, &mut mark, &mut m, true, &[]);
+        assert_eq!(m.row_text(0), "red e\u{301} 漢");
+        assert_eq!(m.row_text(1), "link");
+        assert_eq!(m.style(m.row(0)[0]).fg, ferma_core::Color::indexed(1));
+        assert_eq!(m.link(m.row(1)[0]).unwrap().uri.as_ref(), "https://e.x");
+        assert_eq!((m.cursor.x, m.cursor.y), (4, 1));
+
+        t.clear_dirty();
+        t.advance(b"\r\n\x1b[1;32mgreen", &mut NoScrollback);
+        let dirty: Vec<usize> = t.dirty_rows().collect();
+        mirror_of(&t, &mut mark, &mut m, false, &dirty);
+        assert_eq!(m.row_text(2), "green");
+        assert!(m.style(m.row(2)[0]).attrs.contains(ferma_core::Attrs::BOLD));
+        assert_eq!(m.row_text(0), "red e\u{301} 漢", "untouched rows stay");
+        for y in 0..4 {
+            assert_eq!(m.row(y), t.row(y), "row {y}");
+        }
+    }
+}
