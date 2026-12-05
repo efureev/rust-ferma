@@ -152,9 +152,17 @@ fn append_block(
     let z = zstd::bulk::compress(&raw, 3)?;
     if open.as_ref().is_none_or(|(p, _)| p != path) {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
+            private_dir(dir)?;
         }
-        let mut f = OpenOptions::new().create(true).append(true).read(true).open(path)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        // Readable only by the user; never through a symlink planted in the folder.
+        let mut f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .mode(0o600)
+            .custom_flags(libc_o_nofollow())
+            .open(path)?;
         if f.metadata()?.len() == 0 {
             f.write_all(HEADER)?;
         }
@@ -170,6 +178,25 @@ fn append_block(
     f.write_all(&head)?;
     f.write_all(&z)?;
     Ok((offset, z.len() as u32))
+}
+
+const fn libc_o_nofollow() -> i32 {
+    // O_NOFOLLOW on macOS and the BSDs.
+    0x0100
+}
+
+/// Creates `dir` and its missing parents with mode 0700 and checks that the
+/// final folder belongs to this user and is not a symlink.
+fn private_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
+    // A real directory, owned by the owner of $HOME (the daemon's user).
+    let home_uid = std::env::var_os("HOME").and_then(|h| std::fs::metadata(h).ok()).map(|m| m.uid());
+    if !meta.file_type().is_dir() || home_uid.is_some_and(|u| u != meta.uid()) {
+        return Err(io::Error::other(format!("{} is not a private folder of this user", dir.display())));
+    }
+    Ok(())
 }
 
 fn read_block(dir: &Path, c: &Cold, raw_cap: usize) -> io::Result<Vec<u8>> {
@@ -275,21 +302,25 @@ impl History {
         self.enforce();
     }
 
-    /// Moves or drops the oldest warm blocks while over the warm budget.
+    /// Moves or drops the oldest warm blocks while over the warm budget. Stops when
+    /// the history thread is busy: the block stays warm and the next seal retries.
     fn enforce(&mut self) {
         while self.warm_bytes > self.budgets.warm && self.warm.len() > 1 {
             let b = self.warm.pop_front().unwrap();
             self.warm_bytes -= b.lz4.len();
-            self.spill(b);
+            if !self.spill(b) {
+                break;
+            }
         }
     }
 
-    fn spill(&mut self, b: Warm) {
+    /// False when the block could not be handed over (queue full) and went back.
+    fn spill(&mut self, b: Warm) -> bool {
         let worker = self.worker.as_ref().filter(|_| self.budgets.disk);
         let Some(worker) = worker else {
             // No disk: the rows are gone (FR-HIS-4).
             self.first = self.first.max(b.first + b.rows as u64);
-            return;
+            return true;
         };
         if self.segment_bytes > SEGMENT_BYTES {
             self.segment += 1;
@@ -304,16 +335,23 @@ impl History {
             raw_len: b.raw_len,
             lz4: b.lz4.clone(),
         };
-        self.segment_bytes += b.lz4.len() as u64;
         match worker.tx.try_send(job) {
-            Ok(()) => self.moving.push_back(b),
+            Ok(()) => {
+                self.segment_bytes += b.lz4.len() as u64;
+                self.moving.push_back(b);
+                true
+            }
             Err(TrySendError::Full(_)) => {
-                // The disk is behind: keep the block warm a little longer (over budget
-                // by at most the queue) rather than block the I/O thread.
+                // The disk is behind: keep the block warm a little longer rather than
+                // block the I/O thread; the caller stops trying for now.
                 self.warm_bytes += b.lz4.len();
                 self.warm.push_front(b);
+                false
             }
-            Err(TrySendError::Disconnected(_)) => self.first = self.first.max(b.first + b.rows as u64),
+            Err(TrySendError::Disconnected(_)) => {
+                self.first = self.first.max(b.first + b.rows as u64);
+                true
+            }
         }
     }
 
@@ -386,12 +424,12 @@ impl History {
         self.end = abs;
     }
 
-    /// Spills the oldest warm block (global warm budget, memory pressure).
+    /// Spills the oldest warm block (global warm budget, memory pressure). False
+    /// when there is nothing to spill or the history thread is busy.
     pub fn spill_oldest(&mut self) -> bool {
         let Some(b) = self.warm.pop_front() else { return false };
         self.warm_bytes -= b.lz4.len();
-        self.spill(b);
-        true
+        self.spill(b)
     }
 
     fn block_of(&mut self, abs: u64) -> Option<(u64, Arc<Vec<u8>>)> {
@@ -454,10 +492,11 @@ impl Drop for History {
     }
 }
 
-/// `~/Library/Caches/Ferma/history` (docs/architecture.md, section 8).
-pub fn default_root() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join("Library/Caches/Ferma/history")
+/// `~/Library/Caches/Ferma/history` (docs/architecture.md, section 8). None
+/// without a home folder: then history stays in memory (never a shared /tmp).
+pub fn default_root() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute() && h.is_dir())?;
+    Some(home.join("Library/Caches/Ferma/history"))
 }
 
 #[cfg(test)]

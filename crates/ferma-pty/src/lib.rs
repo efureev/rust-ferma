@@ -376,6 +376,40 @@ pub fn redirect_stdio(log: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Calls `hook` (on a background queue) when the system reports memory pressure
+/// at the warning or critical level (docs/architecture.md, section 4.6). Once per
+/// process; later calls are ignored.
+pub fn watch_memory_pressure(hook: Box<dyn Fn() + Send + Sync>) {
+    use dispatch2::{DispatchObject, DispatchQoS, DispatchQueue, DispatchSource, GlobalQueueIdentifier};
+    static HOOK: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+    extern "C" fn fire(_ctx: *mut std::ffi::c_void) {
+        if let Some(h) = HOOK.get() {
+            h();
+        }
+    }
+    if HOOK.set(hook).is_err() {
+        return;
+    }
+    let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility));
+    let mask = (dispatch2::dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN.0
+        | dispatch2::dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0)
+        as usize;
+    // SAFETY: the memory pressure source type is a static of libdispatch; handle 0
+    // and the mask are what this type expects; the handler is a plain C function.
+    let source = unsafe {
+        DispatchSource::new(
+            (&raw const dispatch2::_dispatch_source_type_memorypressure).cast_mut(),
+            0,
+            mask,
+            Some(&queue),
+        )
+    };
+    source.set_event_handler_f(fire);
+    source.resume();
+    // The source lives as long as the process.
+    std::mem::forget(source);
+}
+
 /// User id of the process on the other end of a Unix socket.
 pub fn peer_uid(fd: RawFd) -> Option<u32> {
     let (mut uid, mut gid) = (0, 0);

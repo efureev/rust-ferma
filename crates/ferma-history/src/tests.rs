@@ -115,6 +115,35 @@ fn over_the_cold_budget_the_oldest_rows_go() {
 }
 
 #[test]
+fn a_busy_history_thread_does_not_hang_the_caller() {
+    // Security review: with the queue full, spilling must give up, not spin.
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let worker = Worker { tx, done: Arc::new(Mutex::new(Vec::new())) };
+    let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
+    let mut h = History::new(11, temp_dir("busy"), budgets, Some(worker));
+    let started = Instant::now();
+    feed(&mut h, 0..50_000);
+    while h.spill_oldest() {}
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(text(&mut h, 10), "line 000010 tail", "nothing was lost");
+    drop(rx);
+}
+
+#[test]
+fn history_files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("private");
+    let worker = Worker::start(Box::new(|| {}));
+    let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
+    let mut h = History::new(12, dir.clone(), budgets, Some(worker));
+    feed(&mut h, 0..30_000);
+    settle(&mut h);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    assert_eq!(mode(&dir.join("seg000000.fz")), 0o600);
+}
+
+#[test]
 fn without_disk_the_oldest_warm_rows_go() {
     // FR-HIS-4.
     let budgets = Budgets { warm: 64 * 1024, cold: 0, disk: false };

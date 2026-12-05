@@ -12,3 +12,5 @@ workspace = true
 
 [dependencies]
 libc = "0.2"
+# Memory pressure notifications (dispatch source).
+dispatch2 = "0.3"

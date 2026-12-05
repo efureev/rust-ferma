@@ -21,8 +21,10 @@ use crate::session::{NewSession, Session, Source};
 
 const LISTENER: Token = Token(0);
 const SIGNALS: Token = Token(1);
-/// The history thread finished a write.
+/// The history thread finished a write, or the system is short of memory.
 const WAKER: Token = Token(2);
+
+static MEMORY_PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SESSION_BASE: usize = 1 << 20;
 const CLIENT_BASE: usize = 2 << 20;
 
@@ -48,8 +50,8 @@ pub struct Settings {
     /// FR-HIS-3 budgets of one session and the warm budget of all sessions.
     pub budgets: Budgets,
     pub warm_total: usize,
-    /// Where cold history goes (docs/architecture.md, section 8).
-    pub history_root: PathBuf,
+    /// Where cold history goes (docs/architecture.md, section 8); None keeps it in memory.
+    pub history_root: Option<PathBuf>,
     /// Exit when nothing is connected and no session runs (FR-SES-7).
     pub exit_when_unused: bool,
     pub default_command: Vec<String>,
@@ -214,6 +216,11 @@ impl Daemon {
         let worker = Worker::start(Box::new(move || {
             let _ = w.wake();
         }));
+        let w = std::sync::Arc::clone(&waker);
+        ferma_pty::watch_memory_pressure(Box::new(move || {
+            MEMORY_PRESSURE.store(true, std::sync::atomic::Ordering::Release);
+            let _ = w.wake();
+        }));
         Ok(Daemon {
             poll,
             listener,
@@ -262,8 +269,14 @@ impl Daemon {
                     LISTENER => self.accept(),
                     SIGNALS => self.signals(),
                     WAKER => {
+                        let pressure = MEMORY_PRESSURE.swap(false, std::sync::atomic::Ordering::AcqRel);
+                        if pressure {
+                            log!("memory pressure: moving warm history to disk");
+                        }
                         for s in self.sessions.iter_mut().flatten() {
                             s.history.collect();
+                            // Section 4.6: the whole warm tier goes to disk.
+                            while pressure && s.history.spill_oldest() {}
                         }
                     }
                     Token(t) if t >= CLIENT_BASE => {
@@ -877,8 +890,16 @@ impl Daemon {
             rows: rows.clamp(1, 500),
             socket: self.settings.socket.clone(),
             history_rows: self.settings.history_rows,
-            history_dir: self.settings.history_root.join(format!("{}-{id}", std::process::id())),
-            budgets: self.settings.budgets,
+            history_dir: self
+                .settings
+                .history_root
+                .as_ref()
+                .map(|r| r.join(format!("{}-{id}", std::process::id())))
+                .unwrap_or_default(),
+            budgets: Budgets {
+                disk: self.settings.budgets.disk && self.settings.history_root.is_some(),
+                ..self.settings.budgets
+            },
             worker: Some(self.worker.clone()),
         })?;
         // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
