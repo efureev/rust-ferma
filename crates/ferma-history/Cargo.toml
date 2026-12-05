@@ -1,0 +1,20 @@
+[package]
+name = "ferma-history"
+description = "Warm (lz4, memory) and cold (zstd, disk) history tiers with byte budgets."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferma-core = { path = "../ferma-core" }
+# Warm tier: fast block compression in pure Rust, no allocations beyond the output.
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
+# Cold tier: better ratio for disk (level 3); the C library is the reference implementation.
+zstd = { version = "0.13", default-features = false }
+# Block checksums on disk (NFR-REL-6).
+crc32fast = "1"

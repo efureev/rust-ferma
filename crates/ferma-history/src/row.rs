@@ -1,0 +1,174 @@
+//! Compact row encoding: UTF-8 text with the minimal SGR and OSC 8 sequences
+//! between cells whose style or link differs; trailing blanks are dropped.
+//! Rows are decoded by replaying them through `ferma_core::Terminal`, so the
+//! format is just terminal output and needs no decoder of its own for display.
+
+use ferma_core::{Attrs, CellKind, Color, ColorKind, EvictedRow, Style, StyleId, UnderlineStyle};
+
+/// Row flag: the row continues on the next one (soft wrap).
+pub const WRAPPED: u8 = 1;
+
+fn color(out: &mut Vec<u8>, c: Color, base: u8) {
+    use std::io::Write;
+    match c.kind() {
+        ColorKind::Default => {}
+        ColorKind::Indexed(i) => {
+            let _ = write!(out, ";{base}8;5;{i}");
+        }
+        ColorKind::Rgb(r, g, b) => {
+            let _ = write!(out, ";{base}8;2;{r};{g};{b}");
+        }
+    }
+}
+
+fn sgr(out: &mut Vec<u8>, s: &Style) {
+    use std::io::Write;
+    out.extend_from_slice(b"\x1b[0");
+    for (flag, code) in [
+        (Attrs::BOLD, 1),
+        (Attrs::DIM, 2),
+        (Attrs::ITALIC, 3),
+        (Attrs::BLINK, 5),
+        (Attrs::INVERSE, 7),
+        (Attrs::HIDDEN, 8),
+        (Attrs::STRIKE, 9),
+    ] {
+        if s.attrs.contains(flag) {
+            let _ = write!(out, ";{code}");
+        }
+    }
+    match s.attrs.underline() {
+        UnderlineStyle::None => {}
+        UnderlineStyle::Single => out.extend_from_slice(b";4"),
+        UnderlineStyle::Double => out.extend_from_slice(b";4:2"),
+        UnderlineStyle::Curly => out.extend_from_slice(b";4:3"),
+        UnderlineStyle::Dotted => out.extend_from_slice(b";4:4"),
+        UnderlineStyle::Dashed => out.extend_from_slice(b";4:5"),
+    }
+    color(out, s.fg, 3);
+    color(out, s.bg, 4);
+    if s.underline_color != Color::DEFAULT {
+        color(out, s.underline_color, 5);
+    }
+    out.push(b'm');
+}
+
+/// Appends one encoded row: varint length, flags, bytes.
+pub fn encode_row(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>) {
+    scratch.clear();
+    // Cells up to the last one that shows something (text, background, link).
+    let visible = |c: &ferma_core::Cell| !c.is_empty() || c.style() != StyleId::DEFAULT || c.link() != 0;
+    let end = row.cells.iter().rposition(visible).map_or(0, |i| i + 1);
+    let mut style = StyleId::DEFAULT;
+    let mut link = 0u16;
+    for &cell in &row.cells[..end] {
+        if cell.kind() == CellKind::WideTail {
+            continue;
+        }
+        if cell.style() != style {
+            style = cell.style();
+            sgr(scratch, row.styles.get(style));
+        }
+        if cell.link() != link {
+            link = cell.link();
+            scratch.extend_from_slice(b"\x1b]8;");
+            if let Some(l) = row.links.get(link) {
+                if let Some(id) = &l.id {
+                    scratch.extend_from_slice(b"id=");
+                    scratch.extend_from_slice(id.as_bytes());
+                }
+                scratch.push(b';');
+                scratch.extend_from_slice(l.uri.as_bytes());
+            } else {
+                scratch.push(b';');
+            }
+            scratch.extend_from_slice(b"\x1b\\");
+        }
+        match cell.grapheme_index() {
+            Some(g) => scratch.extend_from_slice(row.graphemes.get(g).as_bytes()),
+            None => {
+                let mut b = [0u8; 4];
+                scratch.extend_from_slice(cell.char().unwrap_or(' ').encode_utf8(&mut b).as_bytes());
+            }
+        }
+    }
+    if link != 0 {
+        scratch.extend_from_slice(b"\x1b]8;;\x1b\\");
+    }
+    if style != StyleId::DEFAULT {
+        scratch.extend_from_slice(b"\x1b[0m");
+    }
+    let mut n = scratch.len() as u64 + 1;
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(b);
+            break;
+        }
+        out.push(b | 0x80);
+    }
+    out.push(row.flags.raw());
+    out.extend_from_slice(scratch);
+}
+
+/// Splits a raw block into rows: (flags, bytes).
+pub fn rows(block: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        if at >= block.len() {
+            return None;
+        }
+        let mut n = 0u64;
+        let mut shift = 0;
+        loop {
+            let b = *block.get(at)?;
+            at += 1;
+            n |= ((b & 0x7f) as u64) << shift;
+            shift += 7;
+            if b & 0x80 == 0 || shift > 56 {
+                break;
+            }
+        }
+        let len = n as usize;
+        if len == 0 || at + len > block.len() {
+            at = block.len();
+            return None;
+        }
+        let flags = block[at];
+        let bytes = &block[at + 1..at + len];
+        at += len;
+        Some((flags, bytes))
+    })
+}
+
+/// Plain text of an encoded row: escape sequences removed.
+pub fn row_text(bytes: &[u8]) -> String {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'[' => {
+                    i += 2;
+                    while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                b']' => {
+                    i += 2;
+                    while i < bytes.len() && !(bytes[i] == 0x1b || bytes[i] == 0x07) {
+                        i += 1;
+                    }
+                    i += if bytes.get(i) == Some(&0x1b) { 2 } else { 1 };
+                }
+                _ => i += 2,
+            }
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
