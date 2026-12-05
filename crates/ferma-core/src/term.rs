@@ -9,7 +9,9 @@ use crate::grid::{Grid, RowFlags};
 use crate::osc;
 use crate::sgr;
 use crate::style::{Style, StyleId, StyleTable};
-use crate::tables::{GraphemeTable, Link, LinkTable, cells_to_text};
+use crate::tables::{
+    GraphemeTable, Link, LinkTable, MAX_CLUSTER_BYTES, MAX_LINK_ID_BYTES, MAX_URI_BYTES, cells_to_text,
+};
 
 /// Size of the OSC buffer inside the parser. Longer OSC strings are truncated by the
 /// parser and then ignored here, so memory stays bounded whatever the program prints.
@@ -395,6 +397,8 @@ impl Terminal {
         self.st.primary.heap_bytes()
             + self.st.alt.as_ref().map_or(0, Grid::heap_bytes)
             + self.st.styles.len() * std::mem::size_of::<Style>() * 2
+            + self.st.graphemes.heap_bytes()
+            + self.st.links.heap_bytes()
             + OSC_BUFFER
     }
 
@@ -442,7 +446,7 @@ impl<S: Scrollback> Perform for Performer<'_, S> {
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
-        self.st.osc(params, bell_terminated);
+        self.st.osc(params, bell_terminated, self.sink);
     }
 }
 
@@ -569,7 +573,7 @@ impl State {
             }
         };
         if width == 0 || self.join_next {
-            self.combine(c);
+            self.combine(c, sink);
             return;
         }
         let autowrap = self.modes.contains(Modes::AUTOWRAP);
@@ -612,7 +616,7 @@ impl State {
         }
     }
 
-    fn combine(&mut self, c: char) {
+    fn combine(&mut self, c: char, sink: &mut dyn Scrollback) {
         self.join_next = c == '\u{200D}';
         let Some((x, y)) = self.last_cell else { return };
         if x >= self.cols || y >= self.rows {
@@ -628,10 +632,16 @@ impl State {
             Some(g) => s.push_str(self.graphemes.get(g)),
             None => s.push(cell.char().unwrap_or(' ')),
         }
+        if s.len() + c.len_utf8() > MAX_CLUSTER_BYTES {
+            self.scratch = s;
+            return; // runaway sequence of combining marks: keep the cluster as it is
+        }
         s.push(c);
-        let index = self.intern_grapheme(&s);
+        let index = self.intern_grapheme(&s, sink);
         self.scratch = s;
         if let Some(index) = index {
+            // Interning may have compacted the tables and renumbered every cell: re-read it.
+            let cell = self.grid().vrow(y)[x];
             self.grid_mut().vrow_mut(y)[x] = cell.with_grapheme(index);
             self.mark_dirty(y);
         }
@@ -1103,8 +1113,33 @@ impl State {
         if let Some(id) = self.styles.intern(style) {
             return id;
         }
+        self.relieve_tables(sink);
+        self.styles.intern(style).unwrap_or(StyleId::DEFAULT)
+    }
+
+    fn intern_grapheme(&mut self, s: &str, sink: &mut dyn Scrollback) -> Option<u32> {
+        if let Some(i) = self.graphemes.intern(s) {
+            return Some(i);
+        }
+        self.relieve_tables(sink);
+        self.graphemes.intern(s)
+    }
+
+    fn intern_link(&mut self, link: Link, sink: &mut dyn Scrollback) -> u16 {
+        if let Some(i) = self.links.intern(link.clone()) {
+            return i;
+        }
+        self.relieve_tables(sink);
+        self.links.intern(link).unwrap_or(0)
+    }
+
+    /// Called when a table is full: compacts all tables, and if one is still crowded
+    /// (the live cells reference too many entries), moves half of hot history to the
+    /// scrollback sink, where rows are stored by value, and compacts again. This keeps
+    /// tables within budget and stops every new entry from triggering a compaction.
+    fn relieve_tables(&mut self, sink: &mut dyn Scrollback) {
         self.compact_tables();
-        if self.styles.crowded() {
+        if self.styles.crowded() || self.graphemes.crowded() || self.links.crowded() {
             let k = self.primary.history_len().div_ceil(2);
             let State { primary, styles, graphemes, links, .. } = self;
             primary.drop_oldest(k, &mut |abs, cells, flags| {
@@ -1112,23 +1147,6 @@ impl State {
             });
             self.compact_tables();
         }
-        self.styles.intern(style).unwrap_or(StyleId::DEFAULT)
-    }
-
-    fn intern_grapheme(&mut self, s: &str) -> Option<u32> {
-        if let Some(i) = self.graphemes.intern(s) {
-            return Some(i);
-        }
-        self.compact_tables();
-        self.graphemes.intern(s)
-    }
-
-    fn intern_link(&mut self, link: Link) -> u16 {
-        if let Some(i) = self.links.intern(link.clone()) {
-            return i;
-        }
-        self.compact_tables();
-        self.links.intern(link).unwrap_or(0)
     }
 
     fn pens_mut(&mut self) -> [Option<&mut Pen>; 3] {
@@ -1359,7 +1377,7 @@ impl State {
         }
     }
 
-    fn osc(&mut self, params: &[&[u8]], bell_terminated: bool) {
+    fn osc(&mut self, params: &[&[u8]], bell_terminated: bool, sink: &mut dyn Scrollback) {
         let total: usize = params.iter().map(|p| p.len() + 1).sum();
         if total >= OSC_BUFFER {
             return; // truncated by the parser: the payload is incomplete
@@ -1378,8 +1396,12 @@ impl State {
                     self.cur.pen.link = 0;
                 } else {
                     let id = params.get(1).and_then(|p| p.split(|&b| b == b':').find_map(|kv| kv.strip_prefix(b"id=")));
-                    let link = Link { id: id.map(|i| String::from_utf8_lossy(i).into()), uri: uri.into() };
-                    self.cur.pen.link = self.intern_link(link);
+                    if uri.len() > MAX_URI_BYTES || id.is_some_and(|i| i.len() > MAX_LINK_ID_BYTES) {
+                        self.cur.pen.link = 0; // oversized link: show the text without it
+                    } else {
+                        let link = Link { id: id.map(|i| String::from_utf8_lossy(i).into()), uri: uri.into() };
+                        self.cur.pen.link = self.intern_link(link, sink);
+                    }
                 }
             }
             b"9" => {
@@ -1427,5 +1449,40 @@ fn clear_wide_overlap(row: &mut [Cell], x: usize, width: usize) {
     let last = (x + width).min(row.len()) - 1;
     if row[last].kind() == CellKind::Wide && last + 1 < row.len() {
         row[last + 1] = Cell::blank(row[last + 1].style());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::Color;
+
+    /// A combining mark that triggers compaction must not leave the cell with ids
+    /// from before the renumbering.
+    #[test]
+    fn combine_rereads_cell_after_compaction() {
+        let mut t = Terminal::new(10, 2, Config { max_history: 0, ..Config::default() });
+        // Dead styles before the live one, so compaction renumbers it.
+        for i in 0..100u8 {
+            t.st.styles.intern(Style { fg: Color::rgb(i, 0, 0), ..Style::default() }).unwrap();
+        }
+        t.advance("\x1b[38;5;1me\u{301}".as_bytes(), &mut NoScrollback);
+        let before = t.row(0)[0].style();
+        assert!(before.0 > 100);
+        // Fill the grapheme table with dead clusters until it refuses new ones.
+        let mut n = 0u32;
+        while t.st.graphemes.intern(&format!("x{n:0>40}")).is_some() {
+            n += 1;
+        }
+        for b in b'!'..=b'~' {
+            let _ = t.st.graphemes.intern(std::str::from_utf8(&[b]).unwrap());
+        }
+        assert!(t.st.graphemes.intern("e\u{301}\u{302}").is_none(), "the table has no room left");
+        // The next combining mark must compact, then re-read the renumbered cell.
+        t.advance("\u{302}".as_bytes(), &mut NoScrollback);
+        let cell = t.row(0)[0];
+        assert_ne!(cell.style(), before, "style ids were renumbered");
+        assert_eq!(t.styles().get(cell.style()).fg, Color::indexed(1));
+        assert_eq!(t.graphemes().get(cell.grapheme_index().unwrap()), "e\u{301}\u{302}");
     }
 }

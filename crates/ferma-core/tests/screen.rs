@@ -329,6 +329,63 @@ fn oversized_osc_is_ignored() {
 }
 
 #[test]
+fn runaway_combining_marks_are_capped() {
+    // Security review: one cell cannot grow a cluster without bound.
+    let mut t = term(10, 1);
+    feed(&mut t, &format!("e{}", "\u{301}".repeat(100_000)));
+    let g = t.row(0)[0].grapheme_index().unwrap();
+    assert!(t.graphemes().get(g).len() <= 64);
+    assert!(t.graphemes().heap_bytes() < 4096);
+}
+
+#[test]
+fn many_unique_clusters_stay_within_budget() {
+    let mut t = term_with_history(80, 24, 2000);
+    let marks = ['\u{300}', '\u{301}', '\u{302}', '\u{303}', '\u{304}', '\u{306}', '\u{307}', '\u{308}'];
+    let mut s = String::new();
+    for i in 0..200_000u32 {
+        s.push('a');
+        for k in 0..6 {
+            s.push(marks[((i >> (3 * k)) & 7) as usize]);
+        }
+        s.push(' ');
+    }
+    let mut sink = Collect::default();
+    t.advance(s.as_bytes(), &mut sink);
+    assert!(t.graphemes().heap_bytes() <= 512 * 1024, "{}", t.graphemes().heap_bytes());
+    // The last printed cluster is intact.
+    let c = t.cursor();
+    let cell = *t.row(c.y).iter().rev().find(|c| c.grapheme_index().is_some()).unwrap();
+    let i = 199_999u32;
+    let expect: String = std::iter::once('a').chain((0..6).map(|k| marks[((i >> (3 * k)) & 7) as usize])).collect();
+    assert_eq!(t.graphemes().get(cell.grapheme_index().unwrap()), expect);
+}
+
+#[test]
+fn hyperlink_table_stays_within_budget() {
+    // Security review: unique OSC 8 links cannot grow the table without bound.
+    let mut t = term_with_history(80, 24, 2000);
+    let mut s = String::new();
+    for i in 0..50_000 {
+        s.push_str(&format!("\x1b]8;;https://example.com/{i:0>64}\x1b\\x\x1b]8;;\x1b\\ "));
+    }
+    let mut sink = Collect::default();
+    t.advance(s.as_bytes(), &mut sink);
+    assert!(t.links().heap_bytes() <= 512 * 1024, "{}", t.links().heap_bytes());
+    let c = t.cursor();
+    let id = t.row(c.y).iter().rev().find(|c| c.link() != 0).unwrap().link();
+    assert_eq!(&*t.links().get(id).unwrap().uri, format!("https://example.com/{:0>64}", 49_999));
+}
+
+#[test]
+fn oversized_hyperlink_is_dropped() {
+    let mut t = term(10, 1);
+    feed(&mut t, &format!("\x1b]8;;https://e.com/{}\x07x", "a".repeat(5000)));
+    assert_eq!(t.row(0)[0].link(), 0);
+    assert_eq!(screen(&t), "x");
+}
+
+#[test]
 fn hyperlinks() {
     // FR-VT-7, FR-IN-10
     let mut t = term(20, 1);
