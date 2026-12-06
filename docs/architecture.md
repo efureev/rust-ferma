@@ -254,7 +254,7 @@ Switching tabs: the client discards `SessionView`, sends `TabActivate` and recei
 thread, renderer and Metal layer; the main thread keeps them in a list by window number, and AppKit callbacks name
 the window they are for. Settings, the theme and the Dock badge (waiting tabs of every window) are shared; a closed
 window drops its connection, and its thread ends. Shell → New Window (Cmd+N), Window → Move Tab to New Window,
-Window → Merge All Windows; a tab dragged out of the tab bar goes into the topmost window it is let go over, or a new
+Window → Merge All Windows. A new window cascades from the one in front; only the first keeps its place across starts. A tab dragged out of the tab bar goes into the topmost window it is let go over, or a new
 one unless it is its window's only tab. With the last window hidden, Cmd+N shows it again instead of a new one.
 
 ### 6.3 Rendering (ferma-render)
@@ -283,8 +283,8 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
 
 - Key presses are encoded in the client (xterm and the kitty protocol according to the current session modes from `Screen`)
   and go out in `Input`.
-- Shortcuts of `[keys]` (FR-CFG-5): the view checks them in `performKeyEquivalent:`, before the menu, and again in
-  `keyDown:` for keys without Cmd. A shortcut is the modifiers plus the key at that place on a US keyboard
+- Shortcuts of `[keys]` (FR-CFG-5): the view checks them in `performKeyEquivalent:` of the key window, before the
+  menu, and again in `keyDown:` (keys without Cmd usually come only there). A shortcut is the modifiers plus the key at that place on a US keyboard
   (`keys::qwerty`), so it works in any layout; `none` takes the key away, `text:` sends bytes to the program.
 - IME: the view has its own `NSTextInputClient`; the composition string is drawn over the cursor, the candidate window
   is placed by the cursor rectangle.

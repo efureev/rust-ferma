@@ -84,7 +84,9 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 "ctrl+alt+enter" = "text:\e[13;7u"   # эти байты уходят программе; \e — Escape
 ```
 
-Модификаторы: `cmd`, `ctrl`, `alt` (`opt`), `shift`. Клавиши: символ, `enter`, `tab`, `space`, `escape`, `backspace`,
+Символ, набираемый через Shift, означает Shift и свою клавишу: `"cmd++"` — это `"cmd+shift+="`. Меню продолжает
+показывать своё сочетание. `alt` — любая клавиша Option, в том числе та, что набирает спецсимволы при `option_as_meta`
+`left` или `right`. Модификаторы: `cmd`, `ctrl`, `alt` (`opt`), `shift`. Клавиши: символ, `enter`, `tab`, `space`, `escape`, `backspace`,
 `delete`, `home`, `end`, `pageup`, `pagedown`, стрелки `left` `right` `up` `down`, `f1`…`f12`. Действия: `new_window`,
 `new_tab`, `close_tab`, `next_tab`, `previous_tab`, `next_waiting`, `tab_1`…`tab_9` (9 — последняя), `clear_history`, `copy`,
 `paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `none`,
