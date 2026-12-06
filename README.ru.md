@@ -50,12 +50,14 @@ option_as_meta = "left"     # "right", "both", "none"
 command = []                # команда новых вкладок, по умолчанию login-шелл
 cursor_blink = false        # мигание курсора, только при фокусе окна
 notifications.enabled = true
+notifications.min_interval = 30   # секунд между уведомлениями одной вкладки
 
 [history]
 hot_rows = 2000             # строк над экраном в памяти; ячеек не больше 16 МиБ
 warm_mb = 8                 # тёплый уровень на сессию
 warm_total_mb = 64
 cold_mb = 1024              # на диске, на сессию
+cold_total_mb = 10240       # на диске, все сессии
 disk = true
 
 [session]

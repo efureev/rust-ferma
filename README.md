@@ -50,12 +50,14 @@ option_as_meta = "left"     # "right", "both", "none"
 command = []                # command for new tabs, the login shell by default
 cursor_blink = false        # cursor blinking, only while the window has focus
 notifications.enabled = true
+notifications.min_interval = 30   # seconds between notifications of one tab
 
 [history]
 hot_rows = 2000             # rows above the screen kept in memory; cells capped at 16 MiB
 warm_mb = 8                 # warm tier per session
 warm_total_mb = 64
 cold_mb = 1024              # on disk, per session
+cold_total_mb = 10240       # on disk, all sessions
 disk = true
 
 [session]
