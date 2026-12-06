@@ -153,6 +153,13 @@ CI мерит покрытие строк `cargo test --workspace` через `c
 `sh`, `cat` и `sleep` в окне; память — `footprint`, процессор — процессорное время процессов по `ps`; по одному
 прогону на терминал.
 
+Стенд — `scripts/bench-terminals/bench.py <ferma|alacritty|iterm|terminal|warp> [--gb 10]`: пишет тестовый файл
+(`target/bench/big.txt`, один раз), запускает терминал с `in-window.sh` в окне, ставит окно, раз в 0,7 с снимает
+память и процессор и печатает строку таблиц ниже; замеры ложатся в `target/bench/<терминал>/result.json`. Терминалу,
+из которого он запущен, нужен доступ «Универсальный доступ» (ставить и закрывать окна); Alacritty, iTerm2 и Warp не
+должны быть запущены, Ferma берётся из `scripts/bundle.sh` и получает свой `fermad`. Измеряемый терминал делит Mac
+со всем остальным: версии сравнивай по очереди, в один час.
+
 | Терминал | Процессор в простое (последние 25 с) | Память в простое | `cat` 1 ГБ | Процессорное время на него | Пик памяти | Память через 10 с |
 |---|---|---|---|---|---|---|
 | Ferma (окно + `fermad`) | < 0,1% | 50 МБ | 4,9 с | 4,8 с | 158 МБ | 68 МБ |
@@ -231,6 +238,7 @@ Ferma, Alacritty, iTerm2, Терминал, Warp. Простой от объём
 | Показать экран записи | `cargo run -p ferma-core --example replay -- <файл> [100x30]` |
 | Длинный фаззинг | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
 | Долгий разностный прогон | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --test fuzz differential_long -- --ignored --nocapture` |
+| Терминал против других, вживую (раздел 2.2) | `scripts/bench-terminals/bench.py <терминал> [--gb 10]` |
 | Скорость ядра и истории (NFR-PERF-1); пик памяти — с `/usr/bin/time -l` впереди | `cargo run --release -p ferma-history --example throughput -- <файл> [none\|history] [120x40]` (один раз пишет `<файл>.crlf` рядом с файлом) |
 | Повторить падение | то же с `FERMA_FUZZ_SEED=<зерно>` |
 | AT-8 (утечки) | `cargo test -p ferma-daemon --release --test daemon thousand -- --ignored --nocapture` |

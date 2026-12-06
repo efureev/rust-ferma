@@ -153,6 +153,13 @@ sleeps 40 s and then `cat`s a 1 GB file (base64 of random bytes, lines of 120 ch
 terminal's own processes, not the `sh`, `cat` and `sleep` in the window; memory is `footprint`, CPU is the
 processes' CPU time from `ps`; one run per terminal.
 
+The setup is `scripts/bench-terminals/bench.py <ferma|alacritty|iterm|terminal|warp> [--gb 10]`: it writes the test file
+(`target/bench/big.txt`, once), starts the terminal with `in-window.sh` in its window, places the window, samples
+memory and CPU every 0.7 s and prints the row of the tables below; the samples go to
+`target/bench/<terminal>/result.json`. The terminal that runs it needs Accessibility (to place and close windows);
+Alacritty, iTerm2 and Warp must not be running, Ferma comes from `scripts/bundle.sh` and gets a `fermad` of its
+own. Measured terminals compete with everything else on the Mac: compare versions in turns, in the same hour.
+
 | Terminal | CPU idle (last 25 s) | Memory idle | 1 GB `cat` | CPU time for it | Memory peak | Memory 10 s after |
 |---|---|---|---|---|---|---|
 | Ferma (window + `fermad`) | < 0.1% | 50 MB | 4.9 s | 4.8 s | 158 MB | 68 MB |
@@ -232,6 +239,7 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 | Show a recording's screen | `cargo run -p ferma-core --example replay -- <file> [100x30]` |
 | Long fuzzing | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
 | Long differential run | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --test fuzz differential_long -- --ignored --nocapture` |
+| A terminal against others, live (section 2.2) | `scripts/bench-terminals/bench.py <terminal> [--gb 10]` |
 | Core and history throughput (NFR-PERF-1); peak memory with `/usr/bin/time -l` in front | `cargo run --release -p ferma-history --example throughput -- <file> [none\|history] [120x40]` (writes `<file>.crlf` next to the file once) |
 | Reproduce a failure | the same with `FERMA_FUZZ_SEED=<seed>` |
 | AT-8 (leaks) | `cargo test -p ferma-daemon --release --test daemon thousand -- --ignored --nocapture` |
