@@ -1399,7 +1399,7 @@ impl App {
             let _ = path.parent().map(std::fs::create_dir_all);
             let _ = std::fs::write(
                 &path,
-                "# Ferma settings: README.md, section Settings.
+                "# Ferma settings: https://github.com/efureev/rust-ferma/blob/main/docs/settings.md
 ",
             );
         }

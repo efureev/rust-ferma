@@ -176,9 +176,13 @@ impl Rows<'_> {
         let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), self.mtm);
         l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         l.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        l.setFrame(NSRect::new(NSPoint::new(CONTROL_X, self.y - 6.0), NSSize::new(WIDTH - CONTROL_X - 60.0, 30.0)));
+        // As tall as its lines: a fixed two-line height cut longer notes off.
+        let width = WIDTH - CONTROL_X - 60.0;
+        l.setPreferredMaxLayoutWidth(width);
+        let height = l.fittingSize().height.max(30.0);
+        l.setFrame(NSRect::new(NSPoint::new(CONTROL_X, self.y - 6.0), NSSize::new(width, height)));
         self.pane.addSubview(&l);
-        self.y += 26.0;
+        self.y += height - 4.0;
     }
 
     fn wire(&self, control: &NSControl, action: Sel) {
@@ -414,7 +418,7 @@ impl SettingsWindow {
         r.note("The other Option key types special characters (for example, Option+E).");
         r.y += 12.0;
         r.label("Shortcuts:");
-        r.note("Your own shortcuts go into the [keys] section of the settings file, for example \"cmd+shift+d\" = \"new_window\" (README, Settings).");
+        r.note("Your own shortcuts go into the [keys] section of the settings file, for example \"cmd+shift+d\" = \"new_window\" (docs/settings.md in the Ferma repository).");
         let keyboard = r;
 
         let mut r = panes.next().unwrap();
