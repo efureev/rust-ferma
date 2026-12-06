@@ -478,6 +478,11 @@ impl History {
             + self.cold.len() * std::mem::size_of::<Cold>()
     }
 
+    /// Blocks handed to the history thread and not written yet.
+    pub fn pending_writes(&self) -> usize {
+        self.moving.len()
+    }
+
     /// Bytes of spare buffers kept for a stream (freed by `trim`); not history,
     /// so not in `warm_bytes` and the warm budgets.
     pub fn spare_bytes(&self) -> usize {
@@ -708,6 +713,7 @@ impl History {
         if empty && !self.on_disk {
             // Nothing to drop: a flood of ED 3 costs nothing here.
             self.first = self.end;
+            self.trim();
             return;
         }
         self.generation = self.generation.wrapping_add(1);

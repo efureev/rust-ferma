@@ -432,7 +432,7 @@ impl Daemon {
                 at(k.deadline);
                 continue;
             }
-            if s.idle_armed {
+            if s.idle_armed || s.trim_armed {
                 at(s.last_output + self.settings.idle_after);
             }
             // Only a limit still ahead; once it passed the held frame goes out and
@@ -1532,6 +1532,7 @@ impl Daemon {
             let echo = now.duration_since(s.last_input) < ECHO_WINDOW;
             s.last_output = now;
             s.idle_armed = s.source == Source::Heuristic;
+            s.trim_armed = true;
             let mut status_changed = !echo && s.set_status(Status::Working, Source::Heuristic, "");
             let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));
             let s = self.sessions[slot].as_mut().unwrap();
@@ -1700,11 +1701,14 @@ impl Daemon {
                 s.escalate(now, grace);
                 continue;
             }
-            if s.idle_armed && now >= s.last_output + idle_after {
-                s.idle_armed = false;
+            if s.trim_armed && now >= s.last_output + idle_after {
+                s.trim_armed = false;
                 // The stream stopped: its spare block buffers go back to the allocator,
                 // for other sessions (the footprint keeps them until memory is short).
                 s.history.trim();
+            }
+            if s.idle_armed && now >= s.last_output + idle_after {
+                s.idle_armed = false;
                 if s.set_status(Status::Idle, Source::Heuristic, "") {
                     idle.push(s.id);
                 }

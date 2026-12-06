@@ -53,7 +53,7 @@ fn main() {
             report(len, start.elapsed().as_secs_f64(), &mode);
             // The worker finishes what is queued.
             let settle = Instant::now();
-            while h.warm_bytes() > Budgets::default().warm + 2 * 1024 * 1024 && settle.elapsed().as_secs() < 30 {
+            while h.pending_writes() > 0 && settle.elapsed().as_secs() < 30 {
                 std::thread::sleep(Duration::from_millis(5));
                 h.collect();
             }

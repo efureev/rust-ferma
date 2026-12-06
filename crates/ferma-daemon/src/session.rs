@@ -55,6 +55,9 @@ pub struct Session {
     pub last_input: Instant,
     /// Idle heuristic armed: silence since `last_output`.
     pub idle_armed: bool,
+    /// Output came since the history last gave back its spare buffers; they go
+    /// after the same silence as the idle heuristic, whatever the status source.
+    pub trim_armed: bool,
     pub activity: bool,
     pub attention: bool,
     pub sync_since: Option<Instant>,
@@ -164,6 +167,7 @@ impl Session {
             last_output: now,
             last_input: now - Duration::from_secs(60),
             idle_armed: false,
+            trim_armed: false,
             activity: false,
             attention: false,
             sync_since: None,
