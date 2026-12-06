@@ -176,3 +176,38 @@ fn advance_of(font: &CTFont, c: char) -> CGFloat {
 fn origin() -> CGPoint {
     CGPoint { x: 0.0, y: 0.0 }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ink(r: &Raster) -> u64 {
+        r.bgra.as_chunks::<4>().0.iter().map(|p| u64::from(p[3])).sum()
+    }
+
+    #[test]
+    fn a_cell_is_as_wide_as_a_letter() {
+        // Monaco 12 on Retina advances 14.4 px; a cell of 14 made m run into m.
+        for (name, size) in [("Monaco", 12.0), ("Menlo", 13.0), ("Menlo", 12.0)] {
+            let f = Fonts::load(name, size, 2.0);
+            let advance = advance_of(&f.variants[0], 'm');
+            assert!(f.cell_w as CGFloat >= advance - 0.05, "{name} {size}: cell {} for advance {advance}", f.cell_w);
+        }
+        assert_eq!(Fonts::load("Monaco", 12.0, 2.0).cell_w, 15.0);
+    }
+
+    #[test]
+    fn a_family_without_bold_still_draws_bold_heavier() {
+        // Monaco has no bold face: bold text drew exactly as regular.
+        let monaco = Fonts::load("Monaco", 12.0, 2.0);
+        assert_eq!(monaco.fake_bold, [false, true, false, true]);
+        let sum = |variant| -> u64 {
+            "MWiea0".chars().map(|c| ink(&monaco.rasterize(&c.to_string(), variant).unwrap())).sum()
+        };
+        let (regular, bold) = (sum(0), sum(BOLD));
+        // A real bold of Menlo is 1.27 times as heavy.
+        assert!(bold * 100 > regular * 120, "bold {bold} against regular {regular}");
+        // A family with a bold face uses it as it is.
+        assert_eq!(Fonts::load("Menlo", 12.0, 2.0).fake_bold, [false; VARIANTS]);
+    }
+}
