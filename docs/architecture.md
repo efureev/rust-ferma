@@ -182,6 +182,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `Viewport { session, offset }` | Scrolling: how many rows the view is raised above the bottom (0 — follow output) |
 | `FrameReady` | Frame credit |
 | `Copy { request, session, span }` | Get the selection text: absolute rows and columns, rectangular or not |
+| `ReloadSettings` | The settings file changed: read it again (section 6.7) |
 | `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Other, including `fermactl` commands |
 
 | fermad → client | Purpose |
@@ -275,6 +276,25 @@ Switching tabs: the client discards `SessionView`, sends `TabActivate` and recei
 Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this
 the application is built as the Ferma.app bundle with an identifier. The Dock badge is `NSApp.dockTile` (FR-AG-6).
 
+### 6.7 Settings
+
+The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and `fermad` each read it.
+
+- **Settings window** (FR-CFG-6): Ferma → Settings… (Cmd+,), AppKit controls in six panes: Appearance (theme,
+  font, size, cursor blinking), Colors (text, background, cursor, selection, 16 palette colors, back to the theme's),
+  Keyboard (Option as Meta), Shell (command of new tabs, closing timeout, idle threshold), History (all budgets and
+  disk), Notifications. The window is created when opened and released when closed.
+- **Writing.** A changed control: the window reads all controls, checks numbers with the same rules as the
+  file (`ferma_config::with_value`; a value out of range beeps and goes back), and `ferma_config::save` rewrites only
+  the keys whose value changed: in place, keeping a comment on the same line; a missing key goes to the end of its
+  section. The file is replaced whole (a temporary file and `rename`); a symlink is written where it points.
+- **Applying** (FR-CFG-3). After a save, and when Ferma comes to the front with a changed file (modification time and
+  length), the window reads the file again: theme, colors, font and size, blinking, Option as Meta and notifications
+  apply at once, and `ReloadSettings` goes to `fermad`. `fermad` reads the file too: colors for programs (OSC 10/11/12)
+  of running sessions too, the closing timeout and the idle threshold at once, the budgets for all sessions at once;
+  the command, hot rows and the budgets of one session apply to sessions started afterwards. `--idle-after` and
+  `--kill-grace` on the command line win over the file.
+
 ## 7. Output pipeline
 
 ```
@@ -302,7 +322,7 @@ tests `utf8_split_across_reads_keeps_every_character` and `chunked_feeding_match
 |---|---|
 | Socket and lock | `<DARWIN_USER_TEMP_DIR>/ferma/` (directory 0700); the path is obtained via `confstr`, not from `TMPDIR` |
 | History | `~/Library/Caches/Ferma/history/<socket path hash>/<fermad pid>-<session>/`: temporary data, not included in Time Machine; deletion of files from outside is survived (NFR-REL-6) |
-| Settings | `~/.config/ferma/config.toml` |
+| Settings | `~/.config/ferma/config.toml` (`$FERMA_CONFIG` overrides); the settings window writes it (section 6.7) |
 | Logs | `~/Library/Logs/Ferma/fermad.log`; at startup a file larger than 1 MB is renamed to `fermad.log.1` |
 
 ## 9. Logs and counters

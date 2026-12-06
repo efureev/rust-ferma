@@ -213,6 +213,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-CFG-3 (S).** Applying changes without a restart.
 - **FR-CFG-4 (S).** The theme follows the system appearance.
 - **FR-CFG-5 (C).** Custom key bindings.
+- **FR-CFG-6 (S).** Settings window: Ferma → Settings… (Cmd+,). Every setting of FR-CFG-2, grouped in panes;
+  a change is written to the settings file in place (comments, order and unknown keys stay) and applies
+  without a restart (FR-CFG-3).
 
 ## 6. Non-functional requirements
 

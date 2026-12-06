@@ -18,3 +18,4 @@ is not deleted: its status is changed and a link to the new one is added.
 | [0009](0009-agent-status-via-hooks.md) | Agent statuses via hooks and fermactl |
 | [0010](0010-macos-first.md) | macOS first |
 | [0011](0011-appkit-without-winit.md) | Window on AppKit via objc2, without winit |
+| [0012](0012-settings-window-over-the-file.md) | Settings window over the settings file |

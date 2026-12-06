@@ -18,3 +18,4 @@
 | [0009](0009-agent-status-via-hooks.ru.md) | Статусы агентов через хуки и fermactl |
 | [0010](0010-macos-first.ru.md) | Сначала macOS |
 | [0011](0011-appkit-without-winit.ru.md) | Окно на AppKit через objc2, без winit |
+| [0012](0012-settings-window-over-the-file.ru.md) | Окно настроек поверх файла настроек |

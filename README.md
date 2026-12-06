@@ -36,7 +36,11 @@ fermactl attach 2                           # view a session from another termin
 
 ## Settings
 
-`~/.config/ferma/config.toml`, every key is optional:
+Ferma → Settings… (Cmd+,) groups every setting in panes: Appearance, Colors, Keyboard, Shell, History and
+Notifications. Changes apply without a restart and go to `~/.config/ferma/config.toml`, where only the changed
+lines are rewritten; comments stay. An edit of the file by hand applies when Ferma comes to the front.
+
+The file, every key is optional:
 
 ```toml
 font = "Menlo"
