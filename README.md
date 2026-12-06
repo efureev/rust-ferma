@@ -76,6 +76,7 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | Document | Contents |
 |---|---|
 | [docs/tz.md](docs/tz.md) | Specification: functional and non-functional requirements, acceptance, stages |
+| [docs/roadmap.md](docs/roadmap.md) | Where Ferma grows next, with the performance rules every item keeps |
 | [docs/architecture.md](docs/architecture.md) | Processes, threads, crates, protocol, rendering, tabs, agent statuses |
 | [docs/memory-model.md](docs/memory-model.md) | Cells, pages, styles, three history tiers, budgets |
 | [docs/settings.md](docs/settings.md) | Every setting and shortcut |
