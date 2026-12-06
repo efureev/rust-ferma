@@ -45,8 +45,11 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
 
+      # The AppKit tests open windows and run by hand; CI only builds and lints them.
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p ferma-app --features appkit-tests --all-targets -- -D warnings
 
       - name: cargo-llvm-cov
         uses: taiki-e/install-action@v2
