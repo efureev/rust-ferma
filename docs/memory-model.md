@@ -125,8 +125,10 @@ length: at most a page more per block. When a block has gone to disk, its buffer
 33 blocks' worth, enough for everything the history thread can report at once) and takes the next block. Blocks
 allocated on the I/O thread and freed on the history thread left the allocator holding freed memory in the footprint:
 `fermad` peaked at 20 MB on a 1 GB stream and at 37 MB after 3 GB; with the pool, 15 MB (testing.md, 2.1). A block on its way to disk
-is shared with the history thread (`Arc`), not copied. The pool is freed when the session goes quiet (the threshold of
-the idle status), on memory pressure and when the history is cleared.
+is shared with the history thread (`Arc`), not copied. The pool is spare memory, not history: the warm budgets do not
+count it (`fermactl stats`: `memory.history_spare_bytes`). Buffers go back to it only while the session streams
+(a block was sealed since the last trim); it is freed when the session goes quiet (the threshold of the idle status),
+on memory pressure and when the history is cleared.
 
 ### 6.2 Warm → cold
 

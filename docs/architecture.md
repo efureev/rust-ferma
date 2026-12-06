@@ -360,8 +360,9 @@ printable ASCII goes into the cells a row segment at a time (`State::print_ascii
 per cell; insert mode, autowrap off, the DEC charset and a pending ZWJ fall back to `print` per character), and C0
 controls are executed directly, as the parser would. ESC, other text and anything uncertain go to `vte`:
 `advance_until_terminated` runs it until a sequence ends with the parser back in ground —
-`csi_dispatch`, `esc_dispatch` and a BEL-terminated `osc_dispatch` always leave it there. Other endings (CAN, SUB,
-a DCS) are not marked, and the text after them stays on the parser path until the next marked ending: an error
+`csi_dispatch`, `esc_dispatch` and a BEL-terminated `osc_dispatch` always leave it there. A string ended by
+`ESC \` (OSC, DCS) ends in `esc_dispatch` and counts too. CAN and SUB are not marked, and the text after them
+stays on the parser path until the next marked ending: an error
 there costs speed, not correctness. Result: 2.1 GB/s on lines of base64 and 1.7 GB/s on log lines, fed as `cat`
 delivers them (CR LF); with history, 850 and 520 MB/s (testing.md, 2.1). The differential test `fast_path_matches_the_parser`
 (tests/fuzz.rs) feeds random input in random chunks with resizes to a terminal with the fast path and to one

@@ -981,6 +981,8 @@ impl Daemon {
         let warm: usize = live.iter().map(|s| s.history.warm_bytes()).sum();
         let cold: u64 = live.iter().map(|s| s.history.cold_bytes()).sum();
         l.push_counter("memory.warm_bytes", warm as u64);
+        let spare: usize = live.iter().map(|s| s.history.spare_bytes()).sum();
+        l.push_counter("memory.history_spare_bytes", spare as u64);
         l.push_counter("disk.cold_bytes", cold);
         for s in &live {
             l.push_counter(&format!("session.{}.warm_bytes", s.id), s.history.warm_bytes() as u64);

@@ -29,7 +29,8 @@ const PAGE: usize = 16 * 1024;
 /// Page counts with a pool: up to the largest lz4 output of a full block.
 const POOL_CLASSES: usize = 5;
 /// Spare buffers kept, in bytes: enough for every write the history thread can
-/// report at once (its queue holds 32 blocks), so a steady stream allocates nothing.
+/// report at once (its queue holds 32 blocks), so a steady stream allocates no
+/// block buffers. Spare memory is not history: the warm budgets do not count it.
 const POOL_BYTES: usize = 33 * POOL_CLASSES * PAGE;
 /// Largest segment file; smaller when the cold budget is small (a quarter of it).
 const SEGMENT_MAX: u64 = 64 * 1024 * 1024;
@@ -92,7 +93,7 @@ enum Job {
     Write {
         owner: u64,
         generation: u32,
-        dir: PathBuf,
+        dir: Arc<Path>,
         segment: u32,
         first: u64,
         rows: u32,
@@ -187,9 +188,8 @@ fn remove_path(path: &Path) {
     let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
 }
 
-/// What the history thread keeps between blocks so a write allocates nothing
-/// once warmed up: the zstd context and the buffers for the raw and the
-/// recompressed block.
+/// What the history thread keeps between blocks: the zstd context and the
+/// buffers for the raw and the recompressed block.
 struct Recompress {
     zstd: Option<zstd::bulk::Compressor<'static>>,
     raw: Vec<u8>,
@@ -392,7 +392,8 @@ struct Cached {
 pub struct History {
     owner: u64,
     budgets: Budgets,
-    dir: PathBuf,
+    /// Shared with the jobs of the history thread.
+    dir: Arc<Path>,
     worker: Option<Worker>,
     /// Changes on clear and restart: results of older writes are ignored.
     generation: u32,
@@ -404,6 +405,9 @@ pub struct History {
     lz4_scratch: Vec<u8>,
     /// Spare block buffers by page count (index 0: one page).
     pool: [Vec<Vec<u8>>; POOL_CLASSES],
+    /// A block was sealed since the last trim: buffers of written blocks go to the
+    /// pool only then, so a quiet session does not fill it again.
+    streaming: bool,
     warm: VecDeque<Warm>,
     warm_bytes: usize,
     /// Blocks handed to the worker and not written yet (still readable).
@@ -433,7 +437,7 @@ impl History {
         History {
             owner,
             budgets,
-            dir,
+            dir: Arc::from(dir),
             worker,
             generation: 0,
             building: Vec::new(),
@@ -442,6 +446,7 @@ impl History {
             scratch: Vec::new(),
             lz4_scratch: Vec::new(),
             pool: Default::default(),
+            streaming: false,
             warm: VecDeque::new(),
             warm_bytes: 0,
             moving: VecDeque::new(),
@@ -470,9 +475,13 @@ impl History {
             + self.building.capacity()
             + self.building_offsets.capacity() * 4
             + self.moving.iter().map(Warm::size).sum::<usize>()
-            + self.pool.iter().flatten().map(Vec::capacity).sum::<usize>()
-            + self.lz4_scratch.capacity()
             + self.cold.len() * std::mem::size_of::<Cold>()
+    }
+
+    /// Bytes of spare buffers kept for a stream (freed by `trim`); not history,
+    /// so not in `warm_bytes` and the warm budgets.
+    pub fn spare_bytes(&self) -> usize {
+        self.pool.iter().flatten().map(Vec::capacity).sum::<usize>() + self.lz4_scratch.capacity()
     }
 
     /// Bytes of sealed warm blocks only (what memory pressure can move to disk).
@@ -511,6 +520,7 @@ impl History {
         buf.clear();
         buf.extend_from_slice(&self.lz4_scratch[..n]);
         let lz4 = Arc::new(buf);
+        self.streaming = true;
         if self.lz4_scratch.len() > BLOCK_BYTES * 3 {
             self.lz4_scratch = Vec::new();
         }
@@ -556,11 +566,15 @@ impl History {
     pub fn trim(&mut self) {
         self.pool = Default::default();
         self.lz4_scratch = Vec::new();
+        self.streaming = false;
     }
 
-    /// Keeps the buffer of a block that is gone for the next one, unless the
-    /// history thread still holds it or the pool has enough of its size.
+    /// Keeps the buffer of a block that is gone for the next one while a stream
+    /// runs, unless the history thread still holds it or the pool is full.
     fn recycle(&mut self, lz4: Arc<Vec<u8>>) {
+        if !self.streaming {
+            return;
+        }
         let Ok(buf) = Arc::try_unwrap(lz4) else { return };
         let pages = buf.capacity() / PAGE;
         let held: usize = self.pool.iter().flatten().map(Vec::capacity).sum();
@@ -588,7 +602,7 @@ impl History {
         let job = Job::Write {
             owner: self.owner,
             generation: self.generation,
-            dir: self.dir.clone(),
+            dir: Arc::clone(&self.dir),
             segment: self.segment,
             first: b.first,
             rows: b.rows,
@@ -714,7 +728,7 @@ impl History {
         if self.on_disk
             && let Some(w) = &self.worker
         {
-            w.remove(self.dir.clone());
+            w.remove(self.dir.to_path_buf());
         }
         self.on_disk = false;
         self.segment += 1;
@@ -824,7 +838,7 @@ impl Drop for History {
         if let Some(w) = &self.worker {
             w.set_live(self.owner, None);
             if self.on_disk {
-                w.remove(self.dir.clone());
+                w.remove(self.dir.to_path_buf());
             }
         }
     }
