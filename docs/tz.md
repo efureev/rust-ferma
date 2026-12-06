@@ -57,6 +57,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-WIN-3 (M).** Closing the last window leaves the application in the Dock (notifications and the icon badge
   keep working), Cmd+Q quits only the window client; sessions keep running in `fermad`.
 - **FR-WIN-4 (S).** Multiple windows, moving a tab between windows.
+- **FR-WIN-5 (S).** Ferma → About Ferma: the standard macOS panel with the version, the build and a link to the site.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from

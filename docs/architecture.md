@@ -276,7 +276,7 @@ Switching tabs: the client discards `SessionView`, sends `TabActivate` and recei
 Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this
 the application is built as the Ferma.app bundle with an identifier. The Dock badge is `NSApp.dockTile` (FR-AG-6).
 
-### 6.7 Settings
+### 6.7 Settings and About
 
 The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and `fermad` each read it.
 
@@ -301,6 +301,9 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
   with a wrong value keeps the value in force (`ferma_config::load_over`) and the window shows a warning; while the file
   has any warning, limits for all tabs do not get smaller.
   `--idle-after` and `--kill-grace` on the command line win over the file.
+- **About Ferma** (FR-WIN-5): the standard `orderFrontStandardAboutPanelWithOptions:` panel. The version comes from
+  `Cargo.toml`, the build in parentheses is `CFBundleVersion`, which `scripts/bundle.sh` sets to the commit (with `+`
+  for uncommitted changes); the credits carry the site from `repository` in `Cargo.toml` as a link and the license.
 
 ## 7. Output pipeline
 
