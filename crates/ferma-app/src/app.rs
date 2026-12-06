@@ -85,20 +85,9 @@ pub fn wake() {
     }
 }
 
-/// Smaller limits for all tabs delete history of open tabs at once: ask first.
-fn confirm_smaller_history(old: &Config, new: &Config) -> bool {
-    if new.warm_total_bytes >= old.warm_total_bytes && new.cold_total_bytes >= old.cold_total_bytes {
-        return true;
-    }
-    let Some(mtm) = MainThreadMarker::new() else { return false };
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Make the history limit smaller?"));
-    alert.setInformativeText(&NSString::from_str(
-        "History of open tabs beyond the new limit is moved to disk or deleted right away.",
-    ));
-    alert.addButtonWithTitle(&NSString::from_str("Make Smaller"));
-    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    alert.runModal() == NSAlertFirstButtonReturn
+/// Smaller limits for all tabs delete history of open tabs at once (FR-HIS-3).
+fn smaller_history(old: &Config, new: &Config) -> bool {
+    new.warm_total_bytes < old.warm_total_bytes || new.cold_total_bytes < old.cold_total_bytes
 }
 
 fn confirm_close(what: &str) -> bool {
@@ -941,11 +930,7 @@ impl App {
     pub fn settings_edited(&mut self) {
         let Some(w) = &self.settings else { return };
         match w.read(&self.config) {
-            Ok(c) if !confirm_smaller_history(&self.config, &c) => {
-                if let Some(w) = &mut self.settings {
-                    w.show_values(&self.config);
-                }
-            }
+            Ok(c) if smaller_history(&self.config, &c) => self.ask_smaller_history(c),
             Ok(c) => self.save_settings(c),
             Err(_) => {
                 // The text the file would not take goes back to the value in force.
@@ -954,6 +939,32 @@ impl App {
                     w.show_values(&self.config);
                 }
             }
+        }
+    }
+
+    /// A sheet on the settings window, not a modal loop: this runs inside the app
+    /// borrow, and a nested event loop would leave deferred work spinning until it closes.
+    fn ask_smaller_history(&self, c: Config) {
+        let Some(w) = &self.settings else { return };
+        let alert = NSAlert::new(self.mtm);
+        alert.setMessageText(&NSString::from_str("Make the history limit smaller?"));
+        alert.setInformativeText(&NSString::from_str(
+            "History of open tabs beyond the new limit is moved to disk or deleted right away.",
+        ));
+        alert.addButtonWithTitle(&NSString::from_str("Make Smaller"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let pending = std::cell::Cell::new(Some(c));
+        let done = block2::RcBlock::new(move |response: isize| {
+            let Some(c) = pending.take() else { return };
+            let yes = response == NSAlertFirstButtonReturn;
+            later(move |a| if yes { a.save_settings(c) } else { a.settings_revert() });
+        });
+        alert.beginSheetModalForWindow_completionHandler(w.window(), Some(&done));
+    }
+
+    fn settings_revert(&mut self) {
+        if let Some(w) = &mut self.settings {
+            w.show_values(&self.config);
         }
     }
 

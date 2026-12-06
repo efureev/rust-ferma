@@ -1,7 +1,8 @@
-//! Settings (FR-CFG-1, FR-CFG-2). The file is a small subset of TOML: sections,
-//! `key = value` with strings, numbers, booleans and arrays of strings. Without
-//! the file defaults apply; a wrong key or value keeps the default and yields a
-//! warning that the window shows.
+//! Settings (FR-CFG-1, FR-CFG-2, FR-CFG-6). The file is a small subset of TOML:
+//! sections, `key = value` with strings, numbers, booleans and arrays of strings.
+//! Without the file defaults apply; a wrong key or value yields a warning that the
+//! window shows and, on the first read, the default; on a reload the value in force
+//! stays (`load_over`).
 
 use std::path::PathBuf;
 
@@ -239,6 +240,12 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
             keep(&mut c, &full);
         }
     }
+    if !warnings.is_empty() {
+        // A misspelt key or section reads as "not set": on a reload it must not shrink
+        // the history of open tabs, which a smaller limit for all tabs does at once.
+        c.warm_total_bytes = c.warm_total_bytes.max(previous.warm_total_bytes);
+        c.cold_total_bytes = c.cold_total_bytes.max(previous.cold_total_bytes);
+    }
     (c, warnings)
 }
 
@@ -446,16 +453,21 @@ pub fn save(old: &Config, new: &Config) -> std::io::Result<()> {
     save_to(&path(), old, new)
 }
 
-/// Where a link points, also when its target does not exist yet.
+/// Where a link points, also when its target (or a link it leads to) does not exist yet.
 fn resolve(link: &std::path::Path) -> std::path::PathBuf {
     if let Ok(p) = std::fs::canonicalize(link) {
         return p;
     }
-    match std::fs::read_link(link) {
-        Ok(t) if t.is_absolute() => t,
-        Ok(t) => link.parent().map(|d| d.join(&t)).unwrap_or(t),
-        Err(_) => link.to_path_buf(),
+    let mut at = link.to_path_buf();
+    // A bound on the chain: a loop of links ends here instead of spinning.
+    for _ in 0..16 {
+        match std::fs::read_link(&at) {
+            Ok(t) if t.is_absolute() => at = t,
+            Ok(t) => at = at.parent().map(|d| d.join(&t)).unwrap_or(t),
+            Err(_) => break,
+        }
     }
+    at
 }
 
 fn save_to(link: &std::path::Path, old: &Config, new: &Config) -> std::io::Result<()> {
@@ -472,13 +484,37 @@ fn save_to(link: &std::path::Path, old: &Config, new: &Config) -> std::io::Resul
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // A whole file or none: an editor or the daemon never reads half of it.
+    // A whole file or none: an editor or the daemon never reads half of it. The
+    // temporary file has the target's permissions from its first byte (`command`
+    // may hold a token) and is never a file or link someone left in its place.
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let mode = std::fs::metadata(&target).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600);
     let tmp = target.with_extension("toml.saving");
-    std::fs::write(&tmp, out)?;
-    if let Ok(m) = std::fs::metadata(&target) {
-        std::fs::set_permissions(&tmp, m.permissions())?;
+    let _ = std::fs::remove_file(&tmp);
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        f.write_all(out.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &target)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    std::fs::rename(&tmp, &target)
+    written
+}
+
+/// A number typed into the settings window in file syntax, or None when it is
+/// ambiguous: a decimal comma is a point ("1,5"), but "10,240" may mean ten thousand.
+pub fn number_text(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if let Some((int, frac)) = raw.split_once(',') {
+        let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+        if digits(int) && int != "0" && frac.len() == 3 && digits(frac) {
+            return None;
+        }
+    }
+    Some(raw.replace(',', "."))
 }
 
 fn quote(s: &str) -> String {
@@ -678,6 +714,7 @@ mod tests {
 
     #[test]
     fn a_new_key_goes_to_its_section() {
+        // FR-CFG-6.
         let text = "font = \"Menlo\"\n\n[session]\nkill_grace = 2\n";
         let old = parse(text).0;
         let mut new = old.clone();
@@ -716,6 +753,7 @@ mod tests {
 
     #[test]
     fn every_setting_survives_a_write_and_a_read() {
+        // FR-CFG-6: every key the window writes reads back the same.
         let mut c = Config {
             font: "Fira \"Code\" \\ Mono".into(),
             font_size: 15.5,
@@ -769,6 +807,7 @@ mod tests {
 
     #[test]
     fn saving_writes_through_a_symlink() {
+        // FR-CFG-6: dotfiles keep their link and a private file stays private.
         let dir = std::env::temp_dir().join(format!("ferma-config-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
@@ -843,5 +882,31 @@ mod tests {
         let old = parse(text).0;
         let new = Config { theme: ThemeName::Light, font_size: 13.3, ..old.clone() };
         assert_eq!(edit(text, &old, &new), "theme = \"light\"\r\nfont_size = 13.3\r\n");
+    }
+
+    #[test]
+    fn a_misspelt_key_does_not_shrink_limits_for_all_tabs() {
+        // FR-CFG-3, review round 2: "not set" by a typo must not cut the history of open tabs.
+        let previous = Config { warm_total_bytes: 1024 << 20, cold_total_bytes: 50 << 30, ..Config::default() };
+        for text in
+            ["[history]\nwarm_totl_mb = 1024\n", "[histroy]\nwarm_total_mb = 1024\n", "[history]\nwarm_total_mb 1024\n"]
+        {
+            let (c, w) = parse_over(text, &previous);
+            assert!(!w.is_empty(), "{text}");
+            assert_eq!(c.warm_total_bytes, 1024 << 20, "{text}");
+            assert_eq!(c.cold_total_bytes, 50 << 30, "{text}");
+        }
+        // Without a mistake a smaller limit is a choice and applies.
+        assert_eq!(parse_over("[history]\nwarm_total_mb = 32\n", &previous).0.warm_total_bytes, 32 << 20);
+    }
+
+    #[test]
+    fn a_typed_number_with_a_comma() {
+        // FR-CFG-6: "1,5" is one and a half; "10,240" could be ten thousand and is not taken.
+        assert_eq!(number_text(" 1,5 ").as_deref(), Some("1.5"));
+        assert_eq!(number_text("0,125").as_deref(), Some("0.125"));
+        assert_eq!(number_text("10,240"), None);
+        assert_eq!(number_text("1,000"), None);
+        assert_eq!(number_text("2048").as_deref(), Some("2048"));
     }
 }

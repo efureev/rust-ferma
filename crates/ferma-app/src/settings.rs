@@ -133,6 +133,8 @@ pub struct SettingsWindow {
     theme: Retained<NSPopUpButton>,
     font: Retained<NSPopUpButton>,
     fonts: Vec<String>,
+    /// A font from the file that the list of monospaced fonts lacks, added to it.
+    extra_font: Option<String>,
     font_size: Retained<NSTextField>,
     stepper: Retained<NSStepper>,
     blink: Retained<NSButton>,
@@ -385,6 +387,7 @@ impl SettingsWindow {
         stepper.setMinValue(6.0);
         stepper.setMaxValue(72.0);
         stepper.setIncrement(1.0);
+        stepper.setAccessibilityLabel(Some(&NSString::from_str("Font size")));
         r.wire(&stepper, sel!(stepped:));
         r.pane.addSubview(&stepper);
         r.note("Cmd+= and Cmd+- change the size of this window only, until Cmd+0.");
@@ -469,6 +472,7 @@ impl SettingsWindow {
             theme,
             font,
             fonts,
+            extra_font: None,
             font_size,
             stepper,
             blink,
@@ -491,6 +495,10 @@ impl SettingsWindow {
         w
     }
 
+    pub fn window(&self) -> &NSWindow {
+        &self.window
+    }
+
     pub fn show(&self, pane: Option<usize>) {
         if let Some(p) = pane {
             let p = p.min(PANES.len() - 1) as isize;
@@ -510,6 +518,7 @@ impl SettingsWindow {
             "blink" => set_on(&self.blink, value == "on"),
             "command" => self.command.setStringValue(&s),
             "hot_rows" => self.hot_rows.setStringValue(&s),
+            "warm_total_mb" => self.warm_total_mb.setStringValue(&s),
             "background" => {
                 let n = u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(0);
                 let rgb = ferma_render::Rgba([(n >> 16) as u8, (n >> 8) as u8, n as u8, 255]);
@@ -536,16 +545,22 @@ impl SettingsWindow {
             ThemeName::Dark => 0,
             ThemeName::Light => 1,
         });
-        // A font set in the file but missing from the list joins it: the next change
-        // elsewhere in the window must not put the old font back.
-        let i = match self.fonts.iter().position(|f| *f == c.font) {
-            Some(i) => i,
-            None => {
-                self.font.addItemWithTitle(&NSString::from_str(&c.font));
-                self.fonts.push(c.font.clone());
-                self.fonts.len() - 1
+        // A font set in the file but missing from the list joins it, in order: the next
+        // change elsewhere in the window must not put the old font back. Only the
+        // latest such font stays.
+        if !self.fonts.contains(&c.font) {
+            if let Some(old) = self.extra_font.take()
+                && let Some(at) = self.fonts.iter().position(|f| *f == old)
+            {
+                self.fonts.remove(at);
+                self.font.removeItemAtIndex(at as isize);
             }
-        };
+            let at = self.fonts.partition_point(|f| f.to_lowercase() < c.font.to_lowercase());
+            self.fonts.insert(at, c.font.clone());
+            self.font.insertItemWithTitle_atIndex(&NSString::from_str(&c.font), at as isize);
+            self.extra_font = Some(c.font.clone());
+        }
+        let i = self.fonts.iter().position(|f| *f == c.font).unwrap_or(0);
         self.font.selectItemAtIndex(i as isize);
         self.font_size.setStringValue(&NSString::from_str(&number("font_size")));
         self.stepper.setDoubleValue(c.font_size as f64);
@@ -617,13 +632,8 @@ impl SettingsWindow {
             (&self.cold_total_mb, "history.cold_total_mb"),
             (&self.notify_interval, "notifications.min_interval"),
         ] {
-            // A decimal comma is a decimal point, but "10,240" could mean ten thousand:
-            // a comma before exactly three digits is not taken.
-            let raw = text_of(field);
-            let thousands = raw
-                .split_once(',')
-                .is_some_and(|(a, b)| !a.is_empty() && b.len() == 3 && b.chars().all(|c| c.is_ascii_digit()));
-            let text = if thousands { String::new() } else { raw.replace(',', ".") };
+            // "1,5" is a decimal comma; "10,240" is not taken (ferma_config::number_text).
+            let text = ferma_config::number_text(&text_of(field)).unwrap_or_default();
             match ferma_config::with_value(&c, key, &text) {
                 Some(next) => c = next,
                 None => bad.push(key),
