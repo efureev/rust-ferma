@@ -22,8 +22,9 @@ open target/Ferma.app
 
 Для разработки: `cargo run -p ferma-app --bin ferma` (без пакета нет уведомлений macOS).
 
-Иконку приложения рисует `scripts/icon.py` (Python с Pillow) в `assets/icon/`; пакет берёт готовый `Ferma.icns`,
-поэтому для сборки они не нужны.
+Иконку приложения рисует `scripts/icon.py` (Python с Pillow) в `assets/icon/`: слои иконки Icon Composer `Ferma.icon`
+и плоский `Ferma.icns`. С Xcode `scripts/bundle.sh` компилирует многослойную иконку (`actool`), и macOS сама рисует стекло,
+прозрачный и тонированный виды; с одними Command Line Tools берётся плоская. Python для сборки не нужен.
 
 ## Агенты
 

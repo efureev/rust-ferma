@@ -15,8 +15,16 @@ app=target/Ferma.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/ferma target/release/fermad target/release/fermactl "$app/Contents/MacOS/"
-# The app icon, drawn by scripts/icon.py.
-cp assets/icon/Ferma.icns "$app/Contents/Resources/"
+# The app icon, drawn by scripts/icon.py: the layered Icon Composer icon when Xcode's
+# actool is there (the system draws the glass, clear and tinted looks), else the flat icns.
+icon_name=''
+if xcrun -f actool >/dev/null 2>&1 \
+  && xcrun actool assets/icon/Ferma.icon --compile "$app/Contents/Resources" --platform macosx \
+    --minimum-deployment-target 14.0 --app-icon Ferma --output-partial-info-plist target/icon-partial.plist >/dev/null; then
+  icon_name='<key>CFBundleIconName</key><string>Ferma</string>'
+else
+  cp assets/icon/Ferma.icns "$app/Contents/Resources/"
+fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -27,6 +35,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>Ferma</string>
   <key>CFBundleExecutable</key><string>ferma</string>
   <key>CFBundleIconFile</key><string>Ferma</string>
+  $icon_name
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$build</string>

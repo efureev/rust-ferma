@@ -90,6 +90,44 @@ def render(size, simple):
     return img.resize((size, size), Image.LANCZOS)
 
 
+def layer_images(root):
+    """Layers for Icon Composer (assets/icon/Ferma.icon): the system draws the shape,
+    the glass and the light; we give the field colour and two transparent layers on the
+    full 1024 canvas — the tab dots with their line, and the prompt with the cursor."""
+    n = 1024 * SS
+    k = 1024 / 824  # the tile of the flat icon fills the whole canvas here
+
+    def at(v, base=100):
+        return int((v - base) * k * SS)
+
+    tabs = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(tabs)
+    y = at(248)
+    for i, col in enumerate([(97, 175, 239), (245, 166, 35), (150, 160, 158)]):
+        x, r = at(236 + i * 76), int(26 * k * SS)
+        d.ellipse((x - r, y - r, x + r, y + r), fill=col + (255,))
+    d.line([(at(196), at(318)), (at(828), at(318))], fill=(255, 255, 255, 90), width=int(5 * k * SS))
+
+    prompt = Image.new("RGBA", (n, n), (0, 0, 0, 0))
+    d = ImageDraw.Draw(prompt)
+    cy, w = at(560), int(64 * k * SS)
+    left, tip, half = at(250), at(470), int(150 * k * SS)
+    mint = (110, 231, 183, 255)
+    d.line([(left, cy - half), (tip, cy), (left, cy + half)], fill=mint, width=w, joint="curve")
+    for p in [(left, cy - half), (left, cy + half)]:
+        d.ellipse((p[0] - w // 2, p[1] - w // 2, p[0] + w // 2, p[1] + w // 2), fill=mint)
+    ch = int(70 * k * SS)
+    d.rounded_rectangle(
+        (at(548), cy + half - ch // 2 - int(6 * k * SS), at(778), cy + half + ch // 2 - int(6 * k * SS)),
+        radius=int(14 * k * SS),
+        fill=(236, 246, 242, 255),
+    )
+    assets = os.path.join(root, "Ferma.icon", "Assets")
+    os.makedirs(assets, exist_ok=True)
+    tabs.resize((1024, 1024), Image.LANCZOS).save(os.path.join(assets, "tabs.png"))
+    prompt.resize((1024, 1024), Image.LANCZOS).save(os.path.join(assets, "prompt.png"))
+
+
 def main():
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "icon")
     os.makedirs(root, exist_ok=True)
@@ -103,7 +141,8 @@ def main():
                 name = f"icon_{base}x{base}" + ("@2x" if scale == 2 else "") + ".png"
                 render(px, px <= 32).save(os.path.join(iconset, name))
         subprocess.run(["iconutil", "-c", "icns", iconset, "-o", os.path.join(root, "Ferma.icns")], check=True)
-    print("assets/icon: Ferma.icns, icon-1024.png")
+    layer_images(root)
+    print("assets/icon: Ferma.icns, icon-1024.png, Ferma.icon/Assets")
 
 
 if __name__ == "__main__":

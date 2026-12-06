@@ -22,8 +22,10 @@ open target/Ferma.app
 
 For development: `cargo run -p ferma-app --bin ferma` (macOS notifications need the app bundle).
 
-The app icon is drawn by `scripts/icon.py` (Python with Pillow) into `assets/icon/`; the bundle takes the ready
-`Ferma.icns`, so building needs neither.
+The app icon is drawn by `scripts/icon.py` (Python with Pillow) into `assets/icon/`: the layers of the Icon Composer icon
+`Ferma.icon` and a flat `Ferma.icns`. With Xcode, `scripts/bundle.sh` compiles the layered icon (`actool`), so macOS draws
+the glass and the clear and tinted looks; with the Command Line Tools only it takes the flat one. Building needs no
+Python.
 
 ## Agents
 
