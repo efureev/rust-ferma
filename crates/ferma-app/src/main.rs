@@ -307,7 +307,7 @@ fn main() {
         for pair in std::env::var("FERMA_DEBUG_SETTINGS_SET").unwrap_or_default().lines() {
             if let Some((name, value)) = pair.split_once('=') {
                 let (name, value) = (name.trim().to_string(), value.to_string());
-                app::with(|a| a.settings_debug_set(&name, &value));
+                app::later_settings(move |a| a.settings_debug_set(&name, &value));
             }
         }
     }

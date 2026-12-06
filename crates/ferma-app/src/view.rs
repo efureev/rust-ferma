@@ -410,7 +410,8 @@ define_class!(
         /// Ferma → Settings… (Cmd+,) from any window.
         #[unsafe(method(showSettings:))]
         fn showSettings(&self, _sender: Option<&AnyObject>) {
-            app::later(|a| a.show_settings(None));
+            // One settings window: Cmd+, in any window shows the one that is open.
+            app::later_settings(|a| a.show_settings(None));
         }
     }
 );

@@ -547,6 +547,11 @@ impl Daemon {
             }
         }
         self.windows.retain(|w| w.client.is_some() || !w.tabs.is_empty());
+        if self.win(self.last_window).is_none() {
+            self.last_window = 0;
+        }
+        // Other windows learn the new count of windows to open (`unclaimed`).
+        self.window_state_dirty = true;
         // A client taking this slot later must not get answers meant for this one.
         for s in self.sessions.iter_mut().flatten() {
             s.paste_waiters.retain(|&w| w != slot);
@@ -699,8 +704,22 @@ impl Daemon {
             }
             Msg::Focus { session } => {
                 if self.slot_of(session).is_some()
-                    && let Some(w) = self.window_of(session)
+                    && let Some(mut w) = self.window_of(session)
                 {
+                    // A tab in a group no window shows moves into a shown window first.
+                    if self.windows[w].client.is_none()
+                        && let Some(to) = self
+                            .win(self.last_window)
+                            .filter(|&t| self.windows[t].client.is_some())
+                            .or_else(|| self.windows.iter().position(|x| x.client.is_some()))
+                    {
+                        let id = self.windows[to].id;
+                        self.take_tab(session);
+                        let Some(to) = self.win(id) else { return };
+                        self.windows[to].tabs.push(session);
+                        self.windows.retain(|x| x.client.is_some() || !x.tabs.is_empty());
+                        w = self.win(id).unwrap_or(0);
+                    }
                     self.activate(session);
                     // Only the window that has the tab comes to the front.
                     if let Some(c) = self.windows[w].client.and_then(|c| self.clients[c].as_mut()) {
@@ -1086,7 +1105,12 @@ impl Daemon {
     fn close_window(&mut self, slot: usize, into: u32) {
         let Some(me) = self.client_window(slot) else { return };
         let my_id = self.windows[me].id;
-        let target = self.win(into).filter(|&t| t != me).or_else(|| (0..self.windows.len()).find(|&t| t != me));
+        // The asked window, else one a client shows, else any other.
+        let target = self
+            .win(into)
+            .filter(|&t| t != me)
+            .or_else(|| (0..self.windows.len()).find(|&t| t != me && self.windows[t].client.is_some()))
+            .or_else(|| (0..self.windows.len()).find(|&t| t != me));
         let Some(target) = target else {
             // The only window: it keeps its tabs for the next start.
             self.windows[me].client = None;
@@ -1118,7 +1142,8 @@ impl Daemon {
         if !self.clients.iter().flatten().any(ready) {
             return;
         }
-        let unclaimed = self.windows.iter().filter(|w| w.client.is_none() && !w.tabs.is_empty()).count() as u16;
+        let unclaimed = self.windows.iter().filter(|w| w.client.is_none() && !w.tabs.is_empty()).count();
+        let unclaimed = u16::try_from(unclaimed).unwrap_or(u16::MAX);
         for slot in 0..self.clients.len() {
             if !self.clients[slot].as_ref().is_some_and(ready) {
                 continue;

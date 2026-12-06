@@ -157,6 +157,17 @@ pub fn wake(wid: usize) {
 pub fn open_new_window(adopt: u32) {
     dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else { return };
+        // The last window closed only hides and keeps its tabs: Cmd+N brings it back
+        // instead of starting another shell next to tabs nobody sees.
+        if adopt == 0 {
+            let shown = APPS.with(|c| {
+                let Ok(mut b) = c.try_borrow_mut() else { return false };
+                b.iter_mut().flatten().find(|a| a.window.is_some() && !a.window_shown).map(App::show_window).is_some()
+            });
+            if shown {
+                return;
+            }
+        }
         let (config, dark) =
             with(|a| (a.config.clone(), a.system_dark)).unwrap_or_else(|| (ferma_config::load().0, false));
         let opened = ferma_client::Conn::connect(&ferma_client::socket_path()).and_then(|mut conn| {
@@ -192,28 +203,36 @@ pub fn open_new_window(adopt: u32) {
 /// window goes and its tabs move into that one (no session ends); the last window only
 /// hides, as before (FR-WIN-3).
 pub fn request_close(wid: usize) {
-    later_global(move |apps| {
-        let into = apps.iter().flatten().find(|a| a.wid != wid && a.window_shown).map(|a| (a.wid, a.window_id));
-        let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
-        let Some((other, into)) = into else {
-            me.hide_window();
-            return;
-        };
-        let settings = me.settings.take();
-        me.close_for_good(into);
-        apps[wid] = None;
-        // The settings window stays open; another window holds it now.
-        if let Some(o) = apps.get_mut(other).and_then(Option::as_mut) {
-            o.settings = o.settings.take().or(settings);
-        }
-        set_badge(apps);
-    });
+    // Out of windowShouldClose: the window is closed and released after AppKit is done with it.
+    dispatch2::DispatchQueue::main().exec_async(move || later_global(move |apps| close_now(apps, wid)));
+}
+
+fn close_now(apps: &mut Apps, wid: usize) {
+    // Only a window fermad has named can take the tabs.
+    let into = apps
+        .iter()
+        .flatten()
+        .find(|a| a.wid != wid && a.window_shown && a.window_id != 0)
+        .map(|a| (a.wid, a.window_id));
+    let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
+    let Some((other, into)) = into else {
+        me.hide_window();
+        return;
+    };
+    let settings = me.settings.take();
+    me.close_for_good(into);
+    apps[wid] = None;
+    // The settings window stays open; another window holds it now.
+    if let Some(o) = apps.get_mut(other).and_then(Option::as_mut) {
+        o.settings = o.settings.take().or(settings);
+    }
+    set_badge(apps);
 }
 
 /// Window → Merge All Windows: every tab into the front window.
 pub fn merge_all() {
     later_global(|apps| {
-        let Some(front) = pick(apps, To::Front).map(|a| (a.wid, a.window_id)) else { return };
+        let Some(front) = pick(apps, To::Front).map(|a| (a.wid, a.window_id)).filter(|f| f.1 != 0) else { return };
         for i in 0..apps.len() {
             if i == front.0 {
                 continue;
@@ -231,12 +250,17 @@ pub fn merge_all() {
     });
 }
 
-/// A tab dragged out of window `wid` and let go at `at` (screen points): into the
-/// tab bar of the window there, else into a new window (FR-WIN-4).
-pub fn drop_tab(wid: usize, session: u32, at: NSPoint) {
+/// A tab dragged out of window `wid` and let go at `at` (screen points) over window
+/// number `top` (the topmost there): into that window's tab bar, else into a new
+/// window (FR-WIN-4).
+pub fn drop_tab(wid: usize, session: u32, at: NSPoint, top: isize) {
     later_global(move |apps| {
-        let target =
-            apps.iter().flatten().filter(|a| a.wid != wid).find_map(|a| a.drop_index(at).map(|i| (a.window_id, i)));
+        let target = apps
+            .iter()
+            .flatten()
+            .filter(|a| a.wid != wid && a.window_id != 0)
+            .filter(|a| a.window.as_ref().is_some_and(|w| w.windowNumber() == top))
+            .find_map(|a| a.drop_index(at).map(|i| (a.window_id, i)));
         let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
         match target {
             Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
@@ -465,7 +489,16 @@ impl App {
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         window.setAcceptsMouseMovedEvents(true);
         window.center();
-        window.setFrameAutosaveName(&NSString::from_str("FermaMain"));
+        if self.wid > 0 {
+            // A new window steps down from the first instead of covering it.
+            let mut f = window.frame();
+            f.origin.x += 24.0 * self.wid as f64;
+            f.origin.y -= 24.0 * self.wid as f64;
+            window.setFrame_display(f, false);
+        }
+        // Every window keeps its own place across starts (one autosave name per window).
+        let name = if self.wid == 0 { "FermaMain".to_string() } else { format!("FermaWindow{}", self.wid) };
+        window.setFrameAutosaveName(&NSString::from_str(&name));
         window.makeFirstResponder(Some(&view));
         if std::env::var_os("FERMA_DEBUG").is_some() {
             eprintln!("ferma: window number {}", window.windowNumber());
@@ -1541,15 +1574,20 @@ impl App {
     pub fn mouse(&mut self, e: &NSEvent, kind: MouseKind) {
         let (x, y) = self.point_px(e);
         let flags = modifier_flags(e);
-        // A tab let go outside its window goes to the window there or a new one (FR-WIN-4).
+        // A dragged tab ends with any button release, wherever it happens; let go outside
+        // its window it goes to the window there or a new one (FR-WIN-4).
         if kind == MouseKind::Up
-            && let Some(id) = self.drag_tab
-            && (x < 0.0 || y < 0.0 || x > self.layout.width || y > self.layout.height)
+            && let Some(id) = self.drag_tab.take()
+            && !self.selecting
             && let Some(w) = &self.window
         {
-            self.drag_tab = None;
-            drop_tab(self.wid, id, w.convertPointToScreen(e.locationInWindow()));
-            return;
+            let at = w.convertPointToScreen(e.locationInWindow());
+            if !objc2_foundation::NSPointInRect(at, w.frame()) {
+                // The topmost window under the pointer, as the user sees them.
+                let top = NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(at, 0, self.mtm);
+                drop_tab(self.wid, id, at, top);
+                return;
+            }
         }
         if y < self.layout.bar_h && !self.selecting {
             self.tab_bar_mouse(x, kind, e.clickCount());

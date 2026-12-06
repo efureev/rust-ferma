@@ -8,9 +8,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo build --release -p ferma-app -p ferma-daemon -p fermactl
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-# The build number in About Ferma: the commit, with + when the tree has changes.
-build=$(git rev-parse --short HEAD 2>/dev/null || echo "$version")
-git diff --quiet HEAD 2>/dev/null || build="$build+"
+# CFBundleVersion is a number (the count of commits), as Apple wants; About Ferma shows
+# the commit from FermaCommit, with + when the tree has changes or new files.
+build=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
+[ -z "$(git status --porcelain 2>/dev/null)" ] || commit="$commit+"
 app=target/Ferma.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -39,6 +41,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$build</string>
+  <key>FermaCommit</key><string>$commit</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
@@ -50,4 +53,4 @@ PLIST
 codesign --force --sign "${SIGN_ID:--}" --options runtime --timestamp=none "$app/Contents/MacOS/fermactl" "$app/Contents/MacOS/fermad"
 codesign --force --sign "${SIGN_ID:--}" --options runtime --timestamp=none "$app"
 codesign --verify --deep --strict "$app"
-echo "$app ($version, $build)"
+echo "$app ($version, build $build, $commit)"

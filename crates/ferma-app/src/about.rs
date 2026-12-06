@@ -1,15 +1,15 @@
 //! Ferma → About Ferma (FR-WIN-5): the standard macOS About panel with the
-//! version, the build (CFBundleVersion of the bundle: the commit) and the site.
+//! version, the commit it was built from (FermaCommit of the bundle) and the site.
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionCredits, NSApplication,
-    NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSLinkAttributeName, NSMutableParagraphStyle,
-    NSParagraphStyleAttributeName, NSTextAlignment,
+    NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionCredits,
+    NSAboutPanelOptionVersion, NSApplication, NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
+    NSLinkAttributeName, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSTextAlignment,
 };
-use objc2_foundation::{NSDictionary, NSMutableAttributedString, NSRange, NSString, NSURL};
+use objc2_foundation::{NSBundle, NSDictionary, NSMutableAttributedString, NSRange, NSString, NSURL};
 
 /// The project site, from the workspace manifest.
 pub const SITE: &str = env!("CARGO_PKG_REPOSITORY");
@@ -49,11 +49,21 @@ pub fn show(mtm: MainThreadMarker) {
     let name = NSString::from_str("Ferma");
     let version = NSString::from_str(env!("CARGO_PKG_VERSION"));
     let credits = credits();
-    let values: [&AnyObject; 3] = [name.as_ref(), version.as_ref(), credits.as_ref()];
+    // The commit from the bundle (scripts/bundle.sh); without a bundle, nothing in parentheses.
+    let commit = NSBundle::mainBundle()
+        .objectForInfoDictionaryKey(&NSString::from_str("FermaCommit"))
+        .and_then(|o| o.downcast::<NSString>().ok())
+        .unwrap_or_default();
+    let values: [&AnyObject; 4] = [name.as_ref(), version.as_ref(), commit.as_ref(), credits.as_ref()];
     // SAFETY: the option keys are AppKit constants; the values have the types the panel
     // expects (strings for the name and version, an attributed string for the credits).
     unsafe {
-        let keys = [NSAboutPanelOptionApplicationName, NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionCredits];
+        let keys = [
+            NSAboutPanelOptionApplicationName,
+            NSAboutPanelOptionApplicationVersion,
+            NSAboutPanelOptionVersion,
+            NSAboutPanelOptionCredits,
+        ];
         let options = NSDictionary::from_slices(&keys, &values);
         app.orderFrontStandardAboutPanelWithOptions(&options);
     }
