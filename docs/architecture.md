@@ -282,7 +282,12 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
 
 ### 6.4 Fonts
 
-- CoreText rasterization (`CTFontDrawGlyphs` into a `CGBitmapContext`), bold, italic, bold italic variants.
+- CoreText rasterization (`CTFontDrawGlyphs` into a `CGBitmapContext`), bold, italic, bold italic variants. A family
+  without a bold face (Monaco) gets bold drawn with a stroke of a sixteenth of the size, as heavy as a real bold of Menlo.
+  The pen starts on a whole pixel; coverage becomes alpha to the power 1/1.4, so edges are as sharp as in Terminal and
+  iTerm2, which draw with font smoothing (off for apps since macOS 10.14).
+- The cell is the advance of M rounded up: rounded down, wide letters ran into each other (Monaco 12 on Retina:
+  14.4 px into 14).
 - Fallback font lookup for missing characters (`CTFontCreateForString`) with a cache.
 - R8 text atlas: initial size 512×512, doubles up to 4096×4096. The BGRA8 color emoji atlas is
   separate. On overflow the atlas is cleared and filled with the glyphs of the visible screen.

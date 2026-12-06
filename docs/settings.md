@@ -9,8 +9,8 @@ lines are rewritten; comments stay. An edit of the file by hand applies when Fer
 The file, every key is optional:
 
 ```toml
-font = "Menlo"
-font_size = 13
+font = "Monaco"
+font_size = 12
 theme = "dark"              # "light", or "system" to follow macOS
 option_as_meta = "left"     # "right", "both", "none"
 command = []                # command for new tabs, the login shell by default

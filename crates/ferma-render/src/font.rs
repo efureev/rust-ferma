@@ -13,11 +13,17 @@ use objc2_core_text::{CTFont, CTFontOrientation, CTFontSymbolicTraits, CTLine, C
 
 /// Regular, bold, italic, bold italic.
 pub const VARIANTS: usize = 4;
+
 pub const BOLD: u8 = 1;
 pub const ITALIC: u8 = 2;
 
 pub struct Fonts {
     variants: Vec<CFRetained<CTFont>>,
+    /// The family has no bold for this variant (Monaco): its glyphs are drawn with a
+    /// stroke around them, as other terminals do, so bold text still stands out.
+    fake_bold: [bool; VARIANTS],
+    /// Width of that stroke, in pixels.
+    bold_stroke: CGFloat,
     pub cell_w: f32,
     pub cell_h: f32,
     /// Distance from the top of a cell to the baseline.
@@ -46,24 +52,33 @@ impl Fonts {
         let cf_name = CFString::from_str(name);
         // SAFETY: a null matrix means identity; the name is a valid CFString.
         let regular = unsafe { CTFont::with_name(&cf_name, px, ptr::null()) };
-        let with = |traits: CTFontSymbolicTraits| -> CFRetained<CTFont> {
+        // The style, or the regular face and false when the family lacks it.
+        let with = |traits: CTFontSymbolicTraits| -> (CFRetained<CTFont>, bool) {
             // SAFETY: as above; returns None when the family lacks the style.
-            unsafe { regular.copy_with_symbolic_traits(px, ptr::null(), traits, traits) }
-                .unwrap_or_else(|| regular.clone())
+            match unsafe { regular.copy_with_symbolic_traits(px, ptr::null(), traits, traits) } {
+                Some(f) => (f, true),
+                None => (regular.clone(), false),
+            }
         };
-        let bold = with(CTFontSymbolicTraits::TraitBold);
-        let italic = with(CTFontSymbolicTraits::TraitItalic);
-        let bold_italic = with(CTFontSymbolicTraits::TraitBold | CTFontSymbolicTraits::TraitItalic);
+        let (bold, has_bold) = with(CTFontSymbolicTraits::TraitBold);
+        let (italic, _) = with(CTFontSymbolicTraits::TraitItalic);
+        let (bold_italic, has_bold_italic) = with(CTFontSymbolicTraits::TraitBold | CTFontSymbolicTraits::TraitItalic);
         // SAFETY: metric getters on a valid font.
         let (ascent, descent, leading) = unsafe { (regular.ascent(), regular.descent(), regular.leading()) };
         let advance = advance_of(&regular, 'M');
-        let cell_w = advance.round().max(1.0) as f32;
+        // Rounded up, as Terminal and iTerm2 do: a cell narrower than the advance (Monaco 12
+        // on Retina: 14.4 px into 14) makes wide letters such as m run into each other. A
+        // hair over a whole pixel (font units rounding) still counts as that pixel.
+        let cell_w = (advance - 0.05).ceil().max(1.0) as f32;
         let cell_h = (ascent + descent + leading.max(0.0)).ceil().max(1.0) as f32;
         let baseline = (ascent + leading.max(0.0) / 2.0).round() as f32;
         // SAFETY: as above.
         let (ul_pos, ul_th) = unsafe { (regular.underline_position(), regular.underline_thickness()) };
         Fonts {
             variants: vec![regular.clone(), bold, italic, bold_italic],
+            fake_bold: [false, !has_bold, false, !has_bold_italic],
+            // A sixteenth of the size: as much heavier as a real bold of Menlo or SF Mono (about 1.3).
+            bold_stroke: (px / 16.0).max(0.75),
             cell_w,
             cell_h,
             baseline,
@@ -92,9 +107,10 @@ impl Fonts {
         if b.size.width <= 0.0 || b.size.height <= 0.0 {
             return None;
         }
-        let pad = 1.0;
-        let width = (b.size.width + 2.0 * pad).ceil() as usize + 1;
-        let height = (b.size.height + 2.0 * pad).ceil() as usize + 1;
+        let fake_bold = self.fake_bold[(variant as usize) % VARIANTS];
+        let pad = if fake_bold { 1.0 + self.bold_stroke } else { 1.0 };
+        let width = (b.size.width + 2.0 * pad).ceil() as usize + 2;
+        let height = (b.size.height + 2.0 * pad).ceil() as usize + 2;
         if width > 1024 || height > 1024 {
             return None;
         }
@@ -107,8 +123,15 @@ impl Fonts {
         }?;
         CGContext::set_should_antialias(Some(&ctx), true);
         CGContext::set_rgb_fill_color(Some(&ctx), 1.0, 1.0, 1.0, 1.0);
-        // Baseline at (pad - b.x, pad - b.y) in the bottom-up bitmap space.
-        let (ox, oy) = (pad - b.origin.x, pad - b.origin.y);
+        if fake_bold {
+            CGContext::set_text_drawing_mode(Some(&ctx), objc2_core_graphics::CGTextDrawingMode::FillStroke);
+            CGContext::set_rgb_stroke_color(Some(&ctx), 1.0, 1.0, 1.0, 1.0);
+            CGContext::set_line_width(Some(&ctx), self.bold_stroke);
+        }
+        // Baseline at (pad - b.x, pad - b.y) in the bottom-up bitmap space, rounded up to a
+        // whole pixel: the pen starts on the pixel grid, as macOS draws text, so stems land on
+        // pixels instead of spreading over two.
+        let (ox, oy) = ((pad - b.origin.x).ceil(), (pad - b.origin.y).ceil());
         CGContext::set_text_position(Some(&ctx), ox, oy);
         // SAFETY: drawing a valid line into a valid context.
         unsafe { line.draw(&ctx) };

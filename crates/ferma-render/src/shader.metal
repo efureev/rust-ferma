@@ -17,7 +17,13 @@ vertex VOut vs(uint vid [[vertex_id]], uint iid [[instance_id]],
 fragment float4 fs(VOut in [[stage_in]], texture2d<float> mask [[texture(0)]], texture2d<float> color [[texture(1)]]) {
     constexpr sampler s(coord::pixel, filter::nearest);
     if (in.mode == 1) {
-        float a = mask.sample(s, in.uv).r * in.color.a;
+        // Light text on a dark background gets sharper edges: coverage to the power 1/1.4
+        // narrows the grey fringe that plain blending in sRGB leaves (Terminal and iTerm2 draw
+        // with font smoothing, off for apps since macOS 10.14). Dark text keeps its coverage:
+        // there the same curve made it heavy.
+        float lum = dot(in.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float k = mix(1.0, 1.0 / 1.4, smoothstep(0.35, 0.65, lum));
+        float a = pow(mask.sample(s, in.uv).r, k) * in.color.a;
         return float4(in.color.rgb * a, a);
     }
     if (in.mode == 2) {

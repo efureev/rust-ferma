@@ -9,8 +9,8 @@ Notifications. Изменения действуют без перезапуск
 Файл, все ключи необязательны:
 
 ```toml
-font = "Menlo"
-font_size = 13
+font = "Monaco"
+font_size = 12
 theme = "dark"              # "light" или "system" — как в macOS
 option_as_meta = "left"     # "right", "both", "none"
 command = []                # команда новых вкладок, по умолчанию login-шелл

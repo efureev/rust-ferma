@@ -268,8 +268,8 @@ impl Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            font: "Menlo".into(),
-            font_size: 13.0,
+            font: "Monaco".into(),
+            font_size: 12.0,
             theme: ThemeName::Dark,
             colors: Colors { foreground: None, background: None, cursor: None, selection: None, palette: [None; 16] },
             option_as_meta: OptionAsMeta::Left,
