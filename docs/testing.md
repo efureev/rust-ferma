@@ -159,6 +159,7 @@ processes' CPU time from `ps`; one run per terminal.
 | Alacritty 0.17.0 | < 0.1% | 84 MB | 6.8 s | 7.7 s | 295 MB | 135 MB |
 | iTerm2 3.7.9 (all its processes) | 0.86% | 220 MB | 9.4 s | 19.8 s | 283 MB | 278 MB |
 | Terminal (macOS 27.2) | < 0.1% | 68 MB | 20.0 s | 20.9 s | 1225 MB | 1198 MB |
+| Warp 0.2026.12.02 (window + its terminal server) | 0.70% | 404 MB | 18.8 s | 19.3 s | 410 MB | 386 MB |
 
 - Ferma: after the speed-up of 2026-12-06, the mean of two runs; before it, the same setup gave 8.2 s, 8.5 s, 166 MB and
   76 MB (2.1 has both, measured in turns). Most of its peak is the Metal driver's graphics memory while the window
@@ -176,7 +177,7 @@ processes' CPU time from `ps`; one run per terminal.
 ### 10 GB (2026-12-06, after the speed-up)
 
 The same setup, but the script `cat`s the same 1 GB file ten times in a row; one run per terminal, in the order
-Ferma, Alacritty, iTerm2, Terminal. Idle does not depend on the amount of output and is in the table above.
+Ferma, Alacritty, iTerm2, Terminal, Warp. Idle does not depend on the amount of output and is in the table above.
 
 | Terminal | 10 GB `cat` | Per GB | CPU time for it | Memory peak | Memory 10 s after |
 |---|---|---|---|---|---|
@@ -184,11 +185,16 @@ Ferma, Alacritty, iTerm2, Terminal. Idle does not depend on the amount of output
 | Alacritty 0.17.0 | 68.5 s | 6.9 s | 80.0 s | 300 MB | 141 MB |
 | iTerm2 3.7.9 (all its processes) | 95.5 s | 9.5 s | 199.9 s | 273 MB | 225 MB |
 | Terminal (macOS 27.2) | 209.8 s | 21.0 s | 219.1 s | 11 GB | 11 GB |
+| Warp 0.2026.12.02 | 188.5 s | 18.8 s | 191.2 s | 445 MB | 410 MB |
 
 - Every terminal keeps its pace from 1 GB: the time grows ten times, memory of all but Terminal does not grow. Ferma
   keeps up to 1 GB of compressed history on disk (the cold budget; older rows go) and 8 MB in memory; `fermad` peaked at 19.7 MB.
 - iTerm2: in the first run its window came out 960×488 pt; the run was repeated at 960×652 pt and is the one above.
   The first gave nearly the same: 95.4 s, CPU 201.2 s, peak 291 MB.
+- Warp was measured last, once its own sessions had moved elsewhere: it was quit and started afresh, its restored
+  window (a fresh shell) closed, and the script opened through a launch configuration. Its one process serves every
+  window; the counted processes are it and its terminal server, not the shell. Its memory does not
+  grow with the output either: 404 MB idle, 445 MB at most after 10 GB.
 - Terminal was already open with other windows, so its figures include them (idle, they add little); its window
   snaps to whole cells, 958×619 pt. Its memory grows with the output: 1.2 GB per 1 GB.
 
