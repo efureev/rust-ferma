@@ -12,7 +12,7 @@ A claim of "faster" or "less memory" without a before-and-after measurement is n
 | Unit | Grid operations, styles, row encoding, protocol | `cargo test` |
 | Screen snapshots | Bytes in → text snapshot of the screen, styles, links, wide characters and cursor | `tests/recordings.rs` |
 | Recordings of real output | Raw bytes from Claude Code, vim, top, less, git, ls → snapshot | `scripts/record.py`, files in `crates/ferma-core/tests/fixtures/` |
-| Differential | The fast path and plain `vte` produce the same screen on random data | `proptest` |
+| Differential | The fast path and plain `vte` leave everything observable the same on random data in random chunks | `tests/fuzz.rs`, `fast_path_matches_the_parser` |
 | Fuzzing | The core does not panic on any input, the screen stays consistent | `tests/fuzz.rs` (stable Rust) |
 | Compatibility | xterm sequences | esctest (automated), vttest (manual, with snapshots) |
 | Speed measurements | Core, frame encoding, history | `criterion` |
@@ -199,6 +199,8 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 | Rewrite snapshots (then read them!) | `FERMA_BLESS=1 cargo test -p ferma-core --test recordings` |
 | Show a recording's screen | `cargo run -p ferma-core --example replay -- <file> [100x30]` |
 | Long fuzzing | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
+| Long differential run | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --test fuzz differential_long -- --ignored --nocapture` |
+| Core and history throughput (NFR-PERF-1) | `cargo run --release -p ferma-history --example throughput -- <file> [none\|history] [120x40]` |
 | Reproduce a failure | the same with `FERMA_FUZZ_SEED=<seed>` |
 | AT-8 (leaks) | `cargo test -p ferma-daemon --release --test daemon thousand -- --ignored --nocapture` |
 | AT-7 (idle, 10 minutes) | `FERMA_IDLE_SECS=600 cargo test -p ferma-daemon --release --test daemon idle -- --ignored --nocapture` |

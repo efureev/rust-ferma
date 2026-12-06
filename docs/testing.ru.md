@@ -12,7 +12,7 @@
 | Модульные | Операции над сеткой, стили, кодирование строк, протокол | `cargo test` |
 | Снимки экрана | Байты на вход → текстовый снимок экрана, стилей, ссылок, широких символов и курсора | `tests/recordings.rs` |
 | Записи реального вывода | Сырые байты из Claude Code, vim, top, less, git, ls → снимок | `scripts/record.py`, файлы в `crates/ferma-core/tests/fixtures/` |
-| Разностный | Быстрый путь и чистый `vte` дают одинаковый экран на случайных данных | `proptest` |
+| Разностный | Быстрый путь и чистый `vte` оставляют всё наблюдаемое одинаковым на случайных данных случайными кусками | `tests/fuzz.rs`, `fast_path_matches_the_parser` |
 | Фаззинг | Ядро не паникует на любом входе, экран остаётся целостным | `tests/fuzz.rs` (стабильный Rust) |
 | Совместимость | Последовательности xterm | esctest (автоматически), vttest (вручную, со снимками) |
 | Замеры скорости | Ядро, кодирование кадра, история | `criterion` |
@@ -198,6 +198,8 @@ CI мерит покрытие строк `cargo test --workspace` через `c
 | Переписать снимки (потом прочитать!) | `FERMA_BLESS=1 cargo test -p ferma-core --test recordings` |
 | Показать экран записи | `cargo run -p ferma-core --example replay -- <файл> [100x30]` |
 | Длинный фаззинг | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
+| Долгий разностный прогон | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --test fuzz differential_long -- --ignored --nocapture` |
+| Скорость ядра и истории (NFR-PERF-1) | `cargo run --release -p ferma-history --example throughput -- <файл> [none\|history] [120x40]` |
 | Повторить падение | то же с `FERMA_FUZZ_SEED=<зерно>` |
 | AT-8 (утечки) | `cargo test -p ferma-daemon --release --test daemon thousand -- --ignored --nocapture` |
 | AT-7 (простой, 10 минут) | `FERMA_IDLE_SECS=600 cargo test -p ferma-daemon --release --test daemon idle -- --ignored --nocapture` |

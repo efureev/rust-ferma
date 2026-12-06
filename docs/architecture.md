@@ -353,10 +353,18 @@ screen ─► changed-row marks ─► frame on credit
 evicted rows ─► warm tier ─► cold tier
 ```
 
-**Parsing the main state.** `vte` 0.15 already searches for ESC via SIMD (`memchr`) and validates UTF-8 in a batch,
-and then calls `print` for each character; for ASCII `print` does not consult the width table. Our own fast
-path (printable runs into cells in a batch) is postponed until the NFR-PERF-1 measurement: we build it only if the `vte` path
-falls short. Then a differential test will check that the paths agree (docs/testing.md).
+**Parsing the main state.** `vte` 0.15 searches for ESC via SIMD (`memchr`) and validates UTF-8 in a batch, and
+then calls `print` for each character. Measured, that path gave 260 MB/s against the 1 GB/s of NFR-PERF-1 (85% of
+the time in `print`), so `Terminal` has its own fast path. While the parser is known to be in its ground state,
+printable ASCII goes into the cells a row segment at a time (`State::print_ascii`: the pen and link once, one store
+per cell; insert mode, autowrap off, the DEC charset and a pending ZWJ fall back to `print` per character), and C0
+controls are executed directly, as the parser would. ESC, other text and anything uncertain go to `vte`:
+`advance_until_terminated` runs it until a sequence ends with the parser back in ground —
+`csi_dispatch`, `esc_dispatch` and a BEL-terminated `osc_dispatch` always leave it there. Other endings (CAN, SUB,
+a DCS) are not marked, and the text after them stays on the parser path until the next marked ending: an error
+there costs speed, not correctness. Result: 1.16 GB/s. The differential test `fast_path_matches_the_parser`
+(tests/fuzz.rs) feeds random input in random chunks with resizes to a terminal with the fast path and to one
+without it and compares everything observable after every chunk.
 
 **UTF-8 split at a read boundary.** `vte` 0.15 loses bytes when it completes a character split between
 calls and more characters follow it in the same chunk (`advance_partial_utf8` returns

@@ -247,6 +247,12 @@ impl KittyStack {
 /// Terminal emulator state: parser plus screen.
 pub struct Terminal {
     parser: Box<vte::Parser<OSC_BUFFER>>,
+    /// The parser is known to be in its ground state with no partial UTF-8 pending:
+    /// plain text can bypass it (section 7 of docs/architecture.md). False only means
+    /// "not known"; the parser then runs until a sequence ends.
+    ground: bool,
+    /// Off only in the differential test: everything through the parser.
+    fast: bool,
     st: State,
     /// Incomplete UTF-8 sequence held back from the end of the previous chunk.
     carry: [u8; 4],
@@ -287,6 +293,8 @@ impl Terminal {
     pub fn new(cols: usize, rows: usize, config: Config) -> Self {
         Self {
             parser: Box::new(vte::Parser::new_with_size()),
+            ground: true,
+            fast: true,
             st: State::new(cols.max(1), rows.max(1), config),
             carry: [0; 4],
             carry_len: 0,
@@ -300,7 +308,6 @@ impl Terminal {
     /// (`Parser::advance_partial_utf8` returns `valid_bytes - old_bytes`). A trailing
     /// incomplete sequence is held back here and completed from the next chunk.
     pub fn advance<S: Scrollback>(&mut self, mut bytes: &[u8], sink: &mut S) {
-        let mut p = Performer { st: &mut self.st, sink };
         if self.carry_len > 0 {
             let have = self.carry_len;
             let need = utf8_len(self.carry[0]) - have;
@@ -314,13 +321,70 @@ impl Terminal {
                 return;
             }
             self.carry_len = 0;
+            let mut p = Performer { st: &mut self.st, sink: &mut *sink, ended: false };
             self.parser.advance(&mut p, &seq[..have + k]);
+            if k < need {
+                // An invalid sequence: the parser keeps part of it and settles it with the
+                // next bytes, so they must go through the parser.
+                self.ground = false;
+            }
         }
         let split = incomplete_tail(bytes);
-        self.parser.advance(&mut p, &bytes[..split]);
+        self.feed(&bytes[..split], sink);
         let tail = &bytes[split..];
         self.carry[..tail.len()].copy_from_slice(tail);
         self.carry_len = tail.len();
+    }
+
+    /// Parses whole UTF-8 sequences. In the ground state printable ASCII goes into the
+    /// cells in runs and C0 controls are executed directly, as the parser would do them;
+    /// escape sequences, other text and anything uncertain go through the parser.
+    fn feed<S: Scrollback>(&mut self, bytes: &[u8], sink: &mut S) {
+        let mut i = 0;
+        while i < bytes.len() {
+            if !self.ground || !self.fast {
+                let mut p = Performer { st: &mut self.st, sink: &mut *sink, ended: false };
+                i += self.parser.advance_until_terminated(&mut p, &bytes[i..]);
+                self.ground = p.ended;
+                continue;
+            }
+            let rest = &bytes[i..];
+            match rest[0] {
+                0x20..=0x7E => {
+                    let n = rest.iter().position(|b| !(0x20..=0x7E).contains(b)).unwrap_or(rest.len());
+                    self.st.print_ascii(&rest[..n], sink);
+                    i += n;
+                }
+                0x1B => self.ground = false,
+                0x7F => {
+                    // The parser prints DEL; print drops it.
+                    self.st.print('\x7f', sink);
+                    i += 1;
+                }
+                b @ 0x00..=0x1F => {
+                    self.st.execute(b, sink);
+                    i += 1;
+                }
+                _ => {
+                    let n = rest.iter().position(|&b| b < 0x80).unwrap_or(rest.len());
+                    if std::str::from_utf8(&rest[..n]).is_ok() {
+                        // No ESC in it: the parser prints it and stays in the ground state.
+                        let mut p = Performer { st: &mut self.st, sink: &mut *sink, ended: false };
+                        self.parser.advance(&mut p, &rest[..n]);
+                        i += n;
+                    } else {
+                        self.ground = false;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Sends everything through the parser, as before the fast path: the reference of
+    /// the differential test (tests/fuzz.rs).
+    #[doc(hidden)]
+    pub fn disable_fast_path(&mut self) {
+        self.fast = false;
     }
 
     pub fn resize<S: Scrollback>(&mut self, cols: usize, rows: usize, sink: &mut S) {
@@ -465,6 +529,10 @@ impl Terminal {
 struct Performer<'a, S: Scrollback> {
     st: &'a mut State,
     sink: &'a mut S,
+    /// A sequence just ended with the parser back in its ground state: csi_dispatch,
+    /// esc_dispatch and a BEL-terminated osc_dispatch always leave it there. Other
+    /// endings are not marked; the text after them goes through the parser.
+    ended: bool,
 }
 
 impl<S: Scrollback> Perform for Performer<'_, S> {
@@ -478,19 +546,27 @@ impl<S: Scrollback> Perform for Performer<'_, S> {
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
+        self.ended = true;
         if !ignore {
             self.st.csi(params, intermediates, action, self.sink);
         }
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
+        self.ended = true;
         if !ignore {
             self.st.esc(intermediates, byte, self.sink);
         }
     }
 
     fn osc_dispatch(&mut self, params: &[&[u8]], bell_terminated: bool) {
+        self.ended = bell_terminated;
         self.st.osc(params, bell_terminated, self.sink);
+    }
+
+    #[inline]
+    fn terminated(&self) -> bool {
+        self.ended
     }
 }
 
@@ -663,6 +739,58 @@ impl State {
             self.cur.pending_wrap = autowrap;
         } else {
             self.cur.x = next;
+        }
+    }
+
+    /// Prints a run of printable ASCII (0x20..=0x7E) exactly as `print` would one by one,
+    /// a row segment at a time in the common case: ASCII charset, autowrap on, no insert.
+    fn print_ascii(&mut self, run: &[u8], sink: &mut dyn Scrollback) {
+        let plain = self.charsets.g[self.charsets.gl] == Charset::Ascii
+            && self.modes.contains(Modes::AUTOWRAP)
+            && !self.modes.contains(Modes::INSERT);
+        if !plain {
+            for &b in run {
+                self.print(b as char, sink);
+            }
+            return;
+        }
+        let mut rest = run;
+        if self.join_next {
+            // The character joins the previous cluster; print settles that.
+            self.print(rest[0] as char, sink);
+            rest = &rest[1..];
+        }
+        while !rest.is_empty() {
+            if self.cur.pending_wrap {
+                self.wrap_line(sink);
+            }
+            let (x, y, cols) = (self.cur.x, self.cur.y, self.cols);
+            let n = rest.len().min(cols - x);
+            let pen = self.cur.pen;
+            let base = Cell::blank(pen.id).with_link(pen.link).raw();
+            let row = self.grid_mut().vrow_mut(y);
+            // What print's clear_wide_overlap does over the run comes down to its edges:
+            // a wide character cut at the start loses its head, one cut at the end its tail.
+            if row[x].kind() == CellKind::WideTail && x > 0 {
+                row[x - 1] = Cell::blank(row[x - 1].style());
+            }
+            let last = x + n - 1;
+            if row[last].kind() == CellKind::Wide && last + 1 < cols {
+                row[last + 1] = Cell::blank(row[last + 1].style());
+            }
+            for (cell, &b) in row[x..x + n].iter_mut().zip(&rest[..n]) {
+                *cell = Cell::from_raw(base | u64::from(b));
+            }
+            self.mark_dirty(y);
+            self.last_cell = Some((last, y));
+            self.last_char = Some(rest[n - 1] as char);
+            if x + n >= cols {
+                self.cur.x = cols - 1;
+                self.cur.pending_wrap = true;
+            } else {
+                self.cur.x = x + n;
+            }
+            rest = &rest[n..];
         }
     }
 
