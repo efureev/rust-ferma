@@ -45,6 +45,7 @@ mod tests {
             Msg::Input { session: 2, bytes: b"\x1b[A" },
             Msg::Paste { session: 2, bytes: b"text" },
             Msg::PasteTaken { session: 2 },
+            Msg::ReloadSettings,
             Msg::Copy {
                 request: 1,
                 session: 2,

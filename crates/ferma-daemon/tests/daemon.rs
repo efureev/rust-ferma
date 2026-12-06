@@ -827,6 +827,39 @@ fn a_light_theme_reports_a_light_background() {
 }
 
 #[test]
+fn settings_reload_reaches_running_and_new_sessions() {
+    // FR-CFG-3: the window saved the settings; a running program sees the new
+    // background, a new tab starts with the new default command.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let go = d.dir.join("go");
+    let script = format!(
+        "stty raw -echo; while [ ! -f {} ]; do sleep 0.05; done; printf '\\033]11;?\\007'; head -c 24 | tr -dc 'a-z0-9:/'; echo; sleep 30",
+        go.display()
+    );
+    let id = new_session(&mut c, &["sh", "-c", &script]);
+    std::fs::write(
+        d.dir.join("config.toml"),
+        "theme = \"light\"\ncommand = [\"sh\", \"-c\", \"echo from-the-settings; sleep 30\"]\n",
+    )
+    .unwrap();
+    c.send(&Msg::ReloadSettings).unwrap();
+    // Messages of one connection are handled in order: the reload is done once List is answered.
+    c.send(&Msg::List).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Sessions(_)) {}
+    std::fs::write(&go, "").unwrap();
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "rgb:fafa/fafa/fafa");
+    let fresh = new_session(&mut c, &[]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: fresh, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "from-the-settings");
+}
+
+#[test]
 fn a_paste_piece_is_answered_once_the_program_has_it() {
     // FR-IN-6: the window sends the next piece only after PasteTaken, so Ctrl+C can stop the rest.
     let d = Daemon::start(&[]);
@@ -950,18 +983,25 @@ fn clearing_under_a_full_screen_program_clears_the_whole_history() {
     let mut c = d.conn(ClientKind::Ctl);
     let id = new_session(
         &mut c,
-        &["sh", "-c", "seq 100; printf '\\033[?1049h'; read x; printf '\\033[?1049l'; echo back; sleep 60"],
+        &[
+            "sh",
+            "-c",
+            "seq 100; printf '\\033[?1049h'; echo on-the-alternate-screen; read x; printf '\\033[?1049l'; echo back; sleep 60",
+        ],
     );
     let key = format!("session.{id}.rows_above");
     wait_for("history rows", Duration::from_secs(10), || counter(&mut c, &key) >= 80);
+    // Cmd+K must come while the full-screen program is shown: on the primary screen
+    // it rightly clears that screen too.
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "on-the-alternate-screen");
     c.send(&Msg::ClearHistory { session: id }).unwrap();
     wait_for("the history to go", Duration::from_secs(5), || counter(&mut c, &key) == 0);
     // Leaving the full-screen program shows the primary screen as it was, and
     // the cleared rows do not come back as history.
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
-    let mut v = d.conn(ClientKind::Attach);
-    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
-    let mut m = Mirror::default();
     let screen = screen_until(&mut v, &mut m, "back");
     assert!(screen.contains("100"), "the primary screen survived: {screen}");
     assert!(counter(&mut c, &key) < 10, "cleared rows came back: {}", counter(&mut c, &key));
