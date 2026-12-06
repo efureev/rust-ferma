@@ -20,6 +20,9 @@ scripts/bundle.sh            # target/Ferma.app: the window, fermad and fermactl
 open target/Ferma.app
 ```
 
+A signed and notarized `target/Ferma-<version>.zip` for other Macs: `SIGN_ID="Developer ID Application: …"
+NOTARY_PROFILE=<profile> scripts/bundle.sh` ([docs/testing.md](docs/testing.md), section 1.4).
+
 For development: `cargo run -p ferma-app --bin ferma` (macOS notifications need the app bundle).
 
 The app icon is drawn by `scripts/icon.py` (Python with Pillow) into `assets/icon/`: the layers of the Icon Composer icon

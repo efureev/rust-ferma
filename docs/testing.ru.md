@@ -99,6 +99,13 @@
   перекрытое окно); `FERMA_DEBUG=1` печатает номер окна для `screencapture -l`, если у терминала есть
   право записи экрана. Ввод в сессию — `fermactl send`.
 - Пакет: `scripts/bundle.sh` собирает `target/Ferma.app` (нужен для уведомлений).
+- Выпуск для других: `SIGN_ID="Developer ID Application: …" NOTARY_PROFILE=<профиль> scripts/bundle.sh` подписывает
+  с отметкой времени Apple, отдаёт приложение Apple на нотаризацию, прикрепляет билет и пишет
+  `target/Ferma-<версия>.zip`; домашняя папка в бинарниках становится `~`. Профиль сохраняется один раз командой
+  `xcrun notarytool store-credentials <профиль> --apple-id <Apple ID> --team-id <команда>` с паролем приложения с
+  appleid.apple.com, в отдельном терминале (она спрашивает пароль). Проверка: `spctl --assess --type execute -vv
+  target/Ferma.app` пишет «Notarized Developer ID», и копия, распакованная из архива с атрибутом карантина, проходит
+  тоже.
 
 ## 1.5 Покрытие
 

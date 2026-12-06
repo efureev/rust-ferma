@@ -20,6 +20,9 @@ scripts/bundle.sh            # target/Ferma.app: окно, fermad и fermactl, �
 open target/Ferma.app
 ```
 
+Подписанный и нотаризованный `target/Ferma-<версия>.zip` для других Mac: `SIGN_ID="Developer ID Application: …"
+NOTARY_PROFILE=<профиль> scripts/bundle.sh` ([docs/testing.ru.md](docs/testing.ru.md), раздел 1.4).
+
 Для разработки: `cargo run -p ferma-app --bin ferma` (без пакета нет уведомлений macOS).
 
 Иконку приложения рисует `scripts/icon.py` (Python с Pillow) в `assets/icon/`: слои иконки Icon Composer `Ferma.icon`

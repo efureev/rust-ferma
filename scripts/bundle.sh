@@ -4,8 +4,18 @@
 #
 #   scripts/bundle.sh            release build, ad-hoc signature
 #   SIGN_ID="Developer ID Application: ..." scripts/bundle.sh
+#                                signed with a secure timestamp, as notarization wants
+#   SIGN_ID=... NOTARY_PROFILE=ferma scripts/bundle.sh
+#                                also notarized and stapled: target/Ferma-<version>.zip opens on
+#                                any Mac without a Gatekeeper warning. The profile comes from
+#                                xcrun notarytool store-credentials (docs/testing.md, section 1.4).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# A build for others carries no local paths: the home folder (sources of crates under
+# ~/.cargo) becomes "~". Only then: other RUSTFLAGS would rebuild everything each time.
+if [ "${SIGN_ID:--}" != - ]; then
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
+fi
 cargo build --release -p ferma-app -p ferma-daemon -p fermactl
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # CFBundleVersion is a number (the count of commits), as Apple wants; About Ferma shows
@@ -56,7 +66,30 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign "${SIGN_ID:--}" --options runtime --timestamp=none "$app/Contents/MacOS/fermactl" "$app/Contents/MacOS/fermad"
-codesign --force --sign "${SIGN_ID:--}" --options runtime --timestamp=none "$app"
+# An ad-hoc signature has no timestamp; a Developer ID one needs Apple's (notarization checks it).
+sign_id="${SIGN_ID:--}"
+timestamp=--timestamp=none
+[ "$sign_id" = - ] || timestamp=--timestamp
+codesign --force --sign "$sign_id" --options runtime "$timestamp" "$app/Contents/MacOS/fermactl" "$app/Contents/MacOS/fermad"
+codesign --force --sign "$sign_id" --options runtime "$timestamp" "$app"
 codesign --verify --deep --strict "$app"
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  [ "$sign_id" != - ] || { echo "NOTARY_PROFILE needs SIGN_ID: Apple does not notarize ad-hoc signatures" >&2; exit 1; }
+  zip=target/Ferma-$version.zip
+  rm -f "$zip"
+  ditto -c -k --keepParent "$app" "$zip"
+  xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait --output-format json >target/notary.json
+  status=$(sed -n 's/.*"status" *: *"\([^"]*\)".*/\1/p' target/notary.json)
+  if [ "$status" != Accepted ]; then
+    id=$(sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p' target/notary.json)
+    echo "notarization: $status; the log: xcrun notarytool log $id --keychain-profile $NOTARY_PROFILE" >&2
+    exit 1
+  fi
+  # The ticket goes into the app, so it opens offline too; the zip is made again with it inside.
+  xcrun stapler staple "$app"
+  rm -f "$zip"
+  ditto -c -k --keepParent "$app" "$zip"
+  spctl --assess --type execute "$app"
+  echo "$zip: notarized"
+fi
 echo "$app ($version, build $build, $commit)"
