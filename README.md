@@ -11,6 +11,28 @@ process `fermad`, so they survive closing the window.
 **Status:** stage 6, compatibility and release. The core, the background process, the tabbed window, agent
 statuses, notifications and three-tier history work; measurement results are in [docs/testing.md](docs/testing.md).
 
+## Benchmarks
+
+The same Mac (Apple M5 Pro, macOS 27.2), each terminal started afresh with one 960×652 pt window, a script in it
+`cat`s a 1 GB file (base64 of random bytes in lines of 120 characters). Counted are the terminal's own processes; memory
+is `footprint`, CPU is CPU time. Method and every run: [docs/testing.md](docs/testing.md), section 2.2; the setup is
+`scripts/bench-terminals/bench.py`.
+
+| Terminal | 1 GB `cat` | CPU time for it | Idle memory | Memory peak | Memory 10 s after | Idle CPU |
+|---|---|---|---|---|---|---|
+| **Ferma** 0.1.0 | **4.9 s** | **4.8 s** | **50 MB** | **158 MB** | **68 MB** | < 0.1% |
+| Alacritty 0.17.0 | 6.8 s | 7.7 s | 84 MB | 295 MB | 135 MB | < 0.1% |
+| iTerm2 3.7.9 | 9.4 s | 19.8 s | 220 MB | 283 MB | 278 MB | 0.86% |
+| Warp 0.2026.12.02 | 18.8 s | 19.3 s | 404 MB | 410 MB | 386 MB | 0.70% |
+| Terminal (macOS 27.2) | 20.0 s | 20.9 s | 68 MB | 1225 MB | 1198 MB | < 0.1% |
+
+10 GB in a row: Ferma 50.2 s (peak 163 MB), Alacritty 68.5 s (300 MB), iTerm2 95.5 s (273 MB), Warp 188.5 s (445 MB),
+Terminal 209.8 s (11 GB, it keeps all of the output in memory). Ferma keeps the history too: 8 MB of it in memory, up
+to 1 GB compressed on disk.
+
+Input latency, key press to image ([keylat](https://github.com/efureev/rust-keylat), 3 × 200 presses): p50 9.7 ms,
+p99 22.1 ms for Ferma; 11.1 and 22.1 ms for Alacritty; 11.8 and 23.9 ms for iTerm2.
+
 ## Build and run
 
 Requires Rust 1.100+ and the Xcode Command Line Tools (the Metal compiler for the prebuilt shader).
@@ -44,57 +66,8 @@ fermactl attach 2                           # view a session from another termin
 
 ## Settings
 
-Ferma → Settings… (Cmd+,) groups every setting in panes: Appearance, Colors, Keyboard, Shell, History and
-Notifications. Changes apply without a restart and go to `~/.config/ferma/config.toml`, where only the changed
-lines are rewritten; comments stay. An edit of the file by hand applies when Ferma comes to the front.
-
-The file, every key is optional:
-
-```toml
-font = "Menlo"
-font_size = 13
-theme = "dark"              # "light", or "system" to follow macOS
-option_as_meta = "left"     # "right", "both", "none"
-command = []                # command for new tabs, the login shell by default
-cursor_blink = false        # cursor blinking, only while the window has focus
-notifications.enabled = true
-notifications.min_interval = 30   # seconds between notifications of one tab
-
-[history]
-hot_rows = 2000             # rows above the screen kept in memory; cells capped at 16 MiB
-warm_mb = 8                 # warm tier per session
-warm_total_mb = 64
-cold_mb = 1024              # on disk, per session
-cold_total_mb = 10240       # on disk, all sessions
-disk = true
-
-[session]
-kill_grace = 3              # seconds between SIGHUP, SIGTERM and SIGKILL
-idle_after = 5              # silence after which a session counts as idle
-
-[colors]
-background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
-```
-
-### Shortcuts
-
-`[keys]` binds a shortcut to an action (FR-CFG-5); a binding comes before the menu, so it can replace a menu shortcut.
-The key is the one at that place on a US keyboard, so shortcuts work in any layout.
-
-```toml
-[keys]
-"cmd+shift+d" = "new_window"
-"cmd+k" = "none"                     # the shortcut does nothing
-"ctrl+alt+enter" = "text:\e[13;7u"   # these bytes go to the program; \e is Escape
-```
-
-A symbol typed with Shift means Shift and its key: `"cmd++"` is `"cmd+shift+="`. The menu keeps showing its own
-shortcut. `alt` is either Option key, also the one that types special characters when `option_as_meta` is `left` or
-`right`. Modifiers: `cmd`, `ctrl`, `alt` (`opt`), `shift`. Keys: a character, `enter`, `tab`, `space`, `escape`, `backspace`,
-`delete`, `home`, `end`, `pageup`, `pagedown`, arrows `left` `right` `up` `down`, `f1`…`f12`. Actions: `new_window`,
-`new_tab`, `close_tab`, `next_tab`, `previous_tab`, `next_waiting`, `tab_1`…`tab_9` (9 — the last), `clear_history`, `copy`,
-`paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `none`,
-`text:…`.
+Ferma → Settings… (Cmd+,), or `~/.config/ferma/config.toml` by hand; changes apply without a restart. Every key and
+the shortcuts of `[keys]`: [docs/settings.md](docs/settings.md).
 
 ## Documentation
 
@@ -105,6 +78,7 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | [docs/tz.md](docs/tz.md) | Specification: functional and non-functional requirements, acceptance, stages |
 | [docs/architecture.md](docs/architecture.md) | Processes, threads, crates, protocol, rendering, tabs, agent statuses |
 | [docs/memory-model.md](docs/memory-model.md) | Cells, pages, styles, three history tiers, budgets |
+| [docs/settings.md](docs/settings.md) | Every setting and shortcut |
 | [docs/testing.md](docs/testing.md) | Test layers and the measurement method for every non-functional requirement |
 | [docs/adr/](docs/adr/) | Accepted architecture decisions |
 | [docs/glossary.md](docs/glossary.md) | Terms |

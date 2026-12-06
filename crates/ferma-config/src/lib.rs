@@ -944,7 +944,7 @@ mod tests {
 
     #[test]
     fn a_dotted_key_at_the_top_is_rewritten_in_place() {
-        // The README writes notifications.enabled at the top level.
+        // docs/settings.md writes notifications.enabled at the top level.
         let text = "notifications.enabled = true\n";
         let old = parse(text).0;
         let mut new = old.clone();
