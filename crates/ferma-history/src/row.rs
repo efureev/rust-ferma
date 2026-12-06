@@ -189,3 +189,137 @@ pub fn row_text(bytes: &[u8]) -> String {
     }
     String::from_utf8_lossy(&out).into_owned()
 }
+
+#[cfg(test)]
+mod tests {
+    use ferma_core::{Config, Scrollback, Terminal};
+
+    use super::*;
+
+    /// `encode_row` before its fast way for plain ASCII cells: every cell takes the
+    /// full way. The fast way must give the same bytes.
+    fn reference(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>) {
+        scratch.clear();
+        // Cells up to the last one that shows something (text, background, link).
+        let visible = |c: &ferma_core::Cell| !c.is_empty() || c.style() != StyleId::DEFAULT || c.link() != 0;
+        let end = row.cells.iter().rposition(visible).map_or(0, |i| i + 1);
+        let mut style = StyleId::DEFAULT;
+        let mut link = 0u16;
+        for &cell in &row.cells[..end] {
+            if cell.kind() == CellKind::WideTail {
+                continue;
+            }
+            if cell.style() != style {
+                style = cell.style();
+                sgr(scratch, row.styles.get(style));
+            }
+            if cell.link() != link {
+                link = cell.link();
+                scratch.extend_from_slice(b"\x1b]8;");
+                if let Some(l) = row.links.get(link) {
+                    if let Some(id) = &l.id {
+                        scratch.extend_from_slice(b"id=");
+                        scratch.extend_from_slice(id.as_bytes());
+                    }
+                    scratch.push(b';');
+                    scratch.extend_from_slice(l.uri.as_bytes());
+                } else {
+                    scratch.push(b';');
+                }
+                scratch.extend_from_slice(b"\x1b\\");
+            }
+            match cell.grapheme_index() {
+                Some(g) => scratch.extend_from_slice(row.graphemes.get(g).as_bytes()),
+                None => {
+                    let mut b = [0u8; 4];
+                    scratch.extend_from_slice(cell.char().unwrap_or(' ').encode_utf8(&mut b).as_bytes());
+                }
+            }
+        }
+        if link != 0 {
+            scratch.extend_from_slice(b"\x1b]8;;\x1b\\");
+        }
+        if style != StyleId::DEFAULT {
+            scratch.extend_from_slice(b"\x1b[0m");
+        }
+        let mut n = scratch.len() as u64 + 1;
+        loop {
+            let b = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+        out.push(row.flags.raw());
+        out.extend_from_slice(scratch);
+    }
+
+    /// Encodes every evicted row both ways.
+    struct Both {
+        rows: usize,
+        fast: Vec<u8>,
+        slow: Vec<u8>,
+        scratch: Vec<u8>,
+    }
+
+    impl Scrollback for Both {
+        fn evict(&mut self, r: EvictedRow<'_>) {
+            self.rows += 1;
+            let (at_fast, at_slow) = (self.fast.len(), self.slow.len());
+            encode_row(&r, &mut self.fast, &mut self.scratch);
+            reference(&r, &mut self.slow, &mut self.scratch);
+            assert_eq!(self.fast[at_fast..], self.slow[at_slow..], "row {} {:?}", r.abs, r.text());
+        }
+    }
+
+    #[test]
+    fn the_fast_way_encodes_rows_as_the_full_way() {
+        // FR-HIS-2: what history keeps of a row does not depend on how it was encoded.
+        let pieces: &[&[u8]] = &[
+            b"plain text ",
+            b"x",
+            b"  ",
+            b"\x1b[1;31m",
+            b"\x1b[38;2;10;20;30;48;5;200m",
+            b"\x1b[4:3m",
+            b"\x1b[0m",
+            b"\x1b[7m",
+            b"\x1b]8;id=a;https://example.com/a\x1b\\",
+            b"\x1b]8;;https://example.com/b\x07",
+            b"\x1b]8;;\x1b\\",
+            "\u{4e16}\u{754c}".as_bytes(),
+            "e\u{301}".as_bytes(),
+            "\u{1f600}".as_bytes(),
+            "\u{e9}t\u{e9}".as_bytes(),
+            b"\t",
+            b"\x7f",
+            b"\x1b[3G",
+            b"\x1b[K",
+            b"\x1b[2@",
+            b"\x1b[4h",
+            b"\x1b[4l",
+            b"\x1b(0lqk\x1b(B",
+            b"\r\n",
+            b"\r\n",
+            b"\n",
+        ];
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut both = Both { rows: 0, fast: Vec::new(), slow: Vec::new(), scratch: Vec::new() };
+        for cols in [7, 20, 80] {
+            let mut t = Terminal::new(cols, 3, Config { max_history: 1, ..Config::default() });
+            for _ in 0..20_000 {
+                let p = pieces[(next() % pieces.len() as u64) as usize];
+                t.advance(p, &mut both);
+            }
+        }
+        assert!(both.rows > 1000, "{} rows", both.rows);
+    }
+}

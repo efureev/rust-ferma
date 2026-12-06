@@ -370,3 +370,43 @@ fn ed3_clears_the_history_at_once_and_keeps_what_follows() {
     assert_eq!(text(&mut h, first + 1), "new 000000");
     assert!(text(&mut h, end - 1).starts_with("new"));
 }
+
+#[test]
+fn written_blocks_give_their_buffers_back() {
+    // NFR-MEM-4, invariant 1: a steady stream reuses the buffers of blocks that went
+    // to disk instead of allocating new ones; the rows read back intact, the warm
+    // tier counts whole pages and stays within a block of its budget (NFR-MEM-3).
+    let dir = temp_dir("pool");
+    let budgets = Budgets { warm: 4 * PAGE, ..Budgets::default() };
+    let mut h = History::new(1, dir.clone(), budgets, Some(Worker::start(Box::new(|| {}))));
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    for i in 0..60_000 {
+        t.advance(format!("\x1b[3{}mline {i:06}\x1b[0m tail\r\n", i % 8).as_bytes(), &mut h);
+        if i % 500 == 0 {
+            h.collect();
+        }
+    }
+    settle(&mut h);
+    assert!(h.cold.len() > 10, "blocks went to disk: {}", h.cold.len());
+    assert!(h.pool.iter().any(|p| !p.is_empty()), "written blocks gave their buffers back");
+    assert!(h.pool.iter().flatten().map(Vec::capacity).sum::<usize>() <= POOL_BYTES);
+    assert_eq!(h.warm_only_bytes() % PAGE, 0, "the warm tier counts whole pages");
+    assert!(h.warm_only_bytes() <= budgets.warm + POOL_CLASSES * PAGE, "{}", h.warm_only_bytes());
+    let (first, end) = h.range();
+    assert_eq!(first, 0);
+    for abs in (first..end).step_by(37) {
+        assert_eq!(text(&mut h, abs), format!("line {abs:06} tail"));
+    }
+    // A quiet stream gives the spare buffers back; the history stays readable.
+    let before = h.warm_bytes();
+    h.trim();
+    assert!(h.pool.iter().all(Vec::is_empty));
+    assert!(h.warm_bytes() < before, "{} < {before}", h.warm_bytes());
+    assert_eq!(text(&mut h, end - 1), format!("line {:06} tail", end - 1));
+    // A cleared history holds no memory at all, spare buffers included.
+    feed(&mut h, 0..10);
+    h.clear();
+    assert_eq!(h.warm_bytes(), 0);
+    drop(h);
+    let _ = std::fs::remove_dir_all(dir);
+}
