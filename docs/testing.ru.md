@@ -118,7 +118,7 @@ CI мерит покрытие строк `cargo test --workspace` через `c
 | NFR-PERF-1 | `criterion`: разбор ASCII-текста, текста с цветами, вывода Claude Code из записи |
 | NFR-PERF-2 | vtebench против Alacritty и Ghostty на той же машине |
 | NFR-PERF-3, -9 | Метки времени в клиенте: событие клавиши → `present`; результат в `fermactl stats` (p50, p99) |
-| NFR-PERF-4 | Typometer против Alacritty |
+| NFR-PERF-4 | [keylat](https://github.com/efureev/rust-keylat) против Alacritty: в окне `cat`, мигание курсора выключено, на этом же Mac сначала пройден `keylat selftest` |
 | NFR-PERF-5, -6 | Сценарий: поток в одной вкладке, автоматический ввод в другой, метки времени |
 | NFR-PERF-7 | Instruments → Metal System Trace |
 | NFR-PERF-8, -11 | `hyperfine` и метки времени запуска |
@@ -155,7 +155,7 @@ CI мерит покрытие строк `cargo test --workspace` через `c
 ## 5. Этап 0: базовая линия
 
 1. На эталонной машине замерить Alacritty, Ghostty и iTerm2: footprint в простое и после `cat` 1 ГБ,
-   пробуждения в простое, vtebench, Typometer.
+   пробуждения в простое, vtebench, keylat.
 2. Записать результаты и версии программ в `docs/baseline.md`.
 3. Уточнить числа в разделе 6 ТЗ и указать в коммите, что и почему изменилось.
 

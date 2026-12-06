@@ -118,7 +118,7 @@ whole project is measured by `cargo llvm-cov --workspace --features ferma-app/ap
 | NFR-PERF-1 | `criterion`: parsing ASCII text, text with colors, Claude Code output from a recording |
 | NFR-PERF-2 | vtebench against Alacritty and Ghostty on the same machine |
 | NFR-PERF-3, -9 | Timestamps in the client: key event → `present`; result in `fermactl stats` (p50, p99) |
-| NFR-PERF-4 | Typometer against Alacritty |
+| NFR-PERF-4 | [keylat](https://github.com/efureev/rust-keylat) against Alacritty: `cat` in the window, cursor blinking off, `keylat selftest` passed on the same Mac first |
 | NFR-PERF-5, -6 | Scenario: a stream in one tab, automated input in another, timestamps |
 | NFR-PERF-7 | Instruments → Metal System Trace |
 | NFR-PERF-8, -11 | `hyperfine` and startup timestamps |
@@ -155,7 +155,7 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 ## 5. Stage 0: baseline
 
 1. On the reference machine, measure Alacritty, Ghostty and iTerm2: idle footprint and footprint after `cat` of 1 GB,
-   idle wakeups, vtebench, Typometer.
+   idle wakeups, vtebench, keylat.
 2. Record the results and program versions in `docs/baseline.md`.
 3. Refine the numbers in section 6 of the specification and state in the commit what changed and why.
 

@@ -244,7 +244,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-PERF-1 | Core (parsing + grid, no rendering), ASCII text | ≥ 1 GB/s |
 | NFR-PERF-2 | End-to-end throughput (vtebench) | no worse than Alacritty and Ghostty |
 | NFR-PERF-3 | From key event to submitting the frame to the screen, inside Ferma | p99 ≤ 4 ms |
-| NFR-PERF-4 | From keypress to image (Typometer) | no worse than Alacritty |
+| NFR-PERF-4 | From keypress to image (keylat) | no worse than Alacritty |
 | NFR-PERF-5 | During a 1 GB stream | input latency p99 ≤ 16 ms; tab switch ≤ 1 frame; after Ctrl+C the screen settles ≤ 100 ms |
 | NFR-PERF-6 | Fairness between sessions | a stream in one session slows down the output and input of another by no more than 10% |
 | NFR-PERF-7 | Full-redraw frame, full-screen window on 5K | ≤ 2 ms of CPU; no more frames than the display refresh rate; no changes — zero frames |
