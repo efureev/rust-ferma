@@ -1,0 +1,549 @@
+//! AppKit tests: the real window app against a temporary fermad, driven by the calls
+//! the menu, the keyboard and the settings window use (docs/testing.md, section 1.4).
+//! Windows open on the screen of the Mac they run on, so these tests are not part of
+//! `cargo test --workspace` and CI:
+//!
+//!     cargo test -p ferma-app --features appkit-tests --test appkit [name]
+//!
+//! Every scenario runs in a process of its own (AppKit and the window registry are
+//! global), with its own fermad, socket and settings file.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use ferma_app::platform::testing::{
+    SavedPasteboard, Step, act, answer_modal, check, click, clipboard, drag, drive, hover, modal_open, pause, scroll,
+    set_clipboard, type_text, until,
+};
+use ferma_app::platform::{app, start};
+use ferma_app::theme::Theme;
+
+/// Settings of every scenario: a plain shell starts fast and prints nothing of the user.
+const BASE: &str = "command = [\"/bin/sh\"]\n\n[session]\nkill_grace = 0.2\n";
+
+struct Scenario {
+    name: &'static str,
+    /// Lines put before BASE in the settings file.
+    config: &'static str,
+    steps: fn() -> Vec<Step>,
+}
+
+const SCENARIOS: &[Scenario] = &[
+    Scenario { name: "tabs_open_switch_and_close", config: "", steps: tabs_open_switch_and_close },
+    Scenario { name: "a_busy_tab_asks_before_it_closes", config: "", steps: a_busy_tab_asks_before_it_closes },
+    Scenario {
+        name: "windows_take_merge_and_give_back_tabs",
+        config: "",
+        steps: windows_take_merge_and_give_back_tabs,
+    },
+    Scenario {
+        name: "key_bindings_come_before_the_menu",
+        config: "[keys]\n\"cmd+k\" = \"new_tab\"\n\"cmd+t\" = \"none\"\n\n",
+        steps: key_bindings_come_before_the_menu,
+    },
+    Scenario {
+        name: "settings_window_writes_only_the_changed_line",
+        config: "# my own note\nfont_size = 13\n",
+        steps: settings_window_writes_only_the_changed_line,
+    },
+    Scenario {
+        name: "system_theme_follows_the_appearance",
+        config: "theme = \"system\"\n",
+        steps: system_theme_follows_the_appearance,
+    },
+    Scenario {
+        name: "the_cursor_blinks_as_a_layer",
+        config: "cursor_blink = true\n",
+        steps: the_cursor_blinks_as_a_layer,
+    },
+    Scenario { name: "typing_reaches_the_program", config: "", steps: typing_reaches_the_program },
+    Scenario { name: "mouse_selection_and_copy", config: "", steps: mouse_selection_and_copy },
+    Scenario { name: "paste_reaches_the_program", config: "", steps: paste_reaches_the_program },
+    Scenario { name: "tab_bar_click_rename_and_close", config: "", steps: tab_bar_click_rename_and_close },
+    Scenario { name: "font_size_keys", config: "font_size = 13\n", steps: font_size_keys },
+    Scenario { name: "the_last_window_hides_and_comes_back", config: "", steps: the_last_window_hides_and_comes_back },
+    Scenario { name: "cmd_j_goes_to_waiting_tabs", config: "", steps: cmd_j_goes_to_waiting_tabs },
+    Scenario { name: "the_wheel_scrolls_through_history", config: "", steps: the_wheel_scrolls_through_history },
+];
+
+// ---- what the scenarios look at ----
+
+fn shown() -> Vec<app::Seen> {
+    app::seen().into_iter().filter(|w| w.shown).collect()
+}
+
+/// Tabs of the first shown window.
+fn tabs() -> Vec<u32> {
+    shown().first().map(|w| w.tabs.clone()).unwrap_or_default()
+}
+
+fn active() -> u32 {
+    shown().first().map_or(0, |w| w.active)
+}
+
+fn screen() -> Vec<String> {
+    shown().first().map(|w| w.screen.clone()).unwrap_or_default()
+}
+
+/// The screen row that reads exactly `text`.
+fn row_of(text: &str) -> Option<usize> {
+    screen().iter().position(|l| l == text)
+}
+
+/// The shell waits for a command: its prompt ends a row.
+fn prompt() -> bool {
+    screen().iter().any(|l| l.ends_with('$'))
+}
+
+fn wid() -> usize {
+    shown().first().map_or(0, |w| w.wid)
+}
+
+/// The centre of a cell of the first shown window, in pixels.
+fn cell_px(col: usize, row: usize) -> (f32, f32) {
+    let w = &shown()[0];
+    (w.grid.0 + (col as f32 + 0.5) * w.cell.0, w.grid.1 + (row as f32 + 0.5) * w.cell.1)
+}
+
+/// The middle of tab `i` in the bar and of its close button, in pixels.
+fn tab_px(i: usize) -> ((f32, f32), (f32, f32)) {
+    let w = &shown()[0];
+    let (_, x0, x1, close) = w.bar[i];
+    let y = w.bar_h / 2.0;
+    (((x0 + close) / 2.0, y), ((close + x1) / 2.0, y))
+}
+
+fn press(keys: &str) {
+    start::press(keys);
+}
+
+fn config_file() -> PathBuf {
+    PathBuf::from(std::env::var_os("FERMA_CONFIG").expect("FERMA_CONFIG"))
+}
+
+fn config_text() -> String {
+    std::fs::read_to_string(config_file()).unwrap_or_default()
+}
+
+// ---- scenarios ----
+
+fn tabs_open_switch_and_close() -> Vec<Step> {
+    // FR-TAB-2 (Cmd+T), FR-TAB-4 (switching), FR-TAB-3 (Cmd+W).
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("Cmd+T twice", || {
+            press("cmd+t");
+            press("cmd+t");
+        }),
+        until("three tabs, the last one active", || tabs().len() == 3 && active() == tabs()[2]),
+        act("Cmd+1", || press("cmd+1")),
+        until("the first tab", || active() == tabs()[0]),
+        act("Cmd+}", || press("cmd+}")),
+        until("the second tab", || active() == tabs()[1]),
+        act("Cmd+9", || press("cmd+9")),
+        until("the last tab", || active() == tabs()[2]),
+        act("Cmd+} on the last tab", || press("cmd+}")),
+        until("around to the first", || active() == tabs()[0]),
+        act("Cmd+{ on the first tab", || press("cmd+{")),
+        until("around to the last", || active() == tabs()[2]),
+        act("Cmd+W on an idle shell", || press("cmd+w")),
+        until("the tab is gone without a question", || tabs() == [1, 2] && !modal_open()),
+    ]
+}
+
+fn a_busy_tab_asks_before_it_closes() -> Vec<Step> {
+    // FR-TAB-3: a tab with a running program asks; Cancel keeps it, Close ends it.
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("Cmd+T", || press("cmd+t")),
+        until("two tabs", || tabs().len() == 2 && active() == tabs()[1]),
+        act("start sleep in the new tab", || {
+            app::with(|a| a.insert_text("sleep 100\r"));
+        }),
+        pause(800),
+        act("Cmd+W", || press("cmd+w")),
+        until("the question", modal_open),
+        act("Cancel", || answer_modal(false)),
+        until("the question is gone", || !modal_open()),
+        pause(500),
+        check("the tab stays", || tabs().len() == 2),
+        act("Cmd+W again", || press("cmd+w")),
+        until("the question", modal_open),
+        act("Close", || answer_modal(true)),
+        until("the tab is gone", || tabs() == [1]),
+    ]
+}
+
+fn windows_take_merge_and_give_back_tabs() -> Vec<Step> {
+    // FR-WIN-3, FR-WIN-4: tabs move between windows, no session ends or starts on the way.
+    let total = || shown().iter().map(|w| w.tabs.len()).sum::<usize>();
+    vec![
+        until("the first window", || shown().len() == 1 && tabs().len() == 1),
+        act("New Window", || app::open_new_window(0)),
+        until("two windows with a tab each", move || shown().len() == 2 && shown().iter().all(|w| w.tabs.len() == 1)),
+        act("Merge All Windows", app::merge_all),
+        until("one window with both tabs", move || shown().len() == 1 && tabs().len() == 2),
+        act("Move Tab to New Window", || app::later(|a| a.move_tab_to_new_window())),
+        until("two windows again", move || shown().len() == 2 && total() == 2),
+        act("close the second window", || {
+            let second = shown().iter().map(|w| w.wid).max().unwrap();
+            app::request_close(second);
+        }),
+        until("its tab is back in the first", move || shown().len() == 1 && tabs().len() == 2),
+        check("both sessions live", move || total() == 2),
+    ]
+}
+
+fn key_bindings_come_before_the_menu() -> Vec<Step> {
+    // FR-CFG-5.
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("Cmd+K bound to new_tab", || press("cmd+k")),
+        until("a new tab", || tabs().len() == 2),
+        act("Cmd+T bound to none", || press("cmd+t")),
+        pause(800),
+        check("the menu did not get Cmd+T", || tabs().len() == 2),
+    ]
+}
+
+fn settings_window_writes_only_the_changed_line() -> Vec<Step> {
+    // FR-CFG-6, ADR-0012.
+    let before = std::cell::RefCell::new(String::new());
+    let before = std::rc::Rc::new(before);
+    let (b1, b2) = (before.clone(), before.clone());
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("open Settings", move || {
+            *b1.borrow_mut() = config_text();
+            app::with(|a| a.show_settings(None));
+        }),
+        until("the settings window", || shown().first().is_some_and(|w| w.settings_open)),
+        act("font size 15", || app::later_settings(|a| a.settings_debug_set("font_size", "15"))),
+        until("the window uses 15 pt", || shown().first().is_some_and(|w| w.font_size == 15.0)),
+        check("only that line changed in the file", move || {
+            config_text() == b2.borrow().replace("font_size = 13", "font_size = 15")
+        }),
+        act("hot rows: lots", || app::later_settings(|a| a.settings_debug_set("hot_rows", "lots"))),
+        pause(600),
+        check("a wrong value leaves the file", || !config_text().contains("hot_rows")),
+    ]
+}
+
+fn system_theme_follows_the_appearance() -> Vec<Step> {
+    // FR-CFG-4.
+    let (config, _) = ferma_config::load();
+    let dark = Theme::from_config(&config.resolved(true)).background.0;
+    let light = Theme::from_config(&config.resolved(false)).background.0;
+    assert_ne!(dark, light);
+    let bg = || shown().first().map(|w| w.background);
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("the system goes dark", || start::set_appearance(true)),
+        until("the dark background", move || bg() == Some(dark)),
+        act("the system goes light", || start::set_appearance(false)),
+        until("the light background", move || bg() == Some(light)),
+    ]
+}
+
+fn the_cursor_blinks_as_a_layer() -> Vec<Step> {
+    // FR-VT-11, NFR-IDLE-2: blinking hides and shows the cursor layer.
+    let hidden = || shown().first().and_then(|w| w.cursor_hidden);
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("the window takes the focus", || app::later(|a| a.make_key())),
+        until("the cursor layer hides", move || hidden() == Some(true)),
+        until("and shows again", move || hidden() == Some(false)),
+    ]
+}
+
+fn typing_reaches_the_program() -> Vec<Step> {
+    // FR-IN-1: keys reach the program as typed; Backspace erases.
+    vec![
+        until("the prompt", prompt),
+        act("type echo abx, Backspace, c, Enter", || {
+            type_text("echo abx");
+            press("backspace");
+            type_text("c\n");
+        }),
+        until("the program printed abc", || row_of("abc").is_some()),
+    ]
+}
+
+fn mouse_selection_and_copy() -> Vec<Step> {
+    // FR-IN-8: double click takes a word, a drag takes what it covers, Cmd+A all; Cmd+C copies.
+    vec![
+        until("the prompt", prompt),
+        act("echo sel-me", || type_text("echo sel-me\n")),
+        until("the output", || row_of("sel-me").is_some()),
+        act("double click on the word, Cmd+C", || {
+            let (x, y) = cell_px(1, row_of("sel-me").unwrap());
+            click(wid(), x, y, 2);
+            press("cmd+c");
+        }),
+        until("the word on the pasteboard", || clipboard().as_deref() == Some("sel-me")),
+        act("drag over three cells, Cmd+C", || {
+            let r = row_of("sel-me").unwrap();
+            drag(wid(), cell_px(0, r), cell_px(2, r));
+            press("cmd+c");
+        }),
+        until("those three on the pasteboard", || clipboard().as_deref() == Some("sel")),
+        act("Cmd+A, Cmd+C", || {
+            press("cmd+a");
+            press("cmd+c");
+        }),
+        until("the whole screen on the pasteboard", || {
+            clipboard().is_some_and(|t| t.contains("echo sel-me") && t.lines().any(|l| l == "sel-me"))
+        }),
+    ]
+}
+
+fn paste_reaches_the_program() -> Vec<Step> {
+    // FR-IN-4: text is pasted with Cmd+V.
+    vec![
+        until("the prompt", prompt),
+        act("Cmd+V of a command, Enter", || {
+            set_clipboard("echo pasted-ok");
+            press("cmd+v");
+            press("enter");
+        }),
+        until("the program ran it", || row_of("pasted-ok").is_some()),
+    ]
+}
+
+fn tab_bar_click_rename_and_close() -> Vec<Step> {
+    // FR-TAB-4 (a click switches), FR-TAB-6 (renaming), FR-TAB-3 (the close button).
+    let titles = || shown().first().map(|w| w.titles.clone()).unwrap_or_default();
+    vec![
+        until("the prompt in the first tab", prompt),
+        act("a command to recall later", || type_text("echo one\n")),
+        until("its output", || row_of("one").is_some()),
+        act("Cmd+T", || press("cmd+t")),
+        until("two tabs in the bar", || shown()[0].bar.len() == 2 && active() == tabs()[1]),
+        act("click the first tab", || {
+            let ((x, y), _) = tab_px(0);
+            click(wid(), x, y, 1);
+        }),
+        until("the first tab is active", || active() == tabs()[0]),
+        act("double click it", || {
+            let ((x, y), _) = tab_px(0);
+            click(wid(), x, y, 2);
+        }),
+        until("the name is edited", || shown()[0].renaming == Some(tabs()[0])),
+        act("Up while renaming", || press("up")),
+        pause(400),
+        check("the shell did not get Up: no recalled command", || {
+            screen().iter().filter(|l| l.contains("echo one")).count() == 1 && shown()[0].renaming.is_some()
+        }),
+        act("Escape, double click again", || {
+            press("escape");
+            let ((x, y), _) = tab_px(0);
+            click(wid(), x, y, 2);
+        }),
+        until("the name is edited", || shown()[0].renaming == Some(tabs()[0])),
+        act("type build, Enter", || type_text("build\n")),
+        until("the tab is called build", move || shown()[0].renaming.is_none() && titles()[0] == "build"),
+        act("the mouse over the second tab", || {
+            let (_, (x, y)) = tab_px(1);
+            hover(wid(), x, y);
+        }),
+        act("click its close button", || {
+            let (_, (x, y)) = tab_px(1);
+            click(wid(), x, y, 1);
+        }),
+        until("one tab left", || tabs().len() == 1),
+    ]
+}
+
+fn font_size_keys() -> Vec<Step> {
+    // FR-WIN-2: Cmd+= and Cmd+- step the font, Cmd+0 sets it back.
+    let size = || shown().first().map_or(0.0, |w| w.font_size);
+    vec![
+        until("the first tab at 13 pt", move || tabs().len() == 1 && size() == 13.0),
+        act("Cmd+=", || press("cmd+=")),
+        until("bigger", move || size() > 13.0),
+        act("Cmd+0", || press("cmd+0")),
+        until("13 pt again", move || size() == 13.0),
+        act("Cmd+-", || press("cmd+-")),
+        until("smaller", move || size() < 13.0 && size() > 0.0),
+    ]
+}
+
+fn the_last_window_hides_and_comes_back() -> Vec<Step> {
+    // FR-WIN-3: closing the last window keeps its tabs; the Dock icon brings it back.
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("close the window", || app::request_close(wid())),
+        until("no window shown, the tab kept", || shown().is_empty() && app::seen()[0].tabs.len() == 1),
+        act("click the Dock icon", || {
+            app::with(|a| a.show_window());
+        }),
+        until("the window is back with its tab", || shown().len() == 1 && tabs().len() == 1),
+    ]
+}
+
+fn cmd_j_goes_to_waiting_tabs() -> Vec<Step> {
+    // FR-AG-7.
+    let set_waiting = |session: u32| {
+        app::with(|a| {
+            a.send(&ferma_proto::Msg::SetStatus { session, status: ferma_proto::Status::Waiting, message: "" })
+        });
+    };
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("two more tabs", || {
+            press("cmd+t");
+            press("cmd+t");
+        }),
+        until("three tabs", || tabs().len() == 3),
+        act("the first and the last wait for input", move || {
+            let t = tabs();
+            set_waiting(t[0]);
+            set_waiting(t[2]);
+            press("cmd+2");
+        }),
+        until("the second tab is active", || active() == tabs()[1]),
+        act("Cmd+J", || press("cmd+j")),
+        until("the third tab", || active() == tabs()[2]),
+        act("Cmd+J", || press("cmd+j")),
+        until("around to the first", || active() == tabs()[0]),
+    ]
+}
+
+fn the_wheel_scrolls_through_history() -> Vec<Step> {
+    // FR-HIS-1: the wheel shows older rows; back at the bottom the screen is live again.
+    vec![
+        until("the prompt", prompt),
+        act("print 300 numbered rows", || type_text("seq 1 300\n")),
+        until("the last row", || row_of("300").is_some()),
+        act("wheel up", || scroll(wid(), 40)),
+        until("older rows, the last one out of sight", || {
+            row_of("300").is_none() && screen().iter().any(|l| l.parse::<u32>().is_ok())
+        }),
+        act("wheel down far", || scroll(wid(), -400)),
+        until("the last row again", || row_of("300").is_some()),
+    ]
+}
+
+// ---- the runner ----
+
+fn main() {
+    if let Ok(name) = std::env::var("FERMA_APPKIT_SCENARIO") {
+        let s = SCENARIOS.iter().find(|s| s.name == name).expect("a known scenario");
+        let (_mtm, app) = start::launch();
+        drive((s.steps)());
+        app.run();
+        return;
+    }
+    let filter: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
+    let chosen: Vec<&Scenario> =
+        SCENARIOS.iter().filter(|s| filter.is_empty() || filter.iter().any(|f| s.name.contains(f.as_str()))).collect();
+    println!("\nrunning {} AppKit scenarios", chosen.len());
+    let daemon = fermad();
+    let mut failed = Vec::new();
+    clean_up_interrupted_runs();
+    for (i, s) in chosen.iter().enumerate() {
+        let started = Instant::now();
+        // Scenarios copy and paste: the user's pasteboard, all of it, comes back after each
+        // one, whatever became of it (a failure, a hang killed after 60 s).
+        let pasteboard = SavedPasteboard::save();
+        let (ok, log) = run_one(s, i, &daemon);
+        pasteboard.restore();
+        println!("test {} ... {} ({:.1} s)", s.name, if ok { "ok" } else { "FAILED" }, started.elapsed().as_secs_f32());
+        if !ok {
+            println!("{log}");
+            failed.push(s.name);
+        }
+    }
+    println!("\nAppKit result: {} passed; {} failed", chosen.len() - failed.len(), failed.len());
+    if !failed.is_empty() {
+        std::process::exit(1);
+    }
+}
+
+const DIR_PREFIX: &str = "ferma-appkit-";
+
+/// A run stopped with Ctrl+C leaves its scenario's fermad and folder: the next run ends
+/// fermad of every folder whose run is gone and removes the folder.
+fn clean_up_interrupted_runs() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix(DIR_PREFIX).and_then(|r| r.split('-').next()) else { continue };
+        let alive =
+            Command::new("/bin/kill").args(["-0", pid]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        if !alive {
+            shutdown(&e.path().join("fermad.sock"));
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
+    let dir = std::env::temp_dir().join(format!("{DIR_PREFIX}{}-{i}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.toml");
+    std::fs::write(&config, format!("{}{BASE}", s.config)).unwrap();
+    let socket = dir.join("fermad.sock");
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .env("FERMA_APPKIT_SCENARIO", s.name)
+        .env("FERMA_SOCKET", &socket)
+        .env("FERMA_CONFIG", &config)
+        .env("FERMA_DAEMON", daemon)
+        // fermad, its log, its history and the shells live in the scenario folder, not in
+        // the user's home (~/.sh_history, ~/Library/Logs/Ferma).
+        .env("HOME", &dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(st) = child.try_wait().unwrap() {
+            break Some(st);
+        }
+        if Instant::now() > end {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let mut log = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        use std::io::Read;
+        let _ = e.read_to_string(&mut log);
+    }
+    if status.is_none() {
+        log.push_str("\n(no result in 60 s)");
+    }
+    shutdown(&socket);
+    let _ = std::fs::remove_dir_all(&dir);
+    (status.is_some_and(|s| s.success()), log)
+}
+
+/// fermad of the scenario ends with it.
+fn shutdown(socket: &Path) {
+    if let Ok(mut c) = ferma_client::Conn::connect(socket)
+        && c.hello(ferma_proto::ClientKind::Ctl).is_ok()
+    {
+        let _ = c.send(&ferma_proto::Msg::Shutdown);
+    }
+}
+
+/// fermad next to the ferma binary of this build, built anew: `cargo test -p ferma-app` does
+/// not build it, and an old one would test old code (or refuse the protocol).
+fn fermad() -> PathBuf {
+    let profile = Path::new(env!("CARGO_BIN_EXE_ferma")).parent().expect("target/<profile>");
+    let target = profile.parent().expect("target folder");
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let ok = Command::new(cargo)
+        .args(["build", "-q", "-p", "ferma-daemon", "--bin", "fermad", "--target-dir"])
+        .arg(target)
+        .status()
+        .is_ok_and(|s| s.success());
+    let daemon = profile.join("fermad");
+    assert!(ok && daemon.exists(), "fermad is needed next to the test");
+    daemon
+}

@@ -1,0 +1,282 @@
+//! Steps of the AppKit tests (`tests/appkit.rs`), run one after another by a timer on
+//! the main thread. The timer runs in the common run loop modes, so the steps go on while
+//! a modal dialog is open and a step can answer it (`confirm_close` runs one).
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
+use objc2_app_kit::{
+    NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSEvent, NSEventModifierFlags, NSEventType,
+    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting,
+};
+use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
+use objc2_foundation::{NSArray, NSData, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
+
+use super::app;
+
+pub enum Step {
+    Do(String, Box<dyn FnOnce()>),
+    Until(String, Box<dyn Fn() -> bool>, Duration),
+    Pause(Duration),
+}
+
+/// Runs `f` once.
+pub fn act(what: &str, f: impl FnOnce() + 'static) -> Step {
+    Step::Do(what.into(), Box::new(f))
+}
+
+/// Waits up to 10 seconds for `ok`; the test fails if it does not come.
+pub fn until(what: &str, ok: impl Fn() -> bool + 'static) -> Step {
+    Step::Until(what.into(), Box::new(ok), Duration::from_secs(10))
+}
+
+/// Fails at once unless `ok` holds now.
+pub fn check(what: &str, ok: impl Fn() -> bool + 'static) -> Step {
+    Step::Until(what.into(), Box::new(ok), Duration::ZERO)
+}
+
+/// Gives the app time to do what it should not do (a shortcut set to "none").
+pub fn pause(ms: u64) -> Step {
+    Step::Pause(Duration::from_millis(ms))
+}
+
+struct Driver {
+    steps: VecDeque<Step>,
+    since: Instant,
+}
+
+thread_local! {
+    static DRIVER: RefCell<Option<Driver>> = const { RefCell::new(None) };
+}
+
+fn finish(code: i32) -> ! {
+    std::process::exit(code);
+}
+
+/// Runs the steps after the app starts its run loop; the process exits with 0 when all
+/// of them pass and with 1 at the first that does not.
+pub fn drive(steps: Vec<Step>) {
+    DRIVER.with(|d| *d.borrow_mut() = Some(Driver { steps: steps.into(), since: Instant::now() }));
+    let block = block2::RcBlock::new(|_| tick());
+    // SAFETY: the block captures nothing, and the timer is added to the main run loop
+    // only, so it is called on the main thread.
+    let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.02, true, &block) };
+    // SAFETY: a timer and a mode constant of Foundation.
+    unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes) };
+}
+
+fn tick() {
+    // The step leaves the queue before it runs: a step may open a modal dialog, and the
+    // ticks inside it go on with the next steps.
+    let step = DRIVER.with(|d| {
+        let mut d = d.try_borrow_mut().ok()?;
+        let d = d.as_mut()?;
+        match d.steps.front()? {
+            Step::Until(what, ok, limit) => {
+                if ok() {
+                    d.since = Instant::now();
+                    d.steps.pop_front();
+                } else if d.since.elapsed() > *limit {
+                    fail(&format!("waited {limit:?} for: {what}"));
+                }
+                None
+            }
+            Step::Pause(p) => {
+                if d.since.elapsed() >= *p {
+                    d.since = Instant::now();
+                    d.steps.pop_front();
+                }
+                None
+            }
+            Step::Do(..) => {
+                d.since = Instant::now();
+                d.steps.pop_front()
+            }
+        }
+    });
+    if let Some(Step::Do(what, f)) = step {
+        eprintln!("  step: {what}");
+        f();
+        d_since_now();
+    }
+    let done = DRIVER.with(|d| d.try_borrow().is_ok_and(|d| d.as_ref().is_some_and(|d| d.steps.is_empty())));
+    if done {
+        finish(0);
+    }
+}
+
+fn d_since_now() {
+    DRIVER.with(|d| {
+        if let Ok(mut d) = d.try_borrow_mut()
+            && let Some(d) = d.as_mut()
+        {
+            d.since = Instant::now();
+        }
+    });
+}
+
+fn fail(why: &str) -> ! {
+    eprintln!("FAILED: {why}");
+    for w in app::seen() {
+        eprintln!("  {w:?}");
+    }
+    finish(1);
+}
+
+/// A modal dialog is open (NSAlert of a confirmation).
+pub fn modal_open() -> bool {
+    MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).modalWindow().is_some())
+}
+
+/// Answers the open modal dialog with its first button (`true`) or its second.
+pub fn answer_modal(first: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let code = if first { NSAlertFirstButtonReturn } else { NSAlertSecondButtonReturn };
+    NSApplication::sharedApplication(mtm).stopModalWithCode(code);
+}
+
+/// Types `text`: characters reach the window as the input system hands them over
+/// (`insertText`), a line break is the Enter key. Made-up presses of letter keys are no
+/// good here: AppKit's input system reads the key code by the keyboard layout chosen on
+/// this Mac, so with a Russian layout the key of "d" is not "d".
+pub fn type_text(text: &str) {
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            super::start::press("enter");
+        }
+        if !line.is_empty() {
+            app::with(|a| a.insert_text(line));
+        }
+    }
+}
+
+/// A mouse event at a point of the view of window `wid` in pixels, through the window as
+/// AppKit delivers it: the view under the point gets it.
+pub fn mouse(wid: usize, x: f32, y: f32, kind: NSEventType, clicks: isize, flags: NSEventModifierFlags) {
+    let Some((window, p)) = app::window_point(wid, x, y) else { return };
+    let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind,
+        p,
+        flags,
+        0.0,
+        window.windowNumber(),
+        None,
+        0,
+        clicks,
+        1.0,
+    );
+    let Some(e) = e else { return };
+    if window.isKeyWindow() {
+        window.sendEvent(&e);
+        return;
+    }
+    // Another app is in front (see `start::press`): the window is not key, and AppKit takes
+    // a click on it as the one that brings the app forward. The event goes to the view as
+    // AppKit gives it in the key window.
+    let Some(view) = window.contentView() else { return };
+    match kind {
+        NSEventType::LeftMouseDown => view.mouseDown(&e),
+        NSEventType::LeftMouseDragged => view.mouseDragged(&e),
+        NSEventType::LeftMouseUp => view.mouseUp(&e),
+        NSEventType::MouseMoved => view.mouseMoved(&e),
+        _ => window.sendEvent(&e),
+    }
+}
+
+/// The mouse moves to a point in pixels without a button (hover).
+pub fn hover(wid: usize, x: f32, y: f32) {
+    mouse(wid, x, y, NSEventType::MouseMoved, 0, NSEventModifierFlags::empty());
+}
+
+/// A click (`clicks` = 2: a double click) at a point in pixels.
+pub fn click(wid: usize, x: f32, y: f32, clicks: isize) {
+    let none = NSEventModifierFlags::empty();
+    mouse(wid, x, y, NSEventType::LeftMouseDown, clicks, none);
+    mouse(wid, x, y, NSEventType::LeftMouseUp, clicks, none);
+}
+
+/// A press at `from`, a drag to `to` and the release there, in pixels.
+pub fn drag(wid: usize, from: (f32, f32), to: (f32, f32)) {
+    let none = NSEventModifierFlags::empty();
+    mouse(wid, from.0, from.1, NSEventType::LeftMouseDown, 1, none);
+    mouse(wid, to.0, to.1, NSEventType::LeftMouseDragged, 1, none);
+    mouse(wid, to.0, to.1, NSEventType::LeftMouseUp, 1, none);
+}
+
+/// The mouse wheel turned by `lines` (positive: up, to older rows) over window `wid`.
+pub fn scroll(wid: usize, lines: i32) {
+    let Some(cg) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Line, 1, lines, 0, 0) else { return };
+    if let Some(e) = NSEvent::eventWithCGEvent(&cg) {
+        app::with_window(wid, |a| a.scroll(&e));
+    }
+}
+
+/// Everything on the general pasteboard: every item with every type, as data.
+pub struct SavedPasteboard {
+    change: isize,
+    items: Vec<Vec<(Retained<NSString>, Retained<NSData>)>>,
+}
+
+impl SavedPasteboard {
+    pub fn save() -> SavedPasteboard {
+        let pb = NSPasteboard::generalPasteboard();
+        let items = pb
+            .pasteboardItems()
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| {
+                        item.types()
+                            .iter()
+                            .filter_map(|t| {
+                                let d = item.dataForType(&t)?;
+                                Some((t, d))
+                            })
+                            .collect()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        SavedPasteboard { change: pb.changeCount(), items }
+    }
+
+    /// Puts the saved items back if anything wrote to the pasteboard since.
+    pub fn restore(&self) {
+        let pb = NSPasteboard::generalPasteboard();
+        if pb.changeCount() == self.change {
+            return;
+        }
+        pb.clearContents();
+        let items: Vec<Retained<ProtocolObject<dyn NSPasteboardWriting>>> = self
+            .items
+            .iter()
+            .map(|types| {
+                let item = NSPasteboardItem::new();
+                for (t, d) in types {
+                    item.setData_forType(d, t);
+                }
+                ProtocolObject::from_retained(item)
+            })
+            .collect();
+        if !items.is_empty() {
+            pb.writeObjects(&NSArray::from_retained_slice(&items));
+        }
+    }
+}
+
+/// Text on the general pasteboard.
+pub fn clipboard() -> Option<String> {
+    // SAFETY: a standard pasteboard type constant.
+    NSPasteboard::generalPasteboard().stringForType(unsafe { NSPasteboardTypeString }).map(|s| s.to_string())
+}
+
+pub fn set_clipboard(text: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: a standard pasteboard type constant.
+    pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+}

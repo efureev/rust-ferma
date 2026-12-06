@@ -76,6 +76,19 @@ a PTY, left with Ctrl+].
 - Key encoding, paste, theme, tab bar layout and selection are unit tests
   of `ferma-app` (without AppKit). So are the decisions of the window in `state.rs`: messages of `fermad`
   applied to the tabs, tab switching, notifications, the window that takes the tabs of a closing one.
+- AppKit tests (`crates/ferma-app/tests/appkit.rs`) run the real window app against a temporary `fermad` and
+  drive it through the calls the menu, the keyboard, the mouse and the settings window use: tabs, the close
+  confirmation, windows, `[keys]`, settings, theme, cursor blinking, typing, selection and copy, paste, the tab bar,
+  font size, the hidden last window, Cmd+J, the wheel. Each scenario runs in a process of its own with its own
+  `fermad` and settings file. Windows open on the screen of the Mac, so these tests run by hand and not in CI:
+  `cargo test -p ferma-app --features appkit-tests --test appkit [name]`. Text reaches the window the way the input
+  system hands it over (`insertText`): the input system reads made-up key presses of letters by the keyboard layout
+  chosen on the Mac (with a Russian layout the key of "d" types something else). Special keys and shortcuts go
+  through the key press path. A scenario has its own `HOME` (shell history, the `fermad` log), the runner builds
+  `fermad` anew, puts the whole pasteboard back after each scenario, and ends what a run stopped with Ctrl+C left.
+  With another app in front (macOS 14 and later do not let an app take the focus) the window is not key: presses and
+  clicks then go where AppKit takes them in a key window, past the window's own check for being key. Typing letters
+  through `keyDown` and input methods stay manual checks.
 - The renderer draws frames into memory, and `crates/ferma-render/tests/render.rs` checks their pixels: filled
   cells, a glyph in its cell, box lines that join, the cursor picture, a full glyph atlas. Places, not whole
   reference images: font smoothing differs a little between Macs.
@@ -90,8 +103,9 @@ a PTY, left with Ctrl+].
 ## 1.5 Coverage
 
 CI measures line coverage of `cargo test --workspace` with `cargo llvm-cov`, puts the table into the summary of
-the run and keeps `lcov.info` as an artifact. Coverage is a map of untested code, not a goal: the AppKit layer of
-the window (`app.rs`, `settings.rs`, `view.rs`, `main.rs`) is checked live with the `verify` skill.
+the run and keeps `lcov.info` as an artifact. Coverage is a map of untested code, not a goal. The AppKit layer of
+the window (`crates/ferma-app/src/platform/`) is covered by the AppKit tests, which run by hand; with them the
+whole project is measured by `cargo llvm-cov --workspace --features ferma-app/appkit-tests`.
 
 ## 2. How to measure
 
@@ -152,6 +166,7 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 | All tests | `cargo test --workspace` |
 | Linter | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format | `cargo fmt --all --check` |
+| AppKit tests (windows open on screen) | `cargo test -p ferma-app --features appkit-tests --test appkit [name]` |
 | Coverage | `cargo llvm-cov --workspace --summary-only` (once: `rustup component add llvm-tools`, `cargo install cargo-llvm-cov --locked`) |
 | Record program output | `python3 scripts/record.py [name…]` |
 | Rewrite snapshots (then read them!) | `FERMA_BLESS=1 cargo test -p ferma-core --test recordings` |

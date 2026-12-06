@@ -15,6 +15,16 @@ workspace = true
 name = "ferma"
 path = "src/main.rs"
 
+[features]
+# The AppKit tests open windows on the screen of the Mac they run on: not in
+# `cargo test --workspace` and CI (docs/testing.md, section 1.4).
+appkit-tests = []
+
+[[test]]
+name = "appkit"
+harness = false
+required-features = ["appkit-tests"]
+
 [dependencies]
 ferma-client = { path = "../ferma-client" }
 ferma-config = { path = "../ferma-config" }
