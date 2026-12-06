@@ -108,7 +108,8 @@ processes and footprint before and after; AT-7 — 10 shells with no output: num
 | Window 1920×1240 px, one tab | footprint 48 MB: 19 MB framebuffers (2 × BGRA), 12 MB heap (mostly AppKit), the rest small items; startup peak 148 MB — Metal graphics memory, freed after ~1 s | NFR-MEM-5 ≤ 40 MB — **not met**, analysis at stage 6 |
 | 390 MB stream (base64 of random bytes) without a window | ~95 MB/s (generator limit), `fermad` 17 MB footprint, warm tier 8 MB, cold 287 MB on disk | NFR-MEM-4, AT-3 (lightweight) |
 | Bundle size | ferma 0.8 MB, fermad 0.76 MB, fermactl 0.65 MB | — |
-| Window in focus, cursor blinking (2026-12-06; `FERMA_DEBUG_ACTIONS=key`, 30 s and three 12 s runs) | CPU 0.03 s per 30 s (~0.1%); footprint ~140 MB against ~50 MB without blinking: 89 MB of Metal graphics memory stays dirty instead of reclaimable | NFR-IDLE-2 ("cursor only") — **not met**, see architecture.md, section 6.3 |
+| Window in focus, cursor blinking (2026-12-06; `FERMA_DEBUG_ACTIONS=key`, 30 s and three 12 s runs) | CPU 0.03 s per 30 s (~0.1%); footprint ~140 MB against ~50 MB without blinking: 89 MB of Metal graphics memory stays dirty instead of reclaimable | NFR-IDLE-2 ("cursor only") — **not met**; fixed below |
+| The same after the cursor became a Core Animation layer (2026-12-06, same method) | CPU 0.01 s per 30 s, as without blinking; footprint 45 MB with and without blinking | NFR-IDLE-2 — met |
 
 ## 3. Zero allocations
 

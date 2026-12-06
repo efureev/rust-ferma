@@ -266,13 +266,16 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
 - The instance buffer lives across frames (`MTLStorageModeShared`). The frame is rebuilt entirely: on a
   screen of up to 1000×500 cells this is cheaper than tracking changed rows. Changed-row marks from `Screen`
   are used only by `fermactl attach`.
-- Cursor blinking (FR-VT-11, off by default) redraws the frame twice per second and only while the
-  window is focused and visible; otherwise there is no timer. A program that asks for a steady cursor
-  (DECSCUSR 2/4/6, `ESC[?12l`, mode bit `CURSOR_STEADY`) gets one. Deviation from NFR-IDLE-2 ("cursor only"),
-  measured (docs/testing.md): about 0.1% CPU, but the window keeps ~140 MB footprint instead of ~50 MB while it
-  blinks, since Metal frees its graphics memory only about a second after the last frame. The way out is a cursor
-  in its own Core Animation layer, toggled without Metal frames; a block cursor then needs a difference blend
-  (Core Image) to invert the text under it.
+- Cursor blinking (FR-VT-11, off by default; only while the window is focused and visible, otherwise there is no
+  timer) draws no frames (NFR-IDLE-2): while it blinks, the frame is drawn without the cursor and the cursor is a
+  Core Animation sublayer of the Metal layer, a picture made by `Renderer::cursor_picture` (a block of the cursor
+  colour with the character under it in the background colour, as the frame would draw it; a bar or an underline).
+  A blink only hides or shows that layer, without implicit animations. The picture is made again only when the
+  character, the shape, the size or the colours change (`draw::cursor_spot`). Composed text of an input method keeps
+  the cursor in the frame. A program that asks for a steady cursor (DECSCUSR 2/4/6, `ESC[?12l`, mode bit
+  `CURSOR_STEADY`) gets one. Measured (docs/testing.md): a blinking window keeps ~45 MB footprint, as a still one;
+  when the frame itself blinked it kept ~140 MB, since Metal frees its graphics memory only about a second after the
+  last frame.
 - The tab bar, banners and confirmations are drawn with the same cell grid in the same font (ADR-0003, ADR-0004).
 - A frame is drawn only on change. If the window is minimized or covered (`Occluded`), there are no frames
   (NFR-IDLE-3).

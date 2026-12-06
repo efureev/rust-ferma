@@ -228,6 +228,80 @@ impl Renderer {
     }
 
     /// Cell size in pixels.
+    /// The cursor as a picture for a Core Animation layer of its own (FR-VT-11,
+    /// NFR-IDLE-2): a `w` x `h` pixel block of `bg`; with `glyph`, its text in that
+    /// colour where a frame draws the text of the cell, so a block cursor shows the
+    /// character under it exactly as the frame would.
+    pub fn cursor_picture(
+        &self,
+        w: usize,
+        h: usize,
+        bg: Rgba,
+        glyph: Option<(&str, Rgba)>,
+    ) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
+        use objc2_core_graphics::{
+            CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData,
+            CGColorSpace, CGImageAlphaInfo, CGImageByteOrderInfo,
+        };
+        if w == 0 || h == 0 || w > 1024 || h > 1024 {
+            return None;
+        }
+        let space = CGColorSpace::new_device_rgb()?;
+        // Premultiplied BGRA in memory, top row first.
+        let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+        // SAFETY: a null buffer makes the context own its memory; sizes are bounded above.
+        let ctx = unsafe { CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, 0, Some(&space), info) }?;
+        let stride = CGBitmapContextGetBytesPerRow(Some(&ctx));
+        let data = CGBitmapContextGetData(Some(&ctx)).cast::<u8>();
+        if data.is_null() || stride < w * 4 {
+            return None;
+        }
+        // SAFETY: the context owns stride * h bytes and lives until the end of this function.
+        let px = unsafe { std::slice::from_raw_parts_mut(data, stride * h) };
+        let [r, g, b, _] = bg.0;
+        for row in px.chunks_exact_mut(stride) {
+            for p in row[..w * 4].as_chunks_mut::<4>().0 {
+                *p = [b, g, r, 255];
+            }
+        }
+        if let Some((text, fg)) = glyph.filter(|(t, _)| !t.trim().is_empty())
+            && let Some(ra) = self.fonts.rasterize(text, 0)
+        {
+            // Where Renderer::text puts the glyph: left of the cell plus its bearing,
+            // baseline minus its top.
+            let x0 = ra.left;
+            let y0 = self.fonts.baseline.round() as i32 - ra.top;
+            for ry in 0..ra.height {
+                let y = y0 + ry as i32;
+                if y < 0 || y >= h as i32 {
+                    continue;
+                }
+                for rx in 0..ra.width {
+                    let x = x0 + rx as i32;
+                    if x < 0 || x >= w as i32 {
+                        continue;
+                    }
+                    let s = &ra.bgra[(ry * ra.width + rx) * 4..][..4];
+                    let d = &mut px[y as usize * stride + x as usize * 4..][..4];
+                    let a = s[3] as u32;
+                    if a == 0 {
+                        continue;
+                    }
+                    // A coloured glyph (emoji) keeps its colours; others take `fg` by coverage.
+                    let src = if ra.colored {
+                        [s[0] as u32, s[1] as u32, s[2] as u32]
+                    } else {
+                        [fg.0[2] as u32 * a / 255, fg.0[1] as u32 * a / 255, fg.0[0] as u32 * a / 255]
+                    };
+                    for i in 0..3 {
+                        d[i] = (src[i] + d[i] as u32 * (255 - a) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        CGBitmapContextCreateImage(Some(&ctx))
+    }
+
     pub fn cell_size(&self) -> (f32, f32) {
         (self.fonts.cell_w, self.fonts.cell_h)
     }

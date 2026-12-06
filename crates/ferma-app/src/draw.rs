@@ -220,6 +220,54 @@ fn fit_label(len: usize, room: usize) -> (usize, bool) {
     if len > room { (room.saturating_sub(1), true) } else { (len, false) }
 }
 
+/// What the cursor picture shows: made again only when any of this changes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CursorKey {
+    pub text: String,
+    pub w: usize,
+    pub h: usize,
+    pub bg: [u8; 4],
+    pub fg: [u8; 4],
+}
+
+/// The cursor for its layer: the picture and its top left corner in layout pixels.
+pub struct CursorSpot {
+    pub key: CursorKey,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Where and what the cursor is, as draw::draw would paint a focused one; None when
+/// it is not on screen.
+pub fn cursor_spot(m: &Mirror, l: &Layout, t: &Theme) -> Option<CursorSpot> {
+    let c = m.cursor;
+    if !c.visible || c.y >= m.rows || c.x >= m.cols {
+        return None;
+    }
+    let (ox, oy) = l.grid_origin();
+    let (x, y) = (ox + c.x as f32 * l.cell_w, oy + c.y as f32 * l.cell_h);
+    let cell = m.row(c.y)[c.x];
+    let wide = if cell.kind() == CellKind::Wide { 2.0 } else { 1.0 };
+    let thick = (l.cell_w / 8.0).ceil().max(1.0);
+    let px = |v: f32| v.round().max(1.0) as usize;
+    let (dx, dy, w, h, text) = match c.shape {
+        CursorShape::Block => {
+            let mut text = String::new();
+            if !cell.is_empty() {
+                m.text(cell, &mut text);
+            }
+            (0.0, 0.0, l.cell_w * wide, l.cell_h, text)
+        }
+        CursorShape::Bar => (0.0, 0.0, thick * 2.0, l.cell_h, String::new()),
+        CursorShape::Underline => (0.0, l.cell_h - thick * 2.0, l.cell_w * wide, thick * 2.0, String::new()),
+    };
+    Some(CursorSpot {
+        key: CursorKey { text, w: px(w), h: px(h), bg: t.cursor.0, fg: t.background.0 },
+        x: x + dx,
+        y: y + dy,
+    })
+}
+
 pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     let l = f.layout;
     let t = f.theme;
@@ -364,6 +412,40 @@ pub fn word_at(m: &Mirror, y: usize, x: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn mirror_of(bytes: &[u8], cols: usize, rows: usize) -> Mirror {
+        use ferma_core::{Config as TermConfig, NoScrollback, Terminal};
+        use ferma_proto::{FrameReader, Msg, TableMark, ViewInfo, encode_screen};
+        let mut t = Terminal::new(cols, rows, TermConfig::default());
+        t.advance(bytes, &mut NoScrollback);
+        let mut out = Vec::new();
+        encode_screen(&mut out, 1, &t, 0, ViewInfo::hot(&t, 0), 0..0, true, &mut TableMark::default());
+        let mut reader = FrameReader::default();
+        reader.read_from(&mut &out[..]).unwrap();
+        let (kind, payload) = reader.next_frame().unwrap().unwrap();
+        let Msg::Screen(u) = Msg::decode(kind, payload).unwrap() else { panic!() };
+        let mut m = Mirror::default();
+        m.apply(&u).unwrap();
+        m
+    }
+
+    #[test]
+    fn the_blinking_cursor_layer_shows_what_the_frame_would() {
+        // FR-VT-11, NFR-IDLE-2: the layer's picture and place match draw()'s cursor.
+        let t = Theme::from_config(&ferma_config::Config::default());
+        let l = Layout::new(400.0, 300.0, (8.0, 16.0), 1.0);
+        let (ox, oy) = l.grid_origin();
+        let block = cursor_spot(&mirror_of(b"abc\x1b[2D", 20, 5), &l, &t).unwrap();
+        assert_eq!(block.key.text, "b", "the character under a block cursor is in its picture");
+        assert_eq!((block.key.w, block.key.h), (8, 16));
+        assert_eq!((block.key.bg, block.key.fg), (t.cursor.0, t.background.0));
+        assert_eq!((block.x, block.y), (ox + 8.0, oy));
+        let bar = cursor_spot(&mirror_of(b"\x1b[5 qabc\x1b[2D", 20, 5), &l, &t).unwrap();
+        assert_eq!((bar.key.text.as_str(), bar.key.w, bar.key.h), ("", 2, 16));
+        let under = cursor_spot(&mirror_of(b"\x1b[3 qabc\x1b[2D", 20, 5), &l, &t).unwrap();
+        assert_eq!((under.key.w, under.key.h, under.y), (8, 2, oy + 14.0));
+        assert!(cursor_spot(&mirror_of(b"\x1b[?25l", 20, 5), &l, &t).is_none(), "a hidden cursor has no layer");
+    }
 
     #[test]
     fn a_cut_label_leaves_the_last_cell_to_the_ellipsis() {

@@ -16,7 +16,7 @@ use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CAMetalLayer;
 
-use ferma_app::draw::{self, Frame, Layout, SelectMode, Selection, TabHit};
+use ferma_app::draw::{self, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit, cursor_spot};
 use ferma_app::keys::{self, Key, Mods};
 use ferma_app::theme::Theme;
 use ferma_client::Writer;
@@ -331,6 +331,11 @@ pub struct App {
     blink_gen: u64,
     /// A blink run is scheduled; a program switching blinking on or off starts or stops it.
     blink_running: bool,
+    /// FR-VT-11, NFR-IDLE-2: while the cursor blinks it is this layer over the Metal frame,
+    /// and a blink only hides or shows it: no frame is drawn.
+    cursor_layer: Option<Retained<objc2_quartz_core::CALayer>>,
+    /// What the cursor picture shows; it is made again only when this changes.
+    cursor_key: Option<CursorKey>,
     theme: Theme,
     renderer: Renderer,
     window: Option<Retained<NSWindow>>,
@@ -412,6 +417,8 @@ impl App {
             blink_off: false,
             blink_gen: 0,
             blink_running: false,
+            cursor_layer: None,
+            cursor_key: None,
             renderer,
             window: None,
             view: None,
@@ -491,6 +498,11 @@ impl App {
         self.renderer.configure_layer(&layer);
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
+        let cursor = objc2_quartz_core::CALayer::new();
+        cursor.setHidden(true);
+        cursor.setZPosition(1.0);
+        layer.addSublayer(&cursor);
+        self.cursor_layer = Some(cursor);
         // SAFETY: a standard pasteboard type constant.
         view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
         let delegate = WindowDelegate::new(mtm, self.wid);
@@ -613,6 +625,7 @@ impl App {
     /// Shows the cursor and starts blinking over (after a key, a focus change).
     fn blink_restart(&mut self) {
         self.blink_off = false;
+        self.cursor_phase();
         self.blink_gen = self.blink_gen.wrapping_add(1);
         self.blink_running = self.blinking();
         if self.blink_running {
@@ -628,7 +641,13 @@ impl App {
             return;
         }
         self.blink_off = !self.blink_off;
-        self.redraw(false);
+        if self.cursor_key.is_some() {
+            // The cursor is a layer: the blink is Core Animation's, no Metal frame.
+            self.cursor_phase();
+            self.write_snapshot();
+        } else {
+            self.redraw(false);
+        }
         schedule_blink(self.wid, generation);
     }
 
@@ -653,6 +672,9 @@ impl App {
             return;
         }
         let Some(layer) = self.layer.clone() else { return };
+        // While blinking the cursor lives in its own layer (NFR-IDLE-2); IME text drawn
+        // at the cursor keeps it in the frame.
+        let layered = self.blinking() && self.marked.is_empty();
         let shared = std::sync::Arc::clone(&self.shared);
         let mut guard = shared.lock().unwrap();
         let owed = std::mem::take(&mut guard.screen_pending);
@@ -666,7 +688,7 @@ impl App {
             hover_tab: self.hover_tab,
             selection: self.selection,
             focused: self.focused,
-            cursor_on: !self.blink_off,
+            cursor_on: !layered && !self.blink_off,
             marked: &self.marked,
             banner: self.banner.as_deref(),
             renaming: self.renaming.as_ref().map(|(id, s)| (*id, s.as_str())),
@@ -677,22 +699,11 @@ impl App {
             draw::draw(&mut self.renderer, &frame, &mut self.hits);
             self.renderer.take_atlas_reset();
         }
+        let cursor = if layered { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
         drop(guard);
         self.renderer.present(&layer);
-        // FERMA_DEBUG_SNAPSHOT=<file.png>: the last frame as an image, for checks
-        // where the screen cannot be recorded.
-        if let Some(path) = std::env::var_os("FERMA_DEBUG_SNAPSHOT")
-            && let Some(rgba) = self.renderer.render_to_rgba()
-        {
-            let png = ferma_render::png::encode_rgba(self.layout.width as usize, self.layout.height as usize, &rgba);
-            // Windows after the first write x-1.png, x-2.png, …
-            let mut path = std::path::PathBuf::from(path);
-            if self.wid > 0 {
-                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-                path = path.with_file_name(format!("{stem}-{}.png", self.wid));
-            }
-            let _ = std::fs::write(path, png);
-        }
+        self.place_cursor_layer(cursor);
+        self.write_snapshot();
         if owed || network {
             self.send(&Msg::FrameReady);
         }
@@ -1398,6 +1409,126 @@ impl App {
         w.snapshot(&p.with_file_name(format!("{stem}-settings.png")));
     }
 
+    // ---- cursor layer (FR-VT-11, NFR-IDLE-2) ----
+
+    /// Puts the cursor layer where the cursor is with its picture, or hides it when
+    /// the frame draws the cursor itself (`None`).
+    fn place_cursor_layer(&mut self, spot: Option<CursorSpot>) {
+        let Some(cl) = self.cursor_layer.clone() else { return };
+        let Some(spot) = spot else {
+            self.cursor_key = None;
+            with_no_animation(|| cl.setHidden(true));
+            return;
+        };
+        let scale = self.scale() as f64;
+        if self.cursor_key.as_ref() != Some(&spot.key) {
+            let k = &spot.key;
+            let glyph = (!k.text.is_empty()).then_some((k.text.as_str(), ferma_render::Rgba(k.fg)));
+            let Some(image) = self.renderer.cursor_picture(k.w, k.h, ferma_render::Rgba(k.bg), glyph) else {
+                self.cursor_key = None;
+                with_no_animation(|| cl.setHidden(true));
+                return;
+            };
+            // SAFETY: a CGImage is a Core Foundation object, toll-free an Objective-C object,
+            // which is what CALayer.contents takes.
+            let contents: &objc2::runtime::AnyObject =
+                unsafe { &*(&*image as *const objc2_core_graphics::CGImage).cast::<objc2::runtime::AnyObject>() };
+            with_no_animation(|| {
+                // SAFETY: contents accepts a CGImage.
+                unsafe { cl.setContents(Some(contents)) };
+                cl.setContentsScale(scale);
+            });
+            self.cursor_key = Some(spot.key.clone());
+        }
+        let (x, y, w, h) =
+            (spot.x as f64 / scale, spot.y as f64 / scale, spot.key.w as f64 / scale, spot.key.h as f64 / scale);
+        let parent_h = self.layer.as_ref().map_or(0.0, |l| l.bounds().size.height);
+        let flipped = self.layer.as_ref().is_some_and(|l| l.isGeometryFlipped());
+        // Layout pixels count from the top; an unflipped layer counts from the bottom.
+        let y = if flipped { y } else { parent_h - y - h };
+        let frame = objc2_core_foundation::CGRect::new(
+            objc2_core_foundation::CGPoint::new(x, y),
+            objc2_core_foundation::CGSize::new(w, h),
+        );
+        with_no_animation(|| {
+            cl.setFrame(frame);
+            cl.setHidden(self.blink_off);
+        });
+    }
+
+    /// The blink phase on the layer: hidden while the cursor is off.
+    fn cursor_phase(&self) {
+        if let (Some(cl), Some(_)) = (&self.cursor_layer, &self.cursor_key) {
+            let off = self.blink_off;
+            with_no_animation(|| cl.setHidden(off));
+        }
+    }
+
+    /// FERMA_DEBUG_SNAPSHOT=<file.png>: the last frame as an image with the cursor layer
+    /// drawn over it by Core Animation, for checks where the screen cannot be recorded.
+    fn write_snapshot(&mut self) {
+        let Some(path) = std::env::var_os("FERMA_DEBUG_SNAPSHOT") else { return };
+        let Some(mut rgba) = self.renderer.render_to_rgba() else { return };
+        let (w, h) = (self.layout.width as usize, self.layout.height as usize);
+        if self.cursor_key.is_some() && !self.blink_off {
+            self.layers_over(&mut rgba, w, h);
+        }
+        let png = ferma_render::png::encode_rgba(w, h, &rgba);
+        // Windows after the first write x-1.png, x-2.png, …
+        let mut path = std::path::PathBuf::from(path);
+        if self.wid > 0 {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            path = path.with_file_name(format!("{stem}-{}.png", self.wid));
+        }
+        let _ = std::fs::write(path, png);
+    }
+
+    /// Draws the sublayers of the Metal layer (the cursor) over `rgba` the way Core
+    /// Animation places them: renderInContext of the real layer tree.
+    fn layers_over(&self, rgba: &mut [u8], w: usize, h: usize) {
+        use objc2_core_graphics::{
+            CGBitmapContextCreate, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData, CGColorSpace, CGContext,
+            CGImageAlphaInfo,
+        };
+        let Some(layer) = &self.layer else { return };
+        let Some(space) = CGColorSpace::new_device_rgb() else { return };
+        // SAFETY: a context owning its memory; premultiplied RGBA bytes.
+        let Some(ctx) = (unsafe {
+            CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, 0, Some(&space), CGImageAlphaInfo::PremultipliedLast.0)
+        }) else {
+            return;
+        };
+        let scale = self.scale() as f64;
+        // A flipped layer (y down, as the view) drawn into a CoreGraphics context (y up)
+        // comes out upside down; the screen shows it the right way up.
+        if layer.isGeometryFlipped() {
+            CGContext::translate_ctm(Some(&ctx), 0.0, h as f64);
+            CGContext::scale_ctm(Some(&ctx), 1.0, -1.0);
+        }
+        CGContext::scale_ctm(Some(&ctx), scale, scale);
+        // The Metal content itself is not drawn by renderInContext; its sublayers are.
+        layer.renderInContext(&ctx);
+        let stride = CGBitmapContextGetBytesPerRow(Some(&ctx));
+        let data = CGBitmapContextGetData(Some(&ctx)).cast::<u8>();
+        if data.is_null() {
+            return;
+        }
+        // SAFETY: the context owns stride * h bytes while `ctx` lives.
+        let px = unsafe { std::slice::from_raw_parts(data, stride * h) };
+        for y in 0..h {
+            for x in 0..w {
+                let s = &px[y * stride + x * 4..][..4];
+                let a = s[3] as u32;
+                if a > 0 {
+                    let d = &mut rgba[(y * w + x) * 4..][..4];
+                    for i in 0..3 {
+                        d[i] = (s[i] as u32 + d[i] as u32 * (255 - a) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+    }
+
     // ---- windows (FR-WIN-4) ----
 
     pub fn tab_count(&self) -> usize {
@@ -1819,6 +1950,14 @@ fn settings_stamp() -> Option<(SystemTime, u64)> {
     let target = std::fs::canonicalize(&link).unwrap_or(link);
     let m = std::fs::metadata(target).ok()?;
     Some((m.modified().ok()?, m.len()))
+}
+
+/// Layer changes without Core Animation's implicit animations.
+fn with_no_animation(f: impl FnOnce()) {
+    objc2_quartz_core::CATransaction::begin();
+    objc2_quartz_core::CATransaction::setDisableActions(true);
+    f();
+    objc2_quartz_core::CATransaction::commit();
 }
 
 fn schedule_blink(wid: usize, generation: u64) {
