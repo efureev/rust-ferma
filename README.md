@@ -22,6 +22,9 @@ open target/Ferma.app
 
 For development: `cargo run -p ferma-app --bin ferma` (macOS notifications need the app bundle).
 
+The app icon is drawn by `scripts/icon.py` (Python with Pillow) into `assets/icon/`; the bundle takes the ready
+`Ferma.icns`, so building needs neither.
+
 ## Agents
 
 Session statuses come from the agent's hooks. `fermactl hooks print` prints a hook settings snippet

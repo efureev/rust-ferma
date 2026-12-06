@@ -22,6 +22,9 @@ open target/Ferma.app
 
 Для разработки: `cargo run -p ferma-app --bin ferma` (без пакета нет уведомлений macOS).
 
+Иконку приложения рисует `scripts/icon.py` (Python с Pillow) в `assets/icon/`; пакет берёт готовый `Ferma.icns`,
+поэтому для сборки они не нужны.
+
 ## Агенты
 
 Статусы сессий приходят от хуков агента. `fermactl hooks print` печатает фрагмент настроек хуков

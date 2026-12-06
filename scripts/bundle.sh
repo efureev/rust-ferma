@@ -15,6 +15,8 @@ app=target/Ferma.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/ferma target/release/fermad target/release/fermactl "$app/Contents/MacOS/"
+# The app icon, drawn by scripts/icon.py.
+cp assets/icon/Ferma.icns "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -24,6 +26,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>Ferma</string>
   <key>CFBundleDisplayName</key><string>Ferma</string>
   <key>CFBundleExecutable</key><string>ferma</string>
+  <key>CFBundleIconFile</key><string>Ferma</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$build</string>
