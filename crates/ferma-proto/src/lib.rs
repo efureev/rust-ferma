@@ -46,6 +46,8 @@ mod tests {
             Msg::Paste { session: 2, bytes: b"text" },
             Msg::PasteTaken { session: 2 },
             Msg::ReloadSettings,
+            Msg::Appearance { dark: true },
+            Msg::Appearance { dark: false },
             Msg::Copy {
                 request: 1,
                 session: 2,

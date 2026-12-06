@@ -860,6 +860,29 @@ fn settings_reload_reaches_running_and_new_sessions() {
 }
 
 #[test]
+fn the_system_theme_answers_with_the_appearance_the_window_reports() {
+    // FR-CFG-4: theme = "system"; the window tells fermad the appearance.
+    let d = Daemon::start_with(&[], "theme = \"system\"\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let go = d.dir.join("go");
+    let script = format!(
+        "stty raw -echo; while [ ! -f {} ]; do sleep 0.05; done; printf '\\033]11;?\\007'; head -c 24 | tr -dc 'a-z0-9:/'; echo; sleep 30",
+        go.display()
+    );
+    let id = new_session(&mut c, &["sh", "-c", &script]);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::Appearance { dark: false }).unwrap();
+    // Messages of one connection are handled in order; List on the same one proves the change is in.
+    w.send(&Msg::List).unwrap();
+    while !matches!(w.recv().unwrap(), Msg::Sessions(_)) {}
+    std::fs::write(&go, "").unwrap();
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "rgb:fafa/fafa/fafa");
+}
+
+#[test]
 fn a_paste_piece_is_answered_once_the_program_has_it() {
     // FR-IN-6: the window sends the next piece only after PasteTaken, so Ctrl+C can stop the rest.
     let d = Daemon::start(&[]);
