@@ -56,7 +56,10 @@ mod tests {
             Msg::Sessions(sessions.as_list()),
             Msg::SessionEvent { session: 1, event: Event::Notification { title: "t", body: "b" } },
             Msg::SessionEvent { session: 1, event: Event::Exited(-1) },
-            Msg::WindowState { active: 3, tabs: sessions.as_list() },
+            Msg::WindowState { window: 2, active: 3, unclaimed: 1, tabs: sessions.as_list() },
+            Msg::WindowAttach { window: 0, adopt: 7, cols: 80, rows: 24 },
+            Msg::TabToWindow { session: 7, window: 2, index: 1 },
+            Msg::WindowClose { into: 1 },
             Msg::Error { text: "нет такой сессии" },
         ];
         for m in &msgs {

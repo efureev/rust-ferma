@@ -254,13 +254,13 @@ fn window_tabs_are_kept_by_the_daemon() {
     let d = Daemon::start(&[]);
     let tabs = |c: &mut Conn| -> (u32, Vec<u32>) {
         loop {
-            if let Msg::WindowState { active, tabs } = c.recv().unwrap() {
+            if let Msg::WindowState { active, tabs, .. } = c.recv().unwrap() {
                 return (active, tabs.sessions().map(|s| s.unwrap().id).collect());
             }
         }
     };
     let mut w = d.conn(ClientKind::Window);
-    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     let (active, first) = tabs(&mut w);
     assert_eq!(first.len(), 1, "an empty window gets a shell");
     assert_eq!(active, first[0]);
@@ -272,8 +272,11 @@ fn window_tabs_are_kept_by_the_daemon() {
     let (_, moved) = tabs(&mut w);
     assert_eq!(moved, vec![two[1], two[0]]);
     drop(w);
+    // The window comes back once fermad has seen the old one go.
+    let mut ctl = d.conn(ClientKind::Ctl);
+    wait_for("the window to go", Duration::from_secs(5), || counter(&mut ctl, "daemon.clients") == 1);
     let mut again = d.conn(ClientKind::Window);
-    again.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    again.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     let (active2, restored) = tabs(&mut again);
     assert_eq!(restored, moved);
     assert_eq!(active2, two[1]);
@@ -293,7 +296,7 @@ fn closing_a_busy_tab_asks_first() {
     // FR-TAB-3.
     let d = Daemon::start(&[]);
     let mut w = d.conn(ClientKind::Window);
-    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     let id = loop {
         if let Msg::WindowState { active, .. } = w.recv().unwrap() {
             break active;
@@ -769,7 +772,7 @@ fn a_bell_flood_in_a_background_tab_keeps_the_window_connected() {
     let d = Daemon::start(&[]);
     let mut c = d.conn(ClientKind::Ctl);
     let mut w = d.conn(ClientKind::Window);
-    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     let _front = new_session(&mut c, &["sh", "-c", "sleep 60"]);
     let flood = new_session(&mut c, &["sh", "-c", "yes \"$(printf '\\007')\""]);
     let (mut bells, mut events) = (0u64, 0u64);
@@ -882,6 +885,105 @@ fn the_system_theme_answers_with_the_appearance_the_window_reports() {
     screen_until(&mut v, &mut m, "rgb:fafa/fafa/fafa");
 }
 
+type WinState = (u32, u32, u16, Vec<u32>);
+
+/// The next WindowState: window id, active tab, unclaimed windows, tabs.
+fn win_state(c: &mut Conn) -> WinState {
+    loop {
+        if let Msg::WindowState { window, active, unclaimed, tabs } = c.recv().unwrap() {
+            return (window, active, unclaimed, tabs.sessions().map(|s| s.unwrap().id).collect());
+        }
+    }
+}
+
+fn win_state_until(c: &mut Conn, ok: impl Fn(&WinState) -> bool) -> WinState {
+    loop {
+        let s = win_state(c);
+        if ok(&s) {
+            return s;
+        }
+    }
+}
+
+fn attach(d: &Daemon, adopt: u32) -> (Conn, WinState) {
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt, cols: 40, rows: 10 }).unwrap();
+    let s = win_state(&mut w);
+    (w, s)
+}
+
+#[test]
+fn windows_have_their_own_tabs_and_tabs_move_between_them() {
+    // FR-WIN-4.
+    let d = Daemon::start(&[]);
+    let (mut a, (wa, _, _, ta)) = attach(&d, 0);
+    let (mut b, (wb, _, _, tb)) = attach(&d, 0);
+    assert_ne!(wa, wb);
+    assert_eq!((ta.len(), tb.len()), (1, 1), "each new window gets its own shell");
+    assert_ne!(ta[0], tb[0]);
+    // A tab dragged from window A to the front of window B.
+    a.send(&Msg::TabToWindow { session: ta[0], window: wb, index: 0 }).unwrap();
+    let (_, active, _, moved) = win_state_until(&mut b, |s| s.3.len() == 2);
+    assert_eq!(moved, vec![ta[0], tb[0]]);
+    assert_eq!(active, ta[0], "the moved tab is in front");
+    win_state_until(&mut a, |s| s.3.is_empty());
+    // A new window around a tab of B.
+    let (mut c, (wc, active, _, tc)) = attach(&d, tb[0]);
+    assert_eq!((tc, active), (vec![tb[0]], tb[0]));
+    win_state_until(&mut b, |s| s.3 == vec![ta[0]]);
+    // Closing that window ends no session: its tab goes back to B.
+    c.send(&Msg::WindowClose { into: wb }).unwrap();
+    let (_, _, _, back) = win_state_until(&mut b, |s| s.3.len() == 2);
+    assert_eq!(back, vec![ta[0], tb[0]]);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    ctl.send(&Msg::List).unwrap();
+    let Msg::Sessions(list) = ctl.recv().unwrap() else { panic!() };
+    assert_eq!(list.sessions().count(), 2, "window {wc} closed without killing anything");
+}
+
+#[test]
+fn every_window_comes_back_after_the_app_quits() {
+    // FR-WIN-4, FR-TAB-9: the app quits with two windows and finds both again.
+    let d = Daemon::start(&[]);
+    let (a, (_, _, _, ta)) = attach(&d, 0);
+    let (b, (_, _, _, tb)) = attach(&d, 0);
+    drop((a, b));
+    let mut ctl = d.conn(ClientKind::Ctl);
+    wait_for("the windows to go", Duration::from_secs(5), || counter(&mut ctl, "daemon.clients") == 1);
+    let (_a2, (_, _, unclaimed, ta2)) = attach(&d, 0);
+    assert_eq!(ta2, ta);
+    assert_eq!(unclaimed, 1, "the app learns that one more window waits");
+    let (_b2, (_, _, unclaimed, tb2)) = attach(&d, 0);
+    assert_eq!(tb2, tb);
+    assert_eq!(unclaimed, 0);
+}
+
+#[test]
+fn focus_brings_forward_only_the_window_that_has_the_tab() {
+    // FR-WIN-4, FR-CLI-4: `fermactl focus` or a notification click.
+    let d = Daemon::start(&[]);
+    let (mut a, _) = attach(&d, 0);
+    let (mut b, (_, _, _, tb)) = attach(&d, 0);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    ctl.send(&Msg::Focus { session: tb[0] }).unwrap();
+    assert!(matches!(ctl.recv().unwrap(), Msg::Done));
+    let focus = |c: &mut Conn, within: Duration| {
+        c.set_read_timeout(Some(within)).unwrap();
+        let end = Instant::now() + within;
+        while Instant::now() < end {
+            match c.recv() {
+                Ok(Msg::SessionEvent { event: Event::Focus, .. }) => return true,
+                Ok(Msg::Screen(_)) => c.send(&Msg::FrameReady).unwrap(),
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+        false
+    };
+    assert!(focus(&mut b, Duration::from_secs(5)));
+    assert!(!focus(&mut a, Duration::from_millis(500)), "the other window stays where it is");
+}
+
 #[test]
 fn a_paste_piece_is_answered_once_the_program_has_it() {
     // FR-IN-6: the window sends the next piece only after PasteTaken, so Ctrl+C can stop the rest.
@@ -891,7 +993,7 @@ fn a_paste_piece_is_answered_once_the_program_has_it() {
     let stuck = new_session(&mut c, &["sh", "-c", "stty raw -echo; sleep 60"]);
     std::thread::sleep(Duration::from_millis(300));
     let mut w = d.conn(ClientKind::Window);
-    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     let piece = vec![b'x'; 64 * 1024];
     let taken = |w: &mut Conn, session: u32, within: Duration| {
         w.set_read_timeout(Some(within)).unwrap();
@@ -958,7 +1060,7 @@ fn a_bell_flood_does_not_resend_the_tab_list() {
     let d = Daemon::start(&[]);
     let mut c = d.conn(ClientKind::Ctl);
     let mut w = d.conn(ClientKind::Window);
-    w.send(&Msg::WindowAttach { cols: 40, rows: 10 }).unwrap();
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     for _ in 0..20 {
         new_session(&mut c, &["sh", "-c", "sleep 60"]);
     }
