@@ -797,7 +797,88 @@ impl App {
         keys::Modes { app_cursor: s.mirror.modes.contains(Modes::APP_CURSOR), kitty: s.mirror.kitty_flags }
     }
 
+    /// The shortcut of a key event as [keys] writes it (FR-CFG-5): the key by its place on
+    /// a US keyboard, so a shortcut works in any layout, as menu shortcuts do.
+    fn shortcut_of(e: &NSEvent) -> Option<ferma_config::Shortcut> {
+        let flags = modifier_flags(e);
+        let key = match e.keyCode() {
+            36 | 76 => "enter".to_string(),
+            48 => "tab".into(),
+            49 => "space".into(),
+            51 => "backspace".into(),
+            53 => "escape".into(),
+            117 => "delete".into(),
+            115 => "home".into(),
+            119 => "end".into(),
+            116 => "pageup".into(),
+            121 => "pagedown".into(),
+            123 => "left".into(),
+            124 => "right".into(),
+            125 => "down".into(),
+            126 => "up".into(),
+            122 => "f1".into(),
+            120 => "f2".into(),
+            99 => "f3".into(),
+            118 => "f4".into(),
+            96 => "f5".into(),
+            97 => "f6".into(),
+            98 => "f7".into(),
+            100 => "f8".into(),
+            101 => "f9".into(),
+            109 => "f10".into(),
+            103 => "f11".into(),
+            111 => "f12".into(),
+            code => keys::qwerty(code)
+                .or_else(|| e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next()))?
+                .to_lowercase()
+                .to_string(),
+        };
+        Some(ferma_config::Shortcut {
+            cmd: flags.contains(NSEventModifierFlags::Command),
+            ctrl: flags.contains(NSEventModifierFlags::Control),
+            alt: flags.contains(NSEventModifierFlags::Option),
+            shift: flags.contains(NSEventModifierFlags::Shift),
+            key,
+        })
+    }
+
+    /// A shortcut of [keys] runs its action; true when the key is taken (FR-CFG-5).
+    /// Called before the menu sees the key, so a binding can replace a menu shortcut.
+    pub fn key_binding(&mut self, e: &NSEvent) -> bool {
+        if self.config.keys.is_empty() || !self.marked.is_empty() || self.renaming.is_some() {
+            return false;
+        }
+        let Some(action) = Self::shortcut_of(e).and_then(|s| self.config.key_action(&s).cloned()) else { return false };
+        use ferma_config::KeyAction as A;
+        match action {
+            A::NewWindow => open_new_window(0),
+            A::NewTab => self.new_tab(),
+            A::CloseTab => self.close_tab(false),
+            A::NextTab => self.cycle_tab(1),
+            A::PreviousTab => self.cycle_tab(-1),
+            A::NextWaiting => self.next_waiting(),
+            A::Tab(n) => self.select_tab_number(n as usize),
+            A::ClearHistory => self.clear_history(),
+            A::Copy => self.copy(),
+            A::Paste => self.paste(),
+            A::SelectAll => self.select_all(),
+            A::Bigger => self.font_step(1.0),
+            A::Smaller => self.font_step(-1.0),
+            A::ResetFont => self.font_step(0.0),
+            A::Settings => later(|a| a.show_settings(None)),
+            A::MoveTabToNewWindow => self.move_tab_to_new_window(),
+            A::MergeWindows => merge_all(),
+            A::Nothing => {}
+            A::Text(t) => self.input(t.as_bytes()),
+        }
+        true
+    }
+
     pub fn key_down(&mut self, e: &NSEvent) -> KeyOutcome {
+        // Shortcuts without Cmd come here rather than to performKeyEquivalent.
+        if self.key_binding(e) {
+            return KeyOutcome::Handled;
+        }
         let flags = modifier_flags(e);
         if flags.contains(NSEventModifierFlags::Command) {
             // Cmd+Home/End and Cmd+PgUp/PgDn move through the history (FR-HIS-1).

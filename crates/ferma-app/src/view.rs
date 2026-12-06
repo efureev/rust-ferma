@@ -45,6 +45,13 @@ define_class!(
             true
         }
 
+        /// [keys] shortcuts come before the menu (FR-CFG-5); otherwise the menu gets the key.
+        #[unsafe(method(performKeyEquivalent:))]
+        fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
+            let key_window = self.window().is_some_and(|w| w.isKeyWindow());
+            key_window && app::with_window(*self.ivars(), |a| a.key_binding(event)).unwrap_or(false)
+        }
+
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             if app::with_window(*self.ivars(), |a| a.key_down(event)) == Some(KeyOutcome::Interpret) {

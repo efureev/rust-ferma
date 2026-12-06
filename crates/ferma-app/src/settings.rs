@@ -412,6 +412,9 @@ impl SettingsWindow {
         let mut r = panes.next().unwrap();
         let meta = r.popup("Option key acts as Meta:", &["Left Option", "Right Option", "Both", "None"]);
         r.note("The other Option key types special characters (for example, Option+E).");
+        r.y += 12.0;
+        r.label("Shortcuts:");
+        r.note("Your own shortcuts go into the [keys] section of the settings file, for example \"cmd+shift+d\" = \"new_window\" (README, Settings).");
         let keyboard = r;
 
         let mut r = panes.next().unwrap();

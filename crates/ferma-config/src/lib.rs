@@ -31,6 +31,128 @@ pub struct Colors {
     pub palette: [Option<[u8; 3]>; 16],
 }
 
+/// A key with modifiers, as written in [keys] (FR-CFG-5): "cmd+shift+t", "ctrl+enter".
+/// The key is a lower-case character or a name (enter, tab, space, escape, backspace,
+/// delete, home, end, pageup, pagedown, left, right, up, down, f1…f12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortcut {
+    pub cmd: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub key: String,
+}
+
+const KEY_NAMES: [&str; 13] = [
+    "enter",
+    "tab",
+    "space",
+    "escape",
+    "backspace",
+    "delete",
+    "home",
+    "end",
+    "pageup",
+    "pagedown",
+    "left",
+    "right",
+    "up",
+];
+
+impl Shortcut {
+    pub fn parse(text: &str) -> Option<Shortcut> {
+        let text = text.trim().to_lowercase();
+        // "cmd++": the key is the plus sign itself.
+        let (mods, key) = match text.strip_suffix("++") {
+            Some(m) => (m, "+".to_string()),
+            None => {
+                let (m, k) = text.rsplit_once('+').unwrap_or(("", &text));
+                (m, k.to_string())
+            }
+        };
+        let mut s = Shortcut { cmd: false, ctrl: false, alt: false, shift: false, key: String::new() };
+        for m in mods.split('+').filter(|m| !m.is_empty()) {
+            match m {
+                "cmd" | "command" => s.cmd = true,
+                "ctrl" | "control" => s.ctrl = true,
+                "alt" | "opt" | "option" => s.alt = true,
+                "shift" => s.shift = true,
+                _ => return None,
+            }
+        }
+        s.key = match key.as_str() {
+            "return" => "enter".into(),
+            "esc" => "escape".into(),
+            "pgup" => "pageup".into(),
+            "pgdn" => "pagedown".into(),
+            k if k.chars().count() == 1 || KEY_NAMES.contains(&k) || k == "down" => k.into(),
+            k if k.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n)) => {
+                k.into()
+            }
+            _ => return None,
+        };
+        Some(s)
+    }
+}
+
+/// What a shortcut of [keys] does (FR-CFG-5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    NewWindow,
+    NewTab,
+    CloseTab,
+    NextTab,
+    PreviousTab,
+    NextWaiting,
+    /// Tab 1…8; 9 is the last one.
+    Tab(u8),
+    ClearHistory,
+    Copy,
+    Paste,
+    SelectAll,
+    Bigger,
+    Smaller,
+    ResetFont,
+    Settings,
+    MoveTabToNewWindow,
+    MergeWindows,
+    /// The shortcut does nothing, not even what the menu gives it.
+    Nothing,
+    /// These bytes go to the program ("text:" in the file; \e is Escape).
+    Text(String),
+}
+
+impl KeyAction {
+    pub fn parse(text: &str) -> Option<KeyAction> {
+        if let Some(t) = text.strip_prefix("text:") {
+            return Some(KeyAction::Text(t.to_string()));
+        }
+        Some(match text.trim() {
+            "new_window" => KeyAction::NewWindow,
+            "new_tab" => KeyAction::NewTab,
+            "close_tab" => KeyAction::CloseTab,
+            "next_tab" => KeyAction::NextTab,
+            "previous_tab" => KeyAction::PreviousTab,
+            "next_waiting" => KeyAction::NextWaiting,
+            "clear_history" => KeyAction::ClearHistory,
+            "copy" => KeyAction::Copy,
+            "paste" => KeyAction::Paste,
+            "select_all" => KeyAction::SelectAll,
+            "bigger" => KeyAction::Bigger,
+            "smaller" => KeyAction::Smaller,
+            "reset_font" => KeyAction::ResetFont,
+            "settings" => KeyAction::Settings,
+            "move_tab_to_new_window" => KeyAction::MoveTabToNewWindow,
+            "merge_windows" => KeyAction::MergeWindows,
+            "none" => KeyAction::Nothing,
+            t => match t.strip_prefix("tab_").and_then(|n| n.parse::<u8>().ok()) {
+                Some(n) if (1..=9).contains(&n) => KeyAction::Tab(n),
+                _ => return None,
+            },
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     pub font: String,
@@ -56,6 +178,15 @@ pub struct Config {
     pub notifications: bool,
     /// FR-AG-5: at most one notification per session in this many seconds.
     pub notify_interval: f64,
+    /// FR-CFG-5: shortcuts of [keys], later lines over earlier ones.
+    pub keys: Vec<(Shortcut, KeyAction)>,
+}
+
+impl Config {
+    /// What `shortcut` is bound to in [keys], if anything.
+    pub fn key_action(&self, shortcut: &Shortcut) -> Option<&KeyAction> {
+        self.keys.iter().rev().find(|(s, _)| s == shortcut).map(|(_, a)| a)
+    }
 }
 
 impl Config {
@@ -104,6 +235,7 @@ impl Default for Config {
             idle_after: 5.0,
             notifications: true,
             notify_interval: 30.0,
+            keys: Vec::new(),
         }
     }
 }
@@ -149,6 +281,7 @@ fn parse_string(s: &str) -> Option<(String, &str)> {
             '"' => return Some((out, &s[i + 1..])),
             '\\' => match chars.next()?.1 {
                 'n' => out.push('\n'),
+                'e' => out.push('\x1b'),
                 't' => out.push('\t'),
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),
@@ -240,7 +373,9 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
             warnings.push(format!("line {at}: expected key = value"));
             continue;
         };
+        // A quoted key, as TOML wants for "cmd+shift+t" in [keys].
         let key = key.trim();
+        let key = key.strip_prefix('"').and_then(|k| k.strip_suffix('"')).unwrap_or(key);
         let full = if section.is_empty() { key.to_string() } else { format!("{section}.{key}") };
         let Some(v) = parse_value(value) else {
             warnings.push(format!("line {at}: cannot read the value of {full}"));
@@ -300,6 +435,12 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("session.idle_after", Num(n)) if (0.5..=3600.0).contains(&n) => c.idle_after = n,
         ("notifications.enabled", Bool(b)) => c.notifications = b,
         ("notifications.min_interval", Num(n)) if (0.0..=3600.0).contains(&n) => c.notify_interval = n,
+        (k, Str(s)) if k.starts_with("keys.") => {
+            let (Some(shortcut), Some(action)) = (Shortcut::parse(&k["keys.".len()..]), KeyAction::parse(&s)) else {
+                return false;
+            };
+            c.keys.push((shortcut, action));
+        }
         (k, Str(s)) if k.starts_with("colors.") => {
             let Some(rgb) = hex_color(&s) else { return false };
             let name = &k["colors.".len()..];
@@ -937,5 +1078,39 @@ mod tests {
         assert_eq!(parse("theme = \"light\"").0.resolved(true).theme, ThemeName::Light);
         let text = edit("", &Config::default(), &c);
         assert_eq!(text, "theme = \"system\"\n");
+    }
+
+    #[test]
+    fn shortcuts_of_the_keys_section() {
+        // FR-CFG-5.
+        let (c, w) = parse(
+            r#"
+            [keys]
+            "cmd+shift+t" = "new_window"
+            "ctrl+alt+return" = "text:\e[13;7u"
+            "cmd+k" = "none"
+            "Option+F5" = "tab_9"
+            "cmd++" = "bigger"
+            "cmd+shift+t" = "new_tab"
+            "hyper+x" = "new_tab"
+            "cmd+x" = "fly"
+            "#,
+        );
+        assert_eq!(w.len(), 2, "{w:?}");
+        let sc = |s: &str| Shortcut::parse(s).unwrap();
+        // A later line wins over an earlier one for the same shortcut.
+        assert_eq!(c.key_action(&sc("shift+cmd+t")), Some(&KeyAction::NewTab));
+        assert_eq!(c.key_action(&sc("ctrl+opt+enter")), Some(&KeyAction::Text("\x1b[13;7u".into())));
+        assert_eq!(c.key_action(&sc("cmd+k")), Some(&KeyAction::Nothing));
+        assert_eq!(c.key_action(&sc("alt+f5")), Some(&KeyAction::Tab(9)));
+        assert_eq!(c.key_action(&sc("cmd++")), Some(&KeyAction::Bigger));
+        assert_eq!(c.key_action(&sc("cmd+j")), None);
+        assert!(Shortcut::parse("cmd+f13").is_none());
+        assert!(Shortcut::parse("cmd+shift").is_none());
+        // The settings window does not touch [keys].
+        let text = "[keys]\n\"cmd+k\" = \"none\"\n";
+        let old = parse(text).0;
+        let new = Config { theme: ThemeName::Light, ..old.clone() };
+        assert_eq!(edit(text, &old, &new), "theme = \"light\"\n\n[keys]\n\"cmd+k\" = \"none\"\n");
     }
 }

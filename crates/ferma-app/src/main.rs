@@ -139,6 +139,56 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     app.setMainMenu(Some(&bar));
 }
 
+/// One press for FERMA_DEBUG_KEYS: "cmd+shift+d" → a key down to the key window.
+fn debug_key(press: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(s) = ferma_config::Shortcut::parse(press) else {
+        eprintln!("ferma: FERMA_DEBUG_KEYS: cannot read {press}");
+        return;
+    };
+    let Some(code) = (0u16..128).find(|&c| ferma_app::keys::qwerty(c).is_some_and(|k| k.to_string() == s.key)) else {
+        eprintln!("ferma: FERMA_DEBUG_KEYS: no key code for {}", s.key);
+        return;
+    };
+    let mut flags = NSEventModifierFlags::empty();
+    for (on, f) in [
+        (s.cmd, NSEventModifierFlags::Command),
+        (s.ctrl, NSEventModifierFlags::Control),
+        (s.alt, NSEventModifierFlags::Option),
+        (s.shift, NSEventModifierFlags::Shift),
+    ] {
+        if on {
+            flags |= f;
+        }
+    }
+    let app = NSApplication::sharedApplication(mtm);
+    // The first window, key or not: AppKit drops key events while another app has the focus.
+    let Some(target) = app.windows().iter().find(|w| w.isVisible() && w.title().to_string() != "Settings") else {
+        return;
+    };
+    let window = target.windowNumber();
+    let chars = NSString::from_str(&s.key);
+    let event = objc2_app_kit::NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        objc2_app_kit::NSEventType::KeyDown,
+        objc2_foundation::NSPoint::new(0.0, 0.0),
+        flags,
+        0.0,
+        window,
+        None,
+        &chars,
+        &chars,
+        false,
+        code,
+    );
+    // The order NSApplication uses: the window's key equivalents, the menu, then keyDown.
+    if let Some(e) = event
+        && !target.performKeyEquivalent(&e)
+        && !app.mainMenu().is_some_and(|m| m.performKeyEquivalent(&e))
+    {
+        target.sendEvent(&e);
+    }
+}
+
 fn fatal(mtm: MainThreadMarker, text: &str) -> ! {
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str("Ferma cannot start"));
@@ -234,6 +284,18 @@ fn main() {
                     other => eprintln!("ferma: FERMA_DEBUG_ACTIONS: no action {other}"),
                 },
             });
+        }
+    }
+    // FERMA_DEBUG_KEYS="cmd+d\nctrl+shift+e": key presses made inside the app, one a second,
+    // through the path AppKit takes (the window's key equivalents, the menu, keyDown);
+    // FR-CFG-5 checks without a keyboard and without the focus.
+    if let Ok(presses) = std::env::var("FERMA_DEBUG_KEYS") {
+        for (i, press) in presses.lines().map(str::to_string).enumerate() {
+            let Ok(t) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(3000 + 1000 * i as u64))
+            else {
+                continue;
+            };
+            let _ = dispatch2::DispatchQueue::main().after(t, move || debug_key(&press));
         }
     }
     // FERMA_DEBUG_SETTINGS=<pane name or number>: open the settings window at start, for checks.
