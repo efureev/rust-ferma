@@ -167,7 +167,8 @@ fn debug_key(press: &str) {
         return;
     };
     let window = target.windowNumber();
-    let chars = NSString::from_str(&s.key);
+    // A real key down carries what the key types with Shift ("}" for Shift+]); menus match on it.
+    let chars = NSString::from_str(&if s.shift { ferma_config::with_shift(&s.key) } else { s.key.clone() });
     let event = objc2_app_kit::NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         objc2_app_kit::NSEventType::KeyDown,
         objc2_foundation::NSPoint::new(0.0, 0.0),

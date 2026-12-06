@@ -43,6 +43,19 @@ pub struct Shortcut {
     pub key: String,
 }
 
+/// What Shift and `base` type on a US keyboard: "]" → "}", "d" → "D". AppKit
+/// reports this in `charactersIgnoringModifiers`, and menus match on it.
+pub fn with_shift(base: &str) -> String {
+    let mut chars = base.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) => match SHIFTED.iter().find(|(_, b)| *b == c) {
+            Some((s, _)) => s.to_string(),
+            None => c.to_uppercase().collect(),
+        },
+        _ => base.to_string(),
+    }
+}
+
 const KEY_NAMES: [&str; 14] = [
     "enter",
     "tab",
@@ -1160,5 +1173,15 @@ mod tests {
         let old = parse(text).0;
         let new = Config { theme: ThemeName::Light, ..old.clone() };
         assert_eq!(edit(text, &old, &new), "theme = \"light\"\n\n[keys]\n\"cmd+k\" = \"none\"\n");
+    }
+
+    #[test]
+    fn shift_types_the_upper_symbol_of_the_key() {
+        assert_eq!(with_shift("]"), "}");
+        assert_eq!(with_shift("="), "+");
+        assert_eq!(with_shift("1"), "!");
+        assert_eq!(with_shift("d"), "D");
+        assert_eq!(with_shift("enter"), "enter", "a named key stays as it is");
+        assert_eq!(with_shift("ü"), "Ü");
     }
 }
