@@ -71,6 +71,24 @@ idle_after = 5              # тишина, после которой сесси
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
 
+### Сочетания клавиш
+
+`[keys]` назначает сочетанию действие (FR-CFG-5); назначение главнее меню, поэтому может заменить сочетание из меню.
+Клавиша — та, что стоит на этом месте американской клавиатуры, поэтому сочетания работают в любой раскладке.
+
+```toml
+[keys]
+"cmd+shift+d" = "new_window"
+"cmd+k" = "none"                     # сочетание ничего не делает
+"ctrl+alt+enter" = "text:\e[13;7u"   # эти байты уходят программе; \e — Escape
+```
+
+Модификаторы: `cmd`, `ctrl`, `alt` (`opt`), `shift`. Клавиши: символ, `enter`, `tab`, `space`, `escape`, `backspace`,
+`delete`, `home`, `end`, `pageup`, `pagedown`, стрелки `left` `right` `up` `down`, `f1`…`f12`. Действия: `new_window`,
+`new_tab`, `close_tab`, `next_tab`, `previous_tab`, `next_waiting`, `tab_1`…`tab_9` (9 — последняя), `clear_history`, `copy`,
+`paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `none`,
+`text:…`.
+
 ## Документация
 
 У каждого документа есть английская версия рядом (`*.md` без `.ru`).

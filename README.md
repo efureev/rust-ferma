@@ -71,6 +71,24 @@ idle_after = 5              # silence after which a session counts as idle
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
 
+### Shortcuts
+
+`[keys]` binds a shortcut to an action (FR-CFG-5); a binding comes before the menu, so it can replace a menu shortcut.
+The key is the one at that place on a US keyboard, so shortcuts work in any layout.
+
+```toml
+[keys]
+"cmd+shift+d" = "new_window"
+"cmd+k" = "none"                     # the shortcut does nothing
+"ctrl+alt+enter" = "text:\e[13;7u"   # these bytes go to the program; \e is Escape
+```
+
+Modifiers: `cmd`, `ctrl`, `alt` (`opt`), `shift`. Keys: a character, `enter`, `tab`, `space`, `escape`, `backspace`,
+`delete`, `home`, `end`, `pageup`, `pagedown`, arrows `left` `right` `up` `down`, `f1`…`f12`. Actions: `new_window`,
+`new_tab`, `close_tab`, `next_tab`, `previous_tab`, `next_waiting`, `tab_1`…`tab_9` (9 — the last), `clear_history`, `copy`,
+`paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `none`,
+`text:…`.
+
 ## Documentation
 
 Every document has a Russian copy next to it (`*.ru.md`).

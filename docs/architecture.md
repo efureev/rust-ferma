@@ -282,6 +282,9 @@ Window → Merge All Windows; a tab dragged out of the tab bar goes into the win
 
 - Key presses are encoded in the client (xterm and the kitty protocol according to the current session modes from `Screen`)
   and go out in `Input`.
+- Shortcuts of `[keys]` (FR-CFG-5): the view checks them in `performKeyEquivalent:`, before the menu, and again in
+  `keyDown:` for keys without Cmd. A shortcut is the modifiers plus the key at that place on a US keyboard
+  (`keys::qwerty`), so it works in any layout; `none` takes the key away, `text:` sends bytes to the program.
 - IME: the view has its own `NSTextInputClient`; the composition string is drawn over the cursor, the candidate window
   is placed by the cursor rectangle.
 - Paste: text is stripped of ESC in mode 2004 (FR-IN-5) and sent in `Paste` chunks of 64 KiB;
