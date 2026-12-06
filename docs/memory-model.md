@@ -116,12 +116,23 @@ When the hot history exceeds the limit, the oldest row is encoded into compact f
   link changes, minimal SGR and OSC 8.
 
 Rows are collected into a block of about 64 KiB before compression; the block is compressed with lz4. Encoding is done by the
-I/O thread (it is fast); the row's slot in the ring is taken by a new row.
+I/O thread (it is fast); the row's slot in the ring is taken by a new row. A plain ASCII cell in the current style and
+link — one mask and compare of the cell's bits — goes out as its byte; anything else takes the full way. The test
+`the_fast_way_encodes_rows_as_the_full_way` (row.rs) checks that both ways give the same bytes.
+
+A warm block lives in a buffer of whole 16 KiB pages, and the warm budget counts the buffer, not the compressed
+length: at most a page more per block. When a block has gone to disk, its buffer goes back to a small pool (at most
+33 blocks' worth, enough for everything the history thread can report at once) and takes the next block. Blocks
+allocated on the I/O thread and freed on the history thread left the allocator holding freed memory in the footprint:
+`fermad` peaked at 20 MB on a 1 GB stream and at 37 MB after 3 GB; with the pool, 15 MB (testing.md, 2.1). A block on its way to disk
+is shared with the history thread (`Arc`), not copied. The pool is freed when the session goes quiet (the threshold of
+the idle status), on memory pressure and when the history is cleared.
 
 ### 6.2 Warm → cold
 
 When the warm tier of a session or of all sessions exceeds the budget, the oldest blocks are handed to the history
-thread: it recompresses them with zstd (level 3) and appends them to the session's segment file.
+thread: it recompresses them with zstd (level 3) and appends them to the session's segment file. The thread keeps
+its zstd context and its buffers between blocks.
 
 **Segment file:** a header (`FRMH`, version 2), then blocks
 `u32 length | u32 crc32 | u64 first row | u32 row count | u32 uncompressed length | zstd data`.

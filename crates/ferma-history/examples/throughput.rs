@@ -1,10 +1,16 @@
 //! Core and history throughput on a file, fed in 64 KiB chunks as fermad reads a PTY.
+//! Line feeds become CR LF, as the terminal driver's ONLCR turns them for `cat`; the
+//! converted copy is kept next to the file and read in chunks, so the peak memory of
+//! the process (`/usr/bin/time -l`) is the terminal's and the history's.
 //!
 //!     cargo run --release -p ferma-history --example throughput -- <file> [none|history] [COLSxROWS]
 
-use std::time::Instant;
+use std::io::Read;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use ferma_core::{Config, NoScrollback, Terminal};
+use ferma_core::{Config, NoScrollback, Scrollback, Terminal};
 use ferma_history::{Budgets, History, Worker};
 
 fn main() {
@@ -15,28 +21,78 @@ fn main() {
         .next()
         .and_then(|s| s.split_once('x').and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?))))
         .unwrap_or((120, 40));
-    let bytes = std::fs::read(&path).expect("read the file");
+    let crlf = format!("{path}.crlf");
+    if !std::path::Path::new(&crlf).exists() {
+        let raw = std::fs::read(&path).expect("read the file");
+        let mut bytes = Vec::with_capacity(raw.len() + raw.len() / 32);
+        for &b in &raw {
+            if b == b'\n' {
+                bytes.push(b'\r');
+            }
+            bytes.push(b);
+        }
+        std::fs::write(&crlf, bytes).expect("write the CR LF copy");
+    }
+    let mut input = std::fs::File::open(&crlf).expect("open the CR LF copy");
+    let mut chunk = vec![0u8; 64 * 1024];
     let mut t = Terminal::new(cols, rows, Config::default());
-    let start = Instant::now();
     match mode.as_str() {
         "history" => {
             let dir = std::env::temp_dir().join(format!("ferma-throughput-{}", std::process::id()));
-            let worker = Worker::start(Box::new(|| {}));
+            // As fermad: the worker wakes the loop, which then collects finished writes.
+            let woken = Arc::new(AtomicBool::new(false));
+            let flag = Arc::clone(&woken);
+            let worker = Worker::start(Box::new(move || flag.store(true, Ordering::Release)));
             let mut h = History::new(1, dir.clone(), Budgets::default(), Some(worker));
-            for chunk in bytes.chunks(64 * 1024) {
-                t.advance(chunk, &mut h);
+            let start = Instant::now();
+            let len = run(&mut input, &mut chunk, &mut t, &mut h, |h| {
+                if woken.swap(false, Ordering::AcqRel) {
+                    h.collect();
+                }
+            });
+            report(len, start.elapsed().as_secs_f64(), &mode);
+            // The worker finishes what is queued.
+            let settle = Instant::now();
+            while h.warm_bytes() > Budgets::default().warm + 2 * 1024 * 1024 && settle.elapsed().as_secs() < 30 {
+                std::thread::sleep(Duration::from_millis(5));
+                h.collect();
             }
-            let secs = start.elapsed().as_secs_f64();
-            report(bytes.len(), secs, &mode);
+            println!("worker caught up {:.2} s after the input ended", settle.elapsed().as_secs_f64());
+            let (first, end) = h.range();
+            println!(
+                "history rows {first}..{end} ({} kept), warm {} KiB, cold {} MiB, warning: {:?}",
+                end - first,
+                h.warm_bytes() / 1024,
+                h.cold_bytes() / (1024 * 1024),
+                h.warning
+            );
             drop(h);
             let _ = std::fs::remove_dir_all(dir);
         }
         _ => {
-            for chunk in bytes.chunks(64 * 1024) {
-                t.advance(chunk, &mut NoScrollback);
-            }
-            report(bytes.len(), start.elapsed().as_secs_f64(), &mode);
+            let start = Instant::now();
+            let len = run(&mut input, &mut chunk, &mut t, &mut NoScrollback, |_| {});
+            report(len, start.elapsed().as_secs_f64(), &mode);
         }
+    }
+}
+
+fn run<S: Scrollback>(
+    input: &mut std::fs::File,
+    chunk: &mut [u8],
+    t: &mut Terminal,
+    sink: &mut S,
+    mut after: impl FnMut(&mut S),
+) -> usize {
+    let mut len = 0;
+    loop {
+        let n = input.read(chunk).expect("read");
+        if n == 0 {
+            return len;
+        }
+        len += n;
+        t.advance(&chunk[..n], sink);
+        after(sink);
     }
 }
 

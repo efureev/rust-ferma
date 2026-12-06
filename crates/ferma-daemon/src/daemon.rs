@@ -1370,6 +1370,9 @@ impl Daemon {
             return;
         }
         let mut left = false;
+        for s in self.sessions.iter_mut().flatten() {
+            s.history.trim();
+        }
         for s in self.sessions.iter_mut().flatten().filter(|s| s.history.disk_enabled()) {
             while s.history.spill_oldest() {}
             left |= s.history.disk_enabled() && s.history.warm_only_bytes() > 0;
@@ -1697,6 +1700,9 @@ impl Daemon {
             }
             if s.idle_armed && now >= s.last_output + idle_after {
                 s.idle_armed = false;
+                // The stream stopped: its spare block buffers go back to the allocator,
+                // for other sessions (the footprint keeps them until memory is short).
+                s.history.trim();
                 if s.set_status(Status::Idle, Source::Heuristic, "") {
                     idle.push(s.id);
                 }

@@ -362,7 +362,8 @@ controls are executed directly, as the parser would. ESC, other text and anythin
 `advance_until_terminated` runs it until a sequence ends with the parser back in ground —
 `csi_dispatch`, `esc_dispatch` and a BEL-terminated `osc_dispatch` always leave it there. Other endings (CAN, SUB,
 a DCS) are not marked, and the text after them stays on the parser path until the next marked ending: an error
-there costs speed, not correctness. Result: 1.16 GB/s. The differential test `fast_path_matches_the_parser`
+there costs speed, not correctness. Result: 2.1 GB/s on lines of base64 and 1.7 GB/s on log lines, fed as `cat`
+delivers them (CR LF); with history, 850 and 520 MB/s (testing.md, 2.1). The differential test `fast_path_matches_the_parser`
 (tests/fuzz.rs) feeds random input in random chunks with resizes to a terminal with the fast path and to one
 without it and compares everything observable after every chunk.
 

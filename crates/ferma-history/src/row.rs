@@ -61,16 +61,33 @@ pub fn encode_row(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>
     let end = row.cells.iter().rposition(visible).map_or(0, |i| i + 1);
     let mut style = StyleId::DEFAULT;
     let mut link = 0u16;
+    scratch.reserve(end);
+    // The bits a plain ASCII cell has in the current style and link: anything else in
+    // them (another style or link, a wide kind, a cluster, a code point of 0x80 or more,
+    // an empty cell) takes the full way below.
+    let plain = |style: StyleId, link: u16| {
+        let mask = !0x7F_u64;
+        let want = ferma_core::Cell::blank(style).with_link(link).raw();
+        (mask, want)
+    };
+    let (mut mask, mut want) = plain(style, link);
     for &cell in &row.cells[..end] {
+        let raw = cell.raw();
+        if raw & mask == want && raw & 0x7F != 0 {
+            scratch.push(raw as u8);
+            continue;
+        }
         if cell.kind() == CellKind::WideTail {
             continue;
         }
         if cell.style() != style {
             style = cell.style();
             sgr(scratch, row.styles.get(style));
+            (mask, want) = plain(style, link);
         }
         if cell.link() != link {
             link = cell.link();
+            (mask, want) = plain(style, link);
             scratch.extend_from_slice(b"\x1b]8;");
             if let Some(l) = row.links.get(link) {
                 if let Some(id) = &l.id {

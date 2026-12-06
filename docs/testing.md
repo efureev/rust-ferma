@@ -140,6 +140,10 @@ whole project is measured by `cargo llvm-cov --workspace --features ferma-app/ap
 | The same after the cursor became a Core Animation layer (2026-12-06, same method) | CPU 0.01 s per 30 s, as without blinking; footprint 45 MB with and without blinking | NFR-IDLE-2 — met |
 | Input latency (2026-12-06; [keylat](https://github.com/efureev/rust-keylat) 6c6fa36, self-test passed: a 50 ms bait delay measured as 48.6 ms; release build on its own socket, `cat`, cursor not blinking, window 960×652 pt on the external 6016×3384 display, refresh rate not determined; 200 presses) | min 5.3, p50 11.9, mean 13.1, p90 19.9, p99 23.9, max 24.1 ms; 0 lost. keylat's own bait window (plain AppKit drawing) on the same Mac: mean 12.6, p50 12.2, p99 21.9 ms | NFR-PERF-4 — not decided: Alacritty not measured yet; compared below |
 | Input latency against Alacritty and iTerm2 (2026-12-06; keylat 0.1.1; built-in display, ProMotion; the three windows 960×652 pt at the same place, `cat`, cursor not blinking; 3 runs × 200 presses each, in rotating order) | p50 / mean / p90 / p99, ms: Ferma 9.7 / 10.3 / 14.5 / 22.1; Alacritty 0.17.0 11.1 / 11.5 / 16.3 / 22.1; iTerm2 3.7.9 11.8 / 11.9 / 16.5 / 23.9. Means per run: Ferma 10.2, 10.3, 10.3; Alacritty 11.0, 11.2, 12.1; iTerm2 12.1, 11.5, 12.2. No press lost | NFR-PERF-4 — met: Ferma's worst run is better than Alacritty's best |
+| Throughput without a window (2026-12-06; `throughput` example, 120×40, the file fed in 64 KiB chunks as `cat` delivers it through the PTY, LF as CR LF; base64 of random bytes in 120-character lines, 1 GB, and log lines of about 85 characters, 775 MB; before = 188b43f) | Core alone: 267 → 2100 MB/s (base64), 250 → 1700 MB/s (log). Core with history: 179 → 850 MB/s, 150 → 520 MB/s. Peak footprint of the process with history: 23 and 29 → 15–31 MB, median 18 of 8 runs (base64; the spread is how far the history thread lags behind), 16 → 14 MB (log); 14 MB of it live | NFR-PERF-1 ≥ 1 GB/s — met |
+| Where the time went, before (`sample`) | core: 85% in `vte`'s `print` per character → fast path (architecture.md, 7); history: encoding every cell the full way, a copy of every block sent to disk, a new zstd context per block | — |
+| The kernel's ceiling: `cat` of 1 GB into a PTY, read and discarded (ad-hoc tool, not kept) | ~350 MB/s, about 1 KiB per read | — |
+| 1 GB `cat` in the window, before and after in turns (2026-12-06; the setup of 2.2, two runs each) | 8.05 → 4.9 s; CPU time 9.0 → 4.8 s; `fermad` peak 20.5 → 15.0 MB; window and `fermad` 10 s after: 74 → 68 MB. The window's peak of ~150 MB is the Metal driver's graphics memory while it draws ("owned unmapped (graphics)" in `vmmap`); once drawing stops it is marked reclaimable and leaves the footprint | NFR-MEM-4 (`fermad` ≤ 2.3 + 8.4 + 8 = 18.7 MB) — met after, not before |
 
 ## 2.2 Against other terminals (2026-12-06)
 
@@ -151,11 +155,14 @@ processes' CPU time from `ps`; one run per terminal.
 
 | Terminal | CPU idle (last 25 s) | Memory idle | 1 GB `cat` | CPU time for it | Memory peak | Memory 10 s after |
 |---|---|---|---|---|---|---|
-| Ferma (window + `fermad`) | < 0.1% | 52 MB | 8.2 s | 8.5 s | 166 MB | 76 MB |
+| Ferma (window + `fermad`) | < 0.1% | 50 MB | 4.9 s | 4.8 s | 158 MB | 68 MB |
 | Alacritty 0.17.0 | < 0.1% | 84 MB | 6.8 s | 7.7 s | 295 MB | 135 MB |
 | iTerm2 3.7.9 (all its processes) | 0.86% | 220 MB | 9.4 s | 19.8 s | 283 MB | 278 MB |
 | Terminal (macOS 27.2) | < 0.1% | 68 MB | 20.0 s | 20.9 s | 1225 MB | 1198 MB |
 
+- Ferma: after the speed-up of 2026-12-06, the mean of two runs; before it, the same setup gave 8.2 s, 8.5 s, 166 MB and
+  76 MB (2.1 has both, measured in turns). Most of its peak is the Metal driver's graphics memory while the window
+  draws (2.1).
 - Idle CPU below 0.1% is below what `ps` can tell (0.01 s per 25 s).
 - History differs by default: Ferma keeps the whole output (warm tier in memory, cold tier on disk), Terminal keeps it
   all in memory, which is its 1.2 GB.
@@ -200,7 +207,7 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 | Show a recording's screen | `cargo run -p ferma-core --example replay -- <file> [100x30]` |
 | Long fuzzing | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
 | Long differential run | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --test fuzz differential_long -- --ignored --nocapture` |
-| Core and history throughput (NFR-PERF-1) | `cargo run --release -p ferma-history --example throughput -- <file> [none\|history] [120x40]` |
+| Core and history throughput (NFR-PERF-1); peak memory with `/usr/bin/time -l` in front | `cargo run --release -p ferma-history --example throughput -- <file> [none\|history] [120x40]` (writes `<file>.crlf` next to the file once) |
 | Reproduce a failure | the same with `FERMA_FUZZ_SEED=<seed>` |
 | AT-8 (leaks) | `cargo test -p ferma-daemon --release --test daemon thousand -- --ignored --nocapture` |
 | AT-7 (idle, 10 minutes) | `FERMA_IDLE_SECS=600 cargo test -p ferma-daemon --release --test daemon idle -- --ignored --nocapture` |

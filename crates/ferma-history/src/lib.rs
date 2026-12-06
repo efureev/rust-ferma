@@ -21,6 +21,16 @@ use ferma_core::{EvictedRow, Scrollback};
 
 /// Raw bytes collected before a block is compressed.
 pub const BLOCK_BYTES: usize = 64 * 1024;
+/// Warm blocks are held in buffers of whole pages, reused through a small pool:
+/// the allocator does not churn (a block allocated here and freed on the history
+/// thread left freed memory counted in the footprint), and the warm budget counts
+/// what is held, at most one page more than the compressed size.
+const PAGE: usize = 16 * 1024;
+/// Page counts with a pool: up to the largest lz4 output of a full block.
+const POOL_CLASSES: usize = 5;
+/// Spare buffers kept, in bytes: enough for every write the history thread can
+/// report at once (its queue holds 32 blocks), so a steady stream allocates nothing.
+const POOL_BYTES: usize = 33 * POOL_CLASSES * PAGE;
 /// Largest segment file; smaller when the cold budget is small (a quarter of it).
 const SEGMENT_MAX: u64 = 64 * 1024 * 1024;
 const SEGMENT_MIN: u64 = 256 * 1024;
@@ -55,7 +65,15 @@ struct Warm {
     first: u64,
     rows: u32,
     raw_len: u32,
-    lz4: Vec<u8>,
+    /// Shared with the history thread while the block is on its way to disk.
+    lz4: Arc<Vec<u8>>,
+}
+
+impl Warm {
+    /// Memory the block holds (its buffer), what the warm budget counts.
+    fn size(&self) -> usize {
+        self.lz4.capacity()
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -71,7 +89,16 @@ struct Cold {
 /// Work for the history thread.
 enum Job {
     /// Recompress and append a block; the result comes back as `Written`.
-    Write { owner: u64, generation: u32, dir: PathBuf, segment: u32, first: u64, rows: u32, raw_len: u32, lz4: Vec<u8> },
+    Write {
+        owner: u64,
+        generation: u32,
+        dir: PathBuf,
+        segment: u32,
+        first: u64,
+        rows: u32,
+        raw_len: u32,
+        lz4: Arc<Vec<u8>>,
+    },
     /// Delete a session's files (FR-HIS-5) or one segment.
     Remove(PathBuf),
 }
@@ -160,8 +187,45 @@ fn remove_path(path: &Path) {
     let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
 }
 
+/// What the history thread keeps between blocks so a write allocates nothing
+/// once warmed up: the zstd context and the buffers for the raw and the
+/// recompressed block.
+struct Recompress {
+    zstd: Option<zstd::bulk::Compressor<'static>>,
+    raw: Vec<u8>,
+    z: Vec<u8>,
+}
+
+impl Recompress {
+    fn new() -> Recompress {
+        Recompress { zstd: None, raw: Vec::new(), z: Vec::new() }
+    }
+
+    /// The block decompressed from lz4 and compressed with zstd, in `self.z`.
+    fn run(&mut self, lz4: &[u8], raw_len: u32) -> io::Result<&[u8]> {
+        self.raw.resize(raw_len as usize, 0);
+        let n = lz4_flex::block::decompress_into(lz4, &mut self.raw).map_err(io::Error::other)?;
+        if n != raw_len as usize {
+            return Err(io::Error::other("block decompressed to another length"));
+        }
+        let zstd = match &mut self.zstd {
+            Some(c) => c,
+            None => self.zstd.insert(zstd::bulk::Compressor::new(3)?),
+        };
+        self.z.clear();
+        self.z.reserve(zstd::zstd_safe::compress_bound(self.raw.len()));
+        zstd.compress_to_buffer(&self.raw[..], &mut self.z)?;
+        // A huge row made a huge block: its buffers do not stay.
+        if self.raw.capacity() > BLOCK_BYTES * 4 {
+            self.raw = Vec::new();
+        }
+        Ok(&self.z)
+    }
+}
+
 fn run_worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, wake: Box<dyn Fn() + Send>) {
     let mut open: Option<(PathBuf, File)> = None;
+    let mut work = Recompress::new();
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
     // Deletions queued while the channel was full; they go before any later write.
     let removals = |open: &mut Option<(PathBuf, File)>| {
@@ -183,7 +247,12 @@ fn run_worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, wake: Box<dyn Fn() 
                     continue;
                 }
                 let path = dir.join(format!("seg{segment:06}.fz"));
-                let result = append_block(&mut open, &path, first, rows, raw_len, &lz4);
+                let result = append_block(&mut open, &mut work, &path, first, rows, raw_len, &lz4);
+                // Before the result goes out: the session takes the buffer back for reuse.
+                drop(lz4);
+                if work.z.capacity() > BLOCK_BYTES * 4 {
+                    work.z = Vec::new();
+                }
                 let w = match result {
                     Ok((offset, len)) => Written {
                         owner,
@@ -218,14 +287,14 @@ fn run_worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, wake: Box<dyn Fn() 
 
 fn append_block(
     open: &mut Option<(PathBuf, File)>,
+    work: &mut Recompress,
     path: &Path,
     first: u64,
     rows: u32,
     raw_len: u32,
     lz4: &[u8],
 ) -> io::Result<(u64, u32)> {
-    let raw = lz4_flex::block::decompress(lz4, raw_len as usize).map_err(io::Error::other)?;
-    let z = zstd::bulk::compress(&raw, 3)?;
+    let z = work.run(lz4, raw_len)?;
     if open.as_ref().is_none_or(|(p, _)| p != path) {
         if let Some(dir) = path.parent() {
             private_dir(dir)?;
@@ -241,14 +310,14 @@ fn append_block(
     }
     let (_, f) = open.as_mut().unwrap();
     let offset = f.seek(SeekFrom::End(0))?;
-    let mut head = Vec::with_capacity(BLOCK_HEADER);
-    head.extend_from_slice(&(z.len() as u32).to_le_bytes());
-    head.extend_from_slice(&crc32fast::hash(&z).to_le_bytes());
-    head.extend_from_slice(&first.to_le_bytes());
-    head.extend_from_slice(&rows.to_le_bytes());
-    head.extend_from_slice(&raw_len.to_le_bytes());
+    let mut head = [0u8; BLOCK_HEADER];
+    head[0..4].copy_from_slice(&(z.len() as u32).to_le_bytes());
+    head[4..8].copy_from_slice(&crc32fast::hash(z).to_le_bytes());
+    head[8..16].copy_from_slice(&first.to_le_bytes());
+    head[16..20].copy_from_slice(&rows.to_le_bytes());
+    head[20..24].copy_from_slice(&raw_len.to_le_bytes());
     f.write_all(&head)?;
-    f.write_all(&z)?;
+    f.write_all(z)?;
     Ok((offset, z.len() as u32))
 }
 
@@ -331,6 +400,10 @@ pub struct History {
     building_offsets: Vec<u32>,
     building_first: u64,
     scratch: Vec<u8>,
+    /// Room for the largest lz4 output of a block.
+    lz4_scratch: Vec<u8>,
+    /// Spare block buffers by page count (index 0: one page).
+    pool: [Vec<Vec<u8>>; POOL_CLASSES],
     warm: VecDeque<Warm>,
     warm_bytes: usize,
     /// Blocks handed to the worker and not written yet (still readable).
@@ -367,6 +440,8 @@ impl History {
             building_offsets: Vec::new(),
             building_first: 0,
             scratch: Vec::new(),
+            lz4_scratch: Vec::new(),
+            pool: Default::default(),
             warm: VecDeque::new(),
             warm_bytes: 0,
             moving: VecDeque::new(),
@@ -394,7 +469,9 @@ impl History {
         self.warm_bytes
             + self.building.capacity()
             + self.building_offsets.capacity() * 4
-            + self.moving.iter().map(|b| b.lz4.len()).sum::<usize>()
+            + self.moving.iter().map(Warm::size).sum::<usize>()
+            + self.pool.iter().flatten().map(Vec::capacity).sum::<usize>()
+            + self.lz4_scratch.capacity()
             + self.cold.len() * std::mem::size_of::<Cold>()
     }
 
@@ -420,8 +497,24 @@ impl History {
         if self.building_offsets.is_empty() {
             return;
         }
-        let lz4 = lz4_flex::block::compress(&self.building);
-        self.warm_bytes += lz4.len();
+        // Compressed into a reused buffer, then copied into whole pages from the
+        // pool: the warm tier holds what the budget counts.
+        let max = lz4_flex::block::get_maximum_output_size(self.building.len());
+        if self.lz4_scratch.len() < max {
+            self.lz4_scratch.resize(max, 0);
+        }
+        let n = lz4_flex::block::compress_into(&self.building, &mut self.lz4_scratch)
+            .expect("the buffer has the maximum size lz4 can need");
+        let pages = n.div_ceil(PAGE).max(1);
+        let mut buf =
+            self.pool.get_mut(pages - 1).and_then(Vec::pop).unwrap_or_else(|| Vec::with_capacity(pages * PAGE));
+        buf.clear();
+        buf.extend_from_slice(&self.lz4_scratch[..n]);
+        let lz4 = Arc::new(buf);
+        if self.lz4_scratch.len() > BLOCK_BYTES * 3 {
+            self.lz4_scratch = Vec::new();
+        }
+        self.warm_bytes += lz4.capacity();
         self.warm.push_back(Warm {
             first: self.building_first,
             rows: self.building_offsets.len() as u32,
@@ -442,17 +535,40 @@ impl History {
     fn enforce(&mut self) {
         while self.warm_bytes > self.budgets.warm && self.warm.len() > 1 {
             let b = self.warm.pop_front().unwrap();
-            self.warm_bytes -= b.lz4.len();
+            self.warm_bytes -= b.size();
             if !self.spill(b) {
                 if self.warm_bytes > self.budgets.warm * 2 {
                     let b = self.warm.pop_front().unwrap();
-                    self.warm_bytes -= b.lz4.len();
+                    self.warm_bytes -= b.size();
                     self.first = self.first.max(b.first + b.rows as u64);
+                    self.recycle(b.lz4);
                     self.warning = Some("the disk is behind; the oldest history was dropped".into());
                     continue;
                 }
                 break;
             }
+        }
+    }
+
+    /// Frees the spare buffers kept for a stream: call when the output stopped or
+    /// memory is short. They go back to the allocator, which hands them to other
+    /// sessions or returns them to the system under memory pressure.
+    pub fn trim(&mut self) {
+        self.pool = Default::default();
+        self.lz4_scratch = Vec::new();
+    }
+
+    /// Keeps the buffer of a block that is gone for the next one, unless the
+    /// history thread still holds it or the pool has enough of its size.
+    fn recycle(&mut self, lz4: Arc<Vec<u8>>) {
+        let Ok(buf) = Arc::try_unwrap(lz4) else { return };
+        let pages = buf.capacity() / PAGE;
+        let held: usize = self.pool.iter().flatten().map(Vec::capacity).sum();
+        if buf.capacity() % PAGE == 0
+            && held + buf.capacity() <= POOL_BYTES
+            && let Some(pool) = pages.checked_sub(1).and_then(|i| self.pool.get_mut(i))
+        {
+            pool.push(buf);
         }
     }
 
@@ -462,6 +578,7 @@ impl History {
         let Some(worker) = worker else {
             // No disk: the rows are gone (FR-HIS-4).
             self.first = self.first.max(b.first + b.rows as u64);
+            self.recycle(b.lz4);
             return true;
         };
         if self.segment_bytes > self.segment_limit() {
@@ -476,7 +593,7 @@ impl History {
             first: b.first,
             rows: b.rows,
             raw_len: b.raw_len,
-            lz4: b.lz4.clone(),
+            lz4: Arc::clone(&b.lz4),
         };
         match worker.tx.try_send(job) {
             Ok(()) => {
@@ -486,12 +603,12 @@ impl History {
                 true
             }
             Err(TrySendError::Full(_)) => {
-                self.warm_bytes += b.lz4.len();
+                self.warm_bytes += b.size();
                 self.warm.push_front(b);
                 false
             }
             Err(TrySendError::Disconnected(_)) => {
-                self.warm_bytes += b.lz4.len();
+                self.warm_bytes += b.size();
                 self.warm.push_front(b);
                 self.budgets.disk = false;
                 false
@@ -508,7 +625,12 @@ impl History {
                 continue;
             }
             let pos = self.moving.iter().position(|b| b.first == w.first && b.rows == w.rows);
-            let moved = pos.and_then(|i| self.moving.remove(i));
+            let mut moved = pos.and_then(|i| self.moving.remove(i));
+            if w.entry.is_some()
+                && let Some(b) = moved.take()
+            {
+                self.recycle(b.lz4);
+            }
             match (w.entry, w.error) {
                 (Some(entry), _) if entry.segment >= self.first_segment => {
                     self.cold_bytes += entry.len as u64 + BLOCK_HEADER as u64;
@@ -523,7 +645,7 @@ impl History {
                     self.budgets.disk = false;
                     self.warning = Some(format!("history is kept in memory only: {}", err.unwrap_or_default()));
                     if let Some(b) = moved {
-                        self.warm_bytes += b.lz4.len();
+                        self.warm_bytes += b.size();
                         let at = self.warm.iter().position(|x| x.first > b.first).unwrap_or(self.warm.len());
                         self.warm.insert(at, b);
                     }
@@ -581,6 +703,7 @@ impl History {
         // Freed, not kept: a cleared history holds no memory at all.
         self.building = Vec::new();
         self.building_offsets = Vec::new();
+        self.trim();
         self.warm.clear();
         self.warm_bytes = 0;
         self.moving.clear();
@@ -614,7 +737,7 @@ impl History {
             return false;
         }
         let b = self.warm.pop_front().unwrap();
-        self.warm_bytes -= b.lz4.len();
+        self.warm_bytes -= b.size();
         self.spill(b)
     }
 
