@@ -1,0 +1,348 @@
+//! What the network thread of a window keeps for the main thread, and the
+//! decisions of the window that need no AppKit (docs/architecture.md, section 6):
+//! messages of fermad applied to shared state, tab switching, notifications, the
+//! window that takes the tabs of a closing one.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ferma_config::Config;
+use ferma_proto::{Event, Mirror, Msg, Status};
+
+use crate::draw::Tab;
+
+/// What the main thread has to act on besides the screen.
+#[derive(Debug)]
+pub enum Note {
+    Bell(u32),
+    Notification {
+        session: u32,
+        title: String,
+        body: String,
+    },
+    StatusChanged {
+        session: u32,
+        status: Status,
+        message: String,
+    },
+    Exited {
+        session: u32,
+        code: i32,
+    },
+    Clipboard {
+        session: u32,
+        data: Vec<u8>,
+    },
+    Text {
+        request: u32,
+        text: String,
+    },
+    Confirm {
+        session: u32,
+        what: String,
+    },
+    Focus(u32),
+    /// fermad passed the last paste piece to the program (FR-IN-6).
+    PasteTaken(u32),
+    /// The session is gone (its tab was closed).
+    Closed(u32),
+    Error(String),
+    Disconnected,
+}
+
+#[derive(Default)]
+pub struct Shared {
+    pub mirror: Mirror,
+    /// A screen update arrived and is not drawn yet; a frame credit is owed.
+    pub screen_pending: bool,
+    pub tabs: Vec<Tab>,
+    pub active: u32,
+    pub tabs_changed: bool,
+    pub notes: Vec<Note>,
+    /// The tab group of this window in fermad and windows no one shows (FR-WIN-4).
+    pub window: u32,
+    pub unclaimed: u16,
+}
+
+pub type SharedRef = Arc<Mutex<Shared>>;
+
+/// A message from fermad applied to the state of its window; the main thread is
+/// woken afterwards to draw and to act on the notes.
+pub fn apply(s: &mut Shared, msg: Msg<'_>) {
+    match msg {
+        Msg::Screen(u) => {
+            if u.session == s.active || s.active == 0 {
+                if s.mirror.apply(&u).is_ok() {
+                    s.screen_pending = true;
+                } else {
+                    // A diff for another size: the next full update fixes it.
+                    s.screen_pending = true;
+                }
+            } else {
+                // An update for a tab that is no longer shown still owes a credit.
+                s.screen_pending = true;
+            }
+        }
+        Msg::WindowState { window, active, unclaimed, tabs } => {
+            s.window = window;
+            s.unclaimed = unclaimed;
+            s.active = active;
+            s.tabs = tabs
+                .sessions()
+                .filter_map(Result::ok)
+                .map(|t| Tab {
+                    id: t.id,
+                    title: t.display_title(),
+                    status: t.status,
+                    exit_code: t.exit_code,
+                    activity: t.activity,
+                    attention: t.attention,
+                })
+                .collect();
+            s.tabs_changed = true;
+        }
+        Msg::SessionEvent { session, event } => {
+            let note = match event {
+                Event::Bell => Some(Note::Bell(session)),
+                Event::Notification { title, body } => {
+                    Some(Note::Notification { session, title: title.into(), body: body.into() })
+                }
+                Event::Status { status, message } => {
+                    Some(Note::StatusChanged { session, status, message: message.into() })
+                }
+                Event::Exited(code) => Some(Note::Exited { session, code }),
+                Event::Clipboard(data) => Some(Note::Clipboard { session, data: data.to_vec() }),
+                Event::Focus => Some(Note::Focus(session)),
+                Event::Closed => Some(Note::Closed(session)),
+                _ => None,
+            };
+            if let Some(n) = note {
+                s.notes.push(n);
+            }
+        }
+        Msg::Text { request, utf8 } => s.notes.push(Note::Text { request, text: utf8.into() }),
+        Msg::ConfirmClose { session, what } => s.notes.push(Note::Confirm { session, what: what.into() }),
+        Msg::Error { text } => s.notes.push(Note::Error(text.into())),
+        Msg::PasteTaken { session } => s.notes.push(Note::PasteTaken(session)),
+        _ => {}
+    }
+}
+
+// ---- tabs (FR-TAB-4, FR-AG-7) ----
+
+/// Cmd+Shift+] and Cmd+Shift+[: the tab `dir` steps from the active one, in a circle.
+pub fn cycle(ids: &[u32], active: u32, dir: i64) -> Option<u32> {
+    if ids.is_empty() {
+        return None;
+    }
+    let i = ids.iter().position(|&t| t == active).unwrap_or(0) as i64;
+    Some(ids[(i + dir).rem_euclid(ids.len() as i64) as usize])
+}
+
+/// Cmd+1…8 by number, Cmd+9 the last one.
+pub fn by_number(ids: &[u32], n: usize) -> Option<u32> {
+    if n == 9 { ids.last().copied() } else { ids.get(n.checked_sub(1)?).copied() }
+}
+
+/// Cmd+J: the next tab after the active one that waits for input, in a circle.
+pub fn next_waiting(tabs: &[Tab], active: u32) -> Option<u32> {
+    let pos = tabs.iter().position(|t| t.id == active).unwrap_or(0);
+    (1..=tabs.len()).map(|k| &tabs[(pos + k) % tabs.len()]).find(|t| t.status == Status::Waiting).map(|t| t.id)
+}
+
+// ---- notifications (FR-AG-5) ----
+
+/// The text of a notification for `tab`, or None: notifications off, the tab is
+/// in front of the user, one came less than `notifications.min_interval` ago, or
+/// the status is not one that asks for attention.
+pub fn notification(
+    config: &Config,
+    tab: &Tab,
+    seen: bool,
+    since_last: Option<Duration>,
+    detail: Option<String>,
+) -> Option<String> {
+    if !config.notifications || seen {
+        return None;
+    }
+    if since_last.is_some_and(|d| d < Duration::from_secs_f64(config.notify_interval)) {
+        return None;
+    }
+    match (detail, tab.status) {
+        (Some(d), _) => Some(d),
+        (None, Status::Waiting) => Some("waiting for input".into()),
+        (None, Status::TurnDone) => Some("finished its turn".into()),
+        (None, Status::Exited) => Some("exited".into()),
+        (None, _) => None,
+    }
+}
+
+// ---- windows (FR-WIN-4) ----
+
+/// What the registry knows of a window for the choices below.
+#[derive(Clone, Copy, Debug)]
+pub struct WindowInfo {
+    pub wid: usize,
+    pub shown: bool,
+    /// The tab group in fermad; 0 until the first WindowState.
+    pub window_id: u32,
+}
+
+/// The window that takes the tabs when window `wid` closes: another shown one that
+/// fermad has named. None: `wid` is the last window and only hides (FR-WIN-3).
+pub fn close_target(windows: &[WindowInfo], wid: usize) -> Option<(usize, u32)> {
+    windows.iter().find(|w| w.wid != wid && w.shown && w.window_id != 0).map(|w| (w.wid, w.window_id))
+}
+
+/// Smaller limits for all tabs delete history of open tabs at once (FR-HIS-3): ask first.
+pub fn smaller_history(old: &Config, new: &Config) -> bool {
+    new.warm_total_bytes < old.warm_total_bytes || new.cold_total_bytes < old.cold_total_bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferma_proto::{ListBuf, SessionInfo};
+
+    fn tab(id: u32, status: Status) -> Tab {
+        Tab { id, title: format!("t{id}"), status, ..Default::default() }
+    }
+
+    #[test]
+    fn window_state_replaces_the_tabs_and_names_the_window() {
+        // FR-WIN-4: the tab group, the active tab and the windows no one shows.
+        let mut list = ListBuf::default();
+        list.push_session(&SessionInfo {
+            id: 3,
+            name: "agent",
+            status: Status::Waiting,
+            attention: true,
+            ..Default::default()
+        });
+        list.push_session(&SessionInfo {
+            id: 5,
+            title: "vim",
+            status: Status::Working,
+            activity: true,
+            ..Default::default()
+        });
+        let mut s = Shared { tabs: vec![tab(9, Status::Working)], ..Default::default() };
+        apply(&mut s, Msg::WindowState { window: 2, active: 5, unclaimed: 1, tabs: list.as_list() });
+        assert_eq!((s.window, s.active, s.unclaimed, s.tabs_changed), (2, 5, 1, true));
+        let got: Vec<_> = s.tabs.iter().map(|t| (t.id, t.title.as_str(), t.status, t.activity, t.attention)).collect();
+        assert_eq!(got, [(3, "agent", Status::Waiting, false, true), (5, "vim", Status::Working, true, false)]);
+    }
+
+    #[test]
+    fn session_events_and_replies_become_notes_in_order() {
+        let mut s = Shared::default();
+        for m in [
+            Msg::SessionEvent { session: 1, event: Event::Bell },
+            Msg::SessionEvent { session: 1, event: Event::Notification { title: "t", body: "b" } },
+            Msg::SessionEvent { session: 2, event: Event::Status { status: Status::TurnDone, message: "ok" } },
+            Msg::SessionEvent { session: 2, event: Event::Exited(3) },
+            Msg::SessionEvent { session: 2, event: Event::Clipboard(b"cp") },
+            Msg::SessionEvent { session: 4, event: Event::Focus },
+            Msg::SessionEvent { session: 4, event: Event::Closed },
+            Msg::Text { request: 7, utf8: "sel" },
+            Msg::ConfirmClose { session: 4, what: "vim" },
+            Msg::Error { text: "no session 9" },
+            Msg::PasteTaken { session: 4 },
+            Msg::List,
+        ] {
+            apply(&mut s, m);
+        }
+        let notes = format!("{:?}", s.notes);
+        let want = [
+            "Bell(1)",
+            "Notification { session: 1, title: \"t\", body: \"b\" }",
+            "StatusChanged { session: 2, status: TurnDone, message: \"ok\" }",
+            "Exited { session: 2, code: 3 }",
+            "Clipboard { session: 2, data: [99, 112] }",
+            "Focus(4)",
+            "Closed(4)",
+            "Text { request: 7, text: \"sel\" }",
+            "Confirm { session: 4, what: \"vim\" }",
+            "Error(\"no session 9\")",
+            "PasteTaken(4)",
+        ];
+        assert_eq!(notes, format!("[{}]", want.join(", ")), "a message the window does not use leaves no note");
+        assert!(!s.screen_pending && !s.tabs_changed);
+    }
+
+    #[test]
+    fn tabs_cycle_in_a_circle_and_by_number() {
+        // FR-TAB-4.
+        let ids = [4, 7, 9];
+        assert_eq!(cycle(&ids, 9, 1), Some(4));
+        assert_eq!(cycle(&ids, 4, -1), Some(9));
+        assert_eq!(cycle(&ids, 7, 1), Some(9));
+        assert_eq!(cycle(&ids, 100, 1), Some(7), "an unknown active tab counts as the first");
+        assert_eq!(cycle(&[], 1, 1), None);
+        assert_eq!(by_number(&ids, 1), Some(4));
+        assert_eq!(by_number(&ids, 3), Some(9));
+        assert_eq!(by_number(&ids, 4), None);
+        assert_eq!(by_number(&ids, 9), Some(9), "Cmd+9 is the last tab");
+        assert_eq!(by_number(&ids, 0), None);
+        assert_eq!(by_number(&[], 9), None);
+    }
+
+    #[test]
+    fn cmd_j_goes_to_the_next_waiting_tab_after_the_active_one() {
+        // FR-AG-7.
+        let tabs = [tab(1, Status::Waiting), tab(2, Status::Working), tab(3, Status::Waiting), tab(4, Status::Working)];
+        assert_eq!(next_waiting(&tabs, 1), Some(3));
+        assert_eq!(next_waiting(&tabs, 3), Some(1), "around the end");
+        assert_eq!(next_waiting(&tabs, 2), Some(3));
+        let one = [tab(1, Status::Waiting), tab(2, Status::Working)];
+        assert_eq!(next_waiting(&one, 1), Some(1), "the only waiting tab is itself");
+        assert_eq!(next_waiting(&[tab(1, Status::Working)], 1), None);
+        assert_eq!(next_waiting(&[], 1), None);
+    }
+
+    #[test]
+    fn notifications_come_for_unseen_tabs_and_not_too_often() {
+        // FR-AG-5.
+        let on = Config { notifications: true, notify_interval: 10.0, ..Config::default() };
+        let waiting = tab(1, Status::Waiting);
+        assert_eq!(notification(&on, &waiting, false, None, None).as_deref(), Some("waiting for input"));
+        assert_eq!(
+            notification(&on, &tab(1, Status::TurnDone), false, None, None).as_deref(),
+            Some("finished its turn")
+        );
+        assert_eq!(notification(&on, &tab(1, Status::Exited), false, None, None).as_deref(), Some("exited"));
+        assert_eq!(notification(&on, &tab(1, Status::Working), false, None, None), None);
+        assert_eq!(
+            notification(&on, &tab(1, Status::Working), false, None, Some("build done".into())).as_deref(),
+            Some("build done"),
+            "the text of the program wins"
+        );
+        assert_eq!(notification(&on, &waiting, true, None, None), None, "the user is looking at it");
+        assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None), None);
+        assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None).is_some());
+        let off = Config { notifications: false, ..on.clone() };
+        assert_eq!(notification(&off, &waiting, false, None, None), None);
+    }
+
+    #[test]
+    fn a_closing_window_gives_its_tabs_to_another_shown_named_one() {
+        // FR-WIN-3, FR-WIN-4.
+        let w = |wid, shown, window_id| WindowInfo { wid, shown, window_id };
+        assert_eq!(close_target(&[w(0, true, 1), w(1, true, 2)], 0), Some((1, 2)));
+        assert_eq!(close_target(&[w(0, true, 1), w(1, false, 2)], 0), None, "a hidden window does not take tabs");
+        assert_eq!(close_target(&[w(0, true, 1), w(1, true, 0)], 0), None, "nor one fermad has not named yet");
+        assert_eq!(close_target(&[w(0, true, 1)], 0), None, "the last window only hides");
+        assert_eq!(close_target(&[w(0, true, 1), w(1, false, 2), w(2, true, 3)], 0), Some((2, 3)));
+    }
+
+    #[test]
+    fn only_smaller_total_limits_ask_before_saving() {
+        // FR-HIS-3.
+        let old = Config::default();
+        assert!(!smaller_history(&old, &old));
+        let bigger = Config { warm_total_bytes: old.warm_total_bytes * 2, ..old.clone() };
+        assert!(!smaller_history(&old, &bigger));
+        assert!(smaller_history(&old, &Config { warm_total_bytes: old.warm_total_bytes / 2, ..old.clone() }));
+        assert!(smaller_history(&old, &Config { cold_total_bytes: old.cold_total_bytes / 2, ..old.clone() }));
+    }
+}

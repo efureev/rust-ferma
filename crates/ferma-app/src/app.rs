@@ -18,6 +18,7 @@ use objc2_quartz_core::CAMetalLayer;
 
 use ferma_app::draw::{self, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit, cursor_spot};
 use ferma_app::keys::{self, Key, Mods};
+use ferma_app::state::{self, WindowInfo};
 use ferma_app::theme::Theme;
 use ferma_client::Writer;
 use ferma_config::{Config, OptionAsMeta};
@@ -212,11 +213,12 @@ pub fn request_close(wid: usize) {
 
 fn close_now(apps: &mut Apps, wid: usize) {
     // Only a window fermad has named can take the tabs.
-    let into = apps
+    let windows: Vec<WindowInfo> = apps
         .iter()
         .flatten()
-        .find(|a| a.wid != wid && a.window_shown && a.window_id != 0)
-        .map(|a| (a.wid, a.window_id));
+        .map(|a| WindowInfo { wid: a.wid, shown: a.window_shown, window_id: a.window_id })
+        .collect();
+    let into = state::close_target(&windows, wid);
     let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
     let Some((other, into)) = into else {
         me.hide_window();
@@ -289,11 +291,6 @@ fn set_badge(apps: &Apps) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let waiting = apps.iter().flatten().map(App::waiting_count).sum();
     notify::set_badge(mtm, waiting);
-}
-
-/// Smaller limits for all tabs delete history of open tabs at once (FR-HIS-3).
-fn smaller_history(old: &Config, new: &Config) -> bool {
-    new.warm_total_bytes < old.warm_total_bytes || new.cold_total_bytes < old.cold_total_bytes
 }
 
 fn confirm_close(what: &str) -> bool {
@@ -806,31 +803,15 @@ impl App {
 
     /// FR-AG-5: notify when the session is not in front of the user, at most every N seconds.
     fn maybe_notify(&mut self, session: u32, detail: Option<String>) {
-        if !self.config.notifications {
-            return;
-        }
         let (tab, active) = {
             let s = self.shared.lock().unwrap();
             (s.tabs.iter().find(|t| t.id == session).cloned(), s.active)
         };
         let Some(tab) = tab else { return };
         let seen = self.window_shown && self.focused && self.visible && active == session;
-        if seen {
-            return;
-        }
         let now = Instant::now();
-        if let Some(t) = self.last_notified.get(&session)
-            && now.duration_since(*t) < Duration::from_secs_f64(self.config.notify_interval)
-        {
-            return;
-        }
-        let body = match (detail, tab.status) {
-            (Some(d), _) => d,
-            (None, Status::Waiting) => "waiting for input".into(),
-            (None, Status::TurnDone) => "finished its turn".into(),
-            (None, Status::Exited) => "exited".into(),
-            (None, _) => return,
-        };
+        let since_last = self.last_notified.get(&session).map(|t| now.duration_since(*t));
+        let Some(body) = state::notification(&self.config, &tab, seen, since_last, detail) else { return };
         self.last_notified.insert(session, now);
         notify::post(session, &tab.title, &body);
     }
@@ -1283,7 +1264,7 @@ impl App {
     pub fn settings_edited(&mut self) {
         let Some(w) = &self.settings else { return };
         match w.read(&self.config) {
-            Ok(c) if smaller_history(&self.config, &c) => self.ask_smaller_history(c),
+            Ok(c) if state::smaller_history(&self.config, &c) => self.ask_smaller_history(c),
             Ok(c) => self.save_settings(c),
             Err(_) => {
                 // The text the file would not take goes back to the value in force.
@@ -1616,32 +1597,25 @@ impl App {
             let s = self.shared.lock().unwrap();
             (s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), s.active)
         };
-        if ids.is_empty() {
-            return;
+        if let Some(id) = state::cycle(&ids, active, dir) {
+            self.activate(id);
         }
-        let i = ids.iter().position(|&t| t == active).unwrap_or(0) as i64;
-        let n = ids.len() as i64;
-        self.activate(ids[((i + dir).rem_euclid(n)) as usize]);
     }
 
     /// Cmd+1..8 by number, Cmd+9 the last one (FR-TAB-4).
     pub fn select_tab_number(&mut self, n: usize) {
         let ids: Vec<u32> = self.shared.lock().unwrap().tabs.iter().map(|t| t.id).collect();
-        let target = if n == 9 { ids.last() } else { ids.get(n.saturating_sub(1)) };
-        if let Some(&id) = target {
+        if let Some(id) = state::by_number(&ids, n) {
             self.activate(id);
         }
     }
 
     /// Cmd+J: the next session waiting for input, in a circle (FR-AG-7).
     pub fn next_waiting(&mut self) {
-        let (ids, active) = {
+        let next = {
             let s = self.shared.lock().unwrap();
-            (s.tabs.iter().filter(|t| t.status == Status::Waiting).map(|t| t.id).collect::<Vec<_>>(), s.active)
+            state::next_waiting(&s.tabs, s.active)
         };
-        let all: Vec<u32> = self.shared.lock().unwrap().tabs.iter().map(|t| t.id).collect();
-        let pos = all.iter().position(|&t| t == active).unwrap_or(0);
-        let next = (1..=all.len()).map(|k| all[(pos + k) % all.len()]).find(|id| ids.contains(id));
         if let Some(id) = next {
             self.activate(id);
         }
