@@ -39,7 +39,10 @@ fn frame(r: &mut Renderer, cols: usize, rows: usize, draw: impl FnOnce(&mut Rend
 }
 
 fn cell_pixels(f: &Frame, (cw, ch): (usize, usize), col: usize, row: usize) -> Vec<[u8; 4]> {
-    (row * ch..(row + 1) * ch).flat_map(|y| (col * cw..(col + 1) * cw).map(move |x| (x, y))).map(|(x, y)| f.at(x, y)).collect()
+    (row * ch..(row + 1) * ch)
+        .flat_map(|y| (col * cw..(col + 1) * cw).map(move |x| (x, y)))
+        .map(|(x, y)| f.at(x, y))
+        .collect()
 }
 
 #[test]
