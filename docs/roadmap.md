@@ -72,7 +72,31 @@ Ctrl+V and synchronized output, which keeps Claude Code's screen from flickering
 | Soft session limits: priority and QoS class for an agent's builds | FR-SES-9 | A build in one tab does not slow typing in another (NFR-PERF-6) |
 | Detaching an agent's tab and bringing it back from a list | FR-TAB-10 | The agent works without a window; the overview panel and `fermactl list` see it |
 
-## 3. Looks
+## 3. Pleasant to use
+
+A terminal stays open all day; pleasure comes from small things that never get in the way and never lose
+anything. Each one works from the keyboard and with the mouse, the macOS way, at no cost when idle.
+
+**There already:** sessions live in `fermad`, so Cmd+Q and a closed window do not end the agents; a
+confirmation when closing a tab with a running program; word and line selection with double and triple clicks,
+rectangles with Option; opening links; dragging and renaming tabs; settings without a restart.
+
+| What | Done when |
+|---|---|
+| First start: one card over the tab — Cmd+T, Cmd+J, where the settings are, a "Connect the agent hooks" button | Shown once, closed with Esc, costs nothing afterwards |
+| Bringing back a closed tab: Cmd+Shift+T while the session is still ending (`kill_grace`) cancels the close; later, a new tab in the same folder with the same command | An accidental Cmd+W loses nothing |
+| Paths in the output: Cmd+click on `src/term.rs:120:5` opens the file in the chosen editor at that line; with Cmd held the path is underlined | Works on the output of cargo, rustc, tsc, pytest and Claude Code; zero cost without Cmd |
+| Copying the last answer: Cmd+Shift+C copies the output of the last command or the agent's last turn (OSC 133 and hook marks) | No trailing spaces, no control sequences |
+| Scrolling: a thin marker of the place in the history while scrolling; a "new output below ↓" chip when scrolled up | The marker fades after a second; frames only while scrolling |
+| Quick switching: Cmd+P finds a tab by name, folder, status | Opens within a frame, all from the keyboard |
+| Clear messages: `fermad` unreachable, disk full, history kept in memory only — a banner in the window with an action, not a log line | Each message says what happened and what to do |
+| Quiet: "do not disturb" for a tab (no notifications, no badge count); macOS Focus is respected | Toggled from the tab's menu |
+| The bell: the tab icon flashes instead of a sound; sound is a setting | Zero frames while the tab is not seen |
+| Context menus for tabs and text: copy, paste, open link, find the selection, rename, close others | Every item also has a shortcut |
+| Responsiveness: a window in 100 ms, a new tab in 50 ms, the settings in 100 ms; resizing without flicker | Measured in testing.md (NFR-PERF-8) |
+| System accessibility settings: large text, "Increase contrast", "Reduce motion" (no scrolling animations) | Checked with each turned on |
+
+## 4. Looks
 
 Ferma should look as tidy as it works: no tricks that cost frames.
 
@@ -85,7 +109,7 @@ Ferma should look as tidy as it works: no tricks that cost frames.
 | Smooth pixel scrolling with a trackpad | Frames only while the finger moves; 120 Hz on ProMotion |
 | A quick terminal: a window from the top of the screen on a global shortcut | Shows in under 100 ms; zero frames while hidden |
 
-## 4. Release and trust
+## 5. Release and trust
 
 | What | Done when |
 |---|---|
@@ -95,7 +119,7 @@ Ferma should look as tidy as it works: no tricks that cost frames.
 | Updates: a check for a new version only if the user wants it, no telemetry | One request at start, when turned on |
 | A project page: what it is, the table of measurements, a short video of agent statuses | The README and the page show the same numbers, linked to the method |
 
-## 5. Later
+## 6. Later
 
 | What | Requirement | Note |
 |---|---|---|
