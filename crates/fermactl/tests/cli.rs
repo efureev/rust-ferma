@@ -1,0 +1,180 @@
+//! fermactl end to end (FR-CLI-1…FR-CLI-7): the real binary against a real fermad,
+//! which the first command starts as it does for the user.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+struct Ctl {
+    dir: PathBuf,
+    socket: PathBuf,
+}
+
+/// fermad next to fermactl in the target folder, built when a test runs alone.
+fn fermad() -> PathBuf {
+    let ctl = Path::new(env!("CARGO_BIN_EXE_fermactl"));
+    let daemon = ctl.with_file_name("fermad");
+    if !daemon.exists() {
+        let target = ctl.parent().and_then(Path::parent).expect("target folder");
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let ok = Command::new(cargo)
+            .args(["build", "-q", "-p", "ferma-daemon", "--bin", "fermad", "--target-dir"])
+            .arg(target)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok && daemon.exists(), "fermad is needed next to fermactl");
+    }
+    daemon
+}
+
+impl Ctl {
+    fn new() -> Ctl {
+        let dir = std::env::temp_dir().join(format!("fermactl-test-{}-{}", std::process::id(), rand()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Quick closes: kill escalates after 0.2 s instead of 3 s.
+        std::fs::write(dir.join("config.toml"), "[session]\nkill_grace = 0.2\n").unwrap();
+        let socket = dir.join("fermad.sock");
+        Ctl { dir, socket }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_fermactl"));
+        c.args(args)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &self.dir)
+            .env("SHELL", "/bin/sh")
+            .env("FERMA_SOCKET", &self.socket)
+            .env("FERMA_CONFIG", self.dir.join("config.toml"))
+            .env("FERMA_DAEMON", fermad());
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// stdout of a command that must succeed.
+    fn ok(&self, args: &[&str]) -> String {
+        let out = self.run(args);
+        assert!(out.status.success(), "fermactl {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
+    fn until(&self, args: &[&str], what: &str, ok: impl Fn(&str) -> bool) -> String {
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            let out = self.ok(args);
+            if ok(&out) {
+                return out;
+            }
+            assert!(Instant::now() < end, "waited for {what}; last output:\n{out}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+impl Drop for Ctl {
+    fn drop(&mut self) {
+        let _ = self.run(&["shutdown"]);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// A number per test of this run: tests run side by side in one process, and the clock
+/// alone gave two of them the same folder.
+fn rand() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+#[test]
+fn without_fermad_the_commands_say_so_and_hooks_stay_quiet() {
+    // FR-CLI-1, FR-AG-4: no daemon is not an error for list or for agent hooks.
+    let c = Ctl::new();
+    assert_eq!(c.ok(&["list"]).trim(), "no sessions (fermad is not running)");
+    assert_eq!(c.ok(&["list", "--json"]).trim(), "[]");
+    let out = c.command(&["status", "working"]).env_remove("FERMA_SOCKET").output().unwrap();
+    assert!(out.status.success() && out.stdout.is_empty(), "outside Ferma a hook does nothing");
+    assert!(c.ok(&["version"]).starts_with("fermactl "));
+    assert!(c.ok(&["hooks", "print"]).contains("\"UserPromptSubmit\""));
+    let bad = c.run(&["fly"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("usage: fermactl"));
+}
+
+#[test]
+fn sessions_from_start_to_kill() {
+    // FR-CLI-2…FR-CLI-5, FR-CLI-7: new starts fermad; list, rename, status, send, stats, kill.
+    let c = Ctl::new();
+    let id = c.ok(&["new", "--name", "build", "--cwd", "/tmp", "--", "sh", "-c", "echo hello-from-ctl; sleep 30"]);
+    assert_eq!(id.trim(), "1");
+    let list = c.ok(&["list"]);
+    assert!(list.contains("build") && list.contains("/tmp"), "{list}");
+    let json = c.ok(&["list", "--json"]);
+    assert!(json.contains("\"name\":\"build\""), "{json}");
+    c.ok(&["rename", "1", "tests"]);
+    assert!(c.ok(&["list"]).contains("tests"));
+    c.ok(&["status", "waiting", "--session", "1", "--message", "needs a look"]);
+    c.until(&["list"], "the waiting status", |l| l.contains("waiting"));
+    c.ok(&["focus", "1"]);
+    let stats = c.ok(&["stats"]);
+    assert!(stats.contains("daemon.sessions") && stats.contains("session.1.output_bytes"), "{stats}");
+    assert!(c.ok(&["stats", "--json"]).trim_start().starts_with('{'));
+    let cwd = c.dir.to_string_lossy().into_owned();
+    let shell = c.ok(&["new", "--cwd", &cwd, "--", "sh"]);
+    assert_eq!(shell.trim(), "2");
+    c.ok(&["send", "2", "echo typed > typed.txt\n"]);
+    let end = Instant::now() + Duration::from_secs(10);
+    while !c.dir.join("typed.txt").exists() {
+        assert!(Instant::now() < end, "send did not reach the shell");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    c.ok(&["kill", "1"]);
+    c.until(&["list"], "session 1 to go", |l| !l.contains("tests"));
+    let missing = c.run(&["kill", "99"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no session 99"));
+    c.ok(&["shutdown"]);
+    assert_eq!(c.ok(&["list"]).trim(), "no sessions (fermad is not running)");
+}
+
+#[test]
+fn attach_shows_a_session_and_ctrl_bracket_leaves() {
+    // FR-CLI-6: attach draws the screen of the session in this terminal.
+    let c = Ctl::new();
+    c.ok(&["new", "--", "sh", "-c", "echo seen-through-attach; sleep 30"]);
+    let cmd = c.command(&["attach", "1"]);
+    let spec = ferma_pty::SpawnSpec {
+        program: cmd.get_program().into(),
+        args: cmd.get_args().map(Into::into).collect(),
+        env: cmd.get_envs().filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned()))).collect(),
+        cols: 60,
+        rows: 12,
+        ..Default::default()
+    };
+    let mut pty = ferma_pty::Pty::spawn(&spec).unwrap();
+    let mut seen = Vec::new();
+    let mut buf = [0u8; 4096];
+    let end = Instant::now() + Duration::from_secs(10);
+    while !String::from_utf8_lossy(&seen).contains("seen-through-attach") {
+        assert!(Instant::now() < end, "attach showed: {}", String::from_utf8_lossy(&seen));
+        match pty.read(&mut buf) {
+            Ok(n) if n > 0 => seen.extend_from_slice(&buf[..n]),
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    pty.write(&[0x1d]).unwrap();
+    let end = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        let _ = pty.read(&mut buf);
+        if let Some(s) = pty.try_wait().unwrap() {
+            break s;
+        }
+        assert!(Instant::now() < end, "Ctrl+] did not leave attach");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(status.success());
+    // The session lives on after attach left.
+    assert!(c.ok(&["list"]).contains("sleep"));
+}
