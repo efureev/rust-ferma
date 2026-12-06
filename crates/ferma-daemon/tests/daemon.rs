@@ -1229,3 +1229,18 @@ fn clearing_under_a_full_screen_program_clears_the_whole_history() {
     assert!(screen.contains("100"), "the primary screen survived: {screen}");
     assert!(counter(&mut c, &key) < 10, "cleared rows came back: {}", counter(&mut c, &key));
 }
+
+#[test]
+fn a_quiet_session_gives_its_spare_history_buffers_back_whatever_its_status() {
+    // Review: spare history buffers went back only through the idle heuristic, so a
+    // session whose status an agent sets kept them for good (NFR-MEM-4).
+    let d = Daemon::start(&["--idle-after", "0.3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "read x; head -c 12000000 /dev/urandom | base64; sleep 30"]);
+    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "" }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    let spare = |c: &mut Conn| counter(c, "memory.history_spare_bytes");
+    wait_for("spare buffers while the output streams", Duration::from_secs(10), || spare(&mut c) > 0);
+    wait_for("spare buffers given back after the silence", Duration::from_secs(10), || spare(&mut c) == 0);
+}

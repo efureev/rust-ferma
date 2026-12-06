@@ -427,3 +427,17 @@ fn spare_buffers_are_not_history() {
     assert!(h.spill_oldest());
     assert_eq!(h.spare_bytes(), 0, "a quiet session keeps no spare buffers");
 }
+
+#[test]
+fn clearing_an_empty_history_frees_spare_buffers() {
+    // Review: clear() returned early when nothing was stored and kept the pool.
+    let budgets = Budgets { warm: 64 * PAGE, disk: false, ..Budgets::default() };
+    let mut h = History::new(1, temp_dir("clear-spare"), budgets, None);
+    feed(&mut h, 0..20_000);
+    h.seal();
+    while h.spill_oldest() {}
+    assert!(h.warm.is_empty() && h.building_offsets.is_empty());
+    assert!(h.spare_bytes() > 0);
+    h.clear();
+    assert_eq!(h.spare_bytes(), 0);
+}
