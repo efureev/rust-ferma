@@ -47,6 +47,10 @@ impl Ctl {
             .env("FERMA_SOCKET", &self.socket)
             .env("FERMA_CONFIG", self.dir.join("config.toml"))
             .env("FERMA_DAEMON", fermad());
+        // Coverage runs (cargo llvm-cov) count fermactl and fermad by this file name.
+        if let Some(p) = std::env::var_os("LLVM_PROFILE_FILE") {
+            c.env("LLVM_PROFILE_FILE", p);
+        }
         c
     }
 

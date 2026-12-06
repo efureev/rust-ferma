@@ -187,3 +187,147 @@ pub fn shapes(c: char, w: f32, h: f32, light: f32) -> Option<Vec<[f32; 5]>> {
     }
     Some(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A cell where every rectangle falls on whole pixels: light lines 2 px, heavy 4 px.
+    const W: usize = 10;
+    const H: usize = 20;
+    const LIGHT: f32 = 2.0;
+
+    /// Alpha of each pixel, by whether its centre falls in a rectangle.
+    fn paint(c: char) -> Option<Vec<u8>> {
+        let rects = shapes(c, W as f32, H as f32, LIGHT)?;
+        let mut px = vec![0u8; W * H];
+        for [x, y, w, h, a] in rects {
+            for py in 0..H {
+                for qx in 0..W {
+                    let (cx, cy) = (qx as f32 + 0.5, py as f32 + 0.5);
+                    if cx >= x && cx < x + w && cy >= y && cy < y + h {
+                        px[py * W + qx] = px[py * W + qx].max(a as u8);
+                    }
+                }
+            }
+        }
+        Some(px)
+    }
+
+    fn all() -> impl Iterator<Item = char> {
+        (0x2500..=0x259F).filter_map(char::from_u32)
+    }
+
+    #[test]
+    fn every_shape_stays_inside_its_cell() {
+        for (w, h, light) in [(8.0, 16.0, 1.0), (9.0, 19.0, 1.0), (17.0, 34.0, 2.0), (W as f32, H as f32, LIGHT)] {
+            for c in all() {
+                for [x, y, rw, rh, a] in shapes(c, w, h, light).unwrap_or_default() {
+                    let inside = x >= 0.0 && y >= 0.0 && rw >= 0.0 && rh >= 0.0 && x + rw <= w && y + rh <= h;
+                    assert!(inside, "{c:?} in {w}x{h}: [{x}, {y}, {rw}, {rh}]");
+                    assert!((0.0..=255.0).contains(&a));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn lines_reach_the_edges_they_point_to_and_no_others() {
+        for c in all() {
+            let Some(a) = arms(c as u32) else { continue };
+            let px = paint(c).unwrap();
+            let row = |y: usize| (0..W).any(|x| px[y * W + x] > 0);
+            let col = |x: usize| (0..H).any(|y| px[y * W + x] > 0);
+            let got = [row(0), col(W - 1), row(H - 1), col(0)];
+            assert_eq!(got, a.map(|k| k > 0), "{c:?}: up, right, down, left");
+        }
+    }
+
+    #[test]
+    fn a_line_meets_the_same_line_in_the_next_cell() {
+        // FR-VT-15: the pixels at the right edge of "─" are those at the left edge of "┤",
+        // for every pair of arms of one weight, so lines join without steps or gaps.
+        for weight in 1..=3u8 {
+            let mut rows = Vec::new();
+            let mut cols = Vec::new();
+            for c in all() {
+                let Some(a) = arms(c as u32) else { continue };
+                let px = paint(c).unwrap();
+                let at_col = |x: usize| (0..H).map(|y| px[y * W + x]).collect::<Vec<_>>();
+                let at_row = |y: usize| px[y * W..(y + 1) * W].to_vec();
+                if a[1] == weight {
+                    rows.push((c, at_col(W - 1)));
+                }
+                if a[3] == weight {
+                    rows.push((c, at_col(0)));
+                }
+                if a[0] == weight {
+                    cols.push((c, at_row(0)));
+                }
+                if a[2] == weight {
+                    cols.push((c, at_row(H - 1)));
+                }
+            }
+            for set in [&rows, &cols] {
+                let (first, edge) = &set[0];
+                for (c, other) in set.iter() {
+                    assert_eq!(other, edge, "weight {weight}: {c:?} does not meet {first:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blocks_fill_their_part_of_the_cell() {
+        let count = |c: char| paint(c).unwrap().iter().filter(|&&a| a > 0).count();
+        assert_eq!(count('█'), W * H);
+        assert_eq!(count('▀'), W * H / 2);
+        assert_eq!(count('▐'), W * H / 2);
+        // Lower eighths grow from the bottom, left eighths from the left.
+        let lower: Vec<usize> = ('▁'..='█').map(count).collect();
+        assert!(lower.windows(2).all(|p| p[0] < p[1]), "{lower:?}");
+        let px = paint('▄').unwrap();
+        assert!((0..W).all(|x| px[(H - 1) * W + x] > 0 && px[x] == 0));
+        let left: Vec<usize> = ('▉'..='▏').map(count).collect();
+        assert!(left.windows(2).all(|p| p[0] > p[1]), "{left:?}");
+        let px = paint('▌').unwrap();
+        assert!((0..H).all(|y| px[y * W] > 0 && px[y * W + W - 1] == 0));
+        // Shades: the whole cell, lighter to darker.
+        let shade = |c| paint(c).unwrap();
+        assert!(shade('░').iter().all(|&a| a == 64));
+        assert!(shade('▒').iter().all(|&a| a == 128));
+        assert!(shade('▓').iter().all(|&a| a == 192));
+    }
+
+    #[test]
+    fn quadrants_are_the_ones_in_their_names() {
+        // Upper left, upper right, lower left, lower right.
+        let want = [
+            ('▖', [0, 0, 1, 0]),
+            ('▗', [0, 0, 0, 1]),
+            ('▘', [1, 0, 0, 0]),
+            ('▙', [1, 0, 1, 1]),
+            ('▚', [1, 0, 0, 1]),
+            ('▛', [1, 1, 1, 0]),
+            ('▜', [1, 1, 0, 1]),
+            ('▝', [0, 1, 0, 0]),
+            ('▞', [0, 1, 1, 0]),
+            ('▟', [0, 1, 1, 1]),
+        ];
+        for (c, q) in want {
+            let px = paint(c).unwrap();
+            let at = |x: usize, y: usize| u8::from(px[y * W + x] > 0);
+            let got = [at(W / 4, H / 4), at(3 * W / 4, H / 4), at(W / 4, 3 * H / 4), at(3 * W / 4, 3 * H / 4)];
+            assert_eq!(got, q, "{c:?}");
+            let filled = px.iter().filter(|&&a| a > 0).count();
+            assert_eq!(filled, q.iter().sum::<u8>() as usize * W * H / 4, "{c:?} fills whole quadrants");
+        }
+    }
+
+    #[test]
+    fn characters_without_a_shape_are_left_to_the_font() {
+        for c in ['a', '╱', '╲', '╳', ' ', '\u{25A0}'] {
+            assert!(shapes(c, 10.0, 20.0, 2.0).is_none(), "{c:?}");
+        }
+    }
+}
