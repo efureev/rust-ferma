@@ -141,6 +141,31 @@ whole project is measured by `cargo llvm-cov --workspace --features ferma-app/ap
 | Input latency (2026-12-06; [keylat](https://github.com/efureev/rust-keylat) 6c6fa36, self-test passed: a 50 ms bait delay measured as 48.6 ms; release build on its own socket, `cat`, cursor not blinking, window 960×652 pt on the external 6016×3384 display, refresh rate not determined; 200 presses) | min 5.3, p50 11.9, mean 13.1, p90 19.9, p99 23.9, max 24.1 ms; 0 lost. keylat's own bait window (plain AppKit drawing) on the same Mac: mean 12.6, p50 12.2, p99 21.9 ms | NFR-PERF-4 — not decided: Alacritty not measured yet; compared below |
 | Input latency against Alacritty and iTerm2 (2026-12-06; keylat 0.1.1; built-in display, ProMotion; the three windows 960×652 pt at the same place, `cat`, cursor not blinking; 3 runs × 200 presses each, in rotating order) | p50 / mean / p90 / p99, ms: Ferma 9.7 / 10.3 / 14.5 / 22.1; Alacritty 0.17.0 11.1 / 11.5 / 16.3 / 22.1; iTerm2 3.7.9 11.8 / 11.9 / 16.5 / 23.9. Means per run: Ferma 10.2, 10.3, 10.3; Alacritty 11.0, 11.2, 12.1; iTerm2 12.1, 11.5, 12.2. No press lost | NFR-PERF-4 — met: Ferma's worst run is better than Alacritty's best |
 
+## 2.2 Against other terminals (2026-12-06)
+
+The same Mac (Apple M5 Pro, macOS 27.2), each terminal started afresh with one window of 960×652 pt at the same
+place on the built-in display, every setting at its default except a non-blinking cursor. In the window, a script
+sleeps 40 s and then `cat`s a 1 GB file (base64 of random bytes, lines of 120 characters). Counted are the
+terminal's own processes, not the `sh`, `cat` and `sleep` in the window; memory is `footprint`, CPU is the
+processes' CPU time from `ps`; one run per terminal.
+
+| Terminal | CPU idle (last 25 s) | Memory idle | 1 GB `cat` | CPU time for it | Memory peak | Memory 10 s after |
+|---|---|---|---|---|---|---|
+| Ferma (window + `fermad`) | < 0.1% | 52 MB | 8.2 s | 8.5 s | 166 MB | 76 MB |
+| Alacritty 0.17.0 | < 0.1% | 84 MB | 6.8 s | 7.7 s | 295 MB | 135 MB |
+| iTerm2 3.7.9 (all its processes) | 0.86% | 220 MB | 9.4 s | 19.8 s | 283 MB | 278 MB |
+| Terminal (macOS 27.2) | < 0.1% | 68 MB | 20.0 s | 20.9 s | 1225 MB | 1198 MB |
+
+- Idle CPU below 0.1% is below what `ps` can tell (0.01 s per 25 s).
+- History differs by default: Ferma keeps the whole output (warm tier in memory, cold tier on disk), Terminal keeps it
+  all in memory, which is its 1.2 GB.
+- GPU: without root only the whole device's utilisation is readable (`ioreg`, "Device Utilization %"). It stayed at
+  42–52% in every run, as without any of them (43–54%):
+  the other apps on screen hide the terminals' share. Per-process GPU time needs
+  `sudo powermetrics --samplers gpu_power --show-process-gpu`.
+- Input latency of Ferma, Alacritty and iTerm2: the last rows of 2.1. Terminal's is not measured yet: keylat refuses
+  to measure the app it runs in, and it ran in Terminal.
+
 ## 3. Zero allocations
 
 The test `crates/ferma-core/tests/zero_alloc.rs` installs `dhat` as the global allocator, warms up
