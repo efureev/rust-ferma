@@ -99,7 +99,8 @@ rows (section 5.3), so memory for a slow client does not grow.
 
 Session events (BEL, title, directory, notification, OSC 52) within one read pass are coalesced: of
 each kind the last one is sent, so a stream of BELs costs one event per 64 KiB of output, not one per
-byte. A window with more than 1 MiB in its queue is not sent such events at all: their outcome arrives with the
+byte. For notifications this is what FR-AG-5 asks anyway: one session gets at most one notification per
+`notifications.min_interval`, and the last one of a pass carries the latest text. A window with more than 1 MiB in its queue is not sent such events at all: their outcome arrives with the
 next `WindowState`. A client with more than 64 MiB in its queue is disconnected.
 
 Terminal replies (DA, DSR, OSC 10/11) are added to the PTY write queue only while it holds less than 1 MiB:
@@ -266,7 +267,12 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
   screen of up to 1000×500 cells this is cheaper than tracking changed rows. Changed-row marks from `Screen`
   are used only by `fermactl attach`.
 - Cursor blinking (FR-VT-11, off by default) redraws the frame twice per second and only while the
-  window is focused and visible; otherwise there is no timer.
+  window is focused and visible; otherwise there is no timer. A program that asks for a steady cursor
+  (DECSCUSR 2/4/6, `ESC[?12l`, mode bit `CURSOR_STEADY`) gets one. Deviation from NFR-IDLE-2 ("cursor only"),
+  measured (docs/testing.md): about 0.1% CPU, but the window keeps ~140 MB footprint instead of ~50 MB while it
+  blinks, since Metal frees its graphics memory only about a second after the last frame. The way out is a cursor
+  in its own Core Animation layer, toggled without Metal frames; a block cursor then needs a difference blend
+  (Core Image) to invert the text under it.
 - The tab bar, banners and confirmations are drawn with the same cell grid in the same font (ADR-0003, ADR-0004).
 - A frame is drawn only on change. If the window is minimized or covered (`Occluded`), there are no frames
   (NFR-IDLE-3).
