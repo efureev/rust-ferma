@@ -119,7 +119,8 @@ pub struct Frame<'a> {
     /// A message over the bottom of the screen (settings warnings, errors).
     pub banner: Option<&'a str>,
     /// A tab being renamed and the name typed so far (FR-TAB-6).
-    pub renaming: Option<(u32, &'a str)>,
+    /// The tab being renamed, its name so far, and whether that name is selected.
+    pub renaming: Option<(u32, &'a str, bool)>,
 }
 
 fn status_mark(t: &Tab) -> (&'static str, Rgba) {
@@ -177,15 +178,19 @@ fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         let room = w.saturating_sub(4 + if hovered { 2 } else { 0 });
         // The label is drawn character by character: no strings built per frame.
         let number = (i < 9).then(|| char::from_digit(i as u32 + 1, 10).unwrap_or(' '));
-        let renaming = f.renaming.filter(|(id, _)| *id == tab.id).map(|(_, n)| n);
+        let renaming = f.renaming.filter(|(id, ..)| *id == tab.id).map(|(_, n, sel)| (n, sel));
         {
             let chars = || -> Box<dyn Iterator<Item = char>> {
                 match renaming {
-                    Some(name) => Box::new(name.chars().chain(std::iter::once('▏'))),
+                    Some((name, _)) => Box::new(name.chars().chain(std::iter::once('▏'))),
                     None => Box::new(number.into_iter().chain(number.map(|_| ' ')).chain(tab.title.chars())),
                 }
             };
             let (shown, cut) = fit_label(chars().count(), room);
+            // A selected name is drawn as selected text: typing replaces it.
+            if let Some((name, true)) = renaming {
+                r.fill_cells(col + 3, 0, name.chars().count().min(shown), t.selection);
+            }
             for (c, ch) in (col + 3..).zip(chars()).take(shown) {
                 let mut b = [0u8; 4];
                 r.text(c, 0, ch.encode_utf8(&mut b), if is_active { BOLD } else { 0 }, fg);

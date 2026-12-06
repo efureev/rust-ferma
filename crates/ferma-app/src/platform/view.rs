@@ -1,5 +1,5 @@
 //! Objective-C classes (method names follow Objective-C selectors): the terminal view, the window delegate and the
-//! application delegate. They only forward to [`crate::app`].
+//! application delegate. They only forward to [`super::app`].
 #![allow(non_snake_case)]
 
 use objc2::rc::Retained;
@@ -14,7 +14,7 @@ use objc2_foundation::{
     NSRect, NSString, NSUInteger, NSURL,
 };
 
-use crate::app::{self, KeyOutcome};
+use super::app::{self, KeyOutcome};
 
 fn text_of(obj: &AnyObject) -> String {
     if let Some(s) = obj.downcast_ref::<NSString>() {
@@ -404,7 +404,7 @@ define_class!(
         /// Ferma → About Ferma (FR-WIN-5).
         #[unsafe(method(showAbout:))]
         fn showAbout(&self, _sender: Option<&AnyObject>) {
-            crate::about::show(self.mtm());
+            super::about::show(self.mtm());
         }
 
         /// Ferma → Settings… (Cmd+,) from any window.

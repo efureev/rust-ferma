@@ -1,0 +1,401 @@
+//! Start of the window app: menus, the first window, debug hooks (docs/architecture.md,
+//! section 6). `main` is what the `ferma` binary runs; tests use `launch` and `press`.
+
+use std::sync::{Arc, Mutex};
+
+use objc2::rc::Retained;
+use objc2::runtime::{ProtocolObject, Sel};
+use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2_app_kit::{NSAlert, NSApplication, NSApplicationActivationPolicy, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_foundation::NSString;
+
+use ferma_client::Conn;
+use ferma_proto::ClientKind;
+
+use super::{about, app, net, notify, settings, view};
+
+fn item(
+    mtm: MainThreadMarker,
+    title: &str,
+    action: Option<Sel>,
+    key: &str,
+    mods: NSEventModifierFlags,
+) -> objc2::rc::Retained<NSMenuItem> {
+    // SAFETY: a plain menu item; the action goes to the first responder.
+    let i = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            action,
+            &NSString::from_str(key),
+        )
+    };
+    i.setKeyEquivalentModifierMask(mods);
+    i
+}
+
+fn submenu(
+    mtm: MainThreadMarker,
+    bar: &NSMenu,
+    title: &str,
+    items: Vec<objc2::rc::Retained<NSMenuItem>>,
+) -> objc2::rc::Retained<NSMenu> {
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+    for i in items {
+        menu.addItem(&i);
+    }
+    let holder = item(mtm, title, None, "", NSEventModifierFlags::empty());
+    holder.setSubmenu(Some(&menu));
+    bar.addItem(&holder);
+    menu
+}
+
+fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
+    let cmd = NSEventModifierFlags::Command;
+    let bar = NSMenu::new(mtm);
+    let sep = || NSMenuItem::separatorItem(mtm);
+    submenu(
+        mtm,
+        &bar,
+        "Ferma",
+        vec![
+            item(mtm, "About Ferma", Some(sel!(showAbout:)), "", NSEventModifierFlags::empty()),
+            sep(),
+            item(mtm, "Settings…", Some(sel!(showSettings:)), ",", cmd),
+            sep(),
+            item(mtm, "Hide Ferma", Some(sel!(hide:)), "h", cmd),
+            sep(),
+            item(mtm, "Quit Ferma", Some(sel!(terminate:)), "q", cmd),
+        ],
+    );
+    submenu(
+        mtm,
+        &bar,
+        "Shell",
+        vec![
+            item(mtm, "New Window", Some(sel!(newWindow:)), "n", cmd),
+            item(mtm, "New Tab", Some(sel!(newTab:)), "t", cmd),
+            item(mtm, "Close Tab", Some(sel!(closeTab:)), "w", cmd),
+            sep(),
+            item(mtm, "Clear Screen and History", Some(sel!(clearScrollback:)), "k", cmd),
+        ],
+    );
+    submenu(
+        mtm,
+        &bar,
+        "Edit",
+        vec![
+            item(mtm, "Undo", Some(sel!(undo:)), "z", cmd),
+            item(mtm, "Redo", Some(sel!(redo:)), "z", cmd | NSEventModifierFlags::Shift),
+            sep(),
+            item(mtm, "Cut", Some(sel!(cut:)), "x", cmd),
+            item(mtm, "Copy", Some(sel!(copy:)), "c", cmd),
+            item(mtm, "Paste", Some(sel!(paste:)), "v", cmd),
+            item(mtm, "Select All", Some(sel!(selectAll:)), "a", cmd),
+        ],
+    );
+    submenu(
+        mtm,
+        &bar,
+        "View",
+        vec![
+            item(mtm, "Bigger", Some(sel!(biggerFont:)), "=", cmd),
+            item(mtm, "Smaller", Some(sel!(smallerFont:)), "-", cmd),
+            item(mtm, "Actual Size", Some(sel!(resetFont:)), "0", cmd),
+            sep(),
+            item(
+                mtm,
+                "Enter Full Screen",
+                Some(sel!(toggleFullScreen:)),
+                "f",
+                NSEventModifierFlags::Command | NSEventModifierFlags::Control,
+            ),
+        ],
+    );
+    let mut tabs = vec![
+        item(mtm, "Next Tab", Some(sel!(nextTab:)), "}", cmd),
+        item(mtm, "Previous Tab", Some(sel!(previousTab:)), "{", cmd),
+        item(mtm, "Next Session Waiting for Input", Some(sel!(nextWaiting:)), "j", cmd),
+        sep(),
+        item(mtm, "Move Tab to New Window", Some(sel!(moveTabToNewWindow:)), "", NSEventModifierFlags::empty()),
+        item(mtm, "Merge All Windows", Some(sel!(mergeAllWindows:)), "", NSEventModifierFlags::empty()),
+        sep(),
+    ];
+    for n in 1..=9 {
+        let title = if n == 9 { "Last Tab".to_string() } else { format!("Tab {n}") };
+        let i = item(mtm, &title, Some(sel!(selectTabByTag:)), &n.to_string(), cmd);
+        i.setTag(n);
+        tabs.push(i);
+    }
+    let window = submenu(mtm, &bar, "Window", tabs);
+    app.setWindowsMenu(Some(&window));
+    app.setMainMenu(Some(&bar));
+}
+
+/// One key press made inside the app, as FERMA_DEBUG_KEYS and tests do: "cmd+shift+d" →
+/// a key down to the first window, through the path AppKit takes.
+pub fn press(press: &str) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(s) = ferma_config::Shortcut::parse(press) else {
+        eprintln!("ferma: FERMA_DEBUG_KEYS: cannot read {press}");
+        return;
+    };
+    // Keys that type no character of their own: the code and what AppKit reports.
+    const NAMED: [(&str, u16, &str); 9] = [
+        ("enter", 36, "\r"),
+        ("tab", 48, "\t"),
+        ("space", 49, " "),
+        ("backspace", 51, "\u{7f}"),
+        ("escape", 53, "\u{1b}"),
+        ("left", 123, "\u{F702}"),
+        ("right", 124, "\u{F703}"),
+        ("down", 125, "\u{F701}"),
+        ("up", 126, "\u{F700}"),
+    ];
+    let named = NAMED.iter().find(|n| n.0 == s.key);
+    let code = named
+        .map(|n| n.1)
+        .or_else(|| (0u16..128).find(|&c| crate::keys::qwerty(c).is_some_and(|k| k.to_string() == s.key)));
+    let Some(code) = code else {
+        eprintln!("ferma: FERMA_DEBUG_KEYS: no key code for {}", s.key);
+        return;
+    };
+    let mut flags = NSEventModifierFlags::empty();
+    for (on, f) in [
+        (s.cmd, NSEventModifierFlags::Command),
+        (s.ctrl, NSEventModifierFlags::Control),
+        (s.alt, NSEventModifierFlags::Option),
+        (s.shift, NSEventModifierFlags::Shift),
+    ] {
+        if on {
+            flags |= f;
+        }
+    }
+    let app = NSApplication::sharedApplication(mtm);
+    // The first window, key or not: AppKit drops key events while another app has the focus.
+    let Some(target) = app.windows().iter().find(|w| w.isVisible() && w.title().to_string() != "Settings") else {
+        return;
+    };
+    let window = target.windowNumber();
+    // A real key down carries what the key types with Shift ("}" for Shift+]); menus match on it.
+    let typed = match named {
+        Some(n) => n.2.to_string(),
+        None if s.shift => ferma_config::with_shift(&s.key),
+        None => s.key.clone(),
+    };
+    let chars = NSString::from_str(&typed);
+    let event = objc2_app_kit::NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        objc2_app_kit::NSEventType::KeyDown,
+        objc2_foundation::NSPoint::new(0.0, 0.0),
+        flags,
+        0.0,
+        window,
+        None,
+        &chars,
+        &chars,
+        false,
+        code,
+    );
+    let Some(e) = event else { return };
+    // Key as if the user had clicked it, so a binding sees a key window as with a real press.
+    target.makeKeyWindow();
+    if target.isKeyWindow() {
+        // The order NSApplication uses: the window's key equivalents, the menu, then keyDown.
+        if !target.performKeyEquivalent(&e) && !app.mainMenu().is_some_and(|m| m.performKeyEquivalent(&e)) {
+            target.sendEvent(&e);
+        }
+        return;
+    }
+    // Another app is in front, and since macOS 14 an app does not take the focus on its own:
+    // the window cannot become key, and the menu finds no target for its actions. The
+    // press goes as AppKit takes it to a key window: the views' key equivalents, the action
+    // of the menu item with this shortcut to the window's first responder, keyDown.
+    // The view takes [keys] shortcuts only in the key window (every window is asked); here
+    // it is the window the user would have clicked.
+    let wid = target
+        .contentView()
+        .and_then(|v| v.downcast::<view::FermaView>().ok())
+        .map(|v| *objc2::DefinedClass::ivars(&*v));
+    if wid.and_then(|w| app::with_window(w, |a| a.key_binding(&e))).unwrap_or(false) {
+        return;
+    }
+    if let (Some(menu), Some(responder)) = (app.mainMenu(), target.firstResponder())
+        && let Some(item) = menu_item_for(&menu, &typed, flags)
+        && let Some(action) = item.action()
+    {
+        // SAFETY: the action of one of our menu items, sent to the responder chain of our
+        // window as the menu would send it; the sender is that item.
+        unsafe { app.sendAction_to_from(action, Some(&responder), Some(&item)) };
+        return;
+    }
+    target.sendEvent(&e);
+}
+
+/// The menu item whose shortcut is `typed` with `flags`, as NSMenu matches it: a letter
+/// counts Shift, a symbol typed with Shift ("}") carries Shift in itself.
+fn menu_item_for(menu: &NSMenu, typed: &str, flags: NSEventModifierFlags) -> Option<Retained<NSMenuItem>> {
+    let mods = |f: NSEventModifierFlags| {
+        f & (NSEventModifierFlags::Command
+            | NSEventModifierFlags::Control
+            | NSEventModifierFlags::Option
+            | NSEventModifierFlags::Shift)
+    };
+    for item in menu.itemArray().iter() {
+        if let Some(sub) = item.submenu()
+            && let Some(found) = menu_item_for(&sub, typed, flags)
+        {
+            return Some(found);
+        }
+        let key = item.keyEquivalent().to_string();
+        if key.is_empty() || !key.eq_ignore_ascii_case(typed) {
+            continue;
+        }
+        let letter = key.chars().all(|c| c.is_ascii_alphabetic());
+        let (want, mut have) = (mods(item.keyEquivalentModifierMask()), mods(flags));
+        if !letter {
+            have.remove(NSEventModifierFlags::Shift);
+        }
+        if want == have && item.isEnabled() {
+            return Some(item.clone());
+        }
+    }
+    None
+}
+
+fn fatal(mtm: MainThreadMarker, text: &str) -> ! {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Ferma cannot start"));
+    alert.setInformativeText(&NSString::from_str(text));
+    alert.runModal();
+    std::process::exit(1)
+}
+
+/// The `ferma` binary: the app, its debug hooks, the run loop.
+pub fn main() {
+    let (mtm, app) = launch();
+    debug_hooks(mtm);
+    app.run();
+}
+
+/// Connects to fermad (started when needed), builds the menu and opens the first window;
+/// the caller runs the app.
+pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
+    let mtm = MainThreadMarker::new().expect("ferma runs on the main thread");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    let (config, warnings) = ferma_config::load();
+    let socket = ferma_client::socket_path();
+    let mut conn = match Conn::connect_or_spawn(&socket, &ferma_client::daemon_path()) {
+        Ok(c) => c,
+        Err(e) => fatal(mtm, &format!("fermad does not answer: {e}")),
+    };
+    if let Err(e) = conn.hello(ClientKind::Window) {
+        // NFR-REL-7: an old fermad keeps the sessions; the window says what to do.
+        fatal(mtm, &e.to_string());
+    }
+    let writer = conn.writer().unwrap_or_else(|e| fatal(mtm, &e.to_string()));
+    let shared = Arc::new(Mutex::new(net::Shared::default()));
+    net::spawn(conn, Arc::clone(&shared), 0);
+    app::install(app::App::new(mtm, config, warnings, shared, writer, 0));
+    // fermad may have outlived an edit of the settings file made while Ferma was closed.
+    app::with(|a| {
+        a.send(&ferma_proto::Msg::ReloadSettings);
+        let dark = a.system_dark();
+        a.send(&ferma_proto::Msg::Appearance { dark });
+    });
+    build_menu(mtm, &app);
+    let delegate = view::AppDelegate::new(mtm);
+    app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    notify::setup();
+    app::with(|a| a.open_window());
+    (mtm, app)
+}
+
+/// The app takes the dark or the light appearance, as when the system switches (FR-CFG-4).
+pub fn set_appearance(dark: bool) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    // SAFETY: AppKit's appearance name constants.
+    let name =
+        unsafe { if dark { objc2_app_kit::NSAppearanceNameDarkAqua } else { objc2_app_kit::NSAppearanceNameAqua } };
+    let appearance = objc2_app_kit::NSAppearance::appearanceNamed(name);
+    NSApplication::sharedApplication(mtm).setAppearance(appearance.as_deref());
+}
+
+/// The FERMA_DEBUG_* variables of docs/testing.md and the verify skill.
+fn debug_hooks(mtm: MainThreadMarker) {
+    // FERMA_DEBUG_ABOUT=1: the About panel at start; with FERMA_DEBUG_SNAPSHOT=x.png also x-about.png.
+    if std::env::var_os("FERMA_DEBUG_ABOUT").is_some() {
+        about::show(mtm);
+        if let (Some(p), Ok(t)) = (
+            std::env::var_os("FERMA_DEBUG_SNAPSHOT"),
+            dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(800)),
+        ) {
+            let p = std::path::PathBuf::from(p);
+            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let out = p.with_file_name(format!("{stem}-about.png"));
+            let _ = dispatch2::DispatchQueue::main().after(t, move || {
+                let Some(mtm) = MainThreadMarker::new() else { return };
+                // The panel is the visible window that is neither the terminal nor the settings.
+                for w in NSApplication::sharedApplication(mtm).windows().iter() {
+                    let title = w.title().to_string();
+                    if w.isVisible() && title != "Ferma" && title != "Settings" {
+                        settings::snapshot_window(&w, &out);
+                    }
+                }
+            });
+        }
+    }
+    // FERMA_DEBUG_APPEARANCE=dark|light: a second after start the app takes that appearance,
+    // as when the system switches (FR-CFG-4 checks without touching system settings).
+    if let (Ok(look), Ok(t)) =
+        (std::env::var("FERMA_DEBUG_APPEARANCE"), dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1)))
+    {
+        let _ = dispatch2::DispatchQueue::main().after(t, move || set_appearance(look == "dark"));
+    }
+    // FERMA_DEBUG_ACTIONS="new_window\nmove_tab\nmerge\nclose 1\nnew_tab": menu actions one a
+    // second, through the same calls as the menu (FR-WIN-4 checks without clicks).
+    if let Ok(actions) = std::env::var("FERMA_DEBUG_ACTIONS") {
+        for (i, action) in actions.lines().map(str::to_string).enumerate() {
+            let Ok(t) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1 + i as u64)) else {
+                continue;
+            };
+            let _ = dispatch2::DispatchQueue::main().after(t, move || match action.split_once(' ') {
+                Some(("close", w)) => app::request_close(w.parse().unwrap_or(0)),
+                _ => match action.as_str() {
+                    "new_window" => app::open_new_window(0),
+                    "merge" => app::merge_all(),
+                    "move_tab" => app::later(|a| a.move_tab_to_new_window()),
+                    "new_tab" => app::later(|a| a.new_tab()),
+                    // The window as if clicked: focused, so the cursor blinks (measurements).
+                    "key" => app::later(|a| a.make_key()),
+                    other => eprintln!("ferma: FERMA_DEBUG_ACTIONS: no action {other}"),
+                },
+            });
+        }
+    }
+    // FERMA_DEBUG_KEYS="cmd+d\nctrl+shift+e": key presses made inside the app, one a second,
+    // through the path AppKit takes (the window's key equivalents, the menu, keyDown);
+    // FR-CFG-5 checks without a keyboard and without the focus.
+    if let Ok(presses) = std::env::var("FERMA_DEBUG_KEYS") {
+        for (i, keys) in presses.lines().map(str::to_string).enumerate() {
+            let Ok(t) = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(3000 + 1000 * i as u64))
+            else {
+                continue;
+            };
+            let _ = dispatch2::DispatchQueue::main().after(t, move || press(&keys));
+        }
+    }
+    // FERMA_DEBUG_SETTINGS=<pane name or number>: open the settings window at start, for checks.
+    if let Some(p) = std::env::var_os("FERMA_DEBUG_SETTINGS") {
+        let p = p.to_string_lossy().to_lowercase();
+        let pane = settings::PANES.iter().position(|n| n.to_lowercase() == p).or_else(|| p.parse().ok());
+        app::with(|a| a.show_settings(pane));
+        // FERMA_DEBUG_SETTINGS_SET="theme=Light\nfont_size=15": controls set as by a click, one per line.
+        for pair in std::env::var("FERMA_DEBUG_SETTINGS_SET").unwrap_or_default().lines() {
+            if let Some((name, value)) = pair.split_once('=') {
+                let (name, value) = (name.trim().to_string(), value.to_string());
+                app::later_settings(move |a| a.settings_debug_set(&name, &value));
+            }
+        }
+    }
+}

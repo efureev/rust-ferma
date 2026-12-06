@@ -15,10 +15,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
-use ferma_app::theme::Theme;
+use crate::theme::Theme;
 use ferma_config::{Config, OptionAsMeta, ThemeName};
 
-use crate::app;
+use super::app;
 
 /// Panes in the order of their tabs.
 pub const PANES: [&str; 6] = ["Appearance", "Colors", "Keyboard", "Shell", "History", "Notifications"];

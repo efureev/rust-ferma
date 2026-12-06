@@ -68,7 +68,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   the adjacent one, mouse click.
 - **FR-TAB-5 (M).** Tab title: name set by the user; otherwise title from the program (OSC 0/2);
   otherwise the name of the folder and of the foreground command.
-- **FR-TAB-6 (M).** Renaming by double-clicking the tab or via `fermactl rename`.
+- **FR-TAB-6 (M).** Renaming by double-clicking the tab or via `fermactl rename`. The current name is selected, as in Finder: typing replaces it, Enter keeps it, Esc cancels.
 - **FR-TAB-7 (M).** Reordering tabs by dragging.
 - **FR-TAB-8 (M).** When space runs out, tabs shrink to a minimum width, beyond that the bar scrolls;
   the active tab is always visible.

@@ -16,20 +16,20 @@ use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CAMetalLayer;
 
-use ferma_app::draw::{self, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit, cursor_spot};
-use ferma_app::keys::{self, Key, Mods};
-use ferma_app::state::{self, WindowInfo};
-use ferma_app::theme::Theme;
+use crate::draw::{self, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit, cursor_spot};
+use crate::keys::{self, Key, Mods};
+use crate::state::{self, WindowInfo};
+use crate::theme::Theme;
 use ferma_client::Writer;
 use ferma_config::{Config, OptionAsMeta};
 use ferma_core::Modes;
 use ferma_proto::{Msg, Span, Status};
 use ferma_render::Renderer;
 
-use crate::net::{Note, SharedRef};
-use crate::notify;
-use crate::settings::SettingsWindow;
-use crate::view::{FermaView, WindowDelegate};
+use super::net::{Note, SharedRef};
+use super::notify;
+use super::settings::SettingsWindow;
+use super::view::{FermaView, WindowDelegate};
 
 /// The windows of the app (FR-WIN-4), by window number; a closed window leaves None
 /// so that a late call for it finds nothing instead of another window.
@@ -65,6 +65,76 @@ fn pick(apps: &mut Apps, to: To) -> Option<&mut App> {
             .or_else(|| by(&|_| true))
     })?;
     apps.get_mut(index)?.as_mut()
+}
+
+/// What a window shows, for the AppKit tests (`tests/appkit.rs`).
+#[derive(Clone, Debug)]
+pub struct Seen {
+    pub wid: usize,
+    /// The tab group of the window in fermad (FR-WIN-4).
+    pub window_id: u32,
+    pub shown: bool,
+    pub tabs: Vec<u32>,
+    pub titles: Vec<String>,
+    pub active: u32,
+    pub font_size: f32,
+    pub background: [u8; 4],
+    /// The cursor layer is hidden (the off phase of blinking); None without the layer.
+    pub cursor_hidden: Option<bool>,
+    pub settings_open: bool,
+    pub banner: Option<String>,
+    /// Text of the screen rows of the active tab.
+    pub screen: Vec<String>,
+    /// Geometry in pixels: the grid origin, the cell, the tab bar height.
+    pub grid: (f32, f32),
+    pub cell: (f32, f32),
+    pub bar_h: f32,
+    /// Tabs in the bar: id, left and right edge, left edge of the close button (pixels).
+    pub bar: Vec<(u32, f32, f32, f32)>,
+    /// A tab is being renamed (FR-TAB-6).
+    pub renaming: Option<u32>,
+}
+
+/// A point of the view of window `wid`, in pixels, as a point of its window (tests).
+pub fn window_point(wid: usize, x: f32, y: f32) -> Option<(Retained<NSWindow>, NSPoint)> {
+    with_window(wid, |a| {
+        let s = f64::from(a.scale());
+        let p = a.view.as_ref()?.convertPoint_toView(NSPoint::new(f64::from(x) / s, f64::from(y) / s), None);
+        Some((a.window.clone()?, p))
+    })
+    .flatten()
+}
+
+/// Every window of the app, in the order they were opened.
+pub fn seen() -> Vec<Seen> {
+    APPS.with(|cell| {
+        let Ok(apps) = cell.try_borrow() else { return Vec::new() };
+        apps.iter()
+            .flatten()
+            .map(|a| {
+                let s = a.shared.lock().unwrap();
+                Seen {
+                    wid: a.wid,
+                    window_id: a.window_id,
+                    shown: a.window_shown,
+                    tabs: s.tabs.iter().map(|t| t.id).collect(),
+                    titles: s.tabs.iter().map(|t| t.title.clone()).collect(),
+                    active: s.active,
+                    font_size: a.font_size,
+                    background: a.theme.background.0,
+                    cursor_hidden: a.cursor_layer.as_ref().map(|l| l.isHidden()),
+                    settings_open: a.settings.is_some(),
+                    banner: a.banner.clone(),
+                    screen: (0..s.mirror.rows).map(|y| s.mirror.row_text(y)).collect(),
+                    grid: a.layout.grid_origin(),
+                    cell: (a.layout.cell_w, a.layout.cell_h),
+                    bar_h: a.layout.bar_h,
+                    bar: a.hits.iter().map(|h| (h.id, h.x0, h.x1, h.close_x0)).collect(),
+                    renaming: a.renaming.as_ref().map(|r| r.id),
+                }
+            })
+            .collect()
+    })
 }
 
 /// The number the next installed window gets.
@@ -186,9 +256,9 @@ pub fn open_new_window(adopt: u32) {
                 return;
             }
         };
-        let shared = std::sync::Arc::new(std::sync::Mutex::new(crate::net::Shared::default()));
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(super::net::Shared::default()));
         let wid = next_window_number();
-        crate::net::spawn(conn, std::sync::Arc::clone(&shared), wid);
+        super::net::spawn(conn, std::sync::Arc::clone(&shared), wid);
         // NSZeroPoint leaves the front window where it is and gives the next place.
         let cascade = with(|a| a.window.as_ref().map(|w| w.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0)))).flatten();
         let mut app = App::new(mtm, config, Vec::new(), shared, writer, wid);
@@ -361,7 +431,7 @@ pub struct App {
     mouse_button: Option<u8>,
     connected: bool,
     /// Tab being renamed (FR-TAB-6) and the name typed so far.
-    renaming: Option<(u32, String)>,
+    renaming: Option<state::NameEdit>,
     /// Paste bytes not sent yet (FR-IN-6).
     paste: keys::PasteQueue,
     /// Size of the mirror we last answered with a Resize (no storms).
@@ -688,7 +758,7 @@ impl App {
             cursor_on: !layered && !self.blink_off,
             marked: &self.marked,
             banner: self.banner.as_deref(),
-            renaming: self.renaming.as_ref().map(|(id, s)| (*id, s.as_str())),
+            renaming: self.renaming.as_ref().map(|e| (e.id, e.text.as_str(), e.selected)),
         };
         draw::draw(&mut self.renderer, &frame, &mut self.hits);
         if self.renderer.take_atlas_reset() {
@@ -907,17 +977,16 @@ impl App {
             return KeyOutcome::Handled;
         }
         self.banner = None;
-        if let Some((id, name)) = &mut self.renaming {
+        if let Some(edit) = &mut self.renaming {
             match e.keyCode() {
                 36 | 76 => {
-                    let (id, name) = (*id, name.trim().to_string());
+                    let (id, name) = (edit.id, edit.text.trim().to_string());
                     self.renaming = None;
                     self.send(&Msg::Rename { session: id, name: &name });
                 }
                 53 => self.renaming = None,
-                51 => {
-                    name.pop();
-                }
+                51 => edit.backspace(),
+                123 | 124 => edit.deselect(),
                 _ => return KeyOutcome::Interpret,
             }
             self.redraw(false);
@@ -1018,8 +1087,8 @@ impl App {
     }
 
     pub fn insert_text(&mut self, text: &str) {
-        if let Some((_, name)) = &mut self.renaming {
-            name.push_str(text);
+        if let Some(edit) = &mut self.renaming {
+            edit.insert(text);
             self.redraw(false);
             return;
         }
@@ -1036,6 +1105,15 @@ impl App {
     /// AppKit commands from interpretKeyEvents for keys an input method passes on
     /// (Korean IME: Enter after a syllable).
     pub fn command(&mut self, selector: &str) {
+        // FR-TAB-6: while a tab is renamed, editing commands stay in the name field; an
+        // arrow ends the selection, nothing reaches the program.
+        if let Some(edit) = &mut self.renaming {
+            if selector.starts_with("move") {
+                edit.deselect();
+                self.redraw(false);
+            }
+            return;
+        }
         let key = match selector {
             "insertNewline:" | "insertLineBreak:" => Key::Enter,
             "insertTab:" => Key::Tab,
@@ -1815,7 +1893,7 @@ impl App {
                 if clicks == 2 {
                     // FR-TAB-6: rename in place; Enter keeps, Esc cancels, empty resets.
                     let title = self.shared.lock().unwrap().tabs.iter().find(|t| t.id == h.id).map(|t| t.title.clone());
-                    self.renaming = Some((h.id, title.unwrap_or_default()));
+                    self.renaming = Some(state::NameEdit::new(h.id, title.unwrap_or_default()));
                     self.redraw(false);
                     return;
                 }

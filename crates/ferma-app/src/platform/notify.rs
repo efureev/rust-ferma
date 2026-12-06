@@ -15,7 +15,7 @@ use objc2_user_notifications::{
     UNNotificationRequest, UNNotificationResponse, UNUserNotificationCenter, UNUserNotificationCenterDelegate,
 };
 
-use crate::app;
+use super::app;
 
 fn bundled() -> bool {
     static BUNDLED: OnceLock<bool> = OnceLock::new();

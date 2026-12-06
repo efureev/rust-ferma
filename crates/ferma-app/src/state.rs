@@ -177,6 +177,44 @@ pub fn notification(
     }
 }
 
+// ---- renaming a tab (FR-TAB-6) ----
+
+/// The name of a tab while it is renamed. It starts as the current title, selected as
+/// in Finder: the first character typed replaces it, Backspace clears it, Enter keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameEdit {
+    pub id: u32,
+    pub text: String,
+    pub selected: bool,
+}
+
+impl NameEdit {
+    pub fn new(id: u32, title: String) -> NameEdit {
+        let selected = !title.is_empty();
+        NameEdit { id, text: title, selected }
+    }
+
+    pub fn insert(&mut self, s: &str) {
+        if std::mem::take(&mut self.selected) {
+            self.text.clear();
+        }
+        self.text.push_str(s);
+    }
+
+    pub fn backspace(&mut self) {
+        if std::mem::take(&mut self.selected) {
+            self.text.clear();
+        } else {
+            self.text.pop();
+        }
+    }
+
+    /// The selection goes, the text stays (an arrow key).
+    pub fn deselect(&mut self) {
+        self.selected = false;
+    }
+}
+
 // ---- windows (FR-WIN-4) ----
 
 /// What the registry knows of a window for the choices below.
@@ -322,6 +360,27 @@ mod tests {
         assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None).is_some());
         let off = Config { notifications: false, ..on.clone() };
         assert_eq!(notification(&off, &waiting, false, None, None), None);
+    }
+
+    #[test]
+    fn a_new_name_replaces_the_selected_title() {
+        // FR-TAB-6: as in Finder, the old name is selected when renaming starts.
+        let mut e = NameEdit::new(3, "zsh".into());
+        assert!(e.selected);
+        e.insert("b");
+        e.insert("uild");
+        assert_eq!((e.text.as_str(), e.selected), ("build", false));
+        e.backspace();
+        assert_eq!(e.text, "buil");
+        let mut e = NameEdit::new(3, "zsh".into());
+        e.backspace();
+        assert_eq!(e.text, "", "Backspace on the selection clears it");
+        let mut e = NameEdit::new(3, "zsh".into());
+        e.deselect();
+        e.insert("-2");
+        assert_eq!(e.text, "zsh-2", "after an arrow key the text is kept and typing adds");
+        let e = NameEdit::new(3, String::new());
+        assert!(!e.selected, "nothing to select");
     }
 
     #[test]

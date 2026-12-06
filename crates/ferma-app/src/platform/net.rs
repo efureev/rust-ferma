@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ferma_client::Conn;
 
-pub use ferma_app::state::{Note, Shared, SharedRef};
+pub use crate::state::{Note, Shared, SharedRef};
 
 /// Runs the window's wake-up on the main thread once for any number of updates in a
 /// row; every window has its own connection and flag.
@@ -15,7 +15,7 @@ fn schedule(scheduled: &Arc<AtomicBool>, wid: usize) {
         let flag = Arc::clone(scheduled);
         dispatch2::DispatchQueue::main().exec_async(move || {
             flag.store(false, Ordering::Release);
-            crate::app::wake(wid);
+            super::app::wake(wid);
         });
     }
 }
@@ -38,7 +38,7 @@ pub fn spawn(mut conn: Conn, shared: SharedRef, wid: usize) {
                     }
                 };
                 let mut s = shared.lock().unwrap();
-                ferma_app::state::apply(&mut s, msg);
+                crate::state::apply(&mut s, msg);
                 drop(s);
                 schedule(&scheduled, wid);
             }
