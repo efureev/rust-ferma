@@ -33,7 +33,7 @@ jobs:
 
       - name: Rust
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy,llvm-tools
           rustup default stable
           rustc --version
 
@@ -48,5 +48,30 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      # The tests run once, instrumented: the same cargo test, plus line counts.
       - name: Tests
-        run: cargo test --workspace
+        run: cargo llvm-cov --workspace --no-report
+
+      - name: Coverage
+        run: |
+          cargo llvm-cov report --summary-only | tee coverage.txt
+          cargo llvm-cov report --lcov --output-path lcov.info
+          {
+            echo '### Line coverage'
+            echo '```'
+            { echo 'file lines covered'; grep -E '^(TOTAL|[a-z-]+/src/)' coverage.txt | awk '{ print $1, $(NF-5), $(NF-3) }'; } | column -t
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Coverage files
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: |
+            coverage.txt
+            lcov.info

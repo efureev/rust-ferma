@@ -67,10 +67,18 @@ the time — two daemons on one socket shut each other down. `FERMA_TEST_LOG=1` 
 Acceptance runs (`#[ignore]`): AT-8 — 1000 "create and terminate" cycles: descriptors, child
 processes and footprint before and after; AT-7 — 10 shells with no output: number of `fermad` wakeups during the run.
 
+`crates/fermactl/tests/cli.rs` runs the `fermactl` binary itself against a `fermad` that its first command
+starts, as for the user: commands without a daemon, the life of a session from `new` to `kill`, and `attach` in
+a PTY, left with Ctrl+].
+
 ## 1.4 Window
 
 - Key encoding, paste, theme, tab bar layout and selection are unit tests
-  of `ferma-app` (without AppKit).
+  of `ferma-app` (without AppKit). So are the decisions of the window in `state.rs`: messages of `fermad`
+  applied to the tabs, tab switching, notifications, the window that takes the tabs of a closing one.
+- The renderer draws frames into memory, and `crates/ferma-render/tests/render.rs` checks their pixels: filled
+  cells, a glyph in its cell, box lines that join, the cursor picture, a full glyph atlas. Places, not whole
+  reference images: font smoothing differs a little between Macs.
 - The whole frame is rendered into memory and saved as PNG: `cargo run -p ferma-app --example frame --
   <recording> <file.png>` (recording → core → protocol → mirror → frame). The snapshot is opened and
   inspected.
@@ -78,6 +86,12 @@ processes and footprint before and after; AT-7 — 10 shells with no output: num
   an occluded window); `FERMA_DEBUG=1` prints the window number for `screencapture -l` if the terminal has
   screen recording permission. Input into a session — `fermactl send`.
 - Bundle: `scripts/bundle.sh` builds `target/Ferma.app` (needed for notifications).
+
+## 1.5 Coverage
+
+CI measures line coverage of `cargo test --workspace` with `cargo llvm-cov`, puts the table into the summary of
+the run and keeps `lcov.info` as an artifact. Coverage is a map of untested code, not a goal: the AppKit layer of
+the window (`app.rs`, `settings.rs`, `view.rs`, `main.rs`) is checked live with the `verify` skill.
 
 ## 2. How to measure
 
@@ -138,6 +152,7 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 | All tests | `cargo test --workspace` |
 | Linter | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format | `cargo fmt --all --check` |
+| Coverage | `cargo llvm-cov --workspace --summary-only` (once: `rustup component add llvm-tools`, `cargo install cargo-llvm-cov --locked`) |
 | Record program output | `python3 scripts/record.py [name…]` |
 | Rewrite snapshots (then read them!) | `FERMA_BLESS=1 cargo test -p ferma-core --test recordings` |
 | Show a recording's screen | `cargo run -p ferma-core --example replay -- <file> [100x30]` |
