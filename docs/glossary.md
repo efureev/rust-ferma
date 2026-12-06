@@ -55,4 +55,5 @@ and renumbering the cells.
 
 **Warm tier.** Old rows in a compact encoding, lz4-compressed, in memory.
 
-**Window.** An application window with a tab bar and the view of the active session.
+**Window.** An application window with a tab bar and the view of the active session. The app may have several; each
+shows its own tab group kept in `fermad` (FR-WIN-4).

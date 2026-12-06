@@ -14,7 +14,7 @@ in the first version). The client stores only the active tab's screen; `fermad` 
 
 ## Consequences
 Client memory barely depends on the number of tabs (NFR-MEM-6). Dragging, tab bar scrolling and status
-badges we build ourselves. Moving a tab to another window comes later (FR-WIN-4).
+badges we build ourselves. Moving a tab to another window comes later (FR-WIN-4); done in ADR-0013.
 
 ## Rejected alternatives
 - Native NSWindow tabs: a familiar look, but frame buffers for every tab and less control

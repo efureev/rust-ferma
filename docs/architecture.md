@@ -174,8 +174,9 @@ is sent instead, so that the receiver does not drop the connection.
 | Client → fermad | Purpose |
 |---|---|
 | `Hello` | Version and client kind: window, fermactl, text (`fermactl attach`) |
-| `WindowAttach { cols, rows }` | Get the window state and the view of the active tab |
-| `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management; the name is set by `Rename` |
+| `WindowAttach { window, adopt, cols, rows }` | Show a window: a new one around tab `adopt`, else a window no client shows yet, else a new one (section 5.4) |
+| `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
+| `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |
 | `Input { session, bytes }` | Keyboard input |
 | `Paste { session, bytes }` | Paste chunk of up to 64 KiB; the next one — after `PasteTaken` (FR-IN-6) |
 | `Resize { session, cols, rows }` | View size |
@@ -189,7 +190,7 @@ is sent instead, so that the receiver does not drop the connection.
 | fermad → client | Purpose |
 |---|---|
 | `Welcome` | Protocol and `fermad` versions |
-| `WindowState { active, tabs }` | Tabs: id, title, status, activity and attention marks |
+| `WindowState { window, active, unclaimed, tabs }` | Tabs of this window: id, title, status, activity and attention marks; how many windows wait to be opened |
 | `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus |
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
@@ -212,9 +213,21 @@ While synchronized output (mode 2026) is enabled, frames are not sent; the safeg
 
 ### 5.4 Tabs
 
-The window state (tab list, order, names, active tab) is stored in `fermad`. The client receives
-`WindowState` on connection and after every change. For background tabs only
-`SessionEvent` arrives; the client neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
+The window state (tab list, order, names, active tab) is stored in `fermad`, as one tab group per window of the app
+(FR-WIN-4, ADR-0013). Every window has its own connection; `TabNew`, `TabActivate` and `TabMove` act on the group of
+that connection, and `WindowState` carries only its tabs. For background tabs only `SessionEvent` arrives; the client
+neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
+
+- **Groups outlive windows.** A window that disconnects (the app quits) leaves its group; `WindowState.unclaimed` tells
+  the first window of the next start how many more to open, and each `WindowAttach { window: 0 }` takes the next such
+  group (FR-TAB-9). An empty group without a window is dropped.
+- **Moving.** `TabToWindow` takes a tab out of its group (the group shows its next tab) and puts it into another at an
+  index, in front. `WindowAttach { adopt }` makes a new group around a tab: "Move Tab to New Window" and a tab let go
+  outside every window.
+- **Closing a window ends no session.** `WindowClose { into }` appends the tabs to group `into` and drops the group;
+  the last window only hides (FR-WIN-3). "Merge All Windows" closes every other window into the front one.
+- **Which window.** `fermactl new` adds the tab to the window used last; `Focus` (`fermactl focus`, a notification click)
+  is sent only to the window that has the tab.
 
 ## 6. ferma client
 
@@ -236,6 +249,12 @@ Window
 
 Switching tabs: the client discards `SessionView`, sends `TabActivate` and receives a full
 `Screen` update of the new session (NFR-PERF-9).
+
+**Several windows** (FR-WIN-4, ADR-0013). Every window is a `Window` above with its own `fermad` connection, network
+thread, renderer and Metal layer; the main thread keeps them in a list by window number, and AppKit callbacks name
+the window they are for. Settings, the theme and the Dock badge (waiting tabs of every window) are shared; a closed
+window drops its connection, and its thread ends. Shell → New Window (Cmd+N), Window → Move Tab to New Window,
+Window → Merge All Windows; a tab dragged out of the tab bar goes into the window it is let go over, or a new one.
 
 ### 6.3 Rendering (ferma-render)
 
