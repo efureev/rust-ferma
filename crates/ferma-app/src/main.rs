@@ -180,6 +180,8 @@ fn debug_key(press: &str) {
         false,
         code,
     );
+    // Key as if the user had clicked it, so a binding sees a key window as with a real press.
+    target.makeKeyWindow();
     // The order NSApplication uses: the window's key equivalents, the menu, then keyDown.
     if let Some(e) = event
         && !target.performKeyEquivalent(&e)

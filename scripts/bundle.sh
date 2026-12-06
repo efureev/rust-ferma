@@ -25,6 +25,12 @@ if xcrun -f actool >/dev/null 2>&1 \
     --minimum-deployment-target 14.0 --app-icon Ferma --output-partial-info-plist target/icon-partial.plist >/dev/null; then
   icon_name='<key>CFBundleIconName</key><string>Ferma</string>'
 else
+  if xcrun -f actool >/dev/null 2>&1; then
+    # actool is there but failed: say why instead of quietly shipping the flat icon.
+    echo "warning: actool could not compile assets/icon/Ferma.icon; the flat Ferma.icns goes in" >&2
+    xcrun actool assets/icon/Ferma.icon --compile "$(mktemp -d)" --platform macosx --minimum-deployment-target 14.0 \
+      --app-icon Ferma --output-partial-info-plist /dev/null >&2 || true
+  fi
   cp assets/icon/Ferma.icns "$app/Contents/Resources/"
 fi
 cat > "$app/Contents/Info.plist" <<PLIST

@@ -221,6 +221,53 @@ pub fn qwerty(code: u16) -> Option<char> {
     KEYS.iter().find(|(k, _)| *k == code).map(|(_, c)| *c)
 }
 
+/// The shortcut of a key press as [keys] writes it (FR-CFG-5): the key by its code
+/// (its place on a US keyboard), so a shortcut works in any layout as menu shortcuts
+/// do; `typed` is the character for a key outside the US layout.
+pub fn shortcut(
+    code: u16,
+    typed: Option<char>,
+    cmd: bool,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+) -> Option<ferma_config::Shortcut> {
+    let named = match code {
+        36 | 76 => Some("enter"),
+        48 => Some("tab"),
+        49 => Some("space"),
+        51 => Some("backspace"),
+        53 => Some("escape"),
+        117 => Some("delete"),
+        115 => Some("home"),
+        119 => Some("end"),
+        116 => Some("pageup"),
+        121 => Some("pagedown"),
+        123 => Some("left"),
+        124 => Some("right"),
+        125 => Some("down"),
+        126 => Some("up"),
+        122 => Some("f1"),
+        120 => Some("f2"),
+        99 => Some("f3"),
+        118 => Some("f4"),
+        96 => Some("f5"),
+        97 => Some("f6"),
+        98 => Some("f7"),
+        100 => Some("f8"),
+        101 => Some("f9"),
+        109 => Some("f10"),
+        103 => Some("f11"),
+        111 => Some("f12"),
+        _ => None,
+    };
+    let key = match named {
+        Some(n) => n.to_string(),
+        None => qwerty(code).or(typed)?.to_lowercase().to_string(),
+    };
+    Some(ferma_config::Shortcut { cmd, ctrl, alt, shift, key })
+}
+
 /// The C0 byte Ctrl produces with a key, as in xterm.
 fn ctrl_byte(c: char) -> Option<u8> {
     Some(match c.to_ascii_lowercase() {
@@ -483,5 +530,17 @@ mod tests {
         q.next_piece().unwrap();
         assert_eq!(q.push(2, b"next"), Some((1, &b"\x1b[201~"[..])));
         assert_eq!(q.next_piece().unwrap(), (2, b"next".to_vec()));
+    }
+
+    #[test]
+    fn a_key_press_reads_as_its_shortcut_in_any_layout() {
+        // FR-CFG-5: Cmd+Shift+= is "cmd++"; the key code decides, not the layout.
+        let p = |s: &str| ferma_config::Shortcut::parse(s);
+        assert_eq!(shortcut(24, Some('='), true, false, false, true), p("cmd++"));
+        assert_eq!(shortcut(30, Some(']'), true, false, false, true), p("cmd+}"));
+        // The "t" key in a Russian layout types "е" and is still "t".
+        assert_eq!(shortcut(17, Some('е'), true, false, false, false), p("cmd+t"));
+        assert_eq!(shortcut(36, None, false, true, true, false), p("ctrl+alt+enter"));
+        assert_eq!(shortcut(122, None, false, false, true, false), p("alt+f1"));
     }
 }

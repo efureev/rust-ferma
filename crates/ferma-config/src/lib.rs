@@ -43,7 +43,7 @@ pub struct Shortcut {
     pub key: String,
 }
 
-const KEY_NAMES: [&str; 13] = [
+const KEY_NAMES: [&str; 14] = [
     "enter",
     "tab",
     "space",
@@ -57,6 +57,33 @@ const KEY_NAMES: [&str; 13] = [
     "left",
     "right",
     "up",
+    "down",
+];
+
+/// A symbol typed with Shift on a US keyboard and the key it is on: "cmd++" is
+/// Cmd+Shift+=, as the key arrives (FR-CFG-5).
+const SHIFTED: [(char, char); 21] = [
+    ('+', '='),
+    ('_', '-'),
+    ('{', '['),
+    ('}', ']'),
+    ('|', '\\'),
+    (':', ';'),
+    ('"', '\''),
+    ('<', ','),
+    ('>', '.'),
+    ('?', '/'),
+    ('~', '`'),
+    ('!', '1'),
+    ('@', '2'),
+    ('#', '3'),
+    ('$', '4'),
+    ('%', '5'),
+    ('^', '6'),
+    ('&', '7'),
+    ('*', '8'),
+    ('(', '9'),
+    (')', '0'),
 ];
 
 impl Shortcut {
@@ -85,7 +112,17 @@ impl Shortcut {
             "esc" => "escape".into(),
             "pgup" => "pageup".into(),
             "pgdn" => "pagedown".into(),
-            k if k.chars().count() == 1 || KEY_NAMES.contains(&k) || k == "down" => k.into(),
+            k if k.chars().count() == 1 => {
+                let c = k.chars().next().unwrap_or(' ');
+                match SHIFTED.iter().find(|(s, _)| *s == c) {
+                    Some((_, base)) => {
+                        s.shift = true;
+                        base.to_string()
+                    }
+                    None => k.into(),
+                }
+            }
+            k if KEY_NAMES.contains(&k) => k.into(),
             k if k.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()).is_some_and(|n| (1..=12).contains(&n)) => {
                 k.into()
             }
@@ -369,7 +406,12 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
             section = name.trim().to_string();
             continue;
         }
-        let Some((key, value)) = line.split_once('=') else {
+        // A quoted key may hold "=" itself ("cmd+=" in [keys]): split after its closing quote.
+        let split = match line.strip_prefix('"').and_then(|rest| rest.find('"')) {
+            Some(end) => line[end + 2..].find('=').map(|eq| (&line[..end + 2], &line[end + 2 + eq + 1..])),
+            None => line.split_once('='),
+        };
+        let Some((key, value)) = split else {
             warnings.push(format!("line {at}: expected key = value"));
             continue;
         };
@@ -1091,6 +1133,7 @@ mod tests {
             "cmd+k" = "none"
             "Option+F5" = "tab_9"
             "cmd++" = "bigger"
+            "cmd+=" = "none"
             "cmd+shift+t" = "new_tab"
             "hyper+x" = "new_tab"
             "cmd+x" = "fly"
@@ -1104,7 +1147,12 @@ mod tests {
         assert_eq!(c.key_action(&sc("cmd+k")), Some(&KeyAction::Nothing));
         assert_eq!(c.key_action(&sc("alt+f5")), Some(&KeyAction::Tab(9)));
         assert_eq!(c.key_action(&sc("cmd++")), Some(&KeyAction::Bigger));
+        // "+" is Shift and "=" on the keyboard: both spellings are one shortcut.
+        assert_eq!(sc("cmd++"), sc("cmd+shift+="));
+        assert_eq!(sc("cmd+}"), sc("cmd+shift+]"));
         assert_eq!(c.key_action(&sc("cmd+j")), None);
+        // A quoted key may hold "=".
+        assert_eq!(c.key_action(&sc("cmd+=")), Some(&KeyAction::Nothing));
         assert!(Shortcut::parse("cmd+f13").is_none());
         assert!(Shortcut::parse("cmd+shift").is_none());
         // The settings window does not touch [keys].

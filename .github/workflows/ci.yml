@@ -37,19 +37,10 @@ jobs:
           rustup default stable
           rustc --version
 
+      # Keyed by Cargo.lock and the toolchain; saves only what this run built anew and
+      # drops stale artefacts, so the cache neither freezes nor grows without bound.
       - name: Cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          # A cache saved under a key is never written again: a key per commit keeps
-          # target fresh, and the closest older cache is restored.
-          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
-          restore-keys: |
-            cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}-
-            cargo-${{ runner.os }}-
+        uses: Swatinem/rust-cache@v2
 
       - name: Format
         run: cargo fmt --all --check

@@ -188,8 +188,11 @@ pub fn open_new_window(adopt: u32) {
         let shared = std::sync::Arc::new(std::sync::Mutex::new(crate::net::Shared::default()));
         let wid = next_window_number();
         crate::net::spawn(conn, std::sync::Arc::clone(&shared), wid);
+        // NSZeroPoint leaves the front window where it is and gives the next place.
+        let cascade = with(|a| a.window.as_ref().map(|w| w.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0)))).flatten();
         let mut app = App::new(mtm, config, Vec::new(), shared, writer, wid);
         app.adopt = adopt;
+        app.cascade_from = cascade;
         app.system_dark = dark;
         install(app);
         with_window(wid, |a| {
@@ -372,6 +375,8 @@ pub struct App {
     adopt: u32,
     /// The first window opens the windows fermad still keeps from the last run.
     restore: bool,
+    /// Where another window puts its top left corner: next to the one in front.
+    cascade_from: Option<NSPoint>,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
@@ -439,6 +444,7 @@ impl App {
             window_id: 0,
             adopt: 0,
             restore: wid == 0,
+            cascade_from: None,
         }
     }
 
@@ -489,16 +495,16 @@ impl App {
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         window.setAcceptsMouseMovedEvents(true);
         window.center();
-        if self.wid > 0 {
-            // A new window steps down from the first instead of covering it.
-            let mut f = window.frame();
-            f.origin.x += 24.0 * self.wid as f64;
-            f.origin.y -= 24.0 * self.wid as f64;
-            window.setFrame_display(f, false);
+        match self.cascade_from {
+            // Another window steps down from the one in front instead of covering it.
+            Some(p) => {
+                window.cascadeTopLeftFromPoint(p);
+            }
+            // The first window keeps its place across starts.
+            None => {
+                window.setFrameAutosaveName(&NSString::from_str("FermaMain"));
+            }
         }
-        // Every window keeps its own place across starts (one autosave name per window).
-        let name = if self.wid == 0 { "FermaMain".to_string() } else { format!("FermaWindow{}", self.wid) };
-        window.setFrameAutosaveName(&NSString::from_str(&name));
         window.makeFirstResponder(Some(&view));
         if std::env::var_os("FERMA_DEBUG").is_some() {
             eprintln!("ferma: window number {}", window.windowNumber());
@@ -830,49 +836,18 @@ impl App {
         keys::Modes { app_cursor: s.mirror.modes.contains(Modes::APP_CURSOR), kitty: s.mirror.kitty_flags }
     }
 
-    /// The shortcut of a key event as [keys] writes it (FR-CFG-5): the key by its place on
-    /// a US keyboard, so a shortcut works in any layout, as menu shortcuts do.
+    /// The shortcut of a key event as [keys] writes it (FR-CFG-5), see [`keys::shortcut`].
     fn shortcut_of(e: &NSEvent) -> Option<ferma_config::Shortcut> {
         let flags = modifier_flags(e);
-        let key = match e.keyCode() {
-            36 | 76 => "enter".to_string(),
-            48 => "tab".into(),
-            49 => "space".into(),
-            51 => "backspace".into(),
-            53 => "escape".into(),
-            117 => "delete".into(),
-            115 => "home".into(),
-            119 => "end".into(),
-            116 => "pageup".into(),
-            121 => "pagedown".into(),
-            123 => "left".into(),
-            124 => "right".into(),
-            125 => "down".into(),
-            126 => "up".into(),
-            122 => "f1".into(),
-            120 => "f2".into(),
-            99 => "f3".into(),
-            118 => "f4".into(),
-            96 => "f5".into(),
-            97 => "f6".into(),
-            98 => "f7".into(),
-            100 => "f8".into(),
-            101 => "f9".into(),
-            109 => "f10".into(),
-            103 => "f11".into(),
-            111 => "f12".into(),
-            code => keys::qwerty(code)
-                .or_else(|| e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next()))?
-                .to_lowercase()
-                .to_string(),
-        };
-        Some(ferma_config::Shortcut {
-            cmd: flags.contains(NSEventModifierFlags::Command),
-            ctrl: flags.contains(NSEventModifierFlags::Control),
-            alt: flags.contains(NSEventModifierFlags::Option),
-            shift: flags.contains(NSEventModifierFlags::Shift),
-            key,
-        })
+        let typed = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
+        keys::shortcut(
+            e.keyCode(),
+            typed,
+            flags.contains(NSEventModifierFlags::Command),
+            flags.contains(NSEventModifierFlags::Control),
+            flags.contains(NSEventModifierFlags::Option),
+            flags.contains(NSEventModifierFlags::Shift),
+        )
     }
 
     /// A shortcut of [keys] runs its action; true when the key is taken (FR-CFG-5).
@@ -898,7 +873,8 @@ impl App {
             A::Bigger => self.font_step(1.0),
             A::Smaller => self.font_step(-1.0),
             A::ResetFont => self.font_step(0.0),
-            A::Settings => later(|a| a.show_settings(None)),
+            // One settings window, whichever window asks.
+            A::Settings => later_settings(|a| a.show_settings(None)),
             A::MoveTabToNewWindow => self.move_tab_to_new_window(),
             A::MergeWindows => merge_all(),
             A::Nothing => {}
