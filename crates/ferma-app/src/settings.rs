@@ -650,17 +650,22 @@ impl SettingsWindow {
 
     /// FERMA_DEBUG_SNAPSHOT: the window as a PNG, for checks without Screen Recording.
     pub fn snapshot(&self, path: &std::path::Path) {
-        let Some(content) = self.window.contentView() else { return };
-        // The frame view also draws the title bar and the tab buttons.
-        // SAFETY: the content view of a live window; its superview is the window frame view.
-        let view = unsafe { content.superview() }.unwrap_or(content);
-        let bounds = view.bounds();
-        let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(bounds) else { return };
-        view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
-        // SAFETY: an empty property dictionary is valid for PNG.
-        let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
-        if let Some(data) = data {
-            let _ = std::fs::write(path, data.to_vec());
-        }
+        snapshot_window(&self.window, path);
+    }
+}
+
+/// Any window of the app as a PNG, title bar included (FERMA_DEBUG_SNAPSHOT checks).
+pub fn snapshot_window(window: &NSWindow, path: &std::path::Path) {
+    let Some(content) = window.contentView() else { return };
+    // The frame view also draws the title bar and the tab buttons.
+    // SAFETY: the content view of a live window; its superview is the window frame view.
+    let view = unsafe { content.superview() }.unwrap_or(content);
+    let bounds = view.bounds();
+    let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(bounds) else { return };
+    view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+    // SAFETY: an empty property dictionary is valid for PNG.
+    let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
+    if let Some(data) = data {
+        let _ = std::fs::write(path, data.to_vec());
     }
 }

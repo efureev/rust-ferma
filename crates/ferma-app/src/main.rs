@@ -4,6 +4,7 @@
 //! where `unsafe` is allowed with a `SAFETY:` comment (CLAUDE.md, invariant 7).
 #![allow(unsafe_code)]
 
+mod about;
 mod app;
 mod net;
 mod notify;
@@ -65,6 +66,8 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         &bar,
         "Ferma",
         vec![
+            item(mtm, "About Ferma", Some(sel!(showAbout:)), "", NSEventModifierFlags::empty()),
+            sep(),
             item(mtm, "Settings…", Some(sel!(showSettings:)), ",", cmd),
             sep(),
             item(mtm, "Hide Ferma", Some(sel!(hide:)), "h", cmd),
@@ -165,6 +168,28 @@ fn main() {
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     notify::setup();
     app::with(|a| a.open_window());
+    // FERMA_DEBUG_ABOUT=1: the About panel at start; with FERMA_DEBUG_SNAPSHOT=x.png also x-about.png.
+    if std::env::var_os("FERMA_DEBUG_ABOUT").is_some() {
+        about::show(mtm);
+        if let (Some(p), Ok(t)) = (
+            std::env::var_os("FERMA_DEBUG_SNAPSHOT"),
+            dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(800)),
+        ) {
+            let p = std::path::PathBuf::from(p);
+            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let out = p.with_file_name(format!("{stem}-about.png"));
+            let _ = dispatch2::DispatchQueue::main().after(t, move || {
+                let Some(mtm) = MainThreadMarker::new() else { return };
+                // The panel is the visible window that is neither the terminal nor the settings.
+                for w in NSApplication::sharedApplication(mtm).windows().iter() {
+                    let title = w.title().to_string();
+                    if w.isVisible() && title != "Ferma" && title != "Settings" {
+                        settings::snapshot_window(&w, &out);
+                    }
+                }
+            });
+        }
+    }
     // FERMA_DEBUG_SETTINGS=<pane name or number>: open the settings window at start, for checks.
     if let Some(p) = std::env::var_os("FERMA_DEBUG_SETTINGS") {
         let p = p.to_string_lossy().to_lowercase();

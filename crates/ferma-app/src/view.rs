@@ -368,6 +368,12 @@ define_class!(
     }
 
     impl AppDelegate {
+        /// Ferma → About Ferma (FR-WIN-5).
+        #[unsafe(method(showAbout:))]
+        fn showAbout(&self, _sender: Option<&AnyObject>) {
+            crate::about::show(self.mtm());
+        }
+
         /// Ferma → Settings… (Cmd+,) from any window.
         #[unsafe(method(showSettings:))]
         fn showSettings(&self, _sender: Option<&AnyObject>) {
