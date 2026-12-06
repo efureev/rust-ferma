@@ -85,6 +85,22 @@ pub fn wake() {
     }
 }
 
+/// Smaller limits for all tabs delete history of open tabs at once: ask first.
+fn confirm_smaller_history(old: &Config, new: &Config) -> bool {
+    if new.warm_total_bytes >= old.warm_total_bytes && new.cold_total_bytes >= old.cold_total_bytes {
+        return true;
+    }
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Make the history limit smaller?"));
+    alert.setInformativeText(&NSString::from_str(
+        "History of open tabs beyond the new limit is moved to disk or deleted right away.",
+    ));
+    alert.addButtonWithTitle(&NSString::from_str("Make Smaller"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.runModal() == NSAlertFirstButtonReturn
+}
+
 fn confirm_close(what: &str) -> bool {
     let Some(mtm) = MainThreadMarker::new() else { return false };
     let alert = NSAlert::new(mtm);
@@ -889,6 +905,8 @@ impl App {
     // ---- settings (FR-CFG-3, FR-CFG-6) ----
 
     pub fn show_settings(&mut self, pane: Option<usize>) {
+        // The window shows the file as it is now, also after an edit made while Ferma was in front.
+        self.check_settings_file();
         let w = self.settings.get_or_insert_with(|| SettingsWindow::new(self.mtm, &self.config));
         w.show(pane);
         NSApplication::sharedApplication(self.mtm).activate();
@@ -923,11 +941,18 @@ impl App {
     pub fn settings_edited(&mut self) {
         let Some(w) = &self.settings else { return };
         match w.read(&self.config) {
+            Ok(c) if !confirm_smaller_history(&self.config, &c) => {
+                if let Some(w) = &mut self.settings {
+                    w.show_values(&self.config);
+                }
+            }
             Ok(c) => self.save_settings(c),
             Err(_) => {
                 // The text the file would not take goes back to the value in force.
                 NSBeep();
-                w.show_values(&self.config);
+                if let Some(w) = &mut self.settings {
+                    w.show_values(&self.config);
+                }
             }
         }
     }
@@ -964,7 +989,8 @@ impl App {
         if c == self.config {
             return;
         }
-        if let Err(e) = ferma_config::save(&c) {
+        // Only what the window changed: an edit made meanwhile in an editor stays.
+        if let Err(e) = ferma_config::save(&self.config, &c) {
             self.banner = Some(format!("settings: {}: {e}", ferma_config::path().display()));
             self.redraw(false);
             return;
@@ -980,7 +1006,7 @@ impl App {
     }
 
     pub fn reload_settings(&mut self) {
-        let (c, warnings) = ferma_config::load();
+        let (c, warnings) = ferma_config::load_over(&self.config);
         self.config_stamp = settings_stamp();
         self.apply_settings(c, warnings);
     }
@@ -996,7 +1022,7 @@ impl App {
         if !warnings.is_empty() || self.banner.as_deref().is_some_and(|b| b.starts_with("settings: ")) {
             self.banner = (!warnings.is_empty()).then(|| format!("settings: {}", warnings.join("; ")));
         }
-        if let Some(w) = &self.settings {
+        if let Some(w) = &mut self.settings {
             w.show_values(&self.config);
         }
         self.blink_restart();

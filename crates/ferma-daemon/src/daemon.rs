@@ -68,6 +68,8 @@ pub struct Settings {
     /// Set on the command line: a settings reload leaves them as they are.
     pub pinned_idle_after: bool,
     pub pinned_kill_grace: bool,
+    /// The settings file as last applied: a wrong value on reload keeps its value from here.
+    pub config: ferma_config::Config,
 }
 
 impl Settings {
@@ -86,6 +88,7 @@ impl Settings {
         self.cold_total = c.cold_total_bytes;
         self.default_command = c.command.clone();
         self.colors = c.terminal_colors();
+        self.config = c.clone();
     }
 }
 
@@ -108,6 +111,7 @@ impl Default for Settings {
             },
             pinned_idle_after: false,
             pinned_kill_grace: false,
+            config: ferma_config::Config::default(),
         }
     }
 }
@@ -1202,12 +1206,9 @@ impl Daemon {
         }
     }
 
-    /// The warm budget of all sessions (FR-HIS-3, ADR-0006): sessions shown longest
-    /// ago move their oldest blocks to disk (or drop them without disk, FR-HIS-4)
-    /// until the total fits. Blocks on their way to disk count as freed.
     /// The window saved the settings or saw the file change (FR-CFG-3).
     fn reload_settings(&mut self) {
-        let (config, warnings) = ferma_config::load();
+        let (config, warnings) = ferma_config::load_over(&self.settings.config);
         for w in &warnings {
             log!("settings: {w}");
         }
@@ -1224,6 +1225,9 @@ impl Daemon {
         log!("settings reloaded");
     }
 
+    /// The warm budget of all sessions (FR-HIS-3, ADR-0006): sessions shown longest
+    /// ago move their oldest blocks to disk (or drop them without disk, FR-HIS-4)
+    /// until the total fits. Blocks on their way to disk count as freed.
     fn enforce_warm_total(&mut self) {
         let mut total: usize = self.sessions.iter().flatten().map(|s| s.history.warm_bytes()).sum();
         if total <= self.settings.warm_total {

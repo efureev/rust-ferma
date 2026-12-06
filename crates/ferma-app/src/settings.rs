@@ -8,8 +8,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBackingStoreType, NSBitmapImageFileType, NSButton, NSColor, NSColorSpace, NSColorWell, NSControl,
-    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontManager, NSFontTraitMask, NSPopUpButton,
+    NSAccessibility, NSBackingStoreType, NSBitmapImageFileType, NSButton, NSColor, NSColorSpace, NSColorWell,
+    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontManager, NSFontTraitMask, NSPopUpButton,
     NSSegmentSwitchTracking, NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType, NSTextAlignment,
     NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
@@ -192,6 +192,7 @@ impl Rows<'_> {
         for i in items {
             p.addItemWithTitle(&NSString::from_str(i));
         }
+        p.setAccessibilityLabel(Some(&NSString::from_str(label.trim_end_matches(':'))));
         self.wire(&p, sel!(changed:));
         self.pane.addSubview(&p);
         self.y += ROW;
@@ -206,6 +207,9 @@ impl Rows<'_> {
             // Tab and a click elsewhere apply the value too, not only Return.
             cell.setSendsActionOnEndEditing(true);
         }
+        // VoiceOver reads the label and the unit, not a bare number.
+        let name = format!("{} {unit}", label.trim_end_matches(':'));
+        f.setAccessibilityLabel(Some(&NSString::from_str(name.trim())));
         self.wire(&f, sel!(changed:));
         self.pane.addSubview(&f);
         if !unit.is_empty() {
@@ -234,8 +238,9 @@ impl Rows<'_> {
         b
     }
 
-    fn well(&mut self, x: f64, w: f64) -> Retained<NSColorWell> {
+    fn well(&mut self, x: f64, w: f64, name: &str) -> Retained<NSColorWell> {
         let well = NSColorWell::new(self.mtm);
+        well.setAccessibilityLabel(Some(&NSString::from_str(name)));
         well.setFrame(NSRect::new(NSPoint::new(x, self.y), NSSize::new(w, 24.0)));
         // One save per chosen colour, not one per step of a drag in the colour panel.
         well.setContinuous(false);
@@ -246,14 +251,20 @@ impl Rows<'_> {
 
     fn color(&mut self, label: &str) -> Retained<NSColorWell> {
         self.label(label);
-        let w = self.well(CONTROL_X, 52.0);
+        let w = self.well(CONTROL_X, 52.0, label.trim_end_matches(':'));
         self.y += ROW;
         w
     }
 
-    fn palette_row(&mut self, label: &str) -> Vec<Retained<NSColorWell>> {
+    fn palette_row(&mut self, label: &str, first: usize) -> Vec<Retained<NSColorWell>> {
+        const NAMES: [&str; 8] = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"];
         self.label(label);
-        let wells = (0..8).map(|i| self.well(CONTROL_X + i as f64 * 38.0, 32.0)).collect();
+        let bright = if first == 8 { "bright " } else { "" };
+        let wells = (0..8)
+            .map(|i| {
+                self.well(CONTROL_X + i as f64 * 38.0, 32.0, &format!("Color {}, {bright}{}", first + i, NAMES[i]))
+            })
+            .collect();
         self.y += ROW;
         wells
     }
@@ -386,8 +397,8 @@ impl SettingsWindow {
         let cursor = r.color("Cursor:");
         let selection = r.color("Selection:");
         r.y += 8.0;
-        let mut palette = r.palette_row("Normal colors 0–7:");
-        palette.extend(r.palette_row("Bright colors 8–15:"));
+        let mut palette = r.palette_row("Normal colors 0–7:", 0);
+        palette.extend(r.palette_row("Bright colors 8–15:", 8));
         r.y += 8.0;
         r.button("Use Theme Colors", sel!(themeColors:));
         r.note("Colors you choose replace the theme's; this button brings the theme's back.");
@@ -415,7 +426,7 @@ impl SettingsWindow {
         let disk = r.checkbox("Disk:", "Keep older history on disk");
         let cold_mb = r.field("On disk, per tab:", 80.0, "MB");
         let cold_total_mb = r.field("On disk, all tabs:", 80.0, "MB");
-        r.note("Limits per tab apply to new tabs; limits for all tabs apply at once.");
+        r.note("Rows, limits per tab and the disk choice apply to new tabs; limits for all tabs apply at once.");
         let history = r;
 
         let mut r = panes.next().unwrap();
@@ -450,7 +461,7 @@ impl SettingsWindow {
         path.setFrame(NSRect::new(NSPoint::new(196.0, 20.0), NSSize::new(WIDTH - 210.0, 16.0)));
         content.addSubview(&path);
 
-        let w = SettingsWindow {
+        let mut w = SettingsWindow {
             window,
             tabs,
             switcher,
@@ -518,16 +529,24 @@ impl SettingsWindow {
     }
 
     /// Puts the settings into the controls (on open, after a save, after an outside edit).
-    pub fn show_values(&self, c: &Config) {
+    pub fn show_values(&mut self, c: &Config) {
         let values: std::collections::HashMap<String, Option<String>> = ferma_config::entries(c).into_iter().collect();
         let number = |key: &str| values.get(key).cloned().flatten().unwrap_or_default();
         self.theme.selectItemAtIndex(match c.theme {
             ThemeName::Dark => 0,
             ThemeName::Light => 1,
         });
-        if let Some(i) = self.fonts.iter().position(|f| *f == c.font) {
-            self.font.selectItemAtIndex(i as isize);
-        }
+        // A font set in the file but missing from the list joins it: the next change
+        // elsewhere in the window must not put the old font back.
+        let i = match self.fonts.iter().position(|f| *f == c.font) {
+            Some(i) => i,
+            None => {
+                self.font.addItemWithTitle(&NSString::from_str(&c.font));
+                self.fonts.push(c.font.clone());
+                self.fonts.len() - 1
+            }
+        };
+        self.font.selectItemAtIndex(i as isize);
         self.font_size.setStringValue(&NSString::from_str(&number("font_size")));
         self.stepper.setDoubleValue(c.font_size as f64);
         set_on(&self.blink, c.cursor_blink);
@@ -598,8 +617,13 @@ impl SettingsWindow {
             (&self.cold_total_mb, "history.cold_total_mb"),
             (&self.notify_interval, "notifications.min_interval"),
         ] {
-            // A decimal comma is a decimal point.
-            let text = text_of(field).replace(',', ".");
+            // A decimal comma is a decimal point, but "10,240" could mean ten thousand:
+            // a comma before exactly three digits is not taken.
+            let raw = text_of(field);
+            let thousands = raw
+                .split_once(',')
+                .is_some_and(|(a, b)| !a.is_empty() && b.len() == 3 && b.chars().all(|c| c.is_ascii_digit()));
+            let text = if thousands { String::new() } else { raw.replace(',', ".") };
             match ferma_config::with_value(&c, key, &text) {
                 Some(next) => c = next,
                 None => bad.push(key),

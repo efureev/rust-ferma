@@ -114,10 +114,16 @@ pub fn path() -> PathBuf {
 
 /// Reads the settings file. A missing file is not an error.
 pub fn load() -> (Config, Vec<String>) {
+    load_over(&Config::default())
+}
+
+/// Reads the settings file again: a key whose value is wrong keeps its value from
+/// `previous` instead of the default, so a typo does not shrink a budget at once.
+pub fn load_over(previous: &Config) -> (Config, Vec<String>) {
     match std::fs::read_to_string(path()) {
-        Ok(text) => parse(&text),
+        Ok(text) => parse_over(&text, previous),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), Vec::new()),
-        Err(e) => (Config::default(), vec![format!("{}: {e}", path().display())]),
+        Err(e) => (previous.clone(), vec![format!("{}: {e}", path().display())]),
     }
 }
 
@@ -193,7 +199,18 @@ fn hex_color(s: &str) -> Option<[u8; 3]> {
 }
 
 pub fn parse(text: &str) -> (Config, Vec<String>) {
+    parse_over(text, &Config::default())
+}
+
+/// [`parse`], where a known key with a wrong value keeps its value from `previous`.
+pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
     let mut c = Config::default();
+    let keep = |c: &mut Config, full: &str| {
+        let before = entries(previous).into_iter().find(|(k, _)| k == full).and_then(|(_, v)| v);
+        if let Some(v) = before.as_deref().and_then(parse_value) {
+            apply(c, full, v);
+        }
+    };
     let mut warnings = Vec::new();
     let mut section = String::new();
     for (no, raw) in text.lines().enumerate() {
@@ -214,10 +231,12 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
         let full = if section.is_empty() { key.to_string() } else { format!("{section}.{key}") };
         let Some(v) = parse_value(value) else {
             warnings.push(format!("line {at}: cannot read the value of {full}"));
+            keep(&mut c, &full);
             continue;
         };
         if !apply(&mut c, &full, v) {
             warnings.push(format!("line {at}: unknown key or wrong value: {full}"));
+            keep(&mut c, &full);
         }
     }
     (c, warnings)
@@ -290,7 +309,15 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
     let mb = |v: f64| Some(number((v / 1048576.0 * 100.0).round() / 100.0));
     let mut out = vec![
         ("font".to_string(), s(&c.font)),
-        ("font_size".into(), n(c.font_size as f64)),
+        // As typed: 13.3 stays 13.3, not the f64 of the nearest f32.
+        (
+            "font_size".into(),
+            Some(if c.font_size.fract() == 0.0 {
+                format!("{}", c.font_size as i64)
+            } else {
+                format!("{}", c.font_size)
+            }),
+        ),
         (
             "theme".into(),
             s(match c.theme {
@@ -411,21 +438,34 @@ pub fn edit(text: &str, old: &Config, new: &Config) -> String {
     text
 }
 
-/// Writes `new` into the settings file, keeping everything `new` does not change.
-/// A symlinked file (dotfiles) is written where the link points.
-pub fn save(new: &Config) -> std::io::Result<()> {
-    save_to(&path(), new)
+/// Writes into the settings file the keys that differ between `old` (what the
+/// settings window showed) and `new`; everything else in the file, including edits
+/// made meanwhile in an editor, stays. A symlinked file (dotfiles) is written where
+/// the link points, with the permissions it had.
+pub fn save(old: &Config, new: &Config) -> std::io::Result<()> {
+    save_to(&path(), old, new)
 }
 
-fn save_to(link: &std::path::Path, new: &Config) -> std::io::Result<()> {
-    let target = std::fs::canonicalize(link).unwrap_or_else(|_| link.to_path_buf());
+/// Where a link points, also when its target does not exist yet.
+fn resolve(link: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(p) = std::fs::canonicalize(link) {
+        return p;
+    }
+    match std::fs::read_link(link) {
+        Ok(t) if t.is_absolute() => t,
+        Ok(t) => link.parent().map(|d| d.join(&t)).unwrap_or(t),
+        Err(_) => link.to_path_buf(),
+    }
+}
+
+fn save_to(link: &std::path::Path, old: &Config, new: &Config) -> std::io::Result<()> {
+    let target = resolve(link);
     let text = match std::fs::read_to_string(&target) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(e),
     };
-    let old = parse(&text).0;
-    let out = edit(&text, &old, new);
+    let out = edit(&text, old, new);
     if out == text {
         return Ok(());
     }
@@ -435,6 +475,9 @@ fn save_to(link: &std::path::Path, new: &Config) -> std::io::Result<()> {
     // A whole file or none: an editor or the daemon never reads half of it.
     let tmp = target.with_extension("toml.saving");
     std::fs::write(&tmp, out)?;
+    if let Ok(m) = std::fs::metadata(&target) {
+        std::fs::set_permissions(&tmp, m.permissions())?;
+    }
     std::fs::rename(&tmp, &target)
 }
 
@@ -518,6 +561,9 @@ pub fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
     let mut last_in: Option<usize> = None;
     let mut header: Option<usize> = None;
     let mut first_header: Option<usize> = None;
+    // `notifications.enabled = true` at the top: TOML forbids a [notifications] header then.
+    let mut last_dotted: Option<usize> = None;
+    let prefix = format!("{sec}.");
     for (n, l) in lines.iter().enumerate() {
         if let Some(name) = section_of(l) {
             section = name.to_string();
@@ -527,15 +573,23 @@ pub fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
             }
             continue;
         }
-        if line_key(&section, l).is_some() && section == sec {
+        let Some((full, _)) = line_key(&section, l) else { continue };
+        if section == sec {
             last_in = Some(n);
+        } else if section.is_empty() && !sec.is_empty() && full.starts_with(&prefix) {
+            last_dotted = Some(n);
         }
     }
     let line = format!("{leaf} = {value}");
     match (last_in.or(header), sec.is_empty()) {
         (Some(n), _) => lines.insert(n + 1, line),
+        (None, false) if last_dotted.is_some() => lines.insert(last_dotted.unwrap() + 1, format!("{key} = {value}")),
         (None, true) => {
-            let at = first_header.unwrap_or(lines.len());
+            // Before the first section and the comment lines that belong to it.
+            let mut at = first_header.unwrap_or(lines.len());
+            while first_header.is_some() && at > 0 && lines[at - 1].trim_start().starts_with('#') {
+                at -= 1;
+            }
             lines.insert(at, line);
             if first_header.is_some() {
                 lines.insert(at + 1, String::new());
@@ -553,9 +607,11 @@ pub fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
 }
 
 fn join(lines: Vec<String>, original: &str) -> String {
-    let mut out = lines.join("\n");
+    // A file written on Windows keeps its line ends.
+    let eol = if original.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = lines.join(eol);
     if !out.is_empty() && (original.ends_with('\n') || original.is_empty()) {
-        out.push('\n');
+        out.push_str(eol);
     }
     out
 }
@@ -721,13 +777,71 @@ mod tests {
         let link = dir.join("config.toml");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let c = Config { theme: ThemeName::Light, ..Config::default() };
-        save_to(&link, &c).unwrap();
+        std::fs::set_permissions(&real, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        save_to(&link, &Config::default(), &c).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "# mine\ntheme = \"light\"\n");
+        // A private file stays private: `command` may hold a token.
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&real).unwrap().permissions()) & 0o777,
+            0o600
+        );
+        // A link whose target is not there yet (dotfiles not deployed) stays a link.
+        let dangling = dir.join("dangling.toml");
+        std::os::unix::fs::symlink(dir.join("dotfiles/later.toml"), &dangling).unwrap();
+        save_to(&dangling, &Config::default(), &c).unwrap();
+        assert!(std::fs::symlink_metadata(&dangling).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(dir.join("dotfiles/later.toml")).unwrap(), "theme = \"light\"\n");
         // A missing file and folder are created.
         let fresh = dir.join("new/config.toml");
-        save_to(&fresh, &c).unwrap();
+        save_to(&fresh, &Config::default(), &c).unwrap();
         assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "theme = \"light\"\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_made_in_an_editor_meanwhile_stays() {
+        // Review: the window showed font_size 13, the file says 15 by now; a theme change keeps 15.
+        let dir = std::env::temp_dir().join(format!("ferma-config-meanwhile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("config.toml");
+        std::fs::write(&file, "font_size = 15\n").unwrap();
+        let shown = Config::default();
+        let new = Config { theme: ThemeName::Light, ..shown.clone() };
+        save_to(&file, &shown, &new).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "font_size = 15\ntheme = \"light\"\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_value_keeps_the_value_in_force() {
+        // Review: a typo in a budget must not shrink it to the default at once.
+        let previous = Config { warm_total_bytes: 1024 << 20, font_size: 15.0, ..Config::default() };
+        let (c, w) = parse_over("[history]\nwarm_total_mb = 1O24\n", &previous);
+        assert_eq!(w.len(), 1);
+        assert_eq!(c.warm_total_bytes, 1024 << 20);
+        // A key that is gone from the file goes back to the default.
+        assert_eq!(c.font_size, Config::default().font_size);
+    }
+
+    #[test]
+    fn a_new_key_follows_dotted_keys_and_section_comments() {
+        let text = "notifications.enabled = true\n";
+        let old = parse(text).0;
+        let new = Config { notify_interval: 60.0, ..old.clone() };
+        assert_eq!(edit(text, &old, &new), "notifications.enabled = true\nnotifications.min_interval = 60\n");
+        let text = "# Budgets\n[history]\nhot_rows = 500\n";
+        let old = parse(text).0;
+        let new = Config { cursor_blink: true, ..old.clone() };
+        assert_eq!(edit(text, &old, &new), "cursor_blink = true\n\n# Budgets\n[history]\nhot_rows = 500\n");
+    }
+
+    #[test]
+    fn line_ends_and_odd_sizes_are_kept() {
+        let text = "theme = \"dark\"\r\n";
+        let old = parse(text).0;
+        let new = Config { theme: ThemeName::Light, font_size: 13.3, ..old.clone() };
+        assert_eq!(edit(text, &old, &new), "theme = \"light\"\r\nfont_size = 13.3\r\n");
     }
 }

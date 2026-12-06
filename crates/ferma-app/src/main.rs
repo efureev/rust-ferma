@@ -88,6 +88,10 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         &bar,
         "Edit",
         vec![
+            item(mtm, "Undo", Some(sel!(undo:)), "z", cmd),
+            item(mtm, "Redo", Some(sel!(redo:)), "z", cmd | NSEventModifierFlags::Shift),
+            sep(),
+            item(mtm, "Cut", Some(sel!(cut:)), "x", cmd),
             item(mtm, "Copy", Some(sel!(copy:)), "c", cmd),
             item(mtm, "Paste", Some(sel!(paste:)), "v", cmd),
             item(mtm, "Select All", Some(sel!(selectAll:)), "a", cmd),
@@ -154,6 +158,8 @@ fn main() {
     let shared = Arc::new(Mutex::new(net::Shared::default()));
     net::spawn(conn, Arc::clone(&shared), app::wake);
     app::install(app::App::new(mtm, config, warnings, shared, writer));
+    // fermad may have outlived an edit of the settings file made while Ferma was closed.
+    app::with(|a| a.send(&ferma_proto::Msg::ReloadSettings));
     build_menu(mtm, &app);
     let delegate = view::AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
