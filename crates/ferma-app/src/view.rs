@@ -359,6 +359,20 @@ define_class!(
             }
             true
         }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn applicationDidBecomeActive(&self, _n: &NSNotification) {
+            // FR-CFG-3: the settings file may have been edited while Ferma was in the background.
+            app::later(|a| a.check_settings_file());
+        }
+    }
+
+    impl AppDelegate {
+        /// Ferma → Settings… (Cmd+,) from any window.
+        #[unsafe(method(showSettings:))]
+        fn showSettings(&self, _sender: Option<&AnyObject>) {
+            app::later(|a| a.show_settings(None));
+        }
     }
 );
 

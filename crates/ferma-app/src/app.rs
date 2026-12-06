@@ -2,14 +2,14 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSBackingStoreType, NSEvent, NSEventModifierFlags, NSPasteboard,
-    NSPasteboardTypeFileURL, NSPasteboardTypeString, NSWindow, NSWindowOcclusionState, NSWindowStyleMask,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSBackingStoreType, NSBeep, NSEvent, NSEventModifierFlags,
+    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSWindow, NSWindowOcclusionState, NSWindowStyleMask,
     NSWindowTabbingMode,
 };
 use objc2_core_foundation::CGSize;
@@ -27,6 +27,7 @@ use ferma_render::Renderer;
 
 use crate::net::{Note, SharedRef};
 use crate::notify;
+use crate::settings::SettingsWindow;
 use crate::view::{FermaView, WindowDelegate};
 
 type Deferred = Box<dyn FnOnce(&mut App)>;
@@ -150,6 +151,10 @@ pub struct App {
     paste: keys::PasteQueue,
     /// Size of the mirror we last answered with a Resize (no storms).
     answered_size: Option<(u32, usize, usize)>,
+    /// FR-CFG-6: built when opened, dropped when closed.
+    settings: Option<SettingsWindow>,
+    /// Modification time and length of the settings file we last read (FR-CFG-3).
+    config_stamp: Option<(SystemTime, u64)>,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
@@ -203,6 +208,8 @@ impl App {
             renaming: None,
             paste: keys::PasteQueue::default(),
             answered_size: None,
+            settings: None,
+            config_stamp: settings_stamp(),
         }
     }
 
@@ -879,6 +886,137 @@ impl App {
         self.send(&Msg::ClearHistory { session: active });
     }
 
+    // ---- settings (FR-CFG-3, FR-CFG-6) ----
+
+    pub fn show_settings(&mut self, pane: Option<usize>) {
+        let w = self.settings.get_or_insert_with(|| SettingsWindow::new(self.mtm, &self.config));
+        w.show(pane);
+        NSApplication::sharedApplication(self.mtm).activate();
+        self.settings_snapshot();
+    }
+
+    pub fn settings_debug_set(&mut self, name: &str, value: &str) {
+        if let Some(w) = &self.settings {
+            w.debug_set(name, value);
+        }
+        self.settings_edited();
+    }
+
+    pub fn settings_pane(&mut self) {
+        if let Some(w) = &self.settings {
+            w.switch_pane();
+        }
+        self.settings_snapshot();
+    }
+
+    pub fn settings_closed(&mut self) {
+        self.settings = None;
+    }
+
+    pub fn settings_close(&mut self) {
+        if let Some(w) = &self.settings {
+            w.close();
+        }
+    }
+
+    /// A control of the settings window changed.
+    pub fn settings_edited(&mut self) {
+        let Some(w) = &self.settings else { return };
+        match w.read(&self.config) {
+            Ok(c) => self.save_settings(c),
+            Err(_) => {
+                // The text the file would not take goes back to the value in force.
+                NSBeep();
+                w.show_values(&self.config);
+            }
+        }
+    }
+
+    pub fn settings_stepped(&mut self) {
+        if let Some(w) = &self.settings {
+            w.step_font();
+        }
+        self.settings_edited();
+    }
+
+    pub fn settings_theme_colors(&mut self) {
+        let mut c = self.config.clone();
+        c.colors = ferma_config::Colors::default();
+        self.save_settings(c);
+    }
+
+    pub fn settings_open_file(&mut self) {
+        let path = ferma_config::path();
+        if !path.exists() {
+            let _ = path.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(
+                &path,
+                "# Ferma settings: README.md, section Settings.
+",
+            );
+        }
+        if let Ok(child) = std::process::Command::new("/usr/bin/open").arg("-t").arg(&path).spawn() {
+            reap(child);
+        }
+    }
+
+    fn save_settings(&mut self, c: Config) {
+        if c == self.config {
+            return;
+        }
+        if let Err(e) = ferma_config::save(&c) {
+            self.banner = Some(format!("settings: {}: {e}", ferma_config::path().display()));
+            self.redraw(false);
+            return;
+        }
+        self.reload_settings();
+    }
+
+    /// Ferma came to the front: an edit of the file made in an editor applies now.
+    pub fn check_settings_file(&mut self) {
+        if settings_stamp() != self.config_stamp {
+            self.reload_settings();
+        }
+    }
+
+    pub fn reload_settings(&mut self) {
+        let (c, warnings) = ferma_config::load();
+        self.config_stamp = settings_stamp();
+        self.apply_settings(c, warnings);
+    }
+
+    fn apply_settings(&mut self, c: Config, warnings: Vec<String>) {
+        let font = c.font != self.config.font || c.font_size != self.config.font_size;
+        if c != self.config {
+            // fermad reads the same file: colours for programs, timeouts, budgets, the command.
+            self.send(&Msg::ReloadSettings);
+        }
+        self.theme = Theme::from_config(&c);
+        self.config = c;
+        if !warnings.is_empty() || self.banner.as_deref().is_some_and(|b| b.starts_with("settings: ")) {
+            self.banner = (!warnings.is_empty()).then(|| format!("settings: {}", warnings.join("; ")));
+        }
+        if let Some(w) = &self.settings {
+            w.show_values(&self.config);
+        }
+        self.blink_restart();
+        if font {
+            // A new font or size replaces a size set with Cmd+= and Cmd+-.
+            self.font_step(0.0);
+        } else {
+            self.redraw(false);
+        }
+        self.settings_snapshot();
+    }
+
+    /// FERMA_DEBUG_SNAPSHOT=x.png also writes x-settings.png while the settings window is open.
+    fn settings_snapshot(&self) {
+        let (Some(w), Some(p)) = (&self.settings, std::env::var_os("FERMA_DEBUG_SNAPSHOT")) else { return };
+        let p = std::path::PathBuf::from(p);
+        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        w.snapshot(&p.with_file_name(format!("{stem}-settings.png")));
+    }
+
     pub fn font_step(&mut self, step: f32) {
         self.font_size = if step == 0.0 { self.config.font_size } else { (self.font_size + step).clamp(6.0, 72.0) };
         let scale = self.scale();
@@ -1210,6 +1348,14 @@ fn open_url(uri: &str) {
     if let Ok(child) = cmd.arg(uri).spawn() {
         reap(child);
     }
+}
+
+/// What tells an edit of the settings file apart without reading it.
+fn settings_stamp() -> Option<(SystemTime, u64)> {
+    let link = ferma_config::path();
+    let target = std::fs::canonicalize(&link).unwrap_or(link);
+    let m = std::fs::metadata(target).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 fn schedule_blink(generation: u64) {

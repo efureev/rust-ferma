@@ -7,6 +7,7 @@
 mod app;
 mod net;
 mod notify;
+mod settings;
 mod view;
 
 use std::sync::{Arc, Mutex};
@@ -64,6 +65,8 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         &bar,
         "Ferma",
         vec![
+            item(mtm, "Settings…", Some(sel!(showSettings:)), ",", cmd),
+            sep(),
             item(mtm, "Hide Ferma", Some(sel!(hide:)), "h", cmd),
             sep(),
             item(mtm, "Quit Ferma", Some(sel!(terminate:)), "q", cmd),
@@ -156,5 +159,18 @@ fn main() {
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     notify::setup();
     app::with(|a| a.open_window());
+    // FERMA_DEBUG_SETTINGS=<pane name or number>: open the settings window at start, for checks.
+    if let Some(p) = std::env::var_os("FERMA_DEBUG_SETTINGS") {
+        let p = p.to_string_lossy().to_lowercase();
+        let pane = settings::PANES.iter().position(|n| n.to_lowercase() == p).or_else(|| p.parse().ok());
+        app::with(|a| a.show_settings(pane));
+        // FERMA_DEBUG_SETTINGS_SET="theme=Light\nfont_size=15": controls set as by a click, one per line.
+        for pair in std::env::var("FERMA_DEBUG_SETTINGS_SET").unwrap_or_default().lines() {
+            if let Some((name, value)) = pair.split_once('=') {
+                let (name, value) = (name.trim().to_string(), value.to_string());
+                app::with(|a| a.settings_debug_set(&name, &value));
+            }
+        }
+    }
     app.run();
 }

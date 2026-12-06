@@ -361,6 +361,13 @@ impl Terminal {
         self.st.primary.clear_history();
     }
 
+    /// Colours reported for OSC 10/11/12 after the settings changed (FR-CFG-3).
+    pub fn set_colors(&mut self, foreground: [u8; 3], background: [u8; 3], cursor: [u8; 3]) {
+        self.st.config.foreground = foreground;
+        self.st.config.background = background;
+        self.st.config.cursor = cursor;
+    }
+
     /// Hot history rows of the primary screen.
     pub fn history_len(&self) -> usize {
         self.st.primary.history_len()

@@ -65,6 +65,28 @@ pub struct Settings {
     pub default_command: Vec<String>,
     /// Text, background and cursor colours of the theme, reported for OSC 10/11/12 (FR-VT-6).
     pub colors: [[u8; 3]; 3],
+    /// Set on the command line: a settings reload leaves them as they are.
+    pub pinned_idle_after: bool,
+    pub pinned_kill_grace: bool,
+}
+
+impl Settings {
+    /// Takes everything the settings file sets (FR-CFG-1, FR-CFG-3). History budgets of
+    /// one session and the default command apply to sessions started afterwards.
+    pub fn apply_config(&mut self, c: &ferma_config::Config) {
+        if !self.pinned_kill_grace {
+            self.kill_grace = Duration::from_secs_f64(c.kill_grace);
+        }
+        if !self.pinned_idle_after {
+            self.idle_after = Duration::from_secs_f64(c.idle_after);
+        }
+        self.history_rows = c.history_rows;
+        self.budgets = Budgets { warm: c.warm_bytes, cold: c.cold_bytes, disk: c.history_disk };
+        self.warm_total = c.warm_total_bytes;
+        self.cold_total = c.cold_total_bytes;
+        self.default_command = c.command.clone();
+        self.colors = c.terminal_colors();
+    }
 }
 
 impl Default for Settings {
@@ -84,6 +106,8 @@ impl Default for Settings {
                 let c = ferma_core::Config::default();
                 [c.foreground, c.background, c.cursor]
             },
+            pinned_idle_after: false,
+            pinned_kill_grace: false,
         }
     }
 }
@@ -809,6 +833,7 @@ impl Daemon {
                     self.window_state_dirty = true;
                 }
             }
+            Msg::ReloadSettings => self.reload_settings(),
             Msg::Shutdown => {
                 log!("shutdown requested");
                 self.reply(slot, &Msg::Done);
@@ -1180,6 +1205,25 @@ impl Daemon {
     /// The warm budget of all sessions (FR-HIS-3, ADR-0006): sessions shown longest
     /// ago move their oldest blocks to disk (or drop them without disk, FR-HIS-4)
     /// until the total fits. Blocks on their way to disk count as freed.
+    /// The window saved the settings or saw the file change (FR-CFG-3).
+    fn reload_settings(&mut self) {
+        let (config, warnings) = ferma_config::load();
+        for w in &warnings {
+            log!("settings: {w}");
+        }
+        self.settings.apply_config(&config);
+        let [fg, bg, cursor] = self.settings.colors;
+        for s in self.sessions.iter_mut().flatten() {
+            s.config.foreground = fg;
+            s.config.background = bg;
+            s.config.cursor = cursor;
+            s.term.set_colors(fg, bg, cursor);
+        }
+        self.enforce_warm_total();
+        self.enforce_cold_total();
+        log!("settings reloaded");
+    }
+
     fn enforce_warm_total(&mut self) {
         let mut total: usize = self.sessions.iter().flatten().map(|s| s.history.warm_bytes()).sum();
         if total <= self.settings.warm_total {

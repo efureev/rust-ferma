@@ -19,7 +19,7 @@ pub enum ThemeName {
     Light,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Colors {
     pub foreground: Option<[u8; 3]>,
     pub background: Option<[u8; 3]>,
@@ -280,6 +280,286 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
     true
 }
 
+// ---- writing (the settings window, FR-CFG-6) ----
+
+/// Every setting as `(key, value)` in file syntax; colours that follow the theme are None.
+pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
+    let s = |v: &str| Some(quote(v));
+    let n = |v: f64| Some(number(v));
+    let b = |v: bool| Some(v.to_string());
+    let mb = |v: f64| Some(number((v / 1048576.0 * 100.0).round() / 100.0));
+    let mut out = vec![
+        ("font".to_string(), s(&c.font)),
+        ("font_size".into(), n(c.font_size as f64)),
+        (
+            "theme".into(),
+            s(match c.theme {
+                ThemeName::Dark => "dark",
+                ThemeName::Light => "light",
+            }),
+        ),
+        ("cursor_blink".into(), b(c.cursor_blink)),
+        (
+            "option_as_meta".into(),
+            s(match c.option_as_meta {
+                OptionAsMeta::Left => "left",
+                OptionAsMeta::Right => "right",
+                OptionAsMeta::Both => "both",
+                OptionAsMeta::None => "none",
+            }),
+        ),
+        ("command".into(), Some(format!("[{}]", c.command.iter().map(|a| quote(a)).collect::<Vec<_>>().join(", ")))),
+        ("session.kill_grace".into(), n(c.kill_grace)),
+        ("session.idle_after".into(), n(c.idle_after)),
+        ("history.hot_rows".into(), n(c.history_rows as f64)),
+        ("history.warm_mb".into(), mb(c.warm_bytes as f64)),
+        ("history.warm_total_mb".into(), mb(c.warm_total_bytes as f64)),
+        ("history.cold_mb".into(), mb(c.cold_bytes as f64)),
+        ("history.cold_total_mb".into(), mb(c.cold_total_bytes as f64)),
+        ("history.disk".into(), b(c.history_disk)),
+        ("notifications.enabled".into(), b(c.notifications)),
+        ("notifications.min_interval".into(), n(c.notify_interval)),
+    ];
+    let named = [
+        ("foreground", c.colors.foreground),
+        ("background", c.colors.background),
+        ("cursor", c.colors.cursor),
+        ("selection", c.colors.selection),
+    ];
+    for (name, v) in named {
+        out.push((format!("colors.{name}"), v.map(hex)));
+    }
+    for (i, v) in c.colors.palette.iter().enumerate() {
+        out.push((format!("colors.color{i}"), v.map(hex)));
+    }
+    out
+}
+
+/// `c` with `key = value` (file syntax) applied, or None when the file would not accept it.
+pub fn with_value(c: &Config, key: &str, value: &str) -> Option<Config> {
+    let mut out = c.clone();
+    apply(&mut out, key, parse_value(value)?).then_some(out)
+}
+
+/// A command line as the settings window shows it: words split by spaces, quotes group.
+pub fn split_command(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"') | None, '\\') => {
+                if let Some(n) = chars.next() {
+                    word.push(n);
+                }
+                started = true;
+            }
+            (Some(_), c) => word.push(c),
+            (None, '"' | '\'') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            (None, c) => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        out.push(word);
+    }
+    out
+}
+
+/// The opposite of [`split_command`].
+pub fn join_command(argv: &[String]) -> String {
+    let word = |a: &String| {
+        if !a.is_empty() && !a.chars().any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '\\')) {
+            return a.clone();
+        }
+        let mut q = String::from("\"");
+        for c in a.chars() {
+            if matches!(c, '"' | '\\') {
+                q.push('\\');
+            }
+            q.push(c);
+        }
+        q.push('"');
+        q
+    };
+    argv.iter().map(word).collect::<Vec<_>>().join(" ")
+}
+
+/// The file text with the settings that differ between `old` and `new` rewritten
+/// in place; comments, order and unknown keys stay as they were.
+pub fn edit(text: &str, old: &Config, new: &Config) -> String {
+    let mut text = text.to_string();
+    for ((key, before), (_, after)) in entries(old).into_iter().zip(entries(new)) {
+        if before != after {
+            text = set_key(&text, &key, after.as_deref());
+        }
+    }
+    text
+}
+
+/// Writes `new` into the settings file, keeping everything `new` does not change.
+/// A symlinked file (dotfiles) is written where the link points.
+pub fn save(new: &Config) -> std::io::Result<()> {
+    save_to(&path(), new)
+}
+
+fn save_to(link: &std::path::Path, new: &Config) -> std::io::Result<()> {
+    let target = std::fs::canonicalize(link).unwrap_or_else(|_| link.to_path_buf());
+    let text = match std::fs::read_to_string(&target) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+    let old = parse(&text).0;
+    let out = edit(&text, &old, new);
+    if out == text {
+        return Ok(());
+    }
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // A whole file or none: an editor or the daemon never reads half of it.
+    let tmp = target.with_extension("toml.saving");
+    std::fs::write(&tmp, out)?;
+    std::fs::rename(&tmp, &target)
+}
+
+fn quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn number(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
+}
+
+fn hex(rgb: [u8; 3]) -> String {
+    format!("\"#{:02x}{:02x}{:02x}\"", rgb[0], rgb[1], rgb[2])
+}
+
+/// The full key of a `key = value` line in `section`, and the byte offset of its `=`.
+fn line_key(section: &str, line: &str) -> Option<(String, usize)> {
+    let code = strip_comment(line);
+    let eq = code.find('=')?;
+    let key = code[..eq].trim();
+    if key.is_empty() || key.starts_with('[') {
+        return None;
+    }
+    Some((if section.is_empty() { key.to_string() } else { format!("{section}.{key}") }, eq))
+}
+
+fn section_of(line: &str) -> Option<&str> {
+    strip_comment(line).trim().strip_prefix('[')?.strip_suffix(']').map(str::trim)
+}
+
+/// Sets `key` to `value` (file syntax) or removes it (None).
+pub fn set_key(text: &str, key: &str, value: Option<&str>) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut section = String::new();
+    let mut found = false;
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(name) = section_of(&lines[i]) {
+            section = name.to_string();
+            i += 1;
+            continue;
+        }
+        let Some((full, eq)) = line_key(&section, &lines[i]) else {
+            i += 1;
+            continue;
+        };
+        if full != key {
+            i += 1;
+            continue;
+        }
+        found = true;
+        let Some(value) = value else {
+            lines.remove(i);
+            continue;
+        };
+        let line = &lines[i];
+        let code = strip_comment(line);
+        let comment = &line[code.len()..];
+        let gap = if comment.is_empty() { 0 } else { (code.len() - code.trim_end().len()).max(1) };
+        lines[i] = format!("{} {value}{}{comment}", &line[..eq + 1], " ".repeat(gap));
+        i += 1;
+    }
+    if found || value.is_none() {
+        return join(lines, text);
+    }
+    let value = value.unwrap();
+    let (sec, leaf) = key.rsplit_once('.').unwrap_or(("", key));
+    // Where the key goes: after the last line of its section, or of the top level.
+    let mut section = String::new();
+    let mut last_in: Option<usize> = None;
+    let mut header: Option<usize> = None;
+    let mut first_header: Option<usize> = None;
+    for (n, l) in lines.iter().enumerate() {
+        if let Some(name) = section_of(l) {
+            section = name.to_string();
+            first_header.get_or_insert(n);
+            if section == sec {
+                header = Some(n);
+            }
+            continue;
+        }
+        if line_key(&section, l).is_some() && section == sec {
+            last_in = Some(n);
+        }
+    }
+    let line = format!("{leaf} = {value}");
+    match (last_in.or(header), sec.is_empty()) {
+        (Some(n), _) => lines.insert(n + 1, line),
+        (None, true) => {
+            let at = first_header.unwrap_or(lines.len());
+            lines.insert(at, line);
+            if first_header.is_some() {
+                lines.insert(at + 1, String::new());
+            }
+        }
+        (None, false) => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{sec}]"));
+            lines.push(line);
+        }
+    }
+    join(lines, text)
+}
+
+fn join(lines: Vec<String>, original: &str) -> String {
+    let mut out = lines.join("\n");
+    if !out.is_empty() && (original.ends_with('\n') || original.is_empty()) {
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,5 +601,133 @@ mod tests {
         let (c, w) = parse("font_size = \"big\"\ntheme = \"pink\"\nbroken line\n");
         assert_eq!(c, Config::default());
         assert_eq!(w.len(), 3);
+    }
+    #[test]
+    fn the_window_rewrites_only_what_changed() {
+        // FR-CFG-6: comments, order and unknown keys survive; a value keeps its comment.
+        let text = "# my settings\nfont = \"Menlo\"   # the font\ntheme = \"dark\"\nmystery = 1\n\n[history]\nhot_rows = 500\n";
+        let old = parse(text).0;
+        let mut new = old.clone();
+        new.theme = ThemeName::Light;
+        new.history_rows = 3000;
+        let out = edit(text, &old, &new);
+        assert_eq!(
+            out,
+            "# my settings\nfont = \"Menlo\"   # the font\ntheme = \"light\"\nmystery = 1\n\n[history]\nhot_rows = 3000\n"
+        );
+        let mut size = new.clone();
+        size.font = "SF Mono".into();
+        assert_eq!(edit(&out, &new, &size).lines().nth(1), Some("font = \"SF Mono\"   # the font"));
+    }
+
+    #[test]
+    fn a_new_key_goes_to_its_section() {
+        let text = "font = \"Menlo\"\n\n[session]\nkill_grace = 2\n";
+        let old = parse(text).0;
+        let mut new = old.clone();
+        new.cursor_blink = true;
+        new.idle_after = 9.5;
+        new.warm_bytes = 16 << 20;
+        new.colors.background = Some([1, 2, 255]);
+        let out = edit(text, &old, &new);
+        assert_eq!(
+            out,
+            "font = \"Menlo\"\ncursor_blink = true\n\n[session]\nkill_grace = 2\nidle_after = 9.5\n\n[history]\nwarm_mb = 16\n\n[colors]\nbackground = \"#0102ff\"\n"
+        );
+        let (back, warnings) = parse(&out);
+        assert_eq!(back, new);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn a_dotted_key_at_the_top_is_rewritten_in_place() {
+        // The README writes notifications.enabled at the top level.
+        let text = "notifications.enabled = true\n";
+        let old = parse(text).0;
+        let mut new = old.clone();
+        new.notifications = false;
+        assert_eq!(edit(text, &old, &new), "notifications.enabled = false\n");
+    }
+
+    #[test]
+    fn a_colour_back_to_the_theme_leaves_the_file() {
+        let text = "[colors]\nbackground = \"#101010\"   # dim\ncolor1 = \"#ff0000\"\n";
+        let old = parse(text).0;
+        let mut new = old.clone();
+        new.colors.background = None;
+        assert_eq!(edit(text, &old, &new), "[colors]\ncolor1 = \"#ff0000\"\n");
+    }
+
+    #[test]
+    fn every_setting_survives_a_write_and_a_read() {
+        let mut c = Config {
+            font: "Fira \"Code\" \\ Mono".into(),
+            font_size: 15.5,
+            theme: ThemeName::Light,
+            option_as_meta: OptionAsMeta::None,
+            command: vec!["claude".into(), "--resume".into()],
+            cursor_blink: true,
+            history_rows: 4000,
+            warm_bytes: 3 << 20,
+            warm_total_bytes: 100 << 20,
+            cold_bytes: 0,
+            cold_total_bytes: 2 << 30,
+            history_disk: false,
+            kill_grace: 0.5,
+            idle_after: 12.0,
+            notifications: false,
+            notify_interval: 0.0,
+            ..Config::default()
+        };
+        c.colors.foreground = Some([1, 2, 3]);
+        c.colors.cursor = Some([4, 5, 6]);
+        c.colors.selection = Some([7, 8, 9]);
+        c.colors.palette[15] = Some([0xfe, 0xdc, 0xba]);
+        let text = edit("", &Config::default(), &c);
+        let (back, warnings) = parse(&text);
+        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        assert_eq!(back, c, "{text}");
+        assert_eq!(edit(&text, &back, &c), text, "nothing changes, nothing is written");
+    }
+
+    #[test]
+    fn values_out_of_range_are_not_taken() {
+        let c = Config::default();
+        assert_eq!(with_value(&c, "font_size", "14").map(|c| c.font_size), Some(14.0));
+        assert!(with_value(&c, "font_size", "1000").is_none());
+        assert!(with_value(&c, "history.hot_rows", "many").is_none());
+        assert!(with_value(&c, "colors.color3", "\"#00ff00\"").is_some());
+        assert!(with_value(&c, "colors.color16", "\"#00ff00\"").is_none());
+    }
+
+    #[test]
+    fn a_command_line_splits_into_words_and_back() {
+        let argv = split_command(r#"claude --resume "my session" 'a b' x\ y"#);
+        assert_eq!(argv, ["claude", "--resume", "my session", "a b", "x y"]);
+        for case in [vec!["sh", "-c", "echo \"hi\" \\ there"], vec!["", "a"], vec![]] {
+            let argv: Vec<String> = case.iter().map(|s| s.to_string()).collect();
+            assert_eq!(split_command(&join_command(&argv)), argv, "{}", join_command(&argv));
+        }
+        assert!(split_command("   ").is_empty());
+    }
+
+    #[test]
+    fn saving_writes_through_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("ferma-config-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dotfiles")).unwrap();
+        let real = dir.join("dotfiles/ferma.toml");
+        std::fs::write(&real, "# mine\ntheme = \"dark\"\n").unwrap();
+        let link = dir.join("config.toml");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let c = Config { theme: ThemeName::Light, ..Config::default() };
+        save_to(&link, &c).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "# mine\ntheme = \"light\"\n");
+        // A missing file and folder are created.
+        let fresh = dir.join("new/config.toml");
+        save_to(&fresh, &c).unwrap();
+        assert_eq!(std::fs::read_to_string(&fresh).unwrap(), "theme = \"light\"\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

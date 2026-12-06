@@ -49,18 +49,8 @@ fn main() {
     for w in &warnings {
         eprintln!("fermad: settings: {w}");
     }
-    let mut settings = Settings {
-        socket: default_socket(),
-        kill_grace: std::time::Duration::from_secs_f64(config.kill_grace),
-        idle_after: std::time::Duration::from_secs_f64(config.idle_after),
-        history_rows: config.history_rows,
-        budgets: ferma_history::Budgets { warm: config.warm_bytes, cold: config.cold_bytes, disk: config.history_disk },
-        warm_total: config.warm_total_bytes,
-        cold_total: config.cold_total_bytes,
-        default_command: config.command.clone(),
-        colors: config.terminal_colors(),
-        ..Settings::default()
-    };
+    let mut settings = Settings { socket: default_socket(), ..Settings::default() };
+    settings.apply_config(&config);
     let mut foreground = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -68,8 +58,14 @@ fn main() {
             "--socket" => settings.socket = args.next().map(PathBuf::from).unwrap_or_default(),
             "--foreground" => foreground = true,
             "--stay" => settings.exit_when_unused = false,
-            "--idle-after" => settings.idle_after = secs(args.next()),
-            "--kill-grace" => settings.kill_grace = secs(args.next()),
+            "--idle-after" => {
+                settings.idle_after = secs(args.next());
+                settings.pinned_idle_after = true;
+            }
+            "--kill-grace" => {
+                settings.kill_grace = secs(args.next());
+                settings.pinned_kill_grace = true;
+            }
             "--version" => {
                 println!("fermad {}", env!("CARGO_PKG_VERSION"));
                 return;

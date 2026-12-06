@@ -1,0 +1,632 @@
+//! The settings window (FR-CFG-6): Ferma → Settings… (Cmd+,). Controls grouped in
+//! panes edit the settings file through [`ferma_config::save`]; the file stays the
+//! source of truth (FR-CFG-1), and the window is built when opened and dropped when
+//! closed, so it costs nothing the rest of the time.
+#![allow(non_snake_case)]
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
+use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSBackingStoreType, NSBitmapImageFileType, NSButton, NSColor, NSColorSpace, NSColorWell, NSControl,
+    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontManager, NSFontTraitMask, NSPopUpButton,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType, NSTextAlignment,
+    NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+};
+use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
+
+use ferma_app::theme::Theme;
+use ferma_config::{Config, OptionAsMeta, ThemeName};
+
+use crate::app;
+
+/// Panes in the order of their tabs.
+pub const PANES: [&str; 6] = ["Appearance", "Colors", "Keyboard", "Shell", "History", "Notifications"];
+
+const WIDTH: f64 = 600.0;
+const HEIGHT: f64 = 470.0;
+const LABEL_W: f64 = 210.0;
+const CONTROL_X: f64 = 236.0;
+const ROW: f64 = 34.0;
+
+define_class!(
+    // SAFETY: NSView has no subclassing requirements; only isFlipped is overridden.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FermaSettingsPane"]
+    struct Pane;
+
+    impl Pane {
+        // Rows are laid out from the top.
+        #[unsafe(method(isFlipped))]
+        fn isFlipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl Pane {
+    fn new(mtm: MainThreadMarker) -> Retained<Pane> {
+        let this = Self::alloc(mtm).set_ivars(());
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH - 40.0, HEIGHT - 120.0));
+        // SAFETY: NSView's designated initializer.
+        unsafe { msg_send![super(this), initWithFrame: frame] }
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FermaSettingsTarget"]
+    struct Target;
+
+    // SAFETY: NSObject already conforms to NSObjectProtocol; nothing is overridden.
+    unsafe impl NSObjectProtocol for Target {}
+
+    // SAFETY: the selector and argument type of the protocol method; main thread only.
+    unsafe impl NSWindowDelegate for Target {
+        #[unsafe(method(windowWillClose:))]
+        fn windowWillClose(&self, _n: &NSNotification) {
+            app::later(|a| a.settings_closed());
+        }
+    }
+
+    impl Target {
+        /// Any control: the window reads all of them and saves what changed.
+        #[unsafe(method(changed:))]
+        fn changed(&self, _sender: Option<&AnyObject>) {
+            app::later(|a| a.settings_edited());
+        }
+
+        /// The pane switcher above the panes.
+        #[unsafe(method(pane:))]
+        fn pane(&self, _sender: Option<&AnyObject>) {
+            app::later(|a| a.settings_pane());
+        }
+
+        /// The stepper next to the font size.
+        #[unsafe(method(stepped:))]
+        fn stepped(&self, _sender: Option<&AnyObject>) {
+            app::later(|a| a.settings_stepped());
+        }
+
+        #[unsafe(method(themeColors:))]
+        fn themeColors(&self, _sender: Option<&AnyObject>) {
+            app::later(|a| a.settings_theme_colors());
+        }
+
+        #[unsafe(method(openFile:))]
+        fn openFile(&self, _sender: Option<&AnyObject>) {
+            app::later(|a| a.settings_open_file());
+        }
+
+        /// Cmd+W reaches the window delegate when this window is key.
+        #[unsafe(method(closeTab:))]
+        fn closeTab(&self, _sender: Option<&AnyObject>) {
+            app::later(|a| a.settings_close());
+        }
+    }
+);
+
+impl Target {
+    fn new(mtm: MainThreadMarker) -> Retained<Target> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+struct Wells {
+    foreground: Retained<NSColorWell>,
+    background: Retained<NSColorWell>,
+    cursor: Retained<NSColorWell>,
+    selection: Retained<NSColorWell>,
+    palette: Vec<Retained<NSColorWell>>,
+}
+
+pub struct SettingsWindow {
+    window: Retained<NSWindow>,
+    tabs: Retained<NSTabView>,
+    switcher: Retained<NSSegmentedControl>,
+    _target: Retained<Target>,
+    theme: Retained<NSPopUpButton>,
+    font: Retained<NSPopUpButton>,
+    fonts: Vec<String>,
+    font_size: Retained<NSTextField>,
+    stepper: Retained<NSStepper>,
+    blink: Retained<NSButton>,
+    wells: Wells,
+    meta: Retained<NSPopUpButton>,
+    command: Retained<NSTextField>,
+    kill_grace: Retained<NSTextField>,
+    idle_after: Retained<NSTextField>,
+    hot_rows: Retained<NSTextField>,
+    warm_mb: Retained<NSTextField>,
+    warm_total_mb: Retained<NSTextField>,
+    disk: Retained<NSButton>,
+    cold_mb: Retained<NSTextField>,
+    cold_total_mb: Retained<NSTextField>,
+    notifications: Retained<NSButton>,
+    notify_interval: Retained<NSTextField>,
+}
+
+/// Builds rows of one pane.
+struct Rows<'a> {
+    mtm: MainThreadMarker,
+    pane: Retained<Pane>,
+    target: &'a Target,
+    y: f64,
+}
+
+impl Rows<'_> {
+    fn label(&mut self, text: &str) {
+        let l = NSTextField::labelWithString(&NSString::from_str(text), self.mtm);
+        l.setAlignment(NSTextAlignment::Right);
+        l.setFrame(NSRect::new(NSPoint::new(10.0, self.y + 3.0), NSSize::new(LABEL_W, 20.0)));
+        self.pane.addSubview(&l);
+    }
+
+    /// A grey line under the last control, for what the setting does.
+    fn note(&mut self, text: &str) {
+        let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), self.mtm);
+        l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        l.setFrame(NSRect::new(NSPoint::new(CONTROL_X, self.y - 6.0), NSSize::new(WIDTH - CONTROL_X - 60.0, 30.0)));
+        self.pane.addSubview(&l);
+        self.y += 26.0;
+    }
+
+    fn wire(&self, control: &NSControl, action: Sel) {
+        // SAFETY: the target outlives the controls: the settings window keeps both.
+        unsafe {
+            control.setTarget(Some(self.target));
+            control.setAction(Some(action));
+        }
+    }
+
+    fn popup(&mut self, label: &str, items: &[&str]) -> Retained<NSPopUpButton> {
+        self.label(label);
+        let frame = NSRect::new(NSPoint::new(CONTROL_X, self.y), NSSize::new(220.0, 26.0));
+        let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(self.mtm), frame, false);
+        for i in items {
+            p.addItemWithTitle(&NSString::from_str(i));
+        }
+        self.wire(&p, sel!(changed:));
+        self.pane.addSubview(&p);
+        self.y += ROW;
+        p
+    }
+
+    fn field(&mut self, label: &str, width: f64, unit: &str) -> Retained<NSTextField> {
+        self.label(label);
+        let f = NSTextField::textFieldWithString(&NSString::new(), self.mtm);
+        f.setFrame(NSRect::new(NSPoint::new(CONTROL_X, self.y), NSSize::new(width, 24.0)));
+        if let Some(cell) = f.cell() {
+            // Tab and a click elsewhere apply the value too, not only Return.
+            cell.setSendsActionOnEndEditing(true);
+        }
+        self.wire(&f, sel!(changed:));
+        self.pane.addSubview(&f);
+        if !unit.is_empty() {
+            let u = NSTextField::labelWithString(&NSString::from_str(unit), self.mtm);
+            u.setFrame(NSRect::new(NSPoint::new(CONTROL_X + width + 8.0, self.y + 3.0), NSSize::new(200.0, 20.0)));
+            self.pane.addSubview(&u);
+        }
+        self.y += ROW;
+        f
+    }
+
+    fn checkbox(&mut self, label: &str, title: &str) -> Retained<NSButton> {
+        self.label(label);
+        // SAFETY: the target outlives the button (see wire).
+        let b = unsafe {
+            NSButton::checkboxWithTitle_target_action(
+                &NSString::from_str(title),
+                Some(self.target),
+                Some(sel!(changed:)),
+                self.mtm,
+            )
+        };
+        b.setFrame(NSRect::new(NSPoint::new(CONTROL_X, self.y + 2.0), NSSize::new(WIDTH - CONTROL_X - 40.0, 22.0)));
+        self.pane.addSubview(&b);
+        self.y += ROW;
+        b
+    }
+
+    fn well(&mut self, x: f64, w: f64) -> Retained<NSColorWell> {
+        let well = NSColorWell::new(self.mtm);
+        well.setFrame(NSRect::new(NSPoint::new(x, self.y), NSSize::new(w, 24.0)));
+        // One save per chosen colour, not one per step of a drag in the colour panel.
+        well.setContinuous(false);
+        self.wire(&well, sel!(changed:));
+        self.pane.addSubview(&well);
+        well
+    }
+
+    fn color(&mut self, label: &str) -> Retained<NSColorWell> {
+        self.label(label);
+        let w = self.well(CONTROL_X, 52.0);
+        self.y += ROW;
+        w
+    }
+
+    fn palette_row(&mut self, label: &str) -> Vec<Retained<NSColorWell>> {
+        self.label(label);
+        let wells = (0..8).map(|i| self.well(CONTROL_X + i as f64 * 38.0, 32.0)).collect();
+        self.y += ROW;
+        wells
+    }
+
+    fn button(&mut self, title: &str, action: Sel) {
+        // SAFETY: the target outlives the button (see wire).
+        let b = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(title),
+                Some(self.target),
+                Some(action),
+                self.mtm,
+            )
+        };
+        b.setFrame(NSRect::new(NSPoint::new(CONTROL_X - 6.0, self.y), NSSize::new(200.0, 28.0)));
+        self.pane.addSubview(&b);
+        self.y += ROW;
+    }
+}
+
+/// Monospaced font families installed on this Mac, sorted, with `current` among them.
+fn monospaced_families(mtm: MainThreadMarker, current: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let names = NSFontManager::sharedFontManager(mtm).availableFontNamesWithTraits(NSFontTraitMask::FixedPitchFontMask);
+    for name in names.iter().flat_map(|a| a.iter()) {
+        // Families whose name starts with a dot are private system fonts.
+        if let Some(family) = NSFont::fontWithName_size(&name, 12.0).and_then(|f| f.familyName()) {
+            let family = family.to_string();
+            if !family.starts_with('.') && !out.contains(&family) {
+                out.push(family);
+            }
+        }
+    }
+    if !out.iter().any(|f| f == current) {
+        out.push(current.to_string());
+    }
+    out.sort_by_key(|f| f.to_lowercase());
+    out
+}
+
+fn ns_color(c: ferma_render::Rgba) -> Retained<NSColor> {
+    let f = |v: u8| v as f64 / 255.0;
+    NSColor::colorWithSRGBRed_green_blue_alpha(f(c.0[0]), f(c.0[1]), f(c.0[2]), 1.0)
+}
+
+fn rgb_of(well: &NSColorWell) -> [u8; 3] {
+    let c = well.color();
+    let c = c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace()).unwrap_or(c);
+    let v = |x: f64| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [v(c.redComponent()), v(c.greenComponent()), v(c.blueComponent())]
+}
+
+fn text_of(f: &NSTextField) -> String {
+    f.stringValue().to_string().trim().to_string()
+}
+
+fn on(b: &NSButton) -> bool {
+    b.state() == NSControlStateValueOn
+}
+
+fn set_on(b: &NSButton, value: bool) {
+    b.setState(if value { NSControlStateValueOn } else { NSControlStateValueOff });
+}
+
+const METAS: [OptionAsMeta; 4] = [OptionAsMeta::Left, OptionAsMeta::Right, OptionAsMeta::Both, OptionAsMeta::None];
+
+impl SettingsWindow {
+    pub fn new(mtm: MainThreadMarker, config: &Config) -> SettingsWindow {
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEIGHT));
+        let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
+        // SAFETY: standard initializer; the window is kept alive by SettingsWindow
+        // and not released on close.
+        let window = unsafe {
+            let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                rect,
+                style,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            w.setReleasedWhenClosed(false);
+            w
+        };
+        window.setTitle(&NSString::from_str("Settings"));
+        let target = Target::new(mtm);
+        window.setDelegate(Some(ProtocolObject::from_ref(&*target)));
+        let content = window.contentView().expect("a window has a content view");
+        let tabs = NSTabView::new(mtm);
+        tabs.setTabViewType(NSTabViewType::NoTabsBezelBorder);
+        tabs.setFrame(NSRect::new(NSPoint::new(12.0, 52.0), NSSize::new(WIDTH - 24.0, HEIGHT - 104.0)));
+        content.addSubview(&tabs);
+        let labels: Vec<Retained<NSString>> = PANES.iter().map(|p| NSString::from_str(p)).collect();
+        // SAFETY: the target outlives the control: the settings window keeps both.
+        let switcher = unsafe {
+            NSSegmentedControl::segmentedControlWithLabels_trackingMode_target_action(
+                &objc2_foundation::NSArray::from_retained_slice(&labels),
+                NSSegmentSwitchTracking::SelectOne,
+                Some(&*target),
+                Some(sel!(pane:)),
+                mtm,
+            )
+        };
+        switcher.sizeToFit();
+        let sw = switcher.frame().size.width;
+        switcher.setFrameOrigin(NSPoint::new(((WIDTH - sw) / 2.0).round(), HEIGHT - 40.0));
+        switcher.setSelectedSegment(0);
+        content.addSubview(&switcher);
+
+        let mut panes = PANES.iter().map(|_| Rows { mtm, pane: Pane::new(mtm), target: &target, y: 18.0 });
+        let mut r = panes.next().unwrap();
+        let theme = r.popup("Theme:", &["Dark", "Light"]);
+        let fonts = monospaced_families(mtm, &config.font);
+        let names: Vec<&str> = fonts.iter().map(String::as_str).collect();
+        let font = r.popup("Font:", &names);
+        let font_size = r.field("Size:", 56.0, "");
+        let stepper = NSStepper::new(mtm);
+        stepper.setFrame(NSRect::new(NSPoint::new(CONTROL_X + 60.0, r.y - ROW), NSSize::new(19.0, 26.0)));
+        stepper.setMinValue(6.0);
+        stepper.setMaxValue(72.0);
+        stepper.setIncrement(1.0);
+        r.wire(&stepper, sel!(stepped:));
+        r.pane.addSubview(&stepper);
+        r.note("Cmd+= and Cmd+- change the size of this window only, until Cmd+0.");
+        let blink = r.checkbox("Cursor:", "Blink while the window is focused");
+        let appearance = r;
+
+        let mut r = panes.next().unwrap();
+        let foreground = r.color("Text:");
+        let background = r.color("Background:");
+        let cursor = r.color("Cursor:");
+        let selection = r.color("Selection:");
+        r.y += 8.0;
+        let mut palette = r.palette_row("Normal colors 0–7:");
+        palette.extend(r.palette_row("Bright colors 8–15:"));
+        r.y += 8.0;
+        r.button("Use Theme Colors", sel!(themeColors:));
+        r.note("Colors you choose replace the theme's; this button brings the theme's back.");
+        let colors = r;
+
+        let mut r = panes.next().unwrap();
+        let meta = r.popup("Option key acts as Meta:", &["Left Option", "Right Option", "Both", "None"]);
+        r.note("The other Option key types special characters (for example, Option+E).");
+        let keyboard = r;
+
+        let mut r = panes.next().unwrap();
+        let command = r.field("Command for new tabs:", 300.0, "");
+        command.setPlaceholderString(Some(&NSString::from_str("Login shell")));
+        r.note("Empty: your login shell. Applies to new tabs.");
+        let kill_grace = r.field("Closing a tab waits:", 56.0, "seconds");
+        r.note("Time between SIGHUP, SIGTERM and SIGKILL.");
+        let idle_after = r.field("A tab is idle after:", 56.0, "seconds");
+        r.note("Silence after which a tab without agent hooks counts as idle.");
+        let shell = r;
+
+        let mut r = panes.next().unwrap();
+        let hot_rows = r.field("In memory:", 80.0, "rows above the screen");
+        let warm_mb = r.field("Compressed, per tab:", 80.0, "MB");
+        let warm_total_mb = r.field("Compressed, all tabs:", 80.0, "MB");
+        let disk = r.checkbox("Disk:", "Keep older history on disk");
+        let cold_mb = r.field("On disk, per tab:", 80.0, "MB");
+        let cold_total_mb = r.field("On disk, all tabs:", 80.0, "MB");
+        r.note("Limits per tab apply to new tabs; limits for all tabs apply at once.");
+        let history = r;
+
+        let mut r = panes.next().unwrap();
+        let notifications = r.checkbox("Notifications:", "Tell me when an agent waits or finishes");
+        let notify_interval = r.field("At most one per tab every:", 56.0, "seconds");
+        let notify = r;
+
+        for (rows, title) in [appearance, colors, keyboard, shell, history, notify].into_iter().zip(PANES) {
+            // SAFETY: a plain tab item; a nil identifier is allowed.
+            let item = unsafe { NSTabViewItem::initWithIdentifier(NSTabViewItem::alloc(), None) };
+            item.setLabel(&NSString::from_str(title));
+            item.setView(Some(&rows.pane));
+            tabs.addTabViewItem(&item);
+        }
+
+        // SAFETY: the target outlives the button: the settings window keeps both.
+        let open = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Open Settings File"),
+                Some(&*target),
+                Some(sel!(openFile:)),
+                mtm,
+            )
+        };
+        open.setFrame(NSRect::new(NSPoint::new(14.0, 14.0), NSSize::new(170.0, 28.0)));
+        content.addSubview(&open);
+        let path = NSTextField::labelWithString(&NSString::from_str(&ferma_config::path().display().to_string()), mtm);
+        path.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+        path.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        path.setSelectable(true);
+        path.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+        path.setFrame(NSRect::new(NSPoint::new(196.0, 20.0), NSSize::new(WIDTH - 210.0, 16.0)));
+        content.addSubview(&path);
+
+        let w = SettingsWindow {
+            window,
+            tabs,
+            switcher,
+            _target: target,
+            theme,
+            font,
+            fonts,
+            font_size,
+            stepper,
+            blink,
+            wells: Wells { foreground, background, cursor, selection, palette },
+            meta,
+            command,
+            kill_grace,
+            idle_after,
+            hot_rows,
+            warm_mb,
+            warm_total_mb,
+            disk,
+            cold_mb,
+            cold_total_mb,
+            notifications,
+            notify_interval,
+        };
+        w.show_values(config);
+        w.window.center();
+        w
+    }
+
+    pub fn show(&self, pane: Option<usize>) {
+        if let Some(p) = pane {
+            let p = p.min(PANES.len() - 1) as isize;
+            self.switcher.setSelectedSegment(p);
+            self.tabs.selectTabViewItemAtIndex(p);
+        }
+        self.window.makeKeyAndOrderFront(None);
+    }
+
+    /// FERMA_DEBUG_SETTINGS_SET: sets a control as a click would, for checks.
+    pub fn debug_set(&self, name: &str, value: &str) {
+        let s = NSString::from_str(value);
+        match name {
+            "theme" => self.theme.selectItemWithTitle(&s),
+            "font" => self.font.selectItemWithTitle(&s),
+            "font_size" => self.font_size.setStringValue(&s),
+            "blink" => set_on(&self.blink, value == "on"),
+            "command" => self.command.setStringValue(&s),
+            "hot_rows" => self.hot_rows.setStringValue(&s),
+            "background" => {
+                let n = u32::from_str_radix(value.trim_start_matches('#'), 16).unwrap_or(0);
+                let rgb = ferma_render::Rgba([(n >> 16) as u8, (n >> 8) as u8, n as u8, 255]);
+                self.wells.background.setColor(&ns_color(rgb));
+            }
+            _ => eprintln!("ferma: FERMA_DEBUG_SETTINGS_SET: no control {name}"),
+        }
+    }
+
+    /// The switcher picked a pane.
+    pub fn switch_pane(&self) {
+        self.tabs.selectTabViewItemAtIndex(self.switcher.selectedSegment());
+    }
+
+    pub fn close(&self) {
+        self.window.performClose(None);
+    }
+
+    /// Puts the settings into the controls (on open, after a save, after an outside edit).
+    pub fn show_values(&self, c: &Config) {
+        let values: std::collections::HashMap<String, Option<String>> = ferma_config::entries(c).into_iter().collect();
+        let number = |key: &str| values.get(key).cloned().flatten().unwrap_or_default();
+        self.theme.selectItemAtIndex(match c.theme {
+            ThemeName::Dark => 0,
+            ThemeName::Light => 1,
+        });
+        if let Some(i) = self.fonts.iter().position(|f| *f == c.font) {
+            self.font.selectItemAtIndex(i as isize);
+        }
+        self.font_size.setStringValue(&NSString::from_str(&number("font_size")));
+        self.stepper.setDoubleValue(c.font_size as f64);
+        set_on(&self.blink, c.cursor_blink);
+        let theme = Theme::from_config(c);
+        self.wells.foreground.setColor(&ns_color(theme.foreground));
+        self.wells.background.setColor(&ns_color(theme.background));
+        self.wells.cursor.setColor(&ns_color(theme.cursor));
+        self.wells.selection.setColor(&ns_color(theme.selection));
+        for (i, w) in self.wells.palette.iter().enumerate() {
+            w.setColor(&ns_color(theme.palette[i]));
+        }
+        self.meta.selectItemAtIndex(METAS.iter().position(|m| *m == c.option_as_meta).unwrap_or(0) as isize);
+        self.command.setStringValue(&NSString::from_str(&ferma_config::join_command(&c.command)));
+        for (field, key) in [
+            (&self.kill_grace, "session.kill_grace"),
+            (&self.idle_after, "session.idle_after"),
+            (&self.hot_rows, "history.hot_rows"),
+            (&self.warm_mb, "history.warm_mb"),
+            (&self.warm_total_mb, "history.warm_total_mb"),
+            (&self.cold_mb, "history.cold_mb"),
+            (&self.cold_total_mb, "history.cold_total_mb"),
+            (&self.notify_interval, "notifications.min_interval"),
+        ] {
+            field.setStringValue(&NSString::from_str(&number(key)));
+        }
+        set_on(&self.disk, c.history_disk);
+        self.cold_mb.setEnabled(c.history_disk);
+        self.cold_total_mb.setEnabled(c.history_disk);
+        set_on(&self.notifications, c.notifications);
+        self.notify_interval.setEnabled(c.notifications);
+    }
+
+    /// The settings the controls show, or the keys whose text the file would not accept.
+    pub fn read(&self, current: &Config) -> Result<Config, Vec<&'static str>> {
+        let mut c = current.clone();
+        c.theme = if self.theme.indexOfSelectedItem() == 1 { ThemeName::Light } else { ThemeName::Dark };
+        if let Some(f) = usize::try_from(self.font.indexOfSelectedItem()).ok().and_then(|i| self.fonts.get(i)) {
+            c.font = f.clone();
+        }
+        c.cursor_blink = on(&self.blink);
+        c.option_as_meta = METAS[usize::try_from(self.meta.indexOfSelectedItem()).unwrap_or(0).min(3)];
+        c.command = ferma_config::split_command(&text_of(&self.command));
+        c.history_disk = on(&self.disk);
+        c.notifications = on(&self.notifications);
+        // A colour the well shows unchanged stays as it was: the file only gets what was chosen.
+        let pick = |w: &NSColorWell, base: ferma_render::Rgba, was: Option<[u8; 3]>| {
+            let rgb = rgb_of(w);
+            let shown = was.unwrap_or([base.0[0], base.0[1], base.0[2]]);
+            if rgb == shown { was } else { Some(rgb) }
+        };
+        let old = Theme::from_config(current);
+        c.colors.foreground = pick(&self.wells.foreground, old.foreground, current.colors.foreground);
+        c.colors.background = pick(&self.wells.background, old.background, current.colors.background);
+        c.colors.cursor = pick(&self.wells.cursor, old.cursor, current.colors.cursor);
+        c.colors.selection = pick(&self.wells.selection, old.selection, current.colors.selection);
+        for (i, w) in self.wells.palette.iter().enumerate() {
+            c.colors.palette[i] = pick(w, old.palette[i], current.colors.palette[i]);
+        }
+        let mut bad = Vec::new();
+        for (field, key) in [
+            (&self.font_size, "font_size"),
+            (&self.kill_grace, "session.kill_grace"),
+            (&self.idle_after, "session.idle_after"),
+            (&self.hot_rows, "history.hot_rows"),
+            (&self.warm_mb, "history.warm_mb"),
+            (&self.warm_total_mb, "history.warm_total_mb"),
+            (&self.cold_mb, "history.cold_mb"),
+            (&self.cold_total_mb, "history.cold_total_mb"),
+            (&self.notify_interval, "notifications.min_interval"),
+        ] {
+            // A decimal comma is a decimal point.
+            let text = text_of(field).replace(',', ".");
+            match ferma_config::with_value(&c, key, &text) {
+                Some(next) => c = next,
+                None => bad.push(key),
+            }
+        }
+        if bad.is_empty() { Ok(c) } else { Err(bad) }
+    }
+
+    /// The stepper changed: its value goes into the size field.
+    pub fn step_font(&self) {
+        let v = self.stepper.doubleValue();
+        self.font_size.setStringValue(&NSString::from_str(&format!("{v}")));
+    }
+
+    /// FERMA_DEBUG_SNAPSHOT: the window as a PNG, for checks without Screen Recording.
+    pub fn snapshot(&self, path: &std::path::Path) {
+        let Some(content) = self.window.contentView() else { return };
+        // The frame view also draws the title bar and the tab buttons.
+        // SAFETY: the content view of a live window; its superview is the window frame view.
+        let view = unsafe { content.superview() }.unwrap_or(content);
+        let bounds = view.bounds();
+        let Some(rep) = view.bitmapImageRepForCachingDisplayInRect(bounds) else { return };
+        view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        // SAFETY: an empty property dictionary is valid for PNG.
+        let data = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) };
+        if let Some(data) = data {
+            let _ = std::fs::write(path, data.to_vec());
+        }
+    }
+}
