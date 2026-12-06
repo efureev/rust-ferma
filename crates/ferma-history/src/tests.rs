@@ -398,15 +398,32 @@ fn written_blocks_give_their_buffers_back() {
         assert_eq!(text(&mut h, abs), format!("line {abs:06} tail"));
     }
     // A quiet stream gives the spare buffers back; the history stays readable.
-    let before = h.warm_bytes();
+    assert!(h.spare_bytes() > 0);
     h.trim();
-    assert!(h.pool.iter().all(Vec::is_empty));
-    assert!(h.warm_bytes() < before, "{} < {before}", h.warm_bytes());
+    assert_eq!(h.spare_bytes(), 0);
     assert_eq!(text(&mut h, end - 1), format!("line {:06} tail", end - 1));
     // A cleared history holds no memory at all, spare buffers included.
     feed(&mut h, 0..10);
     h.clear();
     assert_eq!(h.warm_bytes(), 0);
+    assert_eq!(h.spare_bytes(), 0);
     drop(h);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn spare_buffers_are_not_history() {
+    // Review: with the pool inside warm_bytes, a block moved out by the total warm
+    // budget (FR-HIS-3) only moved into the pool, so the budget dropped three times
+    // the history it meant to; and a quiet session filled its pool again.
+    let budgets = Budgets { warm: 64 * PAGE, disk: false, ..Budgets::default() };
+    let mut h = History::new(1, temp_dir("spare"), budgets, None);
+    feed(&mut h, 0..40_000);
+    let before = h.warm_bytes();
+    let block = h.warm.front().unwrap().size();
+    assert!(h.spill_oldest());
+    assert_eq!(h.warm_bytes(), before - block, "the dropped block leaves the budget");
+    h.trim();
+    assert!(h.spill_oldest());
+    assert_eq!(h.spare_bytes(), 0, "a quiet session keeps no spare buffers");
 }
