@@ -12,7 +12,7 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use ferma_core::{CellKind, Config, NoScrollback, Terminal};
+use ferma_core::{CellKind, Config, EvictedRow, NoScrollback, Scrollback, Terminal};
 
 /// SplitMix64: small, deterministic, no dependency.
 struct Rng(u64);
@@ -282,6 +282,132 @@ fn fuzz_long() {
     eprintln!("fuzz seed {seed}");
     let cases = fuzz(seed, Duration::from_secs(secs), usize::MAX);
     eprintln!("fuzz: {cases} cases in {secs} s");
+}
+
+/// Everything a host can observe of a terminal, for the differential test.
+fn observe(t: &mut Terminal, evicted: &Evicted) -> String {
+    let mut s = String::new();
+    for y in 0..t.rows() {
+        let raw: Vec<u64> = t.row(y).iter().map(|c| c.raw()).collect();
+        s += &format!("row {y} {:?} {raw:?}\n", t.row_flags(y));
+    }
+    for i in 0..t.history_len() {
+        let raw: Vec<u64> = t.history_row(i).iter().map(|c| c.raw()).collect();
+        s += &format!("hot {i} {:?} {raw:?}\n", t.history_row_flags(i));
+    }
+    let c = t.cursor();
+    s += &format!(
+        "cursor {} {} {} {:?} {}\nmodes {:?}\nkitty {}\nfirst {}\ntables {} {} {} {}\n",
+        c.x,
+        c.y,
+        c.visible,
+        c.shape,
+        c.blinking,
+        t.modes(),
+        t.kitty_keyboard_flags(),
+        t.first_abs_row(),
+        t.styles().len(),
+        t.graphemes().len(),
+        t.links().len(),
+        t.table_epoch(),
+    );
+    s += &format!("responses {:?}\n", t.responses());
+    t.clear_responses();
+    let events: Vec<_> = t.drain_events().collect();
+    s += &format!("events {events:?}\nevicted {:?}\n", evicted.0);
+    s
+}
+
+/// Rows that left hot history: number, flags, cells.
+#[derive(Default)]
+struct Evicted(Vec<(u64, String, Vec<u64>)>);
+
+impl Scrollback for Evicted {
+    fn evict(&mut self, row: EvictedRow<'_>) {
+        self.0.push((row.abs, format!("{:?}", row.flags), row.cells.iter().map(|c| c.raw()).collect()));
+    }
+
+    fn clear_history(&mut self) {
+        self.0.push((u64::MAX, "clear".into(), Vec::new()));
+    }
+}
+
+/// The fast path for plain text (docs/architecture.md, section 7) against the parser
+/// alone: the same input in the same random chunks, with the same resizes, must leave
+/// everything observable the same after every chunk.
+fn run_pair(data: &[u8], rng: &mut Rng) {
+    let cols = 1 + rng.below(120);
+    let rows = 1 + rng.below(40);
+    let config = Config { max_history: rng.below(300), ..Config::default() };
+    let mut fast = Terminal::new(cols, rows, config.clone());
+    let mut slow = Terminal::new(cols, rows, config);
+    slow.disable_fast_path();
+    let (mut fe, mut se) = (Evicted::default(), Evicted::default());
+    let mut pos = 0;
+    let mut step = 0;
+    while pos < data.len() {
+        let max = if rng.below(4) == 0 { 8 } else { 4096 };
+        let end = (pos + 1 + rng.below(max)).min(data.len());
+        fast.advance(&data[pos..end], &mut fe);
+        slow.advance(&data[pos..end], &mut se);
+        pos = end;
+        if rng.below(16) == 0 {
+            let (c, r) = (1 + rng.below(120), 1 + rng.below(40));
+            fast.resize(c, r, &mut fe);
+            slow.resize(c, r, &mut se);
+        }
+        let (a, b) = (observe(&mut fast, &fe), observe(&mut slow, &se));
+        if a != b {
+            let line = a.lines().zip(b.lines()).position(|(x, y)| x != y).unwrap_or(0);
+            panic!(
+                "step {step} (byte {pos}): fast path differs\nfast: {}\nslow: {}",
+                a.lines().nth(line).unwrap_or(""),
+                b.lines().nth(line).unwrap_or("")
+            );
+        }
+        step += 1;
+    }
+}
+
+fn differential(seed: u64, budget: Duration, max_cases: usize) -> usize {
+    let corpus = corpus();
+    let mut rng = Rng(seed);
+    let started = Instant::now();
+    let mut cases = 0;
+    while cases < max_cases && started.elapsed() < budget {
+        let data = if rng.below(3) == 0 {
+            soup(&mut rng)
+        } else {
+            mutate(&corpus[rng.below(corpus.len())], &corpus, &mut rng)
+        };
+        let case_seed = rng.next();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_pair(&data, &mut Rng(case_seed))));
+        if let Err(e) = result {
+            let path = std::env::temp_dir().join(format!("ferma-diff-{seed}-{cases}.bytes"));
+            std::fs::write(&path, &data).unwrap();
+            let msg = e.downcast_ref::<String>().cloned().unwrap_or_default();
+            panic!("case {cases} (seed {seed}, case seed {case_seed}); input saved to {}\n{msg}", path.display());
+        }
+        cases += 1;
+    }
+    cases
+}
+
+#[test]
+fn fast_path_matches_the_parser() {
+    differential(2, Duration::from_secs(3600), 2000);
+}
+
+#[test]
+#[ignore = "long run: FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz differential_long -- --ignored"]
+fn differential_long() {
+    let secs = std::env::var("FERMA_FUZZ_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(60);
+    let seed = std::env::var("FERMA_FUZZ_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64
+    });
+    eprintln!("differential seed {seed}");
+    let cases = differential(seed, Duration::from_secs(secs), usize::MAX);
+    eprintln!("differential: {cases} cases in {secs} s");
 }
 
 fn fails(data: &[u8], cols: usize, rows: usize, history: usize) -> bool {
