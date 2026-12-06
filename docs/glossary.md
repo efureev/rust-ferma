@@ -1,56 +1,58 @@
-# Глоссарий
+# Glossary
 
-Эти слова используются одинаково в документации, коде и коммитах.
+[Русский](glossary.ru.md) · **English**
 
-**Абсолютный номер строки.** Порядковый номер строки вывода сессии с её начала (`u64`). Не меняется при
-переходе строки между уровнями истории. Им адресуются прокрутка, выделение и поиск.
+These words are used the same way in the documentation, code and commits.
 
-**Бюджет.** Предел в байтах для структуры, которая растёт с выводом: уровня истории сессии или всех сессий
-вместе. Бюджет задаётся в байтах, а не в строках.
+**Absolute row number.** The sequence number of a row of session output from its start (`u64`). Does not change
+when the row moves between history tiers. Scrolling, selection and search address rows by it.
 
-**Быстрый путь.** Разбор отрезка печатных ASCII-байтов пачкой, в обход машины состояний `vte`.
+**Agent status.** The state of a session from the user's point of view: working, waiting for input, turn finished,
+idle, exited, unknown.
 
-**Вкладка.** Элемент полосы вкладок в окне. В первой версии одна вкладка показывает ровно одну сессию.
+**Budget.** A byte limit for a structure that grows with output: a history tier of a session or of all sessions
+together. A budget is set in bytes, not in rows.
 
-**Горячий уровень.** Экран и последние строки истории в кольце строк с ячейками. Быстрый произвольный
-доступ, изменяемый.
+**Cell.** One grid position: 8 bytes, a character, a style number and flags.
 
-**Давление памяти.** Сигнал macOS о нехватке памяти в системе. По нему тёплый уровень сбрасывается на диск.
+**Changed rows (damage).** The set of screen rows that changed since the last sent frame.
 
-**Зеркало экрана.** Копия экрана одной сессии у клиента (`ferma_proto::Mirror`): ячейки, таблицы стилей,
-графем и ссылок, курсор и режимы. Обновляется сообщениями `Screen`; память не зависит от длины истории.
+**Client.** A process connected to `fermad`: the `ferma` window, `fermactl` or the text-mode `fermactl attach`.
 
-**Изменённые строки (damage).** Набор строк экрана, изменившихся с последнего отправленного кадра.
+**Cold tier.** zstd-compressed history blocks in files on disk.
 
-**Кольцо строк.** Хранилище экрана и горячей истории: строки в кусках по 64 штуки, самая старая строка
-вытесняется при вращении кольца.
+**Fast path.** Parsing a run of printable ASCII bytes in bulk, bypassing the `vte` state machine.
 
-**Клиент.** Процесс, подключённый к `fermad`: окно `ferma`, `fermactl` или текстовый `fermactl attach`.
+**Footprint.** A process's physical memory use as estimated by macOS (`footprint`, Activity Monitor). The main
+memory measure for non-functional requirements.
 
-**Кредит кадра.** Разрешение от клиента отправить ему следующий кадр. Клиент выдаёт кредит после показа
-предыдущего кадра. Так `fermad` не копит очередь кадров для медленного клиента.
+**Frame credit.** Permission from a client to send it the next frame. The client grants a credit after showing
+the previous frame. This way `fermad` does not queue up frames for a slow client.
 
-**Окно.** Окно приложения с полосой вкладок и видом активной сессии.
+**Hook.** A command that an agent (Claude Code) runs on an event. Hooks call `fermactl status`.
 
-**Пробуждение.** Выход потока из ожидания в ядре. В простое у процессов Ferma пробуждений нет.
+**Hot tier.** The screen and the latest history rows in the row ring with cells. Fast random
+access, mutable.
 
-**Сессия.** PTY, запущенная в нём команда, состояние экрана, история и метаданные. Живёт в `fermad`.
+**Memory pressure.** The macOS signal that the system is low on memory. On it the warm tier is flushed to disk.
 
-**Статус агента.** Состояние сессии с точки зрения пользователя: работает, ждёт ввода, ход завершён,
-простаивает, завершено, неизвестно.
+**Row ring.** Storage of the screen and hot history: rows in chunks of 64, the oldest row
+is evicted when the ring rotates.
 
-**Стиль.** Цвета и атрибуты текста. Хранится в таблице стилей терминала, ячейка содержит номер стиля.
+**Screen mirror.** A client-side copy of one session's screen (`ferma_proto::Mirror`): cells, the style,
+grapheme and link tables, cursor and modes. Updated by `Screen` messages; its memory does not depend on history length.
 
-**Тёплый уровень.** Старые строки в компактной кодировке, сжатые lz4, в памяти.
+**Session.** A PTY, the command started in it, screen state, history and metadata. Lives in `fermad`.
 
-**Footprint.** Физический расход памяти процесса по оценке macOS (`footprint`, Activity Monitor). Основная
-мера памяти для нефункциональных требований.
+**Style.** Colors and text attributes. Stored in the terminal's style table; a cell holds a style number.
 
-**Холодный уровень.** Сжатые zstd блоки истории в файлах на диске.
+**Tab.** An element of the tab bar in a window. In the first version one tab shows exactly one session.
 
-**Уплотнение таблиц.** Удаление стилей, кластеров графем и ссылок, на которые не ссылается ни одна ячейка,
-с перенумерацией ячеек.
+**Table compaction.** Removing styles, grapheme clusters and links that no cell refers to,
+and renumbering the cells.
 
-**Ячейка.** Одна позиция сетки: 8 байт, символ, номер стиля и флаги.
+**Wakeup.** A thread leaving a wait in the kernel. When idle, Ferma processes have no wakeups.
 
-**Хук.** Команда, которую агент (Claude Code) запускает по событию. Хуки вызывают `fermactl status`.
+**Warm tier.** Old rows in a compact encoding, lz4-compressed, in memory.
+
+**Window.** An application window with a tab bar and the view of the active session.

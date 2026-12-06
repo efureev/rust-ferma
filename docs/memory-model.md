@@ -1,174 +1,176 @@
-# Ferma — модель памяти
+# Ferma — memory model
 
-Память — главный приоритет (docs/tz.md, раздел 1). Здесь описано, где лежат данные сессии и как
-ограничивается их объём.
+[Русский](memory-model.ru.md) · **English**
 
-## 1. Порядок величин
+Memory is the top priority (docs/tz.md, section 1). This document describes where session data lives and how
+its size is bounded.
 
-| Сценарий | Ячейка 24 Б (как в Alacritty) | Ячейка 8 Б | Тёплый уровень (≈1 Б на символ, сжатие ×5) |
+## 1. Orders of magnitude
+
+| Scenario | 24 B cell (as in Alacritty) | 8 B cell | Warm tier (≈1 B per character, ×5 compression) |
 |---|---|---|---|
-| 10 тыс. строк × 120 колонок | ~29 МБ | ~10 МБ | ~0,3 МБ |
-| 10 сессий × 100 тыс. строк | ~2,9 ГБ | ~1 ГБ | ~30 МБ |
+| 10k rows × 120 columns | ~29 MB | ~10 MB | ~0.3 MB |
+| 10 sessions × 100k rows | ~2.9 GB | ~1 GB | ~30 MB |
 
-Оценки для полностью заполненных строк. Отсюда устройство: маленький горячий уровень в ячейках по 8 байт,
-всё остальное в компактной сжатой кодировке.
+Estimates are for fully filled rows. Hence the design: a small hot tier of 8-byte cells,
+everything else in a compact compressed encoding.
 
-## 2. Ячейка — 8 байт
+## 2. Cell — 8 bytes
 
-| Биты | Поле |
+| Bits | Field |
 |---|---|
-| 0–20 | Кодовая точка Unicode или номер кластера в таблице графем |
-| 21–36 | Номер стиля в таблице стилей (`u16`, 0 — стиль по умолчанию) |
-| 37–38 | Вид: обычная, широкая, хвост широкой |
-| 39 | В битах 0–20 номер кластера графем, а не кодовая точка |
-| 40–55 | Номер гиперссылки (0 — без ссылки) |
-| 56–63 | Резерв |
+| 0–20 | Unicode code point or cluster index in the grapheme table |
+| 21–36 | Style index in the style table (`u16`, 0 — default style) |
+| 37–38 | Kind: normal, wide, wide tail |
+| 39 | Bits 0–20 hold a grapheme cluster index, not a code point |
+| 40–55 | Hyperlink index (0 — no link) |
+| 56–63 | Reserved |
 
-Ячейка — `#[repr(transparent)] struct Cell(u64)` с методами доступа. Размер закреплён проверкой при сборке.
-Пустая ячейка — кодовая точка 0; при стирании она сохраняет стиль с цветом фона (BCE).
+A cell is `#[repr(transparent)] struct Cell(u64)` with accessor methods. Its size is pinned by a compile-time check.
+An empty cell is code point 0; when erased it keeps the style with the background color (BCE).
 
-## 3. Таблицы стилей, графем и ссылок
+## 3. Style, grapheme and link tables
 
-Стиль — цвет текста, фона и подчёркивания (по умолчанию, номер палитры или RGB) и атрибуты (жирный,
-тусклый, курсив, вид подчёркивания, мигание, инверсия, скрытый, зачёркнутый), 16 байт.
+A style is the foreground, background and underline color (default, palette index or RGB) and attributes (bold,
+dim, italic, underline kind, blink, inverse, hidden, strikethrough), 16 bytes.
 
-Стили, кластеры графем и гиперссылки хранятся **по одной таблице на терминал** (экран и горячую историю
-вместе) без повторов. Номер стиля пера считается один раз при смене SGR, поэтому печать подряд одним стилем
-в таблицу не ходит.
+Styles, grapheme clusters and hyperlinks are stored **in one table per terminal** (screen and hot history
+together) without duplicates. The pen's style index is computed once on an SGR change, so printing a run in one style
+does not touch the table.
 
-Таблицы ограничены, потому что их наполняет вывод программы:
+The tables are bounded because program output fills them:
 
-| Таблица | Предел |
+| Table | Limit |
 |---|---|
-| Стили | 16 Ки записей (до 256 КиБ значений плюс индекс); начинается с 1024 и растёт вдвое |
-| Кластеры графем | 256 КиБ текста; один кластер — не больше 64 байт, лишние комбинирующие знаки отбрасываются |
-| Ссылки | 256 КиБ URI и id; URI длиннее 2 КиБ или id длиннее 256 байт отбрасываются (текст показывается без ссылки) |
+| Styles | 16 Ki entries (up to 256 KiB of values plus the index); starts at 1024 and doubles |
+| Grapheme clusters | 256 KiB of text; one cluster is at most 64 bytes, excess combining marks are dropped |
+| Links | 256 KiB of URIs and ids; a URI longer than 2 KiB or an id longer than 256 bytes is dropped (the text is shown without a link) |
 
-Когда таблица полна, все таблицы **уплотняются**: проход по ячейкам горячего уровня и перьям курсора
-отмечает живые номера, остальные записи удаляются, ячейки перенумеровываются. Код, который держит копию
-ячейки или номер из таблицы, перечитывает их после вызова, способного уплотнить таблицы. Если после
-уплотнения таблица всё ещё заполнена больше чем на три четверти (очень пёстрый вывод), половина горячей
-истории уходит в тёплый уровень, где строки хранятся значениями, и уплотнение повторяется. Если таблица
-и тогда заполнена больше чем на три четверти (сам видимый экран держит больше записей, чем позволяет
-бюджет), следующие 1024 отказа обходятся без уплотнения: новая запись отбрасывается (знак, ссылка) или
-заменяется стилем по умолчанию. Цена уплотнений остаётся линейной: тест требует не больше одного
-уплотнения на килобайт вредного ввода.
+When a table is full, all tables are **compacted**: a pass over the hot tier cells and the cursor pens
+marks live indices, the remaining entries are removed, the cells are renumbered. Code that holds a copy of
+a cell or an index from a table re-reads them after a call that can compact the tables. If after
+compaction a table is still more than three quarters full (very varied output), half of the hot
+history moves to the warm tier, where rows are stored by value, and compaction is repeated. If the table
+is still more than three quarters full (the visible screen itself holds more entries than the
+budget allows), the next 1024 failures skip compaction: the new entry is dropped (character, link) or
+replaced by the default style. The cost of compactions stays linear: a test requires at most one
+compaction per kilobyte of hostile input.
 
-Почему не таблицы на страницу, как в Ghostty: горячий уровень маленький и ограничен, поэтому общий проход
-по нему дешёвый и редкий, а копирование строк между страницами не требует перекодирования стилей.
+Why not per-page tables as in Ghostty: the hot tier is small and bounded, so a full pass
+over it is cheap and rare, and copying rows between pages does not require re-encoding styles.
 
-## 4. Кольцо строк
+## 4. Row ring
 
-- Строки экрана и горячей истории лежат в **кольце** поверх кусков по 64 строки текущей ширины.
-- Куски добавляются, пока история растёт до предела; после этого кольцо вращается, а самая старая строка
-  уходит в тёплый уровень (трейт `Scrollback`). Пока вывода мало, памяти занято мало: сессия с коротким
-  выводом держит один кусок.
-- **Заголовок строки** — один байт флагов: мягкий перенос (для копирования и будущей перераскладки).
-- Изменение ширины, очистка истории (ED 3) и сброс истории под давлением стилей пересобирают кольцо заново
-  и освобождают лишние куски.
-- Пул кусков с возвратом памяти через `madvise` пока не сделан: куски освобождает системный распределитель.
-  Нужен ли пул, покажет замер footprint (NFR-MEM-8).
+- Screen and hot history rows live in a **ring** on top of chunks of 64 rows of the current width.
+- Chunks are added while the history grows to the limit; after that the ring rotates, and the oldest row
+  moves to the warm tier (the `Scrollback` trait). While output is small, little memory is used: a session with short
+  output holds one chunk.
+- The **row header** is one byte of flags: soft wrap (for copying and future reflow).
+- A width change, history clear (ED 3) and history reset under style pressure rebuild the ring from scratch
+  and free extra chunks.
+- A chunk pool returning memory via `madvise` is not done yet: chunks are freed by the system allocator.
+  Whether a pool is needed will be shown by a footprint measurement (NFR-MEM-8).
 
-## 5. Экран и горячий уровень
+## 5. Screen and hot tier
 
-- **Активная область** — строки экрана. **Горячая история** — последние строки над экраном (по умолчанию
-  2000). Вместе — кольцо строк (раздел 4). Сколько бы строк ни задавал `history.hot_rows`, ячейки горячей
-  истории занимают не больше 16 МиБ: на широком экране строк меньше (2000 строк по 1000 колонок
-  помещаются).
-- У каждой строки есть абсолютный номер (`u64` с начала сессии). По нему адресуются прокрутка, выделение и
-  поиск на любом уровне.
-- **Альтернативный экран** — отдельное кольцо без истории; создаётся при входе и освобождается при
-  выходе.
-- **Изменённые строки** — битовый набор по строкам экрана. Его читает кадр по кредиту
-  (docs/architecture.md, раздел 5.3).
+- The **active area** is the screen rows. The **hot history** is the latest rows above the screen (2000 by
+  default). Together they form the row ring (section 4). However many rows `history.hot_rows` sets, hot
+  history cells take at most 16 MiB: on a wide screen there are fewer rows (2000 rows of 1000 columns
+  fit).
+- Every row has an absolute row number (`u64` since session start). Scrolling, selection and
+  search address rows by it at any tier.
+- The **alternate screen** is a separate ring without history; it is created on entry and freed on
+  exit.
+- **Dirty rows** — a bit set over screen rows. It is read by the credit-based frame
+  (docs/architecture.md, section 5.3).
 
-## 6. Уровни истории
+## 6. History tiers
 
-| Уровень | Где | Формат | Бюджет по умолчанию |
+| Tier | Where | Format | Default budget |
 |---|---|---|---|
-| Горячий | Память | Страницы ячеек по 8 Б | 2000 строк на сессию, не больше 16 МиБ ячеек |
-| Тёплый | Память | Блоки компактных строк, lz4 | 8 МБ на сессию, 64 МБ на все |
-| Холодный | Диск | Блоки, zstd, сегментные файлы | 1 ГБ на сессию, 10 ГБ на все |
+| Hot | Memory | Pages of 8 B cells | 2000 rows per session, at most 16 MiB of cells |
+| Warm | Memory | Blocks of compact rows, lz4 | 8 MB per session, 64 MB total |
+| Cold | Disk | Blocks, zstd, segment files | 1 GB per session, 10 GB total |
 
-Реализация (`ferma-history`, этап 5) отличается от первоначального описания в трёх местах. Причины —
-простота и тот же или меньший расход памяти:
+The implementation (`ferma-history`, stage 5) deviates from the original description in three places. The reasons are
+simplicity and the same or lower memory use:
 
-- Компактная строка — это вывод терминала: текст UTF-8 с минимальными SGR и OSC 8 между ячейками, где
-  меняется стиль или ссылка. Для показа такая строка проигрывается через ядро в отдельный экран, так что
-  своего декодера стилей нет; для копирования из неё вырезаются последовательности.
-- Индекс холодных блоков полный (около 40 байт на блок примерно с 64 КиБ строк), а не каждый 64-й, и
-  ограничен 64 Ки блоками на сессию; он учитывается в памяти сессии. Разреженный индекс — если замер
-  покажет, что это много.
-- История каждого `fermad` лежит в своём каталоге (по сокету) и удаляется при выходе; при запуске
-  удаляются остатки прошлого запуска. ED 3 (`clear`) очищает и тёплый, и холодный уровни.
-- Чтение холодного блока при прокрутке идёт в потоке ввода-вывода (`pread` одного блока и распаковка
-  zstd — около миллисекунды), а не в потоке истории.
+- A compact row is terminal output: UTF-8 text with minimal SGR and OSC 8 between cells where
+  the style or link changes. For display such a row is replayed through the core into a separate screen, so
+  there is no separate style decoder; for copying, the sequences are stripped from it.
+- The cold block index is full (about 40 bytes per block of roughly 64 KiB of rows), not every 64th, and
+  is limited to 64 Ki blocks per session; it is counted in the session's memory. A sparse index — if a measurement
+  shows this is too much.
+- The history of each `fermad` lives in its own directory (per socket) and is deleted on exit; on startup
+  leftovers of the previous run are deleted. ED 3 (`clear`) clears both the warm and cold tiers.
+- Reading a cold block while scrolling happens on the I/O thread (`pread` of one block and zstd
+  decompression — about a millisecond), not on the history thread.
 
-### 6.1 Горячий → тёплый
+### 6.1 Hot → warm
 
-Когда горячая история превышает предел, самая старая строка кодируется в компактный вид
+When the hot history exceeds the limit, the oldest row is encoded into compact form
 (`ferma-history/src/row.rs`):
 
-- длина записи (varint) и флаги строки — один байт;
-- сама строка как вывод терминала: текст UTF-8 без хвостовых пробелов, а там, где меняется стиль или
-  ссылка, — минимальные SGR и OSC 8.
+- record length (varint) and row flags — one byte;
+- the row itself as terminal output: UTF-8 text without trailing spaces, and where the style or
+  link changes, minimal SGR and OSC 8.
 
-Строки собираются в блок примерно на 64 КиБ до сжатия, блок сжимается lz4. Кодирование делает поток
-ввода-вывода (это быстро); место строки в кольце занимает новая строка.
+Rows are collected into a block of about 64 KiB before compression; the block is compressed with lz4. Encoding is done by the
+I/O thread (it is fast); the row's slot in the ring is taken by a new row.
 
-### 6.2 Тёплый → холодный
+### 6.2 Warm → cold
 
-Когда тёплый уровень сессии или всех сессий превышает бюджет, самые старые блоки передаются потоку
-истории: он пересжимает их zstd (уровень 3) и дописывает в сегментный файл сессии.
+When the warm tier of a session or of all sessions exceeds the budget, the oldest blocks are handed to the history
+thread: it recompresses them with zstd (level 3) and appends them to the session's segment file.
 
-**Сегментный файл:** заголовок (`FRMH`, версия 2), затем блоки
-`u32 длина | u32 crc32 | u64 первая строка | u32 число строк | u32 длина без сжатия | данные zstd`.
-Сегмент — не больше 64 МБ и не больше четверти холодного бюджета сессии (но не меньше 256 КиБ). В
-памяти держится полный индекс блоков (раздел 6): по записи на блок, не больше 64 Ки блоков на сессию.
-Блок с неверной контрольной суммой или пропавший файл сегмента заменяется отметкой «часть истории
-недоступна» (NFR-REL-6).
+**Segment file:** a header (`FRMH`, version 2), then blocks
+`u32 length | u32 crc32 | u64 first row | u32 row count | u32 uncompressed length | zstd data`.
+A segment is at most 64 MB and at most a quarter of the session's cold budget (but not less than 256 KiB). A
+full block index (section 6) is kept in memory: one entry per block, at most 64 Ki blocks per session.
+A block with a bad checksum or a missing segment file is replaced by a "part of history
+unavailable" marker (NFR-REL-6).
 
-Поток истории пропускает запись блока, если сессию после постановки блока в очередь очистили (Cmd+K,
-ED 3) или закрыли: иначе запоздалая запись вернула бы удалённые файлы на диск. Удаление, не поместившееся
-в полную очередь, ждёт рядом с ней и выполняется перед следующей записью, а не в потоке ввода-вывода.
-Очистка пустой истории ничего не ставит в очередь.
+The history thread skips writing a block if the session was cleared (Cmd+K,
+ED 3) or closed after the block was queued: otherwise a late write would bring deleted files back to disk. A deletion that did not fit
+into the full queue waits next to it and runs before the next write, not on the I/O thread.
+Clearing an empty history queues nothing.
 
-Когда холодный уровень превышает бюджет, удаляются самые старые сегменты целиком. Для сессии с отключённой
-записью на диск (FR-HIS-4) тёплые блоки сверх бюджета просто удаляются.
+When the cold tier exceeds the budget, the oldest segments are deleted whole. For a session with disk
+writing disabled (FR-HIS-4), warm blocks over the budget are simply deleted.
 
-### 6.3 Чтение истории
+### 6.3 Reading history
 
-Прокрутка или копирование из тёплого уровня: блок распаковывается в небольшой кэш. Из холодного — блок
-читается с диска и распаковывается в тот же кэш. Кэш — до 4 блоков на сессию (около 256 КиБ),
-вытеснение по давности использования. Вид, прокрученный глубже горячих строк, собирается во временном
-экране: строки из всех уровней проигрываются через ядро, и клиент получает обычный полный кадр со своими
-таблицами стилей.
+Scrolling or copying from the warm tier: the block is decompressed into a small cache. From the cold tier, the block
+is read from disk and decompressed into the same cache. The cache holds up to 4 blocks per session (about 256 KiB),
+with least-recently-used eviction. A view scrolled deeper than the hot rows is assembled in a temporary
+screen: rows from all tiers are replayed through the core, and the client receives an ordinary full frame with its own
+style tables.
 
-## 7. Управляющий бюджетами
+## 7. Budget manager
 
-- Ведёт учёт байтов по сессиям и уровням; данные доступны через `fermactl stats`.
-- При превышении общего тёплого бюджета вытесняет блоки сессий, которые дольше всех не показывались
-  (показанные сейчас — последними); у сессии без записи на диск самые старые блоки удаляются (FR-HIS-4).
-- По сигналу давления памяти вытесняет на диск весь тёплый уровень, кроме сессий без записи на диск.
-- Если запись на диск не удалась (диск заполнен), переключает сессию в режим без записи на диск и
-  показывает предупреждение (NFR-REL-5).
+- Keeps byte accounting per session and tier; the data is available via `fermactl stats`.
+- When the total warm budget is exceeded, evicts blocks of the sessions that have gone longest without being shown
+  (those shown now — last); for a session without disk writing the oldest blocks are deleted (FR-HIS-4).
+- On a memory pressure signal, evicts the whole warm tier to disk, except sessions without disk writing.
+- If writing to disk fails (disk full), switches the session to no-disk-writing mode and
+  shows a warning (NFR-REL-5).
 
-## 8. Клиент
+## 8. Client
 
-Клиент хранит только экран активной вкладки в том же формате ячеек и таблицу стилей этой сессии, плюс
-метаданные вкладок. Память клиента не зависит от длины истории и почти не зависит от числа вкладок
-(NFR-MEM-6). Самые крупные части — кадровые буферы Metal и атласы глифов (docs/architecture.md, раздел 6).
+The client holds only the active tab's screen in the same cell format and that session's style table, plus
+tab metadata. Client memory does not depend on history length and hardly depends on the number of tabs
+(NFR-MEM-6). The largest parts are Metal framebuffers and glyph atlases (docs/architecture.md, section 6).
 
-## 9. Ноль выделений на горячем пути
+## 9. Zero allocations on the hot path
 
-Разбор, запись в ячейки, отметки изменений, кодирование кадра и его отрисовка используют заранее
-выделенные и переиспользуемые буферы. Выделения допускаются при первом появлении нового стиля, кластера
-графем или ссылки, при росте кольца до предела истории, при уплотнении таблиц, на заголовках, уведомлениях
-и буфере обмена (события для хоста) и при росте атласа глифов. Проверка — тест со счётчиком выделений
-(docs/testing.md, раздел 3).
+Parsing, writing to cells, dirty marking, frame encoding and rendering use pre-allocated
+and reused buffers. Allocations are allowed on the first appearance of a new style, grapheme cluster
+or link, when the ring grows to the history limit, on table compaction, on titles, notifications
+and the clipboard (events for the host), and when the glyph atlas grows. Verified by a test with an allocation counter
+(docs/testing.md, section 3).
 
-## 10. Разборщик
+## 10. Parser
 
-`vte` подключён без функции `std`: тогда буфер OSC — фиксированный массив на 64 КиБ внутри разборщика,
-а не `Vec`, который растёт без предела и не сжимается. Более длинная OSC-строка обрезается разборщиком и
-целиком отбрасывается ядром.
+`vte` is used without the `std` feature: then the OSC buffer is a fixed 64 KiB array inside the parser,
+not a `Vec` that grows without bound and never shrinks. A longer OSC string is truncated by the parser and
+discarded entirely by the core.

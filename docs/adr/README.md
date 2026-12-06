@@ -1,18 +1,20 @@
-# Архитектурные решения
+# Architecture decisions
 
-Новое решение или отмена старого — новый файл `NNNN-кратко.md` по образцу существующих. Отменённое решение
-не удаляется: в нём меняется статус и ставится ссылка на новое.
+[Русский](README.ru.md) · **English**
 
-| ADR | Решение |
+A new decision or the reversal of an old one is a new file `NNNN-short-name.md` with its Russian copy `NNNN-short-name.ru.md`, following the existing ones. A reversed decision
+is not deleted: its status is changed and a link to the new one is added.
+
+| ADR | Decision |
 |---|---|
-| [0001](0001-own-core-on-vte.md) | Своё ядро эмуляции на vte |
-| [0002](0002-daemon-from-day-one.md) | Фоновый процесс fermad с первой версии |
-| [0003](0003-metal-renderer-without-ui-framework.md) | Отрисовка на Metal без UI-фреймворка |
-| [0004](0004-own-tabs-in-single-window.md) | Свои вкладки в одном окне |
-| [0005](0005-no-async-runtime.md) | Без async-рантайма: один поток ввода-вывода на mio |
-| [0006](0006-tiered-history-with-byte-budgets.md) | История в три уровня с бюджетом в байтах |
-| [0007](0007-panic-isolation-in-daemon.md) | Паники в fermad изолируются по сессиям |
-| [0008](0008-own-pty-layer-on-rustix.md) | Своя обёртка PTY на rustix |
-| [0009](0009-agent-status-via-hooks.md) | Статусы агентов через хуки и fermactl |
-| [0010](0010-macos-first.md) | Сначала macOS |
-| [0011](0011-appkit-without-winit.md) | Окно на AppKit через objc2, без winit |
+| [0001](0001-own-core-on-vte.md) | Own emulation core on vte |
+| [0002](0002-daemon-from-day-one.md) | Background process fermad from the first version |
+| [0003](0003-metal-renderer-without-ui-framework.md) | Metal rendering without a UI framework |
+| [0004](0004-own-tabs-in-single-window.md) | Own tabs in a single window |
+| [0005](0005-no-async-runtime.md) | No async runtime: one I/O thread on mio |
+| [0006](0006-tiered-history-with-byte-budgets.md) | Three-tier history with a byte budget |
+| [0007](0007-panic-isolation-in-daemon.md) | Panics in fermad are isolated per session |
+| [0008](0008-own-pty-layer-on-rustix.md) | Own PTY wrapper on rustix |
+| [0009](0009-agent-status-via-hooks.md) | Agent statuses via hooks and fermactl |
+| [0010](0010-macos-first.md) | macOS first |
+| [0011](0011-appkit-without-winit.md) | Window on AppKit via objc2, without winit |

@@ -1,322 +1,324 @@
-# Ferma — архитектура
+# Ferma — architecture
 
-Документ описывает устройство первой версии. Требования — docs/tz.md, модель памяти — docs/memory-model.md,
-решения и их причины — docs/adr/.
+[Русский](architecture.ru.md) · **English**
 
-## 1. Принципы
+This document describes the design of the first version. Requirements — docs/tz.md, memory model — docs/memory-model.md,
+decisions and their reasons — docs/adr/.
 
-1. **Работа только по событию.** Потоки спят в ядре, пока нет данных, сигнала или ближайшего дедлайна.
-   Периодических таймеров нет.
-2. **Память под бюджетом.** Всё, что растёт с выводом, ограничено бюджетом в байтах. Буферы на горячем
-   пути фиксированного размера и переиспользуются.
-3. **Состояние в одном месте.** Экраны, история и вкладки живут в `fermad`. Окно — тонкий клиент, который
-   держит только экран активной вкладки.
-4. **Чистое ядро.** `ferma-core` превращает байты в состояние экрана и ничего не знает о PTY, сокетах и окне.
-5. **Платформа за трейтами.** PTY, ожидание событий, отрисовка и уведомления сменяемы ради Linux.
+## 1. Principles
 
-## 2. Процессы
+1. **Event-driven work only.** Threads sleep in the kernel while there is no data, signal or nearest deadline.
+   There are no periodic timers.
+2. **Memory under budget.** Everything that grows with output is bounded by a budget in bytes. Buffers on the hot
+   path are fixed-size and reused.
+3. **State in one place.** Screens, history and tabs live in `fermad`. The window is a thin client that
+   holds only the screen of the active tab.
+4. **Pure core.** `ferma-core` turns bytes into screen state and knows nothing about the PTY, sockets or the window.
+5. **Platform behind traits.** PTY, event waiting, rendering and notifications are replaceable for the sake of Linux.
+
+## 2. Processes
 
 ```
             ┌──────────────── Ferma.app ────────────────┐
- пользователь ─► ferma (окно)                           │
-            │     │  Unix-сокет, ferma-proto            │
+ user ─────► ferma (window)                             │
+            │     │  Unix socket, ferma-proto           │
             │     ▼                                     │
-            │   fermad ──PTY──► zsh / claude / команды  │
+            │   fermad ──PTY──► zsh / claude / commands │
             │     ▲   │                                 │
             │     │   └─► ~/Library/Caches/Ferma/history │
-            │  fermactl ◄── хуки Claude Code, скрипты   │
+            │  fermactl ◄── Claude Code hooks, scripts  │
             └───────────────────────────────────────────┘
-ferma ──► Центр уведомлений macOS, значок в Dock
+ferma ──► macOS Notification Center, Dock icon
 ```
 
-| Процесс | Отвечает за | Живёт |
+| Process | Responsible for | Lives |
 |---|---|---|
-| `fermad` | PTY и процессы, разбор вывода, экраны и история, вкладки окна, статусы агентов | Пока есть сессии или клиенты (FR-SES-7) |
-| `ferma` | Окно, полоса вкладок, отрисовка активной сессии, ввод, выделение, уведомления, Dock | Пока пользователь не завершит приложение; окна может не быть (FR-WIN-3) |
-| `fermactl` | Команды для скриптов и хуков | Одна команда — один короткий запуск |
+| `fermad` | PTY and processes, output parsing, screens and history, window tabs, agent statuses | While there are sessions or clients (FR-SES-7) |
+| `ferma` | Window, tab bar, rendering of the active session, input, selection, notifications, Dock | Until the user quits the application; there may be no window (FR-WIN-3) |
+| `fermactl` | Commands for scripts and hooks | One command — one short run |
 
-**Запуск `fermad`.** Клиент подключается к сокету. Если подключиться нельзя, он запускает `fermad`
-отдельным сеансом (`setsid`), ждёт готовности сокета (до 3 с) и подключается снова. Два одновременных
-запуска разрешаются блокировкой файла рядом с сокетом: второй `fermad` видит блокировку и выходит.
-`fermad` принимает подключения только от процессов того же пользователя (`getpeereid`), даже если права
-каталога изменили.
+**Starting `fermad`.** The client connects to the socket. If it cannot connect, it starts `fermad`
+in a separate session (`setsid`), waits for the socket to be ready (up to 3 s) and connects again. Two simultaneous
+starts are resolved by a lock file next to the socket: the second `fermad` sees the lock and exits.
+`fermad` accepts connections only from processes of the same user (`getpeereid`), even if the directory
+permissions were changed.
 
-## 3. Крейты
+## 3. Crates
 
-| Крейт | Содержимое | Зависит от |
+| Crate | Contents | Depends on |
 |---|---|---|
-| `ferma-core` | Разбор через `vte`, кольцо строк, таблицы стилей, графем и ссылок, режимы, курсор, ответы терминала как очередь байтов | `vte` (без `std`), `unicode-width` |
-| `ferma-history` | Тёплый и холодный уровни, кодирование строк, сжатие, сегменты на диске, учёт бюджетов | `ferma-core`, `lz4_flex`, `zstd`, `crc32fast` |
-| `ferma-proto` | Сообщения протокола, кодирование и декодирование без выделений памяти, зеркало экрана для клиентов | `ferma-core` (формат ячейки) |
-| `ferma-client` | Подключение к `fermad`: путь сокета, запуск `fermad`, блокирующие отправка и приём | `ferma-proto`, `ferma-pty` |
-| `ferma-pty` | PTY, запуск и завершение процессов, сигналы, сведения о процессах macOS, сырой режим терминала | `libc` |
-| `ferma-daemon` (`fermad`) | Цикл событий, сессии, вкладки, статусы, клиенты, давление памяти | все выше, `mio`, `signal-hook-mio` |
-| `ferma-render` | Отрисовка на Metal, атлас глифов, растеризация CoreText | `objc2`, `objc2-metal`, `objc2-quartz-core`, `objc2-core-text` |
-| `ferma-app` (`ferma`) | Окно, вкладки, ввод и IME, выделение, буфер обмена, уведомления, Dock | `ferma-render`, `ferma-client`, `ferma-config`, `objc2-app-kit`, `objc2-user-notifications`, `dispatch2` (ADR-0011) |
-| `ferma-config` | Файл настроек | — |
-| `fermactl` | Командная строка | `ferma-client`, `ferma-proto`, `signal-hook` (быстрый запуск, малый размер) |
+| `ferma-core` | Parsing via `vte`, row ring, style, grapheme and link tables, modes, cursor, terminal replies as a byte queue | `vte` (without `std`), `unicode-width` |
+| `ferma-history` | Warm and cold tiers, row encoding, compression, on-disk segments, budget accounting | `ferma-core`, `lz4_flex`, `zstd`, `crc32fast` |
+| `ferma-proto` | Protocol messages, encoding and decoding without memory allocations, screen mirror for clients | `ferma-core` (cell format) |
+| `ferma-client` | Connection to `fermad`: socket path, starting `fermad`, blocking send and receive | `ferma-proto`, `ferma-pty` |
+| `ferma-pty` | PTY, starting and terminating processes, signals, macOS process information, terminal raw mode | `libc` |
+| `ferma-daemon` (`fermad`) | Event loop, sessions, tabs, statuses, clients, memory pressure | all of the above, `mio`, `signal-hook-mio` |
+| `ferma-render` | Metal rendering, glyph atlas, CoreText rasterization | `objc2`, `objc2-metal`, `objc2-quartz-core`, `objc2-core-text` |
+| `ferma-app` (`ferma`) | Window, tabs, input and IME, selection, clipboard, notifications, Dock | `ferma-render`, `ferma-client`, `ferma-config`, `objc2-app-kit`, `objc2-user-notifications`, `dispatch2` (ADR-0011) |
+| `ferma-config` | Settings file | — |
+| `fermactl` | Command line | `ferma-client`, `ferma-proto`, `signal-hook` (fast startup, small size) |
 
-**Направление зависимостей:** `core → history → daemon`; `proto` и `client` используют `daemon` (тесты), `app`, `fermactl`;
-`render` использует только `app`. Ни один крейт не зависит от `ferma-daemon` или `ferma-app`.
-Платформенные крейты (`objc2-*`, `rustix`) не попадают в `ferma-core`, `ferma-history` и `ferma-proto`.
+**Dependency direction:** `core → history → daemon`; `proto` and `client` are used by `daemon` (tests), `app`, `fermactl`;
+`render` is used only by `app`. No crate depends on `ferma-daemon` or `ferma-app`.
+Platform crates (`objc2-*`, `rustix`) do not get into `ferma-core`, `ferma-history` or `ferma-proto`.
 
 ## 4. fermad
 
-### 4.1 Потоки
+### 4.1 Threads
 
-| Поток | Работа | Когда просыпается |
+| Thread | Work | When it wakes up |
 |---|---|---|
-| Ввод-вывод (основной) | `mio::Poll`: PTY всех сессий, слушающий сокет, сокеты клиентов, SIGCHLD, `Waker` | Данные, подключение, сигнал, ближайший дедлайн |
-| История | Пересжатие блоков в zstd и дописывание в сегментные файлы, удаление файлов | Задание в ограниченной очереди (32); о готовности сообщает через `mio::Waker` |
+| I/O (main) | `mio::Poll`: PTYs of all sessions, listening socket, client sockets, SIGCHLD, `Waker` | Data, connection, signal, nearest deadline |
+| History | Recompressing blocks into zstd and appending to segment files, deleting files | A job in the bounded queue (32); reports completion via `mio::Waker` |
 
-Других потоков у `fermad` нет. Обработчик давления памяти вызывает libdispatch в своём потоке: он только
-ставит флаг и будит цикл через `Waker` (раздел 4.6). Учёт ресурсов процессов (FR-SES-8) выполняется в
-потоке ввода-вывода по дедлайну и только пока панель обзора видна.
+`fermad` has no other threads. The memory pressure handler is called by libdispatch on its own thread: it only
+sets a flag and wakes the loop via `Waker` (section 4.6). Process resource accounting (FR-SES-8) runs on the
+I/O thread by deadline and only while the overview panel is visible.
 
-### 4.2 Итерация цикла
+### 4.2 Loop iteration
 
-1. Принять подключения, прочитать сообщения клиентов. Ввод поставить в очереди записи PTY.
-2. Записать в PTY, что принимает ядро (неблокирующая запись). Ввод обрабатывается раньше вывода: Ctrl+C
-   доходит даже во время потока.
-3. Для каждой PTY с данными прочитать **не больше 64 КиБ** и разобрать в состояние сессии. Сессии, которые
-   упёрлись в предел, остаются в списке «есть ещё», и следующий `poll` идёт с нулевым тайм-аутом. Так одна
-   шумная сессия не задерживает другие (NFR-PERF-6), а `mio` с флангами (edge-triggered) не теряет данные.
-4. Отправить кадры клиентам, у которых есть кредит (раздел 5.3).
-5. Обработать SIGCHLD: для каждой сессии `waitid(WNOHANG | WNOWAIT)` по её процессу, отметить
-   завершённые. Процесс остаётся зомби, пока сессия не забыта, поэтому его номер не достанется чужому
-   процессу, которому `fermad` мог бы послать сигнал.
-6. Вычислить ближайший дедлайн: эскалация сигналов завершения, порог «простаивает», тайм-аут синхронного
-   вывода. Нет дедлайнов — бесконечное ожидание.
+1. Accept connections, read client messages. Put input into the PTY write queues.
+2. Write to the PTY what the kernel accepts (non-blocking write). Input is processed before output: Ctrl+C
+   gets through even during a stream.
+3. For each PTY with data, read **at most 64 KiB** and parse it into the session state. Sessions that
+   hit the limit stay in the "more pending" list, and the next `poll` runs with a zero timeout. This way one
+   noisy session does not delay others (NFR-PERF-6), and `mio` in edge-triggered mode does not lose data.
+4. Send frames to clients that have credit (section 5.3).
+5. Handle SIGCHLD: for each session, `waitid(WNOHANG | WNOWAIT)` on its process, mark the
+   finished ones. The process stays a zombie until the session is forgotten, so its PID cannot go to a foreign
+   process that `fermad` might send a signal to.
+6. Compute the nearest deadline: termination signal escalation, the "idle" threshold, the synchronized
+   output timeout. No deadlines — infinite wait.
 
-### 4.3 Обратное давление
+### 4.3 Backpressure
 
-Буфер чтения PTY — фиксированные 64 КиБ на поток ввода-вывода, данные сразу разбираются в состояние
-экрана. Промежуточных очередей вывода нет. Если разбор не успевает, буфер PTY в ядре заполняется, и
-команда притормаживает на записи. Клиенту отправляется не поток изменений, а текущее состояние изменённых
-строк (раздел 5.3), поэтому память на медленного клиента не растёт.
+The PTY read buffer is a fixed 64 KiB per I/O thread; data is parsed into the screen state immediately.
+There are no intermediate output queues. If parsing cannot keep up, the PTY buffer in the kernel fills up, and
+the command slows down on write. The client is sent not a stream of changes but the current state of the changed
+rows (section 5.3), so memory for a slow client does not grow.
 
-События сессии (BEL, заголовок, папка, уведомление, OSC 52) за один проход чтения склеиваются: от
-каждого вида уходит последнее, так что поток BEL стоит одно событие на 64 КиБ вывода, а не одно на
-байт. Окну, у которого в очереди больше 1 МиБ, такие события не отправляются вовсе: их итог приходит со
-следующим `WindowState`. Клиент, у которого в очереди больше 64 МиБ, отключается.
+Session events (BEL, title, directory, notification, OSC 52) within one read pass are coalesced: of
+each kind the last one is sent, so a stream of BELs costs one event per 64 KiB of output, not one per
+byte. A window with more than 1 MiB in its queue is not sent such events at all: their outcome arrives with the
+next `WindowState`. A client with more than 64 MiB in its queue is disconnected.
 
-Ответы терминала (DA, DSR, OSC 10/11) добавляются в очередь записи PTY, только пока в ней меньше 1 МиБ:
-программа, которая шлёт запросы и не читает ответы, не растит память `fermad`. Ввод клиентов ограничен
-128 МиБ на сессию.
+Terminal replies (DA, DSR, OSC 10/11) are added to the PTY write queue only while it holds less than 1 MiB:
+a program that sends queries and does not read the replies does not grow `fermad` memory. Client input is limited to
+128 MiB per session.
 
-### 4.4 Процессы
+### 4.4 Processes
 
-- PTY: `posix_openpt`, `grantpt`, `unlockpt`; мастер неблокирующий, с `FD_CLOEXEC`.
-- Запуск: `std::process::Command` с `pre_exec`: в дочернем процессе только async-signal-safe вызовы —
-  сброс обработчиков и маски сигналов (игнорируемый SIGHUP иначе переживает `execve`), `setsid`,
-  `TIOCSCTTY`. Слейв открыт с `O_NOCTTY`, на нём включён `IUTF8`.
-- Мастер получает `FD_CLOEXEC` сразу после `posix_openpt`, иначе процесс, запущенный в это время из
-  другого потока, унаследует его и не даст терминалу закрыться.
-- Путь `confstr(_CS_DARWIN_USER_TEMP_DIR)` вычисляется один раз до первого `fork`: первый вызов,
-  совпавший с `fork` в другом потоке, приводит к SIGKILL только что запущенного процесса.
-- Окружение: из окружения `fermad` берутся только `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `TMPDIR`,
-  `SSH_AUTH_SOCK`, `LANG`, `LC_*`, плюс переменные FR-SES-3; остальное строит login-шелл. Своя команда
-  (`fermactl new -- claude`) запускается через него же: `$SHELL -l -c 'exec "$@"'`, чтобы `PATH` был как
-  в обычном терминале.
-- Завершение — FR-SES-4. Дедлайны эскалации живут в цикле событий.
-- Рабочая папка процесса переднего плана (для Cmd+T без OSC 7): `tcgetpgrp` мастера, затем
+- PTY: `posix_openpt`, `grantpt`, `unlockpt`; the master is non-blocking, with `FD_CLOEXEC`.
+- Spawning: `std::process::Command` with `pre_exec`: only async-signal-safe calls in the child process —
+  resetting signal handlers and the signal mask (an ignored SIGHUP otherwise survives `execve`), `setsid`,
+  `TIOCSCTTY`. The slave is opened with `O_NOCTTY`, `IUTF8` is enabled on it.
+- The master gets `FD_CLOEXEC` right after `posix_openpt`, otherwise a process spawned at that moment from
+  another thread inherits it and prevents the terminal from closing.
+- The `confstr(_CS_DARWIN_USER_TEMP_DIR)` path is computed once before the first `fork`: a first call
+  that coincides with a `fork` on another thread leads to SIGKILL of the just-spawned process.
+- Environment: only `HOME`, `USER`, `LOGNAME`, `SHELL`, `PATH`, `TMPDIR`,
+  `SSH_AUTH_SOCK`, `LANG`, `LC_*` are taken from the `fermad` environment, plus the FR-SES-3 variables; the rest is built by the login shell. A custom command
+  (`fermactl new -- claude`) is run through it as well: `$SHELL -l -c 'exec "$@"'`, so that `PATH` is the same as
+  in a regular terminal.
+- Termination — FR-SES-4. Escalation deadlines live in the event loop.
+- Working directory of the foreground process (for Cmd+T without OSC 7): `tcgetpgrp` of the master, then
   `proc_pidinfo(PROC_PIDVNODEPATHINFO)`.
 
-### 4.5 Изоляция паник
+### 4.5 Panic isolation
 
-Обработка каждой сессии (разбор, ответы терминала, история) обёрнута в `catch_unwind`. После паники экран
-сессии сбрасывается в пустое состояние с отметкой, PTY и процесс продолжают работать, остальные сессии не
-затронуты (NFR-REL-2, ADR-0007). Профиль `fermad` собирается с `panic = "unwind"`.
+Processing of each session (parsing, terminal replies, history) is wrapped in `catch_unwind`. After a panic the session
+screen is reset to an empty state with a marker, the PTY and process keep running, other sessions are not
+affected (NFR-REL-2, ADR-0007). The `fermad` profile is built with `panic = "unwind"`.
 
-### 4.6 Давление памяти
+### 4.6 Memory pressure
 
-`fermad` подписывается на системные уведомления о давлении памяти (dispatch source). Сигнал передаётся в
-поток ввода-вывода через `Waker`, и управляющий бюджетами сбрасывает тёплые блоки на диск
-(docs/memory-model.md, раздел 6).
+`fermad` subscribes to system memory pressure notifications (dispatch source). The signal is passed to the
+I/O thread via `Waker`, and the budget manager flushes warm blocks to disk
+(docs/memory-model.md, section 6).
 
-### 4.7 Статусы агентов
+### 4.7 Agent statuses
 
-Машина состояний на сессию:
+State machine per session:
 
-| Событие | Новый статус | Источник |
+| Event | New status | Source |
 |---|---|---|
-| `fermactl status working` / UserPromptSubmit | работает | явный |
-| `fermactl status waiting` / Notification | ждёт ввода | явный |
-| `fermactl status turn-done` / Stop | ход завершён | явный |
-| `fermactl status idle` / SessionEnd | простаивает | явный |
-| OSC 9, OSC 777, BEL | ждёт ввода | терминал |
-| Пришёл вывод, явного статуса нет | работает | эвристика |
-| Тишина дольше порога, явного статуса нет | простаивает | эвристика |
-| Процесс завершился | завершено (код N) | процесс |
+| `fermactl status working` / UserPromptSubmit | working | explicit |
+| `fermactl status waiting` / Notification | waiting for input | explicit |
+| `fermactl status turn-done` / Stop | turn done | explicit |
+| `fermactl status idle` / SessionEnd | idle | explicit |
+| OSC 9, OSC 777, BEL | waiting for input | terminal |
+| Output arrived, no explicit status | working | heuristic |
+| Silence longer than the threshold, no explicit status | idle | heuristic |
+| Process exited | finished (code N) | process |
 
-Явный статус держится до следующего явного или до завершения процесса. Сигналы терминала перекрывают
-эвристику, пока пользователь не ответит вводом. Вывод в первые 150 мс после ввода считается эхом и статус
-«работает» не ставит. Порог тишины (по умолчанию 5 с) отсчитывается дедлайном цикла, а не таймером.
+An explicit status holds until the next explicit one or until the process exits. Terminal signals override the
+heuristic until the user responds with input. Output within the first 150 ms after input is considered echo and does not set
+the "working" status. The silence threshold (5 s by default) is counted by a loop deadline, not a timer.
 
-`fermactl status` находит сессию по `FERMA_SESSION`, подключается к `FERMA_SOCKET`, отправляет одно
-сообщение и выходит. Без переменных выходит сразу с кодом 0 (FR-AG-4).
+`fermactl status` finds the session by `FERMA_SESSION`, connects to `FERMA_SOCKET`, sends one
+message and exits. Without the variables it exits immediately with code 0 (FR-AG-4).
 
-## 5. Протокол (ferma-proto)
+## 5. Protocol (ferma-proto)
 
-### 5.1 Транспорт
+### 5.1 Transport
 
-Unix-сокет. Кадр: `u32 длина | u16 тип | данные`, little-endian. Кодирование написано вручную, в
-переиспользуемые буферы, без `serde` на горячем пути. Первое сообщение — `Hello { версия, вид клиента }`,
-ответ — `Welcome`. `fermad` принимает только свою версию протокола; клиенту другой версии он отвечает
-`Error` с просьбой перезапустить Ferma, клиент показывает это сообщение (NFR-REL-7), и сессии продолжают
-работать. Изменение формата сообщения повышает версию. Кадр больше 16 МиБ не отправляется: вместо него
-уходит `Error`, чтобы получатель не разорвал соединение.
+Unix socket. Frame: `u32 length | u16 type | data`, little-endian. Encoding is hand-written, into
+reusable buffers, without `serde` on the hot path. The first message is `Hello { version, client kind }`,
+the reply is `Welcome`. `fermad` accepts only its own protocol version; to a client of another version it replies with
+`Error` asking to restart Ferma, the client shows this message (NFR-REL-7), and the sessions keep
+running. A change to a message format bumps the version. A frame larger than 16 MiB is not sent: `Error`
+is sent instead, so that the receiver does not drop the connection.
 
-### 5.2 Сообщения
+### 5.2 Messages
 
-| Клиент → fermad | Назначение |
+| Client → fermad | Purpose |
 |---|---|
-| `Hello` | Версия и вид клиента: окно, fermactl, текстовый (`fermactl attach`) |
-| `WindowAttach { cols, rows }` | Получить состояние окна и вид активной вкладки |
-| `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Управление вкладками; имя задаёт `Rename` |
-| `Input { session, bytes }` | Ввод с клавиатуры |
-| `Paste { session, bytes }` | Порция вставки до 64 КиБ; следующая — после `PasteTaken` (FR-IN-6) |
-| `Resize { session, cols, rows }` | Размер вида |
-| `Viewport { session, offset }` | Прокрутка: на сколько строк вид поднят над низом (0 — следовать за выводом) |
-| `FrameReady` | Кредит кадра |
-| `Copy { request, session, span }` | Получить текст выделения: абсолютные строки и колонки, прямоугольник или нет |
-| `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Прочее, в том числе команды `fermactl` |
+| `Hello` | Version and client kind: window, fermactl, text (`fermactl attach`) |
+| `WindowAttach { cols, rows }` | Get the window state and the view of the active tab |
+| `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management; the name is set by `Rename` |
+| `Input { session, bytes }` | Keyboard input |
+| `Paste { session, bytes }` | Paste chunk of up to 64 KiB; the next one — after `PasteTaken` (FR-IN-6) |
+| `Resize { session, cols, rows }` | View size |
+| `Viewport { session, offset }` | Scrolling: how many rows the view is raised above the bottom (0 — follow output) |
+| `FrameReady` | Frame credit |
+| `Copy { request, session, span }` | Get the selection text: absolute rows and columns, rectangular or not |
+| `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Other, including `fermactl` commands |
 
-| fermad → клиент | Назначение |
+| fermad → client | Purpose |
 |---|---|
-| `Welcome` | Версии протокола и `fermad` |
-| `WindowState { active, tabs }` | Вкладки: id, заголовок, статус, отметки активности и внимания |
-| `SessionEvent { session, event }` | Заголовок, папка, статус, BEL, уведомление, буфер обмена, завершение, закрытие, фокус |
-| `Screen` | Обновление экрана: весь экран или изменённые строки, новые записи таблиц, курсор, режимы, положение прокрутки |
-| `Text { request, utf8 }` | Ответ на `Copy` |
-| `PasteTaken { session }` | Порция вставки ушла программе (или сессии больше нет) |
-| `ConfirmClose { session, what }` | Закрытие вкладки требует подтверждения: в ней что-то работает |
-| `Sessions`, `Counters`, `Created`, `Done`, `Error` | Ответы на команды |
+| `Welcome` | Protocol and `fermad` versions |
+| `WindowState { active, tabs }` | Tabs: id, title, status, activity and attention marks |
+| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus |
+| `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
+| `Text { request, utf8 }` | Reply to `Copy` |
+| `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |
+| `ConfirmClose { session, what }` | Closing the tab requires confirmation: something is running in it |
+| `Sessions`, `Counters`, `Created`, `Done`, `Error` | Replies to commands |
 
-Строки передаются в формате ячеек `ferma-core` (8 байт) со стилями, привязанными к сессии. Кластеры графем
-и ссылки идут отдельными таблицами в том же сообщении.
+Rows are transmitted in the `ferma-core` cell format (8 bytes) with styles bound to the session. Grapheme clusters
+and links go as separate tables in the same message.
 
-### 5.3 Кадры по кредитам
+### 5.3 Credit-based frames
 
-1. После показа кадра клиент отправляет `FrameReady`.
-2. Когда у клиента есть кредит и у видимой сессии есть изменённые строки, `fermad` отправляет одно
-   обновление `Screen` со **всеми** строками, изменёнными с прошлого кадра, и сбрасывает отметки.
-3. Пока кредита нет, `fermad` только копит отметки изменённых строк (битовый набор).
+1. After presenting a frame, the client sends `FrameReady`.
+2. When the client has credit and the visible session has changed rows, `fermad` sends one
+   `Screen` update with **all** rows changed since the previous frame and clears the marks.
+3. While there is no credit, `fermad` only accumulates changed-row marks (a bitset).
 
-Так при любом потоке вывода кадров не больше частоты экрана, а память на клиента постоянна.
-Пока включён синхронный вывод (режим 2026), кадры не отправляются; предохранитель — 150 мс.
+This way, under any output stream there are no more frames than the display refresh rate, and memory per client is constant.
+While synchronized output (mode 2026) is enabled, frames are not sent; the safeguard is 150 ms.
 
-### 5.4 Вкладки
+### 5.4 Tabs
 
-Состояние окна (список вкладок, порядок, имена, активная) хранится в `fermad`. Клиент получает
-`WindowState` при подключении и после каждого изменения. Для фоновых вкладок приходят только
-`SessionEvent`; их экраны клиент не держит и не получает (NFR-IDLE-4, NFR-MEM-6).
+The window state (tab list, order, names, active tab) is stored in `fermad`. The client receives
+`WindowState` on connection and after every change. For background tabs only
+`SessionEvent` arrives; the client neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
 
-## 6. Клиент ferma
+## 6. ferma client
 
-### 6.1 Потоки
+### 6.1 Threads
 
-| Поток | Работа |
+| Thread | Work |
 |---|---|
-| Главный | Цикл событий AppKit (ADR-0011): ввод, раскладка, отрисовка, запись в сокет |
-| Сеть | Блокирующее чтение сокета, применение обновлений экрана к зеркалу под мьютексом, пробуждение главного потока через главную очередь GCD (одно пробуждение на пачку сообщений) |
+| Main | AppKit event loop (ADR-0011): input, layout, rendering, socket writes |
+| Network | Blocking socket reads, applying screen updates to the mirror under a mutex, waking the main thread via the GCD main queue (one wakeup per batch of messages) |
 
-### 6.2 Модель окна
+### 6.2 Window model
 
 ```
 Window
 ├── TabStrip: [Tab { id, session, title, status, activity, attention }]
-├── SessionView (только активная вкладка): строки, стили, курсор, выделение
-└── Overlays: строка составления IME, баннеры предупреждений, подтверждения
+├── SessionView (active tab only): rows, styles, cursor, selection
+└── Overlays: IME composition string, warning banners, confirmations
 ```
 
-Переключение вкладки: клиент отбрасывает `SessionView`, отправляет `TabActivate` и получает полное
-обновление `Screen` новой сессии (NFR-PERF-9).
+Switching tabs: the client discards `SessionView`, sends `TabActivate` and receives a full
+`Screen` update of the new session (NFR-PERF-9).
 
-### 6.3 Отрисовка (ferma-render)
+### 6.3 Rendering (ferma-render)
 
-- `CAMetalLayer` с `maximumDrawableCount = 2` и `framebufferOnly = true`.
-- Один проход отрисовки на кадр: фоны (отрезки ячеек одного цвета), глифы (экземпляры из атласа),
-  оформление (подчёркивание, зачёркивание, выделение, курсор).
-- Буфер экземпляров живёт между кадрами (`MTLStorageModeShared`). Кадр собирается заново целиком: на
-  экране до 1000×500 ячеек это дешевле учёта изменённых строк. Отметки изменённых строк из `Screen`
-  использует только `fermactl attach`.
-- Мигание курсора (FR-VT-11, по умолчанию выключено) перерисовывает кадр два раза в секунду и только пока
-  окно в фокусе и видно; иначе таймера нет.
-- Полоса вкладок, баннеры и подтверждения рисуются той же сеткой ячеек тем же шрифтом (ADR-0003, ADR-0004).
-- Кадр рисуется только по изменению. Если окно свёрнуто или перекрыто (`Occluded`), кадров нет
+- `CAMetalLayer` with `maximumDrawableCount = 2` and `framebufferOnly = true`.
+- One render pass per frame: backgrounds (runs of cells of the same color), glyphs (instances from the atlas),
+  decorations (underline, strikethrough, selection, cursor).
+- The instance buffer lives across frames (`MTLStorageModeShared`). The frame is rebuilt entirely: on a
+  screen of up to 1000×500 cells this is cheaper than tracking changed rows. Changed-row marks from `Screen`
+  are used only by `fermactl attach`.
+- Cursor blinking (FR-VT-11, off by default) redraws the frame twice per second and only while the
+  window is focused and visible; otherwise there is no timer.
+- The tab bar, banners and confirmations are drawn with the same cell grid in the same font (ADR-0003, ADR-0004).
+- A frame is drawn only on change. If the window is minimized or covered (`Occluded`), there are no frames
   (NFR-IDLE-3).
 
-### 6.4 Шрифты
+### 6.4 Fonts
 
-- Растеризация CoreText (`CTFontDrawGlyphs` в `CGBitmapContext`), варианты жирный, курсив, жирный курсив.
-- Подбор запасного шрифта для отсутствующих символов (`CTFontCreateForString`) с кэшем.
-- Атлас текста R8: начальный размер 512×512, растёт вдвое до 4096×4096. Атлас цветных эмодзи BGRA8 —
-  отдельно. При переполнении атлас очищается и заполняется глифами видимого экрана.
-- Шейпинга нет: один глиф на ячейку, кластер графем — один глиф (ADR-0003).
+- CoreText rasterization (`CTFontDrawGlyphs` into a `CGBitmapContext`), bold, italic, bold italic variants.
+- Fallback font lookup for missing characters (`CTFontCreateForString`) with a cache.
+- R8 text atlas: initial size 512×512, doubles up to 4096×4096. The BGRA8 color emoji atlas is
+  separate. On overflow the atlas is cleared and filled with the glyphs of the visible screen.
+- No shaping: one glyph per cell, a grapheme cluster is one glyph (ADR-0003).
 
-### 6.5 Ввод
+### 6.5 Input
 
-- Нажатия кодируются в клиенте (xterm и протокол kitty по текущим режимам сессии из `Screen`)
-  и уходят в `Input`.
-- IME: свой `NSTextInputClient` у вида; строка составления рисуется поверх курсора, окно кандидатов
-  ставится по прямоугольнику курсора.
-- Вставка: текст очищается от ESC в режиме 2004 (FR-IN-5) и отправляется порциями `Paste` по 64 КиБ;
-  следующая порция уходит после `PasteTaken`, то есть когда предыдущая уже у программы. Ctrl+C
-  отбрасывает остаток; если оборвана вставка в режиме 2004, перед Ctrl+C уходит `ESC[201~`, чтобы
-  программа вышла из режима вставки. Вставка идёт в ту вкладку, где началась.
-- Выделение хранится в абсолютных номерах строк. Текст для Cmd+C собирает `fermad` (`Copy`), потому что
-  выделение может уходить в историю, которой у клиента нет.
+- Key presses are encoded in the client (xterm and the kitty protocol according to the current session modes from `Screen`)
+  and go out in `Input`.
+- IME: the view has its own `NSTextInputClient`; the composition string is drawn over the cursor, the candidate window
+  is placed by the cursor rectangle.
+- Paste: text is stripped of ESC in mode 2004 (FR-IN-5) and sent in `Paste` chunks of 64 KiB;
+  the next chunk goes out after `PasteTaken`, that is, when the previous one is already with the program. Ctrl+C
+  discards the remainder; if a paste in mode 2004 is interrupted, `ESC[201~` is sent before Ctrl+C so that
+  the program leaves paste mode. A paste goes to the tab where it started.
+- Selection is stored in absolute row numbers. The text for Cmd+C is assembled by `fermad` (`Copy`), because the
+  selection may extend into history that the client does not have.
 
-### 6.6 Уведомления и Dock
+### 6.6 Notifications and Dock
 
-Уведомления отправляет клиент через `UNUserNotificationCenter` по `SessionEvent` (FR-AG-5); для этого
-приложение собирается пакетом Ferma.app с идентификатором. Счётчик на Dock — `NSApp.dockTile` (FR-AG-6).
+Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this
+the application is built as the Ferma.app bundle with an identifier. The Dock badge is `NSApp.dockTile` (FR-AG-6).
 
-## 7. Конвейер вывода
+## 7. Output pipeline
 
 ```
-PTY ─► буфер 64 КиБ ─► сканер ─┬─► быстрый путь: печатные ASCII пачкой в ячейки
-                               └─► vte::Parser ─► Perform ─► операции над экраном
-                                                   └─► ответы терминала ─► очередь записи PTY
-экран ─► отметки изменённых строк ─► кадр по кредиту
-вытесненные строки ─► тёплый уровень ─► холодный уровень
+PTY ─► 64 KiB buffer ─► scanner ─┬─► fast path: printable ASCII in a batch into cells
+                                 └─► vte::Parser ─► Perform ─► screen operations
+                                                     └─► terminal replies ─► PTY write queue
+screen ─► changed-row marks ─► frame on credit
+evicted rows ─► warm tier ─► cold tier
 ```
 
-**Разбор основного состояния.** `vte` 0.15 уже ищет ESC через SIMD (`memchr`) и проверяет UTF-8 пачкой,
-а затем вызывает `print` на каждый символ; для ASCII `print` не обращается к таблице ширин. Свой быстрый
-путь (печатные отрезки пачкой в ячейки) отложен до замера NFR-PERF-1: делаем, только если путь `vte`
-не дотягивает. Тогда совпадение путей проверит разностный тест (docs/testing.md).
+**Parsing the main state.** `vte` 0.15 already searches for ESC via SIMD (`memchr`) and validates UTF-8 in a batch,
+and then calls `print` for each character; for ASCII `print` does not consult the width table. Our own fast
+path (printable runs into cells in a batch) is postponed until the NFR-PERF-1 measurement: we build it only if the `vte` path
+falls short. Then a differential test will check that the paths agree (docs/testing.md).
 
-**Разрыв UTF-8 на границе чтения.** `vte` 0.15 теряет байты, когда достраивает символ, разрезанный между
-вызовами, а за ним в том же куске идут ещё символы (`advance_partial_utf8` возвращает
-`valid_bytes - old_bytes`). Поэтому `Terminal::advance` сам придерживает незаконченную последовательность
-в конце куска (до 3 байт) и отдаёт её разборщику целиком вместе с началом следующего куска. Проверка —
-тесты `utf8_split_across_reads_keeps_every_character` и `chunked_feeding_matches_whole`.
+**UTF-8 split at a read boundary.** `vte` 0.15 loses bytes when it completes a character split between
+calls and more characters follow it in the same chunk (`advance_partial_utf8` returns
+`valid_bytes - old_bytes`). Therefore `Terminal::advance` itself holds back an incomplete sequence
+at the end of a chunk (up to 3 bytes) and hands it to the parser whole together with the start of the next chunk. Verification —
+tests `utf8_split_across_reads_keeps_every_character` and `chunked_feeding_matches_whole`.
 
-## 8. Хранение
+## 8. Storage
 
-| Что | Где |
+| What | Where |
 |---|---|
-| Сокет и блокировка | `<DARWIN_USER_TEMP_DIR>/ferma/` (каталог 0700); путь берётся через `confstr`, а не из `TMPDIR` |
-| История | `~/Library/Caches/Ferma/history/<хеш пути сокета>/<pid fermad>-<сессия>/`: временные данные, не попадают в Time Machine; удаление файлов извне переживается (NFR-REL-6) |
-| Настройки | `~/.config/ferma/config.toml` |
-| Журналы | `~/Library/Logs/Ferma/fermad.log`; при запуске файл больше 1 МБ переименовывается в `fermad.log.1` |
+| Socket and lock | `<DARWIN_USER_TEMP_DIR>/ferma/` (directory 0700); the path is obtained via `confstr`, not from `TMPDIR` |
+| History | `~/Library/Caches/Ferma/history/<socket path hash>/<fermad pid>-<session>/`: temporary data, not included in Time Machine; deletion of files from outside is survived (NFR-REL-6) |
+| Settings | `~/.config/ferma/config.toml` |
+| Logs | `~/Library/Logs/Ferma/fermad.log`; at startup a file larger than 1 MB is renamed to `fermad.log.1` |
 
-## 9. Журналы и счётчики
+## 9. Logs and counters
 
-- Журнал `fermad` — строки с отметкой времени в stderr, который после отделения от терминала направлен в
-  файл (раздел 8). Пишутся только редкие события: запуск и завершение сессий, паники, отключение клиентов.
-  На горячем пути журнала нет.
-- Счётчики (байты по уровням, пропускная способность, кадры, пробуждения, задержки ввода) — простые
-  поля в потоке ввода-вывода, читаются через `fermactl stats` (FR-CLI-5).
+- The `fermad` log — timestamped lines in stderr, which after detaching from the terminal is redirected to a
+  file (section 8). Only rare events are written: session start and exit, panics, client disconnects.
+  There is no logging on the hot path.
+- Counters (bytes per tier, throughput, frames, wakeups, input latencies) — plain
+  fields on the I/O thread, read via `fermactl stats` (FR-CLI-5).
 
-## 10. Платформенный слой
+## 10. Platform layer
 
-| Трейт | macOS | Linux (позже) |
+| Trait | macOS | Linux (later) |
 |---|---|---|
-| `Pty` | `posix_openpt` | то же |
+| `Pty` | `posix_openpt` | same |
 | `ProcessInfo` | `proc_pidinfo`, `proc_pid_rusage` | `/proc` |
 | `MemoryPressure` | dispatch source | PSI (`/proc/pressure/memory`) |
-| `Renderer` | Metal | Vulkan или OpenGL |
+| `Renderer` | Metal | Vulkan or OpenGL |
 | `Notifier` | `UNUserNotificationCenter` | D-Bus |

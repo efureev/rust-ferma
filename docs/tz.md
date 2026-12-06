@@ -1,363 +1,365 @@
-# Ferma — техническое задание
+# Ferma — specification
 
-Версия 0.1 от 2026-12-05. Статус: черновик на согласование.
+[Русский](tz.ru.md) · **English**
 
-## 1. Назначение
+Version 0.1 of 2026-12-05. Status: draft for approval.
 
-Ferma — эмулятор терминала для macOS, рассчитанный на долгие консольные команды и AI-агентов
-(в первую очередь Claude Code). Приоритеты в порядке убывания:
+## 1. Purpose
 
-1. **Малый расход памяти.** Память ограничена бюджетами и не растёт со временем работы.
-2. **Скорость.** Высокая пропускная способность вывода и малая задержка ввода.
-3. **Ноль затрат в простое.** Без вывода процессы Ferma не просыпаются.
-4. **Сохранность сессий.** Команды работают независимо от окна.
-5. **Наглядность.** Видно, какой агент работает, какой ждёт ввода, какой закончил.
+Ferma is a terminal emulator for macOS designed for long-running console commands and AI agents
+(primarily Claude Code). Priorities in descending order:
 
-При конфликте требований решает этот порядок, а спорные случаи решаются замером (docs/testing.md).
+1. **Low memory use.** Memory is bounded by budgets and does not grow with running time.
+2. **Speed.** High output throughput and low input latency.
+3. **Zero cost when idle.** Without output, Ferma processes do not wake up.
+4. **Session persistence.** Commands run independently of the window.
+5. **Visibility.** It is visible which agent is working, which is waiting for input, which has finished.
 
-## 2. Пользователь и сценарии
+When requirements conflict, this order decides, and disputed cases are decided by measurement (docs/testing.md).
 
-Пользователь — разработчик, который одновременно держит несколько агентов и долгих команд (сборки,
-серверы, логи) часами и сутками.
+## 2. User and scenarios
 
-| ID | Сценарий |
+The user is a developer who runs several agents and long-running commands (builds,
+servers, logs) at once, for hours and days.
+
+| ID | Scenario |
 |---|---|
-| UC-1 | Открыть несколько вкладок в разных папках, в каждой запустить агента |
-| UC-2 | Агент просит подтверждения, пользователь получает уведомление и переходит к нужной вкладке одним сочетанием клавиш |
-| UC-3 | Команда выдаёт огромный вывод; память не растёт сверх бюджета, история доступна для прокрутки |
-| UC-4 | Закрыть окно на ночь, утром открыть: вкладки и команды на месте |
-| UC-5 | Работать с полноэкранными программами: vim, htop, less, tmux |
-| UC-6 | Управлять сессиями из скриптов и хуков через `fermactl` |
+| UC-1 | Open several tabs in different folders, start an agent in each |
+| UC-2 | An agent asks for confirmation, the user gets a notification and jumps to the right tab with one key combination |
+| UC-3 | A command produces huge output; memory does not grow beyond the budget, history is available for scrolling |
+| UC-4 | Close the window for the night, open it in the morning: tabs and commands are in place |
+| UC-5 | Work with full-screen programs: vim, htop, less, tmux |
+| UC-6 | Manage sessions from scripts and hooks via `fermactl` |
 
-## 3. Область
+## 3. Scope
 
-**Первая версия (MVP)** — все требования с приоритетом M (раздел 5).
+**First version (MVP)** — all requirements with priority M (section 5).
 
-**Следующие этапы** — приоритеты S и C: несколько окон, панели, поиск по истории, перераскладка строк,
-мышь в TUI, Linux, обновление `fermad` без остановки сессий.
+**Next stages** — priorities S and C: multiple windows, panes, history search, line reflow,
+mouse in TUI, Linux, updating `fermad` without stopping sessions.
 
-**Не делаем вовсе:** встроенный ИИ и обращения к API моделей, встроенный SSH-клиент, телеметрия,
-плагины и скриптовый язык, лигатуры, Windows.
+**Not doing at all:** built-in AI and calls to model APIs, built-in SSH client, telemetry,
+plugins and a scripting language, ligatures, Windows.
 
-## 4. Термины
+## 4. Terms
 
-См. docs/glossary.md.
+See docs/glossary.md.
 
-## 5. Функциональные требования
+## 5. Functional requirements
 
-Приоритет: **M** — обязательно в первой версии, **S** — следующий этап, **C** — по возможности.
+Priority: **M** — mandatory in the first version, **S** — next stage, **C** — if possible.
 
-### 5.1 Окно и вкладки
+### 5.1 Window and tabs
 
-- **FR-WIN-1 (M).** Одно окно приложения. Полноэкранный режим macOS. Правильная плотность на Retina и при
-  переносе окна между мониторами с разной плотностью.
-- **FR-WIN-2 (M).** Размер шрифта: Cmd+= и Cmd+- меняют, Cmd+0 сбрасывает.
-- **FR-WIN-3 (M).** Закрытие последнего окна оставляет приложение в Dock (уведомления и счётчик на значке
-  продолжают работать), Cmd+Q завершает только окно-клиент; сессии продолжают работать в `fermad`.
-- **FR-WIN-4 (S).** Несколько окон, перенос вкладки между окнами.
-- **FR-TAB-1 (M).** Полоса вкладок вверху окна. Вкладка показывает значок статуса агента (FR-AG-1),
-  заголовок, отметку о новом выводе в фоне, отметку внимания после BEL и кнопку закрытия при наведении.
-- **FR-TAB-2 (M).** Cmd+T открывает новую вкладку в рабочей папке активной вкладки (по OSC 7, иначе по
-  текущей папке процесса переднего плана) с командой по умолчанию.
-- **FR-TAB-3 (M).** Cmd+W или кнопка закрывают вкладку и завершают её сессию (FR-SES-4). Если в сессии
-  работает что-то кроме шелла в ожидании ввода, сначала спрашивается подтверждение.
-- **FR-TAB-4 (M).** Переключение: Cmd+1…Cmd+8 — по номеру, Cmd+9 — последняя, Cmd+Shift+[ и Cmd+Shift+] —
-  соседняя, щелчок мышью.
-- **FR-TAB-5 (M).** Заголовок вкладки: имя от пользователя; иначе заголовок от программы (OSC 0/2);
-  иначе имя папки и команды переднего плана.
-- **FR-TAB-6 (M).** Переименование двойным щелчком по вкладке или через `fermactl rename`.
-- **FR-TAB-7 (M).** Перестановка вкладок перетаскиванием.
-- **FR-TAB-8 (M).** При нехватке места вкладки сжимаются до минимальной ширины, дальше полоса прокручивается;
-  активная вкладка всегда видна.
-- **FR-TAB-9 (M).** Набор вкладок, их порядок, имена и активная вкладка хранятся в `fermad` и восстанавливаются
-  при повторном открытии окна.
-- **FR-TAB-10 (S).** Отцепить вкладку: убрать из окна, оставив сессию работать в фоне; вернуть через список
-  сессий или `fermactl focus`.
-- **FR-TAB-11 (S).** Разделение вкладки на панели.
-- **FR-TAB-12 (S).** Панель обзора сессий: статус, папка, длительность, процессор и память дерева процессов.
+- **FR-WIN-1 (M).** One application window. macOS full-screen mode. Correct density on Retina and when
+  moving the window between monitors with different density.
+- **FR-WIN-2 (M).** Font size: Cmd+= and Cmd+- change it, Cmd+0 resets it.
+- **FR-WIN-3 (M).** Closing the last window leaves the application in the Dock (notifications and the icon badge
+  keep working), Cmd+Q quits only the window client; sessions keep running in `fermad`.
+- **FR-WIN-4 (S).** Multiple windows, moving a tab between windows.
+- **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
+  the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
+- **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from
+  the current folder of the foreground process) with the default command.
+- **FR-TAB-3 (M).** Cmd+W or the button closes the tab and terminates its session (FR-SES-4). If anything other
+  than a shell waiting for input is running in the session, confirmation is asked first.
+- **FR-TAB-4 (M).** Switching: Cmd+1…Cmd+8 — by number, Cmd+9 — the last one, Cmd+Shift+[ and Cmd+Shift+] —
+  the adjacent one, mouse click.
+- **FR-TAB-5 (M).** Tab title: name set by the user; otherwise title from the program (OSC 0/2);
+  otherwise the name of the folder and of the foreground command.
+- **FR-TAB-6 (M).** Renaming by double-clicking the tab or via `fermactl rename`.
+- **FR-TAB-7 (M).** Reordering tabs by dragging.
+- **FR-TAB-8 (M).** When space runs out, tabs shrink to a minimum width, beyond that the bar scrolls;
+  the active tab is always visible.
+- **FR-TAB-9 (M).** The set of tabs, their order, names and the active tab are stored in `fermad` and restored
+  when the window is reopened.
+- **FR-TAB-10 (S).** Detach a tab: remove it from the window, leaving the session running in the background; bring it back via the session
+  list or `fermactl focus`.
+- **FR-TAB-11 (S).** Splitting a tab into panes.
+- **FR-TAB-12 (S).** Session overview panel: status, folder, duration, CPU and memory of the process tree.
 
-### 5.2 Сессии и процессы
+### 5.2 Sessions and processes
 
-- **FR-SES-1 (M).** Сессия состоит из PTY, команды, состояния экрана, истории и метаданных и живёт в `fermad`
-  независимо от окна.
-- **FR-SES-2 (M).** Команда по умолчанию — login-шелл пользователя (`$SHELL`, `argv[0]` с префиксом «-»).
-  Другую команду (например, `claude`) можно задать в настройках или в `fermactl new`.
-- **FR-SES-3 (M).** Окружение сессии: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Ferma`,
-  `TERM_PROGRAM_VERSION`, `FERMA_SESSION=<id>`, `FERMA_SOCKET=<путь>`. Остальное окружение формирует
-  login-шелл.
-- **FR-SES-4 (M).** Завершение сессии: закрыть PTY (SIGHUP группе переднего плана), через 3 с SIGTERM всем
-  группам процессов сессии, ещё через 3 с SIGKILL. Тайм-ауты настраиваются.
-- **FR-SES-5 (M).** Процесс сессии завершился. Если это шелл по умолчанию и код 0 (пользователь набрал `exit`
-  или нажал Ctrl+D), вкладка закрывается. Если это своя команда (`claude`, `fermactl new -- …`) или код не 0,
-  вкладка остаётся с отметкой «завершено, код N» и временем завершения. Поведение настраивается.
-- **FR-SES-6 (M).** Сессии продолжают работать при закрытом окне и после аварийного завершения клиента.
-- **FR-SES-7 (M).** `fermad` запускается клиентом или `fermactl` при первом обращении и завершается сам,
-  когда не остаётся ни сессий, ни подключённых клиентов.
-- **FR-SES-8 (S).** Учёт ресурсов дерева процессов сессии: процессор, память, число процессов.
-- **FR-SES-9 (S).** Ограничения на сессию: `setrlimit` при запуске, пониженный приоритет и класс обслуживания
-  (QoS) для фоновых сессий.
-- **FR-SES-10 (C).** Обновление `fermad` без остановки сессий: передача дескрипторов PTY и состояния новому
-  процессу.
-- **FR-SES-11 (C).** Сохранение списка вкладок и истории после перезагрузки компьютера (процессы не
-  восстанавливаются).
+- **FR-SES-1 (M).** A session consists of a PTY, a command, screen state, history and metadata, and lives in `fermad`
+  independently of the window.
+- **FR-SES-2 (M).** The default command is the user's login shell (`$SHELL`, `argv[0]` prefixed with "-").
+  Another command (for example, `claude`) can be set in the settings or in `fermactl new`.
+- **FR-SES-3 (M).** Session environment: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Ferma`,
+  `TERM_PROGRAM_VERSION`, `FERMA_SESSION=<id>`, `FERMA_SOCKET=<path>`. The rest of the environment is set up by
+  the login shell.
+- **FR-SES-4 (M).** Session termination: close the PTY (SIGHUP to the foreground group), after 3 s SIGTERM to all
+  process groups of the session, after another 3 s SIGKILL. Timeouts are configurable.
+- **FR-SES-5 (M).** The session process has exited. If it is the default shell and the code is 0 (the user typed `exit`
+  or pressed Ctrl+D), the tab closes. If it is a custom command (`claude`, `fermactl new -- …`) or the code is not 0,
+  the tab stays with the mark "finished, code N" and the finish time. The behavior is configurable.
+- **FR-SES-6 (M).** Sessions keep running with the window closed and after the client crashes.
+- **FR-SES-7 (M).** `fermad` is started by the client or `fermactl` on first access and exits on its own
+  when there are neither sessions nor connected clients left.
+- **FR-SES-8 (S).** Resource accounting for the session's process tree: CPU, memory, number of processes.
+- **FR-SES-9 (S).** Per-session limits: `setrlimit` at startup, lowered priority and quality of service class
+  (QoS) for background sessions.
+- **FR-SES-10 (C).** Updating `fermad` without stopping sessions: handing PTY descriptors and state over to the new
+  process.
+- **FR-SES-11 (C).** Preserving the tab list and history across a computer reboot (processes are not
+  restored).
 
-### 5.3 Эмуляция терминала
+### 5.3 Terminal emulation
 
-- **FR-VT-1 (M).** Разбор UTF-8 и управляющих последовательностей ECMA-48/xterm. Недопустимые байты
-  отображаются как U+FFFD.
-- **FR-VT-2 (M).** Курсор и редактирование: CUU, CUD, CUF, CUB, CUP, HVP, CHA, VPA, CNL, CPL, ED (0–3), EL,
+- **FR-VT-1 (M).** Parsing of UTF-8 and ECMA-48/xterm control sequences. Invalid bytes
+  are displayed as U+FFFD.
+- **FR-VT-2 (M).** Cursor and editing: CUU, CUD, CUF, CUB, CUP, HVP, CHA, VPA, CNL, CPL, ED (0–3), EL,
   ICH, DCH, ECH, IL, DL, SU, SD, DECSTBM, IND, NEL, RI, HTS, TBC, CHT, CBT, DECSC, DECRC, REP, RIS, DECSTR.
-- **FR-VT-3 (M).** SGR: жирный, тусклый, курсив, подчёркивание (одинарное, двойное, волнистое, точечное,
-  пунктирное), мигание (без анимации), инверсия, скрытый, зачёркнутый. Цвета: 16, 256 и 24-битные, в формах
-  с «;» и «:». Цвет подчёркивания (SGR 58/59).
-- **FR-VT-4 (M).** Режимы DECSET/DECRST: 1, 6, 7, 12, 25, 47, 1047, 1049, 1004, 2004, 2026; режим IRM (4).
-- **FR-VT-5 (M).** Наборы символов G0/G1 с DEC Special Graphics (рисование рамок).
-- **FR-VT-6 (M).** Ответы терминала: DA1, DA2, DSR 5 и 6, DECRQM для поддерживаемых режимов, XTVERSION,
-  OSC 10/11 (запрос цветов текста и фона).
-- **FR-VT-7 (M).** OSC: 0/1/2 — заголовок, 7 — рабочая папка, 8 — гиперссылки, 9 и 777 — уведомления,
-  52 — запись в буфер обмена (с кратким уведомлением на вкладке; чтение запрещено). Предел — 1 МБ; в первой
-  версии около 48 КБ текста, потому что буфер OSC разборщика 64 КиБ (docs/memory-model.md, раздел 10). OSC 133 (метки промпта) — S.
-- **FR-VT-8 (M).** Протокол клавиатуры kitty: запрос, включение и выключение (CSI ? u, CSI > u, CSI < u),
-  флаг «различать неоднозначные клавиши» — этого достаточно для Shift+Enter. Остальные флаги — S.
-- **FR-VT-9 (M).** Ширина символов по Unicode 15 и новее. Широкие символы занимают две ячейки. Кластер графем
-  (эмодзи с ZWJ, модификаторы, флаги, комбинирующие знаки) занимает одну позицию.
-- **FR-VT-10 (M).** Изменение размера: TIOCSWINSZ и SIGWINCH. Содержимое без перераскладки (обрезка или
-  дополнение), курсор остаётся в пределах экрана.
-- **FR-VT-11 (M).** Форма курсора DECSCUSR. Мигание выключено по умолчанию; если включено, курсор мигает
-  только при фокусе окна.
-- **FR-VT-12 (M).** BEL ставит отметку внимания на вкладке; звука по умолчанию нет.
-- **FR-VT-13 (S).** Перераскладка мягко перенесённых строк при изменении ширины.
-- **FR-VT-14 (S).** Отчёты мыши: режимы 1000, 1002, 1003, 1006.
-- **FR-VT-15 (S).** Символы рисования рамок и блоков (U+2500–U+259F) рисуются программно, без зазоров.
-- **FR-VT-16 (C).** Изображения (протокол kitty, sixel).
+- **FR-VT-3 (M).** SGR: bold, faint, italic, underline (single, double, curly, dotted,
+  dashed), blink (without animation), inverse, hidden, strikethrough. Colors: 16, 256 and 24-bit, in both
+  ";" and ":" forms. Underline color (SGR 58/59).
+- **FR-VT-4 (M).** DECSET/DECRST modes: 1, 6, 7, 12, 25, 47, 1047, 1049, 1004, 2004, 2026; IRM mode (4).
+- **FR-VT-5 (M).** G0/G1 character sets with DEC Special Graphics (box drawing).
+- **FR-VT-6 (M).** Terminal responses: DA1, DA2, DSR 5 and 6, DECRQM for supported modes, XTVERSION,
+  OSC 10/11 (query of text and background colors).
+- **FR-VT-7 (M).** OSC: 0/1/2 — title, 7 — working folder, 8 — hyperlinks, 9 and 777 — notifications,
+  52 — write to the clipboard (with a brief notification on the tab; reading is forbidden). Limit — 1 MB; in the first
+  version about 48 KB of text, because the parser's OSC buffer is 64 KiB (docs/memory-model.md, section 10). OSC 133 (prompt marks) — S.
+- **FR-VT-8 (M).** kitty keyboard protocol: query, enable and disable (CSI ? u, CSI > u, CSI < u),
+  the "disambiguate escape codes" flag — this is enough for Shift+Enter. Other flags — S.
+- **FR-VT-9 (M).** Character width per Unicode 15 and newer. Wide characters occupy two cells. A grapheme cluster
+  (emoji with ZWJ, modifiers, flags, combining marks) occupies one position.
+- **FR-VT-10 (M).** Resizing: TIOCSWINSZ and SIGWINCH. Content without reflow (truncation or
+  padding), the cursor stays within the screen.
+- **FR-VT-11 (M).** Cursor shape DECSCUSR. Blinking is off by default; if enabled, the cursor blinks
+  only when the window has focus.
+- **FR-VT-12 (M).** BEL sets an attention mark on the tab; no sound by default.
+- **FR-VT-13 (S).** Reflow of soft-wrapped lines when the width changes.
+- **FR-VT-14 (S).** Mouse reports: modes 1000, 1002, 1003, 1006.
+- **FR-VT-15 (S).** Box-drawing and block characters (U+2500–U+259F) are drawn programmatically, without gaps.
+- **FR-VT-16 (C).** Images (kitty protocol, sixel).
 
-### 5.4 Ввод, выделение, буфер обмена
+### 5.4 Input, selection, clipboard
 
-- **FR-IN-1 (M).** Кодирование клавиш как в xterm: функциональные клавиши, стрелки, Home/End, PgUp/PgDn
-  с модификаторами.
-- **FR-IN-2 (M).** Option как Meta (префикс ESC): левый, правый, оба или никакой. По умолчанию левый.
-- **FR-IN-3 (M).** Методы ввода и «мёртвые» клавиши macOS: строка составления показывается у курсора,
-  результат уходит в PTY.
-- **FR-IN-4 (M).** Ctrl+V передаётся программе как 0x16 (Claude Code вставляет по нему изображение из буфера
-  обмена). Текст вставляется по Cmd+V.
-- **FR-IN-5 (M).** В режиме 2004 вставка оборачивается в `ESC[200~` и `ESC[201~`, а символы ESC внутри
-  вставляемого текста удаляются.
-- **FR-IN-6 (M).** Большая вставка (до 100 МБ) пишется порциями по готовности PTY, интерфейс не блокируется.
-  Ctrl+C во время вставки отменяет остаток.
-- **FR-IN-7 (M).** Перетаскивание файлов в окно вставляет их пути, экранированные для шелла, через пробел.
-- **FR-IN-8 (M).** Выделение мышью: по символам, по словам (двойной щелчок), по строкам (тройной),
-  прямоугольное (с Option), с автопрокруткой по истории. Cmd+C копирует: мягкие переносы не дают переводов
-  строк, пробелы в конце строк обрезаются.
-- **FR-IN-9 (M).** Cmd+K очищает экран и всю историю сессии, включая файлы на диске.
-- **FR-IN-10 (M).** Cmd+щелчок по гиперссылке OSC 8 открывает её в браузере. Распознавание обычных URL
-  в тексте — S.
+- **FR-IN-1 (M).** Key encoding as in xterm: function keys, arrows, Home/End, PgUp/PgDn
+  with modifiers.
+- **FR-IN-2 (M).** Option as Meta (ESC prefix): left, right, both or neither. Left by default.
+- **FR-IN-3 (M).** macOS input methods and dead keys: the composition string is shown at the cursor,
+  the result goes to the PTY.
+- **FR-IN-4 (M).** Ctrl+V is passed to the program as 0x16 (Claude Code uses it to paste an image from the
+  clipboard). Text is pasted with Cmd+V.
+- **FR-IN-5 (M).** In mode 2004 a paste is wrapped in `ESC[200~` and `ESC[201~`, and ESC characters inside
+  the pasted text are removed.
+- **FR-IN-6 (M).** A large paste (up to 100 MB) is written in chunks as the PTY becomes ready, the interface does not block.
+  Ctrl+C during a paste cancels the remainder.
+- **FR-IN-7 (M).** Dragging files into the window inserts their paths, escaped for the shell, separated by spaces.
+- **FR-IN-8 (M).** Mouse selection: by character, by word (double click), by line (triple click),
+  rectangular (with Option), with auto-scroll through history. Cmd+C copies: soft wraps do not produce line
+  breaks, trailing spaces are trimmed.
+- **FR-IN-9 (M).** Cmd+K clears the screen and the entire session history, including files on disk.
+- **FR-IN-10 (M).** Cmd+click on an OSC 8 hyperlink opens it in the browser. Recognition of plain URLs
+  in text — S.
 
-### 5.5 История прокрутки
+### 5.5 Scrollback history
 
-- **FR-HIS-1 (M).** Прокрутка колесом и трекпадом, Shift+PgUp/PgDn, Cmd+Home/End. Новый вывод не сбивает
-  позицию, пока пользователь листает историю; ввод с клавиатуры возвращает вниз.
-- **FR-HIS-2 (M).** История хранится в трёх уровнях: горячем, тёплом и холодном (docs/memory-model.md).
-  Для пользователя переходы между уровнями незаметны.
-- **FR-HIS-3 (M).** Бюджеты по умолчанию: горячий уровень — 2000 строк на сессию; тёплый — 8 МБ на сессию
-  и 64 МБ на все; холодный — 1 ГБ на сессию и 10 ГБ на все. При превышении холодного бюджета удаляются
-  самые старые блоки.
-- **FR-HIS-4 (M).** Запись истории на диск можно отключить для сессии; тогда при переполнении тёплого уровня
-  удаляются самые старые строки.
-- **FR-HIS-5 (M).** Файлы истории удаляются вместе с сессией.
-- **FR-HIS-6 (S).** Поиск по истории (Cmd+F), включая холодный уровень, с подсветкой совпадений.
-- **FR-HIS-7 (S).** Экспорт истории сессии в текстовый файл.
-- **FR-HIS-8 (S).** Переход между промптами по меткам OSC 133.
+- **FR-HIS-1 (M).** Scrolling with the wheel and trackpad, Shift+PgUp/PgDn, Cmd+Home/End. New output does not shift
+  the position while the user is browsing history; keyboard input returns to the bottom.
+- **FR-HIS-2 (M).** History is stored in three tiers: hot, warm and cold (docs/memory-model.md).
+  Transitions between tiers are invisible to the user.
+- **FR-HIS-3 (M).** Default budgets: hot tier — 2000 rows per session; warm — 8 MB per session
+  and 64 MB in total; cold — 1 GB per session and 10 GB in total. When the cold budget is exceeded, the
+  oldest blocks are deleted.
+- **FR-HIS-4 (M).** Writing history to disk can be disabled for a session; then, when the warm tier overflows,
+  the oldest rows are deleted.
+- **FR-HIS-5 (M).** History files are deleted together with the session.
+- **FR-HIS-6 (S).** History search (Cmd+F), including the cold tier, with match highlighting.
+- **FR-HIS-7 (S).** Export of session history to a text file.
+- **FR-HIS-8 (S).** Jumping between prompts using OSC 133 marks.
 
-### 5.6 Статусы агентов и уведомления
+### 5.6 Agent statuses and notifications
 
-- **FR-AG-1 (M).** У каждой сессии есть статус: «работает», «ждёт ввода», «ход завершён», «простаивает»,
-  «завершено (код N)», «неизвестно». Статус показывается значком на вкладке.
-- **FR-AG-2 (M).** Источники статуса по старшинству: явный (`fermactl status`); сигналы терминала (OSC 9,
-  OSC 777, BEL → «ждёт ввода»); эвристика по выводу (идёт вывод → «работает», тишина дольше настраиваемого
-  порога → «простаивает»). Эвристика не перекрывает явный статус до следующего явного статуса или завершения
-  процесса.
-- **FR-AG-3 (M).** `fermactl hooks print` печатает фрагмент настроек хуков Claude Code: Notification →
-  «ждёт ввода», UserPromptSubmit → «работает», Stop → «ход завершён», SessionEnd → «простаивает».
-  `fermactl hooks install` (S) вносит фрагмент в выбранный файл настроек после подтверждения.
-- **FR-AG-4 (M).** Без `FERMA_SOCKET` в окружении `fermactl status` молча завершается с кодом 0, чтобы хуки
-  не мешали в других терминалах.
-- **FR-AG-5 (M).** Уведомление macOS, когда сессия переходит в «ждёт ввода», «ход завершён» или «завершено»
-  и при этом не видна пользователю (окно не в фокусе или вкладка не активна). Щелчок по уведомлению открывает
-  вкладку. От одной сессии — не чаще раза в 30 секунд (настраивается).
-- **FR-AG-6 (M).** Счётчик на значке в Dock — число сессий в статусе «ждёт ввода».
-- **FR-AG-7 (M).** Cmd+J переходит к следующей сессии в статусе «ждёт ввода», по кругу.
-- **FR-AG-8 (S).** Новая сессия в отдельном git worktree одной командой.
+- **FR-AG-1 (M).** Each session has a status: "working", "waiting for input", "turn finished", "idle",
+  "finished (code N)", "unknown". The status is shown as an icon on the tab.
+- **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9,
+  OSC 777, BEL → "waiting for input"); output heuristic (output in progress → "working", silence longer than a configurable
+  threshold → "idle"). The heuristic does not override an explicit status until the next explicit status or until the
+  process exits.
+- **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: Notification →
+  "waiting for input", UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle".
+  `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
+- **FR-AG-4 (M).** Without `FERMA_SOCKET` in the environment, `fermactl status` silently exits with code 0, so that hooks
+  do not get in the way in other terminals.
+- **FR-AG-5 (M).** A macOS notification when a session moves to "waiting for input", "turn finished" or "finished"
+  while not visible to the user (the window is not in focus or the tab is not active). Clicking the notification opens
+  the tab. From one session — no more often than once every 30 seconds (configurable).
+- **FR-AG-6 (M).** The Dock icon badge — the number of sessions with status "waiting for input".
+- **FR-AG-7 (M).** Cmd+J jumps to the next session with status "waiting for input", cyclically.
+- **FR-AG-8 (S).** A new session in a separate git worktree with one command.
 
-### 5.7 Командная строка fermactl
+### 5.7 fermactl command line
 
-- **FR-CLI-1 (M).** `fermactl list`: id, имя, папка, статус, команда; таблицей или `--json`.
-- **FR-CLI-2 (M).** `fermactl new [--cwd DIR] [--name NAME] [-- КОМАНДА…]` — новая сессия во вкладке, если окно
-  открыто, иначе в фоне.
+- **FR-CLI-1 (M).** `fermactl list`: id, name, folder, status, command; as a table or `--json`.
+- **FR-CLI-2 (M).** `fermactl new [--cwd DIR] [--name NAME] [-- COMMAND…]` — a new session in a tab if the window
+  is open, otherwise in the background.
 - **FR-CLI-3 (M).** `fermactl status STATE [--message TEXT] [--session ID]`.
 - **FR-CLI-4 (M).** `fermactl kill ID`, `rename ID NAME`, `focus ID`.
-- **FR-CLI-5 (M).** `fermactl stats`: память по уровням и сессиям, пропускная способность, число кадров,
-  пробуждения. Нужен для проверки нефункциональных требований.
-- **FR-CLI-6 (M).** `fermactl attach ID` — текстовый просмотр сессии в текущем терминале; нужен для отладки
-  и тестов до появления окна.
-- **FR-CLI-7 (S).** `fermactl send ID TEXT` — отправить ввод в сессию.
+- **FR-CLI-5 (M).** `fermactl stats`: memory by tier and session, throughput, frame count,
+  wakeups. Needed to verify non-functional requirements.
+- **FR-CLI-6 (M).** `fermactl attach ID` — text view of a session in the current terminal; needed for debugging
+  and tests before the window exists.
+- **FR-CLI-7 (S).** `fermactl send ID TEXT` — send input to a session.
 
-### 5.8 Настройки
+### 5.8 Settings
 
-- **FR-CFG-1 (M).** Файл `~/.config/ferma/config.toml`. Без файла действуют значения по умолчанию. Ошибочный
-  ключ: значение по умолчанию и предупреждение в окне.
-- **FR-CFG-2 (M).** Настраиваются шрифт и размер, тема (встроенные тёмная и светлая; палитра 16 цветов,
-  цвета текста, фона, курсора и выделения), команда по умолчанию, Option как Meta, бюджеты истории,
-  тайм-ауты завершения, уведомления.
-- **FR-CFG-3 (S).** Применение изменений без перезапуска.
-- **FR-CFG-4 (S).** Тема следует системному оформлению.
-- **FR-CFG-5 (C).** Свои сочетания клавиш.
+- **FR-CFG-1 (M).** File `~/.config/ferma/config.toml`. Without the file, default values apply. An invalid
+  key: the default value and a warning in the window.
+- **FR-CFG-2 (M).** Configurable: font and size, theme (built-in dark and light; 16-color palette,
+  text, background, cursor and selection colors), default command, Option as Meta, history budgets,
+  termination timeouts, notifications.
+- **FR-CFG-3 (S).** Applying changes without a restart.
+- **FR-CFG-4 (S).** The theme follows the system appearance.
+- **FR-CFG-5 (C).** Custom key bindings.
 
-## 6. Нефункциональные требования
+## 6. Non-functional requirements
 
-Числовые цели предварительные: на этапе 0 они уточняются по замерам Alacritty, Ghostty и iTerm2 на той же
-машине. Методики замеров — docs/testing.md. Эталонная машина — Apple Silicon M1 или новее, macOS 14+.
+The numeric targets are preliminary: at stage 0 they are refined by measurements of Alacritty, Ghostty and iTerm2 on the same
+machine. Measurement methods — docs/testing.md. Reference machine — Apple Silicon M1 or newer, macOS 14+.
 
-### 6.1 Память
+### 6.1 Memory
 
-| ID | Требование | Цель |
+| ID | Requirement | Target |
 |---|---|---|
-| NFR-MEM-1 | `fermad` с одной сессией, шелл ждёт ввода | footprint ≤ 8 МБ |
-| NFR-MEM-2 | Горячий уровень сессии | ≤ строки × колонки × 8 Б + 64 КиБ |
-| NFR-MEM-3 | Тёплый и холодный уровни | превышение бюджета не больше одного блока |
-| NFR-MEM-4 | Поток 1 ГБ вывода в одной сессии | пик footprint `fermad` ≤ исходный + бюджеты сессии + 8 МБ |
-| NFR-MEM-5 | Клиент: окно 120×40 ячеек на Retina, одна вкладка | footprint ≤ 40 МБ, включая кадровые буферы |
-| NFR-MEM-6 | Клиент: каждая следующая вкладка | ≤ 16 КиБ (экраны фоновых вкладок клиент не хранит) |
-| NFR-MEM-7 | Горячий путь разбора, сетки и кадра | ноль выделений памяти после прогрева |
-| NFR-MEM-8 | 24 часа непрерывного вывода | рост footprint после выхода на плато ≤ 1 МБ |
-| NFR-MEM-9 | Давление памяти в системе | тёплый уровень сбрасывается на диск, footprint падает |
+| NFR-MEM-1 | `fermad` with one session, shell waiting for input | footprint ≤ 8 MB |
+| NFR-MEM-2 | Hot tier of a session | ≤ rows × columns × 8 B + 64 KiB |
+| NFR-MEM-3 | Warm and cold tiers | budget overrun of no more than one block |
+| NFR-MEM-4 | A stream of 1 GB of output in one session | peak `fermad` footprint ≤ initial + session budgets + 8 MB |
+| NFR-MEM-5 | Client: 120×40-cell window on Retina, one tab | footprint ≤ 40 MB, including framebuffers |
+| NFR-MEM-6 | Client: each additional tab | ≤ 16 KiB (the client does not keep the screens of background tabs) |
+| NFR-MEM-7 | Hot path of parsing, grid and frame | zero memory allocations after warm-up |
+| NFR-MEM-8 | 24 hours of continuous output | footprint growth after reaching a plateau ≤ 1 MB |
+| NFR-MEM-9 | Memory pressure in the system | the warm tier is flushed to disk, footprint drops |
 
-### 6.2 Скорость
+### 6.2 Speed
 
-| ID | Требование | Цель |
+| ID | Requirement | Target |
 |---|---|---|
-| NFR-PERF-1 | Ядро (разбор + сетка, без отрисовки), ASCII-текст | ≥ 1 ГБ/с |
-| NFR-PERF-2 | Сквозная пропускная способность (vtebench) | не хуже Alacritty и Ghostty |
-| NFR-PERF-3 | От события клавиши до отправки кадра на экран, внутри Ferma | p99 ≤ 4 мс |
-| NFR-PERF-4 | От нажатия до изображения (Typometer) | не хуже Alacritty |
-| NFR-PERF-5 | Во время потока 1 ГБ | задержка ввода p99 ≤ 16 мс; смена вкладки ≤ 1 кадра; после Ctrl+C экран успокаивается ≤ 100 мс |
-| NFR-PERF-6 | Справедливость между сессиями | поток в одной сессии замедляет вывод и ввод другой не больше чем на 10% |
-| NFR-PERF-7 | Кадр полной перерисовки, полноэкранное окно на 5K | ≤ 2 мс процессора; кадров не больше частоты экрана; без изменений — ноль кадров |
-| NFR-PERF-8 | Запуск | окно до первого кадра ≤ 100 мс при работающем `fermad`; `fermad` готов принимать ≤ 20 мс |
-| NFR-PERF-9 | Переключение вкладки | новый экран не позже следующего кадра |
-| NFR-PERF-10 | Прокрутка истории | 60 кадров/с по тёплому уровню; первая подгрузка блока с диска ≤ 20 мс |
-| NFR-PERF-11 | `fermactl status` | ≤ 5 мс от запуска до выхода |
+| NFR-PERF-1 | Core (parsing + grid, no rendering), ASCII text | ≥ 1 GB/s |
+| NFR-PERF-2 | End-to-end throughput (vtebench) | no worse than Alacritty and Ghostty |
+| NFR-PERF-3 | From key event to submitting the frame to the screen, inside Ferma | p99 ≤ 4 ms |
+| NFR-PERF-4 | From keypress to image (Typometer) | no worse than Alacritty |
+| NFR-PERF-5 | During a 1 GB stream | input latency p99 ≤ 16 ms; tab switch ≤ 1 frame; after Ctrl+C the screen settles ≤ 100 ms |
+| NFR-PERF-6 | Fairness between sessions | a stream in one session slows down the output and input of another by no more than 10% |
+| NFR-PERF-7 | Full-redraw frame, full-screen window on 5K | ≤ 2 ms of CPU; no more frames than the display refresh rate; no changes — zero frames |
+| NFR-PERF-8 | Startup | window to first frame ≤ 100 ms with `fermad` running; `fermad` ready to accept ≤ 20 ms |
+| NFR-PERF-9 | Tab switch | new screen no later than the next frame |
+| NFR-PERF-10 | History scrolling | 60 frames/s over the warm tier; first load of a block from disk ≤ 20 ms |
+| NFR-PERF-11 | `fermactl status` | ≤ 5 ms from start to exit |
 
-### 6.3 Простой и энергия
+### 6.3 Idle and energy
 
-| ID | Требование | Цель |
+| ID | Requirement | Target |
 |---|---|---|
-| NFR-IDLE-1 | 10 сессий без вывода, окно открыто | 0 пробуждений/с у `fermad` и `ferma`, процессор 0,0% |
-| NFR-IDLE-2 | Включено мигание курсора, окно в фокусе | ≤ 2 пробуждения/с, кадр перерисовывает только курсор |
-| NFR-IDLE-3 | Окно свёрнуто, перекрыто или закрыто | ноль кадров |
-| NFR-IDLE-4 | Фоновые вкладки | не рисуются; изменения их экранов клиенту не отправляются |
+| NFR-IDLE-1 | 10 sessions without output, window open | 0 wakeups/s for `fermad` and `ferma`, CPU 0.0% |
+| NFR-IDLE-2 | Cursor blinking enabled, window in focus | ≤ 2 wakeups/s, the frame redraws only the cursor |
+| NFR-IDLE-3 | Window minimized, occluded or closed | zero frames |
+| NFR-IDLE-4 | Background tabs | not drawn; changes to their screens are not sent to the client |
 
-### 6.4 Надёжность
+### 6.4 Reliability
 
-| ID | Требование | Цель |
+| ID | Requirement | Target |
 |---|---|---|
-| NFR-REL-1 | Аварийное завершение клиента | сессии не затронуты; повторное подключение восстанавливает вкладки |
-| NFR-REL-2 | Паника при обработке одной сессии | экран этой сессии сбрасывается, её процесс продолжает работать, другие сессии не затронуты |
-| NFR-REL-3 | Фаззинг разборщика и ядра | 24 часа без паник перед каждым выпуском |
-| NFR-REL-4 | 1000 циклов создания и закрытия сессии | дескрипторы, процессы и footprint возвращаются к исходным |
-| NFR-REL-5 | Диск заполнен или ошибка записи | история остаётся в памяти в пределах бюджета, предупреждение в окне, сессия работает |
-| NFR-REL-6 | Блок или файл истории повреждён либо удалён извне | на его месте отметка «часть истории недоступна», остальная история читается, сессия работает |
-| NFR-REL-7 | Несовместимая версия протокола | понятное сообщение в клиенте, сессии не прерываются |
+| NFR-REL-1 | Client crash | sessions unaffected; reconnecting restores the tabs |
+| NFR-REL-2 | Panic while processing one session | that session's screen is reset, its process keeps running, other sessions unaffected |
+| NFR-REL-3 | Fuzzing of the parser and the core | 24 hours without panics before each release |
+| NFR-REL-4 | 1000 cycles of creating and closing a session | descriptors, processes and footprint return to the initial values |
+| NFR-REL-5 | Disk full or write error | history stays in memory within the budget, warning in the window, the session keeps working |
+| NFR-REL-6 | A history block or file is corrupted or deleted externally | in its place a mark "part of the history is unavailable", the rest of the history is readable, the session keeps working |
+| NFR-REL-7 | Incompatible protocol version | a clear message in the client, sessions are not interrupted |
 
-### 6.5 Совместимость
+### 6.5 Compatibility
 
-| ID | Требование | Цель |
+| ID | Requirement | Target |
 |---|---|---|
-| NFR-COMPAT-1 | Claude Code | AT-1 и AT-2 без артефактов: нет мерцания, разъехавшихся рамок, потерянных клавиш |
-| NFR-COMPAT-2 | vim, nvim, htop, less, tmux, fzf, mc, git (log -p, add -p) | правильный вид, в том числе после изменения размера |
-| NFR-COMPAT-3 | vttest | разделы 1, 2, 3, 6, 8 без расхождений с xterm |
-| NFR-COMPAT-4 | esctest | выбранный набор проходит автоматически, без регрессий |
+| NFR-COMPAT-1 | Claude Code | AT-1 and AT-2 without artifacts: no flicker, misaligned borders, lost keys |
+| NFR-COMPAT-2 | vim, nvim, htop, less, tmux, fzf, mc, git (log -p, add -p) | correct appearance, including after resizing |
+| NFR-COMPAT-3 | vttest | sections 1, 2, 3, 6, 8 with no discrepancies from xterm |
+| NFR-COMPAT-4 | esctest | the selected set passes automatically, without regressions |
 
-### 6.6 Безопасность и приватность
+### 6.6 Security and privacy
 
-| ID | Требование |
+| ID | Requirement |
 |---|---|
-| NFR-SEC-1 | Сокет `fermad`: каталог 0700, сокет 0600, проверка UID собеседника (`getpeereid`) |
-| NFR-SEC-2 | Файлы истории: каталог 0700, файлы 0600, удаляются вместе с сессией |
-| NFR-SEC-3 | OSC 52: чтение буфера обмена запрещено; запись разрешена, не больше 1 МБ (в первой версии около 48 КБ), каждый раз с уведомлением на вкладке; отключается в настройках |
-| NFR-SEC-4 | Ответы терминала не возвращают в PTY данные, управляемые выводом (заголовок окна не сообщается: CSI 21 t не поддерживается) |
-| NFR-SEC-5 | Ferma не делает сетевых запросов: нет телеметрии и проверки обновлений |
+| NFR-SEC-1 | `fermad` socket: directory 0700, socket 0600, peer UID check (`getpeereid`) |
+| NFR-SEC-2 | History files: directory 0700, files 0600, deleted together with the session |
+| NFR-SEC-3 | OSC 52: reading the clipboard is forbidden; writing is allowed, no more than 1 MB (in the first version about 48 KB), each time with a notification on the tab; can be disabled in the settings |
+| NFR-SEC-4 | Terminal responses do not return output-controlled data to the PTY (the window title is not reported: CSI 21 t is not supported) |
+| NFR-SEC-5 | Ferma makes no network requests: no telemetry and no update checks |
 
-### 6.7 Платформа и поставка
+### 6.7 Platform and distribution
 
-| ID | Требование |
+| ID | Requirement |
 |---|---|
-| NFR-PLAT-1 | macOS 14 и новее, только Apple Silicon (arm64). Intel не поддерживается |
-| NFR-PLAT-2 | Поставка — подписанный пакет Ferma.app с `ferma`, `fermad` и `fermactl`; `fermactl` ставится в PATH ссылкой |
-| NFR-PLAT-3 | Суммарный размер исполняемых файлов ≤ 15 МБ |
-| NFR-PLAT-4 | Платформенный код (PTY, ожидание событий, отрисовка, уведомления) спрятан за трейтами, чтобы добавить Linux |
+| NFR-PLAT-1 | macOS 14 and newer, Apple Silicon (arm64) only. Intel is not supported |
+| NFR-PLAT-2 | Distribution — a signed Ferma.app bundle with `ferma`, `fermad` and `fermactl`; `fermactl` is installed into PATH as a link |
+| NFR-PLAT-3 | Total size of executables ≤ 15 MB |
+| NFR-PLAT-4 | Platform code (PTY, event waiting, rendering, notifications) is hidden behind traits so that Linux can be added |
 
-### 6.8 Сопровождаемость
+### 6.8 Maintainability
 
-| ID | Требование |
+| ID | Requirement |
 |---|---|
-| NFR-MAINT-1 | Rust stable, edition 2024, MSRV зафиксирована в `Cargo.toml` |
-| NFR-MAINT-2 | `clippy` без предупреждений, `rustfmt` |
-| NFR-MAINT-3 | `unsafe` только в `ferma-pty`, `ferma-render` и платформенном слое, у каждого блока комментарий `SAFETY:` |
-| NFR-MAINT-4 | `ferma-core` без ввода-вывода и платформенных зависимостей, покрыт тестами на снимках экрана |
-| NFR-MAINT-5 | Просадка замеров `criterion` больше чем на 5% — ошибка проверки |
-| NFR-MAINT-6 | Каждая новая зависимость обоснована: размер, выделения памяти, поддержка. Ввод-вывод на `mio` и потоках, без async-рантайма |
+| NFR-MAINT-1 | Rust stable, edition 2024, MSRV pinned in `Cargo.toml` |
+| NFR-MAINT-2 | `clippy` without warnings, `rustfmt` |
+| NFR-MAINT-3 | `unsafe` only in `ferma-pty`, `ferma-render` and the platform layer, each block with a `SAFETY:` comment |
+| NFR-MAINT-4 | `ferma-core` without I/O and platform dependencies, covered by screen snapshot tests |
+| NFR-MAINT-5 | A regression of `criterion` measurements by more than 5% is a check failure |
+| NFR-MAINT-6 | Each new dependency is justified: size, memory allocations, maintenance. I/O on `mio` and threads, without an async runtime |
 
-## 7. Приёмочные сценарии
+## 7. Acceptance scenarios
 
-Первая версия принята, когда проходят все сценарии. Каждый сценарий заканчивается снимком окна или
-выводом замеров.
+The first version is accepted when all scenarios pass. Each scenario ends with a window snapshot or
+measurement output.
 
-- **AT-1. Агенты во вкладках.** Три вкладки с `claude` в разных папках, хуки установлены. Одна сессия
-  запрашивает подтверждение при окне не в фокусе: на вкладке значок «ждёт ввода», приходит уведомление,
-  счётчик на Dock равен 1, Cmd+J переводит к этой вкладке.
-- **AT-2. Ввод в Claude Code.** Shift+Enter переносит строку. Ctrl+V вставляет картинку. Перетаскивание
-  файла вставляет путь. Вставка 1 МБ текста доходит целиком, интерфейс отзывчив.
-- **AT-3. Поток.** `cat` файла в 1 ГБ: выполнены NFR-MEM-4 и NFR-PERF-5; после окончания можно долистать до
-  начала вывода (холодный уровень).
-- **AT-4. Закрытие окна.** Во вкладке команда пишет строку раз в секунду. Окно закрывается обычным способом,
-  в другой раз клиент убивается `kill -9`. После повторного открытия вкладки, их порядок и активная вкладка
-  те же, вывод за время отсутствия есть в истории.
-- **AT-5. TUI.** vim, htop, less, tmux выглядят правильно, в том числе после изменения размера окна.
-  Альтернативный экран не попадает в историю.
-- **AT-6. Сутки.** 10 вкладок, в каждой скрипт выводит по 100 цветных строк разной длины в секунду, 24 часа:
-  выполнено NFR-MEM-8, ошибок нет.
-- **AT-7. Простой.** 10 вкладок с шеллами без вывода, 10 минут: выполнено NFR-IDLE-1.
-- **AT-8. Утечки.** 1000 циклов `fermactl new` / `fermactl kill`: выполнено NFR-REL-4.
-- **AT-9. Много вкладок.** 50 вкладок: полоса прокручивается, активная видна, перестановка и Cmd+1…9
-  работают, выполнено NFR-MEM-6.
-- **AT-10. Совместимость.** Выполнены NFR-COMPAT-3 и NFR-COMPAT-4.
+- **AT-1. Agents in tabs.** Three tabs with `claude` in different folders, hooks installed. One session
+  asks for confirmation while the window is not in focus: the tab shows the "waiting for input" icon, a notification arrives,
+  the Dock badge equals 1, Cmd+J switches to that tab.
+- **AT-2. Input in Claude Code.** Shift+Enter inserts a line break. Ctrl+V pastes an image. Dragging
+  a file inserts its path. A paste of 1 MB of text arrives in full, the interface stays responsive.
+- **AT-3. Stream.** `cat` of a 1 GB file: NFR-MEM-4 and NFR-PERF-5 are met; after it ends, one can scroll back to
+  the start of the output (cold tier).
+- **AT-4. Closing the window.** In a tab a command writes a line once per second. The window is closed the normal way,
+  another time the client is killed with `kill -9`. After reopening, the tabs, their order and the active tab
+  are the same, the output produced in the meantime is in the history.
+- **AT-5. TUI.** vim, htop, less, tmux look correct, including after resizing the window.
+  The alternate screen does not end up in history.
+- **AT-6. A day.** 10 tabs, in each a script prints 100 colored lines of varying length per second, for 24 hours:
+  NFR-MEM-8 is met, no errors.
+- **AT-7. Idle.** 10 tabs with shells without output, 10 minutes: NFR-IDLE-1 is met.
+- **AT-8. Leaks.** 1000 cycles of `fermactl new` / `fermactl kill`: NFR-REL-4 is met.
+- **AT-9. Many tabs.** 50 tabs: the bar scrolls, the active tab is visible, reordering and Cmd+1…9
+  work, NFR-MEM-6 is met.
+- **AT-10. Compatibility.** NFR-COMPAT-3 and NFR-COMPAT-4 are met.
 
-## 8. Этапы
+## 8. Stages
 
-| Этап | Содержание | Готово, когда |
+| Stage | Content | Done when |
 |---|---|---|
-| 0. Базовая линия | Замеры Alacritty, Ghostty, iTerm2 по docs/testing.md; уточнение чисел раздела 6 | Таблица замеров в docs/baseline.md, раздел 6 обновлён |
-| 1. Ядро | `ferma-core`: разбор на `vte`, кольцо строк, таблицы стилей; тесты поведения и свойств, фаззинг, замеры | NFR-PERF-1, NFR-MEM-7, NFR-MAINT-4 |
-| 2. Фоновый процесс | `ferma-pty`, `ferma-proto`, `fermad`, `fermactl` (list, new, kill, status, attach, stats) | Сессии живут без окна; AT-7 и AT-8 для `fermad` |
-| 3. Окно | `ferma-render` (Metal, CoreText), `ferma`: одна вкладка, ввод, IME, выделение, буфер обмена; навык `verify` | AT-5, NFR-MEM-5, NFR-PERF-3 |
-| 4. Вкладки и агенты | Полоса вкладок, статусы, хуки, уведомления, Dock, Cmd+J | AT-1, AT-4, AT-9 |
-| 5. История | Тёплый и холодный уровни, бюджеты, давление памяти | AT-3, AT-6 |
-| 6. Совместимость и выпуск | Протокол kitty, синхронный вывод, OSC, vttest, esctest, Ferma.app, подпись | AT-2, AT-10; все AT-1…AT-10 |
+| 0. Baseline | Measurements of Alacritty, Ghostty, iTerm2 per docs/testing.md; refinement of the numbers in section 6 | Measurement table in docs/baseline.md, section 6 updated |
+| 1. Core | `ferma-core`: parsing on `vte`, row ring, style tables; behavior and property tests, fuzzing, measurements | NFR-PERF-1, NFR-MEM-7, NFR-MAINT-4 |
+| 2. Background process | `ferma-pty`, `ferma-proto`, `fermad`, `fermactl` (list, new, kill, status, attach, stats) | Sessions live without a window; AT-7 and AT-8 for `fermad` |
+| 3. Window | `ferma-render` (Metal, CoreText), `ferma`: one tab, input, IME, selection, clipboard; `verify` skill | AT-5, NFR-MEM-5, NFR-PERF-3 |
+| 4. Tabs and agents | Tab bar, statuses, hooks, notifications, Dock, Cmd+J | AT-1, AT-4, AT-9 |
+| 5. History | Warm and cold tiers, budgets, memory pressure | AT-3, AT-6 |
+| 6. Compatibility and release | kitty protocol, synchronized output, OSC, vttest, esctest, Ferma.app, signing | AT-2, AT-10; all of AT-1…AT-10 |
 
-## 9. Ограничения и допущения
+## 9. Constraints and assumptions
 
-- Только macOS (ADR-0010).
-- Агенты — внешние программы. Ferma не встраивает ИИ и не обращается к API моделей.
-- Переменные окружения пользователя формирует login-шелл, а не окружение запуска приложения.
-- Уведомления macOS требуют пакета приложения с идентификатором и подписи; это проверяется на этапе 4.
+- macOS only (ADR-0010).
+- Agents are external programs. Ferma does not embed AI and does not call model APIs.
+- The user's environment variables are set up by the login shell, not by the application's launch environment.
+- macOS notifications require an application bundle with an identifier and a signature; this is verified at stage 4.
 
-## 10. Риски
+## 10. Risks
 
-| Риск | Что делаем |
+| Risk | What we do |
 |---|---|
-| Совместимость своего ядра с TUI займёт больше времени, чем ожидается | Тесты на записях реального вывода (Claude Code, vim, htop), esctest, сравнение с xterm |
-| Падение `fermad` завершает все сессии | Изоляция паник по сессиям (ADR-0007), фаззинг, позже FR-SES-10 |
-| Кадровые буферы Metal на больших дисплеях не укладываются в NFR-MEM-5 | Два буфера, `framebufferOnly`, замер на этапе 3; цель задана для эталонного окна |
-| Быстрый путь расходится с `vte` | Разностный тест на случайных данных |
-| Уведомления требуют подписи разработчика | Проверка на этапе 4; запасной путь — уведомление через системный сервис без пакета |
-| Объём ручной работы: вкладки, шрифты, IME без UI-фреймворка | Строгое следование MVP, всё лишнее — на следующие этапы |
+| Making our own core compatible with TUIs takes longer than expected | Tests on recordings of real output (Claude Code, vim, htop), esctest, comparison with xterm |
+| A `fermad` crash terminates all sessions | Per-session panic isolation (ADR-0007), fuzzing, later FR-SES-10 |
+| Metal framebuffers on large displays do not fit within NFR-MEM-5 | Two buffers, `framebufferOnly`, measurement at stage 3; the target is set for the reference window |
+| The fast path diverges from `vte` | Differential test on random data |
+| Notifications require a developer signature | Verification at stage 4; fallback — notification via a system service without a bundle |
+| Amount of manual work: tabs, fonts, IME without a UI framework | Strict adherence to the MVP, everything extra — to the next stages |

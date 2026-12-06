@@ -1,19 +1,21 @@
-# ADR-0004. Свои вкладки в одном окне
+# ADR-0004. Own tabs in a single window
 
-Статус: принято, 2026-12-05.
+[Русский](0004-own-tabs-in-single-window.ru.md) · **English**
 
-## Контекст
-Пользователь держит много сессий одновременно, нужны вкладки со статусами агентов. Системные вкладки macOS —
-это отдельное окно на вкладку, у каждого свой слой Metal и свои кадровые буферы.
+Status: accepted, 2026-12-05.
 
-## Решение
-Полоса вкладок рисуется нашей сеткой ячеек в одном окне. Вкладка — вид на сессию (в первой версии один к
-одному). Клиент хранит экран только активной вкладки, состояние вкладок хранит `fermad`.
+## Context
+The user keeps many sessions at once and needs tabs with agent statuses. Native macOS tabs
+are a separate window per tab, each with its own Metal layer and its own frame buffers.
 
-## Последствия
-Память клиента почти не зависит от числа вкладок (NFR-MEM-6). Перетаскивание, прокрутку полосы и значки
-статусов делаем сами. Перенос вкладки в другое окно — позже (FR-WIN-4).
+## Decision
+The tab bar is drawn with our cell grid in a single window. A tab is a view of a session (one to one
+in the first version). The client stores only the active tab's screen; `fermad` stores the tab state.
 
-## Отвергнутые варианты
-- Системные вкладки NSWindow: привычный вид, но кадровые буферы на каждую вкладку и меньше контроля
-  над значками статусов.
+## Consequences
+Client memory barely depends on the number of tabs (NFR-MEM-6). Dragging, tab bar scrolling and status
+badges we build ourselves. Moving a tab to another window comes later (FR-WIN-4).
+
+## Rejected alternatives
+- Native NSWindow tabs: a familiar look, but frame buffers for every tab and less control
+  over status badges.

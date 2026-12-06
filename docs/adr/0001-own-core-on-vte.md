@@ -1,25 +1,27 @@
-# ADR-0001. Своё ядро эмуляции на vte
+# ADR-0001. Own emulation core on vte
 
-Статус: принято, 2026-12-05.
+[Русский](0001-own-core-on-vte.ru.md) · **English**
 
-## Контекст
-Главный приоритет — память. Её почти целиком определяет формат сетки и истории. В `alacritty_terminal` ячейка
-занимает 24 байта, а история — те же ячейки; 10 сессий по 100 тыс. строк — около 2,9 ГБ.
+Status: accepted, 2026-12-05.
 
-## Решение
-Разборщик берём готовый (`vte`), сетку, стили и историю пишем сами (`ferma-core`, `ferma-history`):
-ячейка 8 байт, стили в общей таблице без повторов, старая история в сжатом виде (docs/memory-model.md).
+## Context
+The top priority is memory. It is almost entirely determined by the grid and history format. In `alacritty_terminal` a cell
+takes 24 bytes, and history is the same cells; 10 sessions of 100 thousand rows each come to about 2.9 GB.
 
-## Последствия
-Совместимость с TUI теперь наша ответственность: нужны записи реального вывода, снимки, esctest и vttest.
-Зато модель памяти и быстрый путь разбора под нашим контролем.
+## Decision
+We take a ready-made parser (`vte`) and write the grid, styles and history ourselves (`ferma-core`, `ferma-history`):
+an 8-byte cell, styles in a shared table without duplicates, old history in compressed form (docs/memory-model.md).
 
-Уточнения после реализации (2026-12-05):
-- `vte` подключён без `std`, чтобы буфер OSC был фиксированным (64 КиБ), а не растущим без предела.
-- В `vte` 0.15 найдена потеря байтов при разрыве UTF-8 между вызовами; ядро обходит её само
-  (docs/architecture.md, раздел 7). Если ошибку исправят в `vte`, обход можно убрать.
+## Consequences
+TUI compatibility is now our responsibility: we need recordings of real output, snapshots, esctest and vttest.
+In return the memory model and the parsing fast path are under our control.
 
-## Отвергнутые варианты
-- `alacritty_terminal`: надёжен, но формат ячеек и истории не меняется.
-- `vt100`: проще, но тоже без управления памятью истории.
-- Свой разборщик: `vte` уже хорош, выигрыша нет.
+Clarifications after implementation (2026-12-05):
+- `vte` is included without `std`, so that the OSC buffer is fixed (64 KiB) rather than growing without limit.
+- In `vte` 0.15 a loss of bytes was found when UTF-8 is split between calls; the core works around it itself
+  (docs/architecture.md, section 7). If the bug is fixed in `vte`, the workaround can be removed.
+
+## Rejected alternatives
+- `alacritty_terminal`: reliable, but the cell and history format cannot be changed.
+- `vt100`: simpler, but also without history memory management.
+- Own parser: `vte` is already good, there is no gain.

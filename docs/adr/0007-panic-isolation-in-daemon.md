@@ -1,22 +1,24 @@
-# ADR-0007. Паники в fermad изолируются по сессиям
+# ADR-0007. Panics in fermad are isolated per session
 
-Статус: принято, 2026-12-05.
+[Русский](0007-panic-isolation-in-daemon.ru.md) · **English**
 
-## Контекст
-`panic = "abort"` даёт чуть меньший и быстрый код, но паника в разборе одной сессии завершит `fermad` и вместе
-с ним все команды пользователя.
+Status: accepted, 2026-12-05.
 
-## Решение
-`fermad` собирается с `panic = "unwind"`, обработка каждой сессии обёрнута в `catch_unwind`. После паники
-экран сессии сбрасывается, процесс в ней продолжает работать.
+## Context
+`panic = "abort"` gives slightly smaller and faster code, but a panic while parsing one session would end `fermad` and with
+it all of the user's commands.
 
-Уточнение (этап 2): Cargo не умеет задавать стратегию паники для отдельного пакета, поэтому профиль
-`release` всей рабочей области собирается с `panic = "unwind"`, включая клиентов. Для них это лишь
-немного больший размер.
+## Decision
+`fermad` is built with `panic = "unwind"`, and the processing of each session is wrapped in `catch_unwind`. After a panic
+the session's screen is reset, and the process in it keeps running.
 
-## Последствия
-Небольшая цена в размере `fermad`. Состояние сессии после паники считается испорченным и сбрасывается, а не
-используется дальше.
+Clarification (stage 2): Cargo cannot set the panic strategy for an individual package, so the
+`release` profile of the whole workspace is built with `panic = "unwind"`, including the clients. For them this only means
+a slightly larger size.
 
-## Отвергнутые варианты
-- `panic = "abort"` везде: одна ошибка разбора убивает все сессии.
+## Consequences
+A small cost in `fermad` size. Session state after a panic is considered corrupted and is reset rather than
+used further.
+
+## Rejected alternatives
+- `panic = "abort"` everywhere: one parsing bug kills all sessions.

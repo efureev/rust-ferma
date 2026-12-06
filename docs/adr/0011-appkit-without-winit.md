@@ -1,24 +1,26 @@
-# ADR-0011. Окно на AppKit через objc2, без winit
+# ADR-0011. Window on AppKit via objc2, without winit
 
-Статус: принято, 2026-12-05. Уточняет ADR-0003.
+[Русский](0011-appkit-without-winit.ru.md) · **English**
 
-## Контекст
-Окну нужны: ввод с сырыми кодами клавиш и левым/правым Option (FR-IN-2), полноценный `NSTextInputClient`
-для методов ввода (FR-IN-3), меню, значок в Dock, уведомления, перекрытие окна (NFR-IDLE-3) и слой Metal.
-`winit` 0.30 тянет вторую версию `objc2` (0.5) рядом с 0.6, которая нужна для Metal и CoreText, а 0.31
-пока в бете.
+Status: accepted, 2026-12-05. Refines ADR-0003.
 
-## Решение
-`ferma` пишется прямо на AppKit через `objc2` 0.6 и `objc2-app-kit`: свой `NSView` со слоем `CAMetalLayer`,
-делегаты окна и приложения, меню. Сетевой поток будит главный через главную очередь GCD (`dispatch2`).
-Код, независимый от платформы (кодирование клавиш, тема, сборка кадра), живёт в библиотеке крейта и
-проверяется тестами и рендером в память.
+## Context
+The window needs: input with raw key codes and left/right Option (FR-IN-2), a full `NSTextInputClient`
+for input methods (FR-IN-3), a menu, a Dock icon, notifications, window occlusion (NFR-IDLE-3) and a Metal layer.
+`winit` 0.30 pulls in a second version of `objc2` (0.5) next to 0.6, which is needed for Metal and CoreText, and 0.31
+is still in beta.
 
-## Последствия
-Одна версия `objc2`, нет лишнего слоя абстракции и его ошибок ввода. Больше кода в платформенном слое
-(`unsafe` с комментариями `SAFETY:` разрешён в бинарнике `ferma`). Перенос на Linux потребует своего
-окна — он и так требовал бы другого рендера.
+## Decision
+`ferma` is written directly on AppKit via `objc2` 0.6 and `objc2-app-kit`: our own `NSView` with a `CAMetalLayer`,
+window and application delegates, a menu. The network thread wakes the main thread via the GCD main queue (`dispatch2`).
+Platform-independent code (key encoding, theme, frame assembly) lives in the crate's library and
+is verified by tests and rendering to memory.
 
-## Отвергнутые варианты
-- `winit` 0.30: две версии `objc2`, ограниченный доступ к `NSTextInputClient` и сырым флагам клавиш.
-- `winit` 0.31 (бета): нестабильный API.
+## Consequences
+One version of `objc2`, no extra abstraction layer and its input bugs. More code in the platform layer
+(`unsafe` with `SAFETY:` comments is allowed in the `ferma` binary). Porting to Linux will require its own
+window; it would have required a different renderer anyway.
+
+## Rejected alternatives
+- `winit` 0.30: two versions of `objc2`, limited access to `NSTextInputClient` and raw key flags.
+- `winit` 0.31 (beta): unstable API.

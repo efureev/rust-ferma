@@ -1,19 +1,21 @@
-# ADR-0009. Статусы агентов через хуки и fermactl
+# ADR-0009. Agent statuses via hooks and fermactl
 
-Статус: принято, 2026-12-05.
+[Русский](0009-agent-status-via-hooks.ru.md) · **English**
 
-## Контекст
-Угадывать по выводу, ждёт ли агент ввода, ненадёжно. Claude Code умеет вызывать команды по событиям (хуки).
+Status: accepted, 2026-12-05.
 
-## Решение
-Хуки вызывают `fermactl status` с явным статусом; сессия определяется по `FERMA_SESSION`. Сигналы терминала
-(OSC 9/777, BEL) и эвристика по выводу — запасные источники с меньшим старшинством
-(docs/architecture.md, раздел 4.7).
+## Context
+Guessing from output whether an agent is waiting for input is unreliable. Claude Code can run commands on events (hooks).
 
-## Последствия
-Точный статус для Claude Code при настроенных хуках, разумный статус без них. `fermactl` должен запускаться
-за миллисекунды и молча выходить вне Ferma.
+## Decision
+Hooks call `fermactl status` with an explicit status; the session is identified by `FERMA_SESSION`. Terminal signals
+(OSC 9/777, BEL) and an output heuristic are fallback sources with lower precedence
+(docs/architecture.md, section 4.7).
 
-## Отвергнутые варианты
-- Только эвристика: ложные «ждёт ввода».
-- Встроить запуск агента в Ferma через SDK: это уже не терминал, и другие агенты и команды не поддержаны.
+## Consequences
+Exact status for Claude Code with hooks configured, a reasonable status without them. `fermactl` must start
+in milliseconds and exit silently outside Ferma.
+
+## Rejected alternatives
+- Heuristic only: false "waiting for input".
+- Build agent launching into Ferma via the SDK: that is no longer a terminal, and other agents and commands are not supported.

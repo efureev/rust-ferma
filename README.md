@@ -1,82 +1,86 @@
 # Ferma
 
-![Ferma: вкладки с сессиями и статусами агентов, fermactl list и fermactl stats](docs/img/hero.png)
+**English** · [Русский](README.ru.md)
 
-Эмулятор терминала для macOS на Rust для долгих консольных команд и AI-агентов (Claude Code).
-Главное: малый расход памяти, высокая скорость и ноль затрат в простое. Сессии работают в фоновом
-процессе `fermad`, поэтому переживают закрытие окна.
+![Ferma: tabs with sessions and agent statuses, fermactl list and fermactl stats](docs/img/hero.png)
 
-**Статус:** этап 6 — совместимость и выпуск. Ядро, фоновый процесс, окно с вкладками, статусы агентов,
-уведомления и история в три уровня работают; результаты замеров — в [docs/testing.md](docs/testing.md).
+A terminal emulator for macOS written in Rust, built for long-running console commands and AI agents (Claude Code).
+The focus: a small memory footprint, high speed and zero cost when idle. Sessions run in the background
+process `fermad`, so they survive closing the window.
 
-## Сборка и запуск
+**Status:** stage 6, compatibility and release. The core, the background process, the tabbed window, agent
+statuses, notifications and three-tier history work; measurement results are in [docs/testing.md](docs/testing.md).
 
-Нужны Rust 1.100+ и Xcode Command Line Tools (компилятор Metal для заранее собранного шейдера).
+## Build and run
+
+Requires Rust 1.100+ and the Xcode Command Line Tools (the Metal compiler for the prebuilt shader).
 
 ```sh
-scripts/bundle.sh            # target/Ferma.app: окно, fermad и fermactl, подпись ad-hoc
+scripts/bundle.sh            # target/Ferma.app: the window, fermad and fermactl, ad-hoc signed
 open target/Ferma.app
 ```
 
-Для разработки: `cargo run -p ferma-app --bin ferma` (без пакета нет уведомлений macOS).
+For development: `cargo run -p ferma-app --bin ferma` (macOS notifications need the app bundle).
 
-## Агенты
+## Agents
 
-Статусы сессий приходят от хуков агента. `fermactl hooks print` печатает фрагмент настроек хуков
-(UserPromptSubmit, Notification, Stop, SessionEnd); его нужно добавить в настройки агента. Вне Ferma
-`fermactl status` ничего не делает и завершается с кодом 0.
+Session statuses come from the agent's hooks. `fermactl hooks print` prints a hook settings snippet
+(UserPromptSubmit, Notification, Stop, SessionEnd) to add to the agent's settings. Outside Ferma,
+`fermactl status` does nothing and exits with code 0.
 
 ```sh
-fermactl new --name review -- claude        # новая вкладка с агентом
-fermactl list                               # сессии и их статусы
-fermactl attach 2                           # посмотреть сессию в другом терминале (Ctrl+] — выйти)
+fermactl new --name review -- claude        # a new tab with an agent
+fermactl list                               # sessions and their statuses
+fermactl attach 2                           # view a session from another terminal (Ctrl+] detaches)
 ```
 
-## Настройки
+## Settings
 
-`~/.config/ferma/config.toml`, все ключи необязательны:
+`~/.config/ferma/config.toml`, every key is optional:
 
 ```toml
 font = "Menlo"
 font_size = 13
-theme = "dark"              # или "light"
+theme = "dark"              # or "light"
 option_as_meta = "left"     # "right", "both", "none"
-command = []                # команда новых вкладок, по умолчанию login-шелл
-cursor_blink = false        # мигание курсора, только при фокусе окна
+command = []                # command for new tabs, the login shell by default
+cursor_blink = false        # cursor blinking, only while the window has focus
 notifications.enabled = true
 
 [history]
-hot_rows = 2000             # строк над экраном в памяти; ячеек не больше 16 МиБ
-warm_mb = 8                 # тёплый уровень на сессию
+hot_rows = 2000             # rows above the screen kept in memory; cells capped at 16 MiB
+warm_mb = 8                 # warm tier per session
 warm_total_mb = 64
-cold_mb = 1024              # на диске, на сессию
+cold_mb = 1024              # on disk, per session
 disk = true
 
 [session]
-kill_grace = 3              # секунды между SIGHUP, SIGTERM и SIGKILL
-idle_after = 5              # тишина, после которой сессия «простаивает»
+kill_grace = 3              # seconds between SIGHUP, SIGTERM and SIGKILL
+idle_after = 5              # silence after which a session counts as idle
 
 [colors]
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
 
-## Документация
+## Documentation
 
-| Документ | О чём |
+Every document has a Russian copy next to it (`*.ru.md`).
+
+| Document | Contents |
 |---|---|
-| [docs/tz.md](docs/tz.md) | Техническое задание: функциональные и нефункциональные требования, приёмка, этапы |
-| [docs/architecture.md](docs/architecture.md) | Процессы, потоки, крейты, протокол, отрисовка, вкладки, статусы агентов |
-| [docs/memory-model.md](docs/memory-model.md) | Ячейки, страницы, стили, три уровня истории, бюджеты |
-| [docs/testing.md](docs/testing.md) | Слои тестов и методики замеров для каждого нефункционального требования |
-| [docs/adr/](docs/adr/) | Принятые архитектурные решения |
-| [docs/glossary.md](docs/glossary.md) | Термины |
-| [docs/checklist.md](docs/checklist.md) | Проверки перед «готово» в зависимости от затронутой области |
-| [REVIEW.md](REVIEW.md) | На что смотрит рецензент |
+| [docs/tz.md](docs/tz.md) | Specification: functional and non-functional requirements, acceptance, stages |
+| [docs/architecture.md](docs/architecture.md) | Processes, threads, crates, protocol, rendering, tabs, agent statuses |
+| [docs/memory-model.md](docs/memory-model.md) | Cells, pages, styles, three history tiers, budgets |
+| [docs/testing.md](docs/testing.md) | Test layers and the measurement method for every non-functional requirement |
+| [docs/adr/](docs/adr/) | Accepted architecture decisions |
+| [docs/glossary.md](docs/glossary.md) | Terms |
+| [docs/checklist.md](docs/checklist.md) | Checks before "done", by the area a change touches (in Russian) |
+| [REVIEW.md](REVIEW.md) | What the reviewer looks at (in Russian) |
 
-## Состав
+## Components
 
-| Программа | Роль |
+| Program | Role |
 |---|---|
-| `ferma` | Окно на AppKit и Metal: вкладки, отрисовка, ввод, уведомления |
-| `fermad` | Фоновый процесс: PTY, состояние экранов, история, статусы |
-| `fermactl` | Командная строка: управление сессиями, статусы из хуков агентов |
+| `ferma` | The AppKit and Metal window: tabs, rendering, input, notifications |
+| `fermad` | The background process: PTYs, screen state, history, statuses |
+| `fermactl` | Command line: session management, statuses from agent hooks |

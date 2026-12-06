@@ -1,17 +1,19 @@
-# ADR-0010. Сначала macOS
+# ADR-0010. macOS first
 
-Статус: принято, 2026-12-05.
+[Русский](0010-macos-first.ru.md) · **English**
 
-## Контекст
-Разработка и использование идут на macOS. Лучшие по скорости и памяти пути — системные: Metal, CoreText,
-`proc_pidinfo`, уведомления.
+Status: accepted, 2026-12-05.
 
-## Решение
-Первая версия только для macOS 14+ на Apple Silicon. Всё платформенное спрятано за трейтами
-(docs/architecture.md, раздел 10).
+## Context
+Development and use happen on macOS. The best paths for speed and memory are the native ones: Metal, CoreText,
+`proc_pidinfo`, notifications.
 
-## Последствия
-Linux — отдельный этап с реализациями `Renderer`, `Notifier`, `ProcessInfo`, `MemoryPressure`.
+## Decision
+The first version is for macOS 14+ on Apple Silicon only. Everything platform-specific is hidden behind traits
+(docs/architecture.md, section 10).
 
-## Отвергнутые варианты
-- Кроссплатформенный стек с первого дня: дороже по памяти и времени, а пользы сейчас нет.
+## Consequences
+Linux is a separate stage with implementations of `Renderer`, `Notifier`, `ProcessInfo`, `MemoryPressure`.
+
+## Rejected alternatives
+- A cross-platform stack from day one: costlier in memory and time, with no benefit now.

@@ -1,147 +1,149 @@
-# Ferma — тесты и замеры
+# Ferma — tests and measurements
 
-Каждое нефункциональное требование (docs/tz.md, раздел 6) проверяется здесь описанным способом.
-Утверждение «быстрее» или «меньше памяти» без замера до и после не принимается.
+[Русский](testing.ru.md) · **English**
 
-## 1. Слои тестов
+Every non-functional requirement (docs/tz.md, section 6) is verified in the way described here.
+A claim of "faster" or "less memory" without a before-and-after measurement is not accepted.
 
-| Слой | Что проверяет | Инструмент |
+## 1. Test layers
+
+| Layer | What it checks | Tool |
 |---|---|---|
-| Модульные | Операции над сеткой, стили, кодирование строк, протокол | `cargo test` |
-| Снимки экрана | Байты на вход → текстовый снимок экрана, стилей, ссылок, широких символов и курсора | `tests/recordings.rs` |
-| Записи реального вывода | Сырые байты из Claude Code, vim, top, less, git, ls → снимок | `scripts/record.py`, файлы в `crates/ferma-core/tests/fixtures/` |
-| Разностный | Быстрый путь и чистый `vte` дают одинаковый экран на случайных данных | `proptest` |
-| Фаззинг | Ядро не паникует на любом входе, экран остаётся целостным | `tests/fuzz.rs` (стабильный Rust) |
-| Совместимость | Последовательности xterm | esctest (автоматически), vttest (вручную, со снимками) |
-| Замеры скорости | Ядро, кодирование кадра, история | `criterion` |
-| Память | Ноль выделений, бюджеты, утечки | `dhat`, `footprint`, Instruments |
-| Приёмка | AT-1…AT-10 | навык `verify` (`.claude/skills/verify/`), с этапа 3 снимки `screencapture` |
+| Unit | Grid operations, styles, row encoding, protocol | `cargo test` |
+| Screen snapshots | Bytes in → text snapshot of the screen, styles, links, wide characters and cursor | `tests/recordings.rs` |
+| Recordings of real output | Raw bytes from Claude Code, vim, top, less, git, ls → snapshot | `scripts/record.py`, files in `crates/ferma-core/tests/fixtures/` |
+| Differential | The fast path and plain `vte` produce the same screen on random data | `proptest` |
+| Fuzzing | The core does not panic on any input, the screen stays consistent | `tests/fuzz.rs` (stable Rust) |
+| Compatibility | xterm sequences | esctest (automated), vttest (manual, with snapshots) |
+| Speed measurements | Core, frame encoding, history | `criterion` |
+| Memory | Zero allocations, budgets, leaks | `dhat`, `footprint`, Instruments |
+| Acceptance | AT-1…AT-10 | the `verify` skill (`.claude/skills/verify/`), `screencapture` snapshots from stage 3 |
 
-Записи реального вывода — главная защита совместимости своего ядра: каждая найденная ошибка отображения
-сначала превращается в запись и снимок, затем исправляется.
+Recordings of real output are the main safeguard of our own core's compatibility: every display bug found
+is first turned into a recording and a snapshot, then fixed.
 
-## 1.1 Записи и снимки
+## 1.1 Recordings and snapshots
 
-- `scripts/record.py` запускает программу в псевдотерминале 100×30 (`TERM=xterm-256color`), нажимает
-  заданные клавиши с паузами и сохраняет всё, что программа вывела, в `<имя>.bytes`. На запросы DA1 и
-  DA2 отвечает так же, как ядро; остальные запросы остаются без ответа.
-- `tests/recordings.rs` подаёт каждую запись в ядро целиком и кусками по 1, 3, 64 и 4096 байт. Экран
-  должен совпасть во всех случаях и со снимком `<имя>.snap`.
-- Снимок — ожидаемое поведение. Новый или изменённый снимок пишется командой с `FERMA_BLESS=1` и
-  читается построчно до коммита: текст, позиция курсора, режимы, цвета, ширина символов. Проверяется
-  по самим байтам записи (`cat -v`) и по тому, как программа выглядит в обычном терминале. Изменение
-  старого снимка — отдельный коммит с объяснением, что и почему стало иначе.
-- В записи не попадают личные данные: адреса почты, токены, содержимое чужих файлов.
-- Независимого эталона (tmux, xterm) на машине пока нет; сравнение с ним — следующий шаг, если его
-  установят.
+- `scripts/record.py` runs a program in a 100×30 pseudo-terminal (`TERM=xterm-256color`), presses
+  the given keys with pauses and saves everything the program printed to `<name>.bytes`. It answers DA1 and
+  DA2 queries the same way the core does; other queries go unanswered.
+- `tests/recordings.rs` feeds each recording to the core whole and in chunks of 1, 3, 64 and 4096 bytes. The screen
+  must match in all cases and match the snapshot `<name>.snap`.
+- A snapshot is the expected behavior. A new or changed snapshot is written by a command with `FERMA_BLESS=1` and
+  read line by line before the commit: text, cursor position, modes, colors, character width. It is checked
+  against the recording's bytes themselves (`cat -v`) and against how the program looks in an ordinary terminal. A change to an
+  existing snapshot is a separate commit with an explanation of what changed and why.
+- Recordings contain no personal data: email addresses, tokens, contents of other people's files.
+- There is no independent reference (tmux, xterm) on the machine yet; comparing against it is the next step if one
+  is installed.
 
-## 1.2 Фаззинг
+## 1.2 Fuzzing
 
-`cargo fuzz` требует nightly, поэтому фаззер написан на стабильном Rust (`tests/fuzz.rs`, без
-зависимостей). Входы — записи из `tests/fixtures/` с мутациями (замена, вставка, удаление, повтор,
-вклейка кусков других записей и словаря управляющих последовательностей) и случайная смесь из словаря.
-Каждый вход подаётся кусками случайной длины в терминал случайного размера со случайными изменениями
-размера. После каждого шага проверяется:
+`cargo fuzz` requires nightly, so the fuzzer is written in stable Rust (`tests/fuzz.rs`, no
+dependencies). Inputs are recordings from `tests/fixtures/` with mutations (replace, insert, delete, repeat,
+splicing in pieces of other recordings and of a dictionary of control sequences) and a random mix from the dictionary.
+Each input is fed in chunks of random length into a terminal of random size with random
+resizes. After each step it checks:
 
-- курсор на экране;
-- у каждой строки экрана и истории ровно `cols` ячеек;
-- номера стилей, кластеров и ссылок в ячейках есть в таблицах;
-- у широкого символа есть хвост, у хвоста — широкий символ;
-- память ядра не выходит за кольца строк и бюджеты таблиц.
+- the cursor is on the screen;
+- every screen and history row has exactly `cols` cells;
+- style, cluster and link indices in cells exist in the tables;
+- a wide character has a tail, a tail has a wide character;
+- core memory does not exceed the row rings and table budgets.
 
-Короткий прогон (3000 случаев, постоянное зерно) входит в `cargo test`. Длинный печатает зерно и при
-падении сохраняет вход во временный каталог; минимизатор сокращает его до нескольких байт. Найденный
-случай закрепляется обычным тестом в `tests/screen.rs`. NFR-REL-3 (24 часа) — длинный прогон с
+A short run (3000 cases, fixed seed) is part of `cargo test`. A long one prints the seed and on
+failure saves the input to a temporary directory; the minimizer reduces it to a few bytes. A found
+case is pinned by an ordinary test in `tests/screen.rs`. NFR-REL-3 (24 hours) is a long run with
 `FERMA_FUZZ_SECS=86400`.
 
 ## 1.3 fermad
 
-`crates/ferma-daemon/tests/daemon.rs` запускает настоящий `fermad` на временном сокете (`--foreground`,
-`--stay`) и настоящие шеллы в PTY: вывод и ввод через зеркало экрана, эскалация завершения, коды
-выхода, статусы, кредиты кадров, сообщение старой версии протокола, вкладки после переподключения,
-подтверждение закрытия занятой вкладки. Каталог сокета у каждого теста свой: имя с счётчиком, а не со
-временем — два демона на одном сокете выключают друг друга. `FERMA_TEST_LOG=1` показывает журнал демона.
+`crates/ferma-daemon/tests/daemon.rs` runs a real `fermad` on a temporary socket (`--foreground`,
+`--stay`) and real shells in a PTY: output and input via the screen mirror, termination escalation, exit
+codes, statuses, frame credits, the old protocol version message, tabs after reconnection,
+confirmation of closing a busy tab. Each test has its own socket directory: named with a counter, not with
+the time — two daemons on one socket shut each other down. `FERMA_TEST_LOG=1` shows the daemon log.
 
-Приёмочные прогоны (`#[ignore]`): AT-8 — 1000 циклов «создать и завершить»: дескрипторы, дочерние
-процессы и footprint до и после; AT-7 — 10 шеллов без вывода: число пробуждений `fermad` за время прогона.
+Acceptance runs (`#[ignore]`): AT-8 — 1000 "create and terminate" cycles: descriptors, child
+processes and footprint before and after; AT-7 — 10 shells with no output: number of `fermad` wakeups during the run.
 
-## 1.4 Окно
+## 1.4 Window
 
-- Кодирование клавиш, вставка, тема, раскладка полосы вкладок и выделение — модульные тесты
-  `ferma-app` (без AppKit).
-- Кадр целиком рисуется в память и сохраняется в PNG: `cargo run -p ferma-app --example frame --
-  <запись> <файл.png>` (запись → ядро → протокол → зеркало → кадр). Снимок открывается и
-  просматривается.
-- Живое окно: `FERMA_DEBUG_SNAPSHOT=<файл.png>` сохраняет каждый показанный кадр (и рисует даже
-  перекрытое окно); `FERMA_DEBUG=1` печатает номер окна для `screencapture -l`, если у терминала есть
-  право записи экрана. Ввод в сессию — `fermactl send`.
-- Пакет: `scripts/bundle.sh` собирает `target/Ferma.app` (нужен для уведомлений).
+- Key encoding, paste, theme, tab bar layout and selection are unit tests
+  of `ferma-app` (without AppKit).
+- The whole frame is rendered into memory and saved as PNG: `cargo run -p ferma-app --example frame --
+  <recording> <file.png>` (recording → core → protocol → mirror → frame). The snapshot is opened and
+  inspected.
+- Live window: `FERMA_DEBUG_SNAPSHOT=<file.png>` saves every displayed frame (and renders even
+  an occluded window); `FERMA_DEBUG=1` prints the window number for `screencapture -l` if the terminal has
+  screen recording permission. Input into a session — `fermactl send`.
+- Bundle: `scripts/bundle.sh` builds `target/Ferma.app` (needed for notifications).
 
-## 2. Как мерить
+## 2. How to measure
 
-| Требования | Способ |
+| Requirements | Method |
 |---|---|
-| NFR-MEM-1, -4, -5, -8 | `footprint -p <pid>` (поле phys_footprint); пик — замер раз в секунду скриптом во время сценария |
-| NFR-MEM-2, -3, -6 | Счётчики `fermactl stats` + тест в `ferma-history` |
-| NFR-MEM-7 | Тест с `dhat`: прогрев, затем 32 МиБ вывода, число выделений = 0 |
-| NFR-MEM-9 | `memory_pressure -S -l warn` во время сценария, footprint до и после |
-| NFR-PERF-1 | `criterion`: разбор ASCII-текста, текста с цветами, вывода Claude Code из записи |
-| NFR-PERF-2 | vtebench против Alacritty и Ghostty на той же машине |
-| NFR-PERF-3, -9 | Метки времени в клиенте: событие клавиши → `present`; результат в `fermactl stats` (p50, p99) |
-| NFR-PERF-4 | Typometer против Alacritty |
-| NFR-PERF-5, -6 | Сценарий: поток в одной вкладке, автоматический ввод в другой, метки времени |
+| NFR-MEM-1, -4, -5, -8 | `footprint -p <pid>` (phys_footprint field); peak — measurement once per second by a script during the scenario |
+| NFR-MEM-2, -3, -6 | `fermactl stats` counters + a test in `ferma-history` |
+| NFR-MEM-7 | Test with `dhat`: warm-up, then 32 MiB of output, number of allocations = 0 |
+| NFR-MEM-9 | `memory_pressure -S -l warn` during the scenario, footprint before and after |
+| NFR-PERF-1 | `criterion`: parsing ASCII text, text with colors, Claude Code output from a recording |
+| NFR-PERF-2 | vtebench against Alacritty and Ghostty on the same machine |
+| NFR-PERF-3, -9 | Timestamps in the client: key event → `present`; result in `fermactl stats` (p50, p99) |
+| NFR-PERF-4 | Typometer against Alacritty |
+| NFR-PERF-5, -6 | Scenario: a stream in one tab, automated input in another, timestamps |
 | NFR-PERF-7 | Instruments → Metal System Trace |
-| NFR-PERF-8, -11 | `hyperfine` и метки времени запуска |
-| NFR-IDLE-1, -2 | `top -l 2 -s 60 -stats pid,command,cpu,idlew` по процессам `ferma` и `fermad` |
-| NFR-IDLE-3, -4 | Счётчики кадров и сообщений в `fermactl stats` |
-| NFR-REL-4 | `lsof -p` (число дескрипторов), `pgrep` (процессы), footprint до и после 1000 циклов |
+| NFR-PERF-8, -11 | `hyperfine` and startup timestamps |
+| NFR-IDLE-1, -2 | `top -l 2 -s 60 -stats pid,command,cpu,idlew` for the `ferma` and `fermad` processes |
+| NFR-IDLE-3, -4 | Frame and message counters in `fermactl stats` |
+| NFR-REL-4 | `lsof -p` (number of descriptors), `pgrep` (processes), footprint before and after 1000 cycles |
 
-## 2.1 Замеры (2026-12-05, release, Apple Silicon)
+## 2.1 Measurements (2026-12-05, release, Apple Silicon)
 
-| Что | Результат | Требование |
+| What | Result | Requirement |
 |---|---|---|
-| `fermad` с одной сессией | footprint 2,3 МБ | NFR-MEM-1 ≤ 8 МБ — выполнено |
-| `fermad`, 10 шеллов без вывода, 600 с | 0 пробуждений | NFR-IDLE-1 — выполнено |
-| 1000 циклов new/kill | дескрипторы 13 → 13, процессов 0 → 0 | NFR-REL-4 — выполнено |
-| Окно 1920×1240 px, одна вкладка | footprint 48 МБ: 19 МБ кадровые буферы (2 × BGRA), 12 МБ куча (в основном AppKit), остальное мелочи; пик при запуске 148 МБ — графическая память Metal, освобождается через ~1 с | NFR-MEM-5 ≤ 40 МБ — **не выполнено**, разбор на этапе 6 |
-| Поток 390 МБ (base64 случайных байтов) без окна | ~95 МБ/с (предел генератора), `fermad` 17 МБ footprint, тёплый уровень 8 МБ, холодный 287 МБ на диске | NFR-MEM-4, AT-3 (облегчённо) |
-| Размер пакета | ferma 0,8 МБ, fermad 0,76 МБ, fermactl 0,65 МБ | — |
+| `fermad` with one session | footprint 2.3 MB | NFR-MEM-1 ≤ 8 MB — met |
+| `fermad`, 10 shells with no output, 600 s | 0 wakeups | NFR-IDLE-1 — met |
+| 1000 new/kill cycles | descriptors 13 → 13, processes 0 → 0 | NFR-REL-4 — met |
+| Window 1920×1240 px, one tab | footprint 48 MB: 19 MB framebuffers (2 × BGRA), 12 MB heap (mostly AppKit), the rest small items; startup peak 148 MB — Metal graphics memory, freed after ~1 s | NFR-MEM-5 ≤ 40 MB — **not met**, analysis at stage 6 |
+| 390 MB stream (base64 of random bytes) without a window | ~95 MB/s (generator limit), `fermad` 17 MB footprint, warm tier 8 MB, cold 287 MB on disk | NFR-MEM-4, AT-3 (lightweight) |
+| Bundle size | ferma 0.8 MB, fermad 0.76 MB, fermactl 0.65 MB | — |
 
-## 3. Ноль выделений
+## 3. Zero allocations
 
-Тест `crates/ferma-core/tests/zero_alloc.rs` подключает `dhat` как глобальный распределитель, прогревает
-ядро на типичном выводе (цвета, широкие и составные символы, перенос, стирание, прокрутка; кольцо истории
-заполняется до предела), затем подаёт 32 МиБ того же вывода и проверяет, что новых выделений не было.
-Тест входит в обычный `cargo test`. Проверено, что он падает, если в поток попадает выделяющая операция
-(заголовок окна).
+The test `crates/ferma-core/tests/zero_alloc.rs` installs `dhat` as the global allocator, warms up
+the core on typical output (colors, wide and combining characters, wrapping, erasing, scrolling; the history ring
+is filled to the limit), then feeds 32 MiB of the same output and checks that there were no new allocations.
+The test is part of the regular `cargo test`. It has been verified to fail if an allocating operation gets into the stream
+(window title).
 
-## 4. Регрессии скорости
+## 4. Speed regressions
 
-Результаты `criterion` сохраняются как базовая линия ветки `main`. Просадка больше 5% по любому замеру —
-ошибка проверки (NFR-MAINT-5). Замеры запускаются на эталонной машине, а не на случайной.
+`criterion` results are saved as the baseline of the `main` branch. A regression of more than 5% on any measurement
+is a check failure (NFR-MAINT-5). Measurements are run on the reference machine, not on an arbitrary one.
 
-## 5. Этап 0: базовая линия
+## 5. Stage 0: baseline
 
-1. На эталонной машине замерить Alacritty, Ghostty и iTerm2: footprint в простое и после `cat` 1 ГБ,
-   пробуждения в простое, vtebench, Typometer.
-2. Записать результаты и версии программ в `docs/baseline.md`.
-3. Уточнить числа в разделе 6 ТЗ и указать в коммите, что и почему изменилось.
+1. On the reference machine, measure Alacritty, Ghostty and iTerm2: idle footprint and footprint after `cat` of 1 GB,
+   idle wakeups, vtebench, Typometer.
+2. Record the results and program versions in `docs/baseline.md`.
+3. Refine the numbers in section 6 of the specification and state in the commit what changed and why.
 
-## 6. Команды
+## 6. Commands
 
-| Что | Команда |
+| What | Command |
 |---|---|
-| Все тесты | `cargo test --workspace` |
-| Линтер | `cargo clippy --workspace --all-targets -- -D warnings` |
-| Формат | `cargo fmt --all --check` |
-| Записать вывод программ | `python3 scripts/record.py [имя…]` |
-| Переписать снимки (потом прочитать!) | `FERMA_BLESS=1 cargo test -p ferma-core --test recordings` |
-| Показать экран записи | `cargo run -p ferma-core --example replay -- <файл> [100x30]` |
-| Длинный фаззинг | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
-| Повторить падение | то же с `FERMA_FUZZ_SEED=<зерно>` |
-| AT-8 (утечки) | `cargo test -p ferma-daemon --release --test daemon thousand -- --ignored --nocapture` |
-| AT-7 (простой, 10 минут) | `FERMA_IDLE_SECS=600 cargo test -p ferma-daemon --release --test daemon idle -- --ignored --nocapture` |
-| Сократить падающий вход | `FERMA_FUZZ_MIN=<файл> cargo test -p ferma-core --test fuzz minimize -- --ignored --nocapture` |
+| All tests | `cargo test --workspace` |
+| Linter | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Format | `cargo fmt --all --check` |
+| Record program output | `python3 scripts/record.py [name…]` |
+| Rewrite snapshots (then read them!) | `FERMA_BLESS=1 cargo test -p ferma-core --test recordings` |
+| Show a recording's screen | `cargo run -p ferma-core --example replay -- <file> [100x30]` |
+| Long fuzzing | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
+| Reproduce a failure | the same with `FERMA_FUZZ_SEED=<seed>` |
+| AT-8 (leaks) | `cargo test -p ferma-daemon --release --test daemon thousand -- --ignored --nocapture` |
+| AT-7 (idle, 10 minutes) | `FERMA_IDLE_SECS=600 cargo test -p ferma-daemon --release --test daemon idle -- --ignored --nocapture` |
+| Reduce a failing input | `FERMA_FUZZ_MIN=<file> cargo test -p ferma-core --test fuzz minimize -- --ignored --nocapture` |
 
-Тесты свойств (`proptest`) печатают минимальный падающий вход. Если он не очевиден, переберите точки
-разреза или сократите вход отдельным временным тестом, а найденный случай закрепите обычным тестом.
+Property tests (`proptest`) print the minimal failing input. If it is not obvious, iterate over the split
+points or reduce the input with a separate temporary test, and pin the found case with an ordinary test.

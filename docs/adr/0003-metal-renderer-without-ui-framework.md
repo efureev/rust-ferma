@@ -1,21 +1,23 @@
-# ADR-0003. Отрисовка на Metal без UI-фреймворка
+# ADR-0003. Metal rendering without a UI framework
 
-Статус: принято, 2026-12-05.
+[Русский](0003-metal-renderer-without-ui-framework.ru.md) · **English**
 
-## Контекст
-Нужны малая задержка, высокая пропускная способность и малый footprint клиента. UI-фреймворки (egui, iced)
-добавляют свою раскладку текста, свои буферы и полную перерисовку.
+Status: accepted, 2026-12-05.
 
-## Решение
-Своя тонкая отрисовка на Metal (`ferma-render`): атлас глифов, экземпляры ячеек, один проход на кадр,
-перерисовка только изменённых строк. Растеризация — CoreText. Весь интерфейс (полоса вкладок, баннеры,
-подтверждения) — та же сетка ячеек. Шейпинга и лигатур нет.
+## Context
+We need low latency, high throughput and a small client footprint. UI frameworks (egui, iced)
+add their own text layout, their own buffers and full redraws.
 
-## Последствия
-Один конвейер отрисовки, никаких лишних библиотек. Сложные формы и поля ввода писать самим, но их почти нет.
-Для Linux понадобится вторая реализация трейта `Renderer`.
+## Decision
+Our own thin Metal renderer (`ferma-render`): a glyph atlas, cell instances, one pass per frame,
+redrawing only changed rows. Rasterization is CoreText. The whole UI (tab bar, banners,
+confirmations) is the same cell grid. No shaping and no ligatures.
 
-## Отвергнутые варианты
-- `wgpu`: переносимо, но больше постоянной памяти и слой абстракции.
-- egui/iced: быстрее сделать интерфейс, но дороже по памяти и кадрам.
-- Отрисовка на процессоре (`softbuffer`): просто, но на 5K-дисплее не укладывается в бюджет кадра.
+## Consequences
+One rendering pipeline, no extra libraries. Complex forms and input fields must be written ourselves, but there are almost none.
+Linux will need a second implementation of the `Renderer` trait.
+
+## Rejected alternatives
+- `wgpu`: portable, but more constant memory and an abstraction layer.
+- egui/iced: the UI is faster to build, but costlier in memory and frames.
+- CPU rendering (`softbuffer`): simple, but on a 5K display it does not fit the frame budget.

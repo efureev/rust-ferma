@@ -1,0 +1,86 @@
+# Ferma
+
+[English](README.md) · **Русский**
+
+![Ferma: вкладки с сессиями и статусами агентов, fermactl list и fermactl stats](docs/img/hero.png)
+
+Эмулятор терминала для macOS на Rust для долгих консольных команд и AI-агентов (Claude Code).
+Главное: малый расход памяти, высокая скорость и ноль затрат в простое. Сессии работают в фоновом
+процессе `fermad`, поэтому переживают закрытие окна.
+
+**Статус:** этап 6 — совместимость и выпуск. Ядро, фоновый процесс, окно с вкладками, статусы агентов,
+уведомления и история в три уровня работают; результаты замеров — в [docs/testing.ru.md](docs/testing.ru.md).
+
+## Сборка и запуск
+
+Нужны Rust 1.100+ и Xcode Command Line Tools (компилятор Metal для заранее собранного шейдера).
+
+```sh
+scripts/bundle.sh            # target/Ferma.app: окно, fermad и fermactl, подпись ad-hoc
+open target/Ferma.app
+```
+
+Для разработки: `cargo run -p ferma-app --bin ferma` (без пакета нет уведомлений macOS).
+
+## Агенты
+
+Статусы сессий приходят от хуков агента. `fermactl hooks print` печатает фрагмент настроек хуков
+(UserPromptSubmit, Notification, Stop, SessionEnd); его нужно добавить в настройки агента. Вне Ferma
+`fermactl status` ничего не делает и завершается с кодом 0.
+
+```sh
+fermactl new --name review -- claude        # новая вкладка с агентом
+fermactl list                               # сессии и их статусы
+fermactl attach 2                           # посмотреть сессию в другом терминале (Ctrl+] — выйти)
+```
+
+## Настройки
+
+`~/.config/ferma/config.toml`, все ключи необязательны:
+
+```toml
+font = "Menlo"
+font_size = 13
+theme = "dark"              # или "light"
+option_as_meta = "left"     # "right", "both", "none"
+command = []                # команда новых вкладок, по умолчанию login-шелл
+cursor_blink = false        # мигание курсора, только при фокусе окна
+notifications.enabled = true
+
+[history]
+hot_rows = 2000             # строк над экраном в памяти; ячеек не больше 16 МиБ
+warm_mb = 8                 # тёплый уровень на сессию
+warm_total_mb = 64
+cold_mb = 1024              # на диске, на сессию
+disk = true
+
+[session]
+kill_grace = 3              # секунды между SIGHUP, SIGTERM и SIGKILL
+idle_after = 5              # тишина, после которой сессия «простаивает»
+
+[colors]
+background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
+```
+
+## Документация
+
+У каждого документа есть английская версия рядом (`*.md` без `.ru`).
+
+| Документ | О чём |
+|---|---|
+| [docs/tz.ru.md](docs/tz.ru.md) | Техническое задание: функциональные и нефункциональные требования, приёмка, этапы |
+| [docs/architecture.ru.md](docs/architecture.ru.md) | Процессы, потоки, крейты, протокол, отрисовка, вкладки, статусы агентов |
+| [docs/memory-model.ru.md](docs/memory-model.ru.md) | Ячейки, страницы, стили, три уровня истории, бюджеты |
+| [docs/testing.ru.md](docs/testing.ru.md) | Слои тестов и методики замеров для каждого нефункционального требования |
+| [docs/adr/](docs/adr/) | Принятые архитектурные решения |
+| [docs/glossary.ru.md](docs/glossary.ru.md) | Термины |
+| [docs/checklist.md](docs/checklist.md) | Проверки перед «готово» в зависимости от затронутой области |
+| [REVIEW.md](REVIEW.md) | На что смотрит рецензент |
+
+## Состав
+
+| Программа | Роль |
+|---|---|
+| `ferma` | Окно на AppKit и Metal: вкладки, отрисовка, ввод, уведомления |
+| `fermad` | Фоновый процесс: PTY, состояние экранов, история, статусы |
+| `fermactl` | Командная строка: управление сессиями, статусы из хуков агентов |

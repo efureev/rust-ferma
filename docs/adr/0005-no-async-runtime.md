@@ -1,19 +1,21 @@
-# ADR-0005. Без async-рантайма: один поток ввода-вывода на mio
+# ADR-0005. No async runtime: one I/O thread on mio
 
-Статус: принято, 2026-12-05.
+[Русский](0005-no-async-runtime.ru.md) · **English**
 
-## Контекст
-Все источники событий — дескрипторы (PTY, сокеты) и сигналы. Требования: ноль пробуждений в простое,
-ноль выделений на горячем пути, предсказуемая справедливость между сессиями.
+Status: accepted, 2026-12-05.
 
-## Решение
-В `fermad` один поток ввода-вывода на `mio` обслуживает все PTY и сокеты, плюс поток истории с очередью.
-Таймеров нет, только дедлайны в тайм-ауте `poll`.
+## Context
+All event sources are descriptors (PTY, sockets) and signals. Requirements: zero wakeups when idle,
+zero allocations on the hot path, predictable fairness between sessions.
 
-## Последствия
-Порядок обработки и пределы чтения видны в одном цикле (docs/architecture.md, раздел 4.2). Число потоков не
-растёт с числом сессий. Блокирующие операции на диске живут только в потоке истории.
+## Decision
+In `fermad` one I/O thread on `mio` serves all PTYs and sockets, plus a history thread with a queue.
+There are no timers, only deadlines in the `poll` timeout.
 
-## Отвергнутые варианты
-- tokio: лишние выделения на задачах, свои таймеры и потоки, сложнее гарантировать ноль пробуждений.
-- Поток на сессию: проще код, но потоки и стеки растут с числом сессий.
+## Consequences
+Processing order and read limits are visible in one loop (docs/architecture.md, section 4.2). The number of threads does not
+grow with the number of sessions. Blocking disk operations live only in the history thread.
+
+## Rejected alternatives
+- tokio: extra allocations on tasks, its own timers and threads, harder to guarantee zero wakeups.
+- A thread per session: simpler code, but threads and stacks grow with the number of sessions.

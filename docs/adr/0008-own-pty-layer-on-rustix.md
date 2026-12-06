@@ -1,21 +1,23 @@
-# ADR-0008. Своя обёртка PTY на rustix
+# ADR-0008. Own PTY wrapper on rustix
 
-Статус: принято, 2026-12-05.
+[Русский](0008-own-pty-layer-on-rustix.ru.md) · **English**
 
-## Контекст
-Нужны неблокирующий мастер в `mio`, управление группами процессов, точная эскалация сигналов и сведения о
-процессах macOS. `portable-pty` скрывает эти детали за своим интерфейсом и тянет лишнее для Windows.
+Status: accepted, 2026-12-05.
 
-## Решение
-`ferma-pty` на `libc`: `posix_openpt`, запуск через `std::process::Command` с `pre_exec` (`setsid`,
-`TIOCSCTTY`, сброс сигналов), сигналы группам, `proc_pidinfo`.
+## Context
+We need a non-blocking master in `mio`, process group control, precise signal escalation and macOS process
+information. `portable-pty` hides these details behind its own interface and pulls in extras for Windows.
 
-Уточнение при реализации (этап 2): `rustix` не понадобился — нужных вызовов в нём либо нет
-(`TIOCPTYGNAME`, `proc_pidinfo`), либо они не короче прямых вызовов `libc`. `Command` берёт на себя
-подготовку argv, окружения и закрытие дескрипторов; свой `fork` не нужен.
+## Decision
+`ferma-pty` on `libc`: `posix_openpt`, spawning via `std::process::Command` with `pre_exec` (`setsid`,
+`TIOCSCTTY`, signal reset), signals to groups, `proc_pidinfo`.
 
-## Последствия
-Немного `unsafe` в одном крейте, за трейтом `Pty`. Linux-реализация почти совпадает с macOS.
+Clarification during implementation (stage 2): `rustix` turned out to be unnecessary: the needed calls are either missing from it
+(`TIOCPTYGNAME`, `proc_pidinfo`) or no shorter than direct `libc` calls. `Command` takes care of
+preparing argv and the environment and closing descriptors; our own `fork` is not needed.
 
-## Отвергнутые варианты
-- `portable-pty`: быстрее начать, меньше контроля над дескрипторами и процессами.
+## Consequences
+A little `unsafe` in one crate, behind the `Pty` trait. The Linux implementation almost matches macOS.
+
+## Rejected alternatives
+- `portable-pty`: quicker to start, less control over descriptors and processes.
