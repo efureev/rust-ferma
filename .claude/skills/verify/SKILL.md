@@ -63,7 +63,7 @@ description: Проверка Ferma своими глазами перед «г�
 1. `FERMA_DEBUG_SETTINGS=<раздел или номер>` открывает окно на старте; с `FERMA_DEBUG_SNAPSHOT=x.png` рядом пишется
    `x-settings.png` (`screencapture` без разрешения на запись экрана не работает). Посмотри каждый раздел: подписи не
    обрезаны, значения — из файла.
-2. `FERMA_DEBUG_SETTINGS_SET` — строки `имя=значение` (theme, font, font_size, blink, command, hot_rows, background):
+2. `FERMA_DEBUG_SETTINGS_SET` — строки `имя=значение` (theme, font, font_size, blink, command, hot_rows, warm_total_mb, background):
    элементы выставляются как щелчком и проходят тот же обработчик. Готово, когда в файле изменились только эти строки
    и комментарии на месте, окно показывает новое, а сессия, запущенная до изменения, отвечает на OSC 11 новым фоном.
    Неверное значение (`hot_rows=lots`) файл не меняет.
