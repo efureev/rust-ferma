@@ -3,7 +3,7 @@
 **English** · [Русский](roadmap.ru.md)
 
 Where to grow after the first release (0.1.0, stages 1–6 of [tz.md](tz.md)). The order follows the value for
-the main use: long-running commands and AI agents on a Mac, all day. Every item names a requirement of the
+the main use: long-running commands and AI agents (Claude Code first of all) on a Mac, all day. Every item names a requirement of the
 specification; a new one is added to the specification before the work starts.
 
 ## Where Ferma stands (2026-12-07)
@@ -44,17 +44,33 @@ Ferma becomes the terminal it is developed in.
 | Rewrapping lines when the width changes | FR-VT-13 | Recordings of `ls`, `git log`, Claude Code look the same after a resize there and back |
 | OSC 133 prompt marks: jumping between commands, exit code and duration of each | FR-HIS-8 | Cmd+↑/↓ walks the commands; marks cost no memory beyond the history budget |
 
-## 2. An agent control centre (what sets Ferma apart)
+## 2. Claude Code and other agents — the main thing
 
-No terminal shows ten agents as one picture. This is the main reason to choose Ferma.
+Ferma exists to keep a dozen agents open and lose none of them. The AI stays outside (the specification,
+section 3): Ferma does not call models; it reads what the agent reports itself — hooks, the status line, the
+output, OSC sequences — and sends nothing anywhere.
+
+**There already:** statuses "working", "waiting for input", "turn done", "idle", "exited" from the UserPromptSubmit, Notification, Stop and
+SessionEnd hooks (`fermactl hooks print`) and from an output heuristic; macOS notifications and OSC 9/777; the
+Dock badge; Cmd+J to the next waiting tab; `fermactl new -- claude`, `list`, `attach`, `send`; Shift+Enter,
+Ctrl+V and synchronized output, which keeps Claude Code's screen from flickering.
 
 | What | Requirement | Done when |
 |---|---|---|
-| Overview panel: every session with status, folder, duration, CPU and memory of its processes | FR-TAB-12, FR-SES-8 | Opens within a frame; updates once a second, only while seen |
-| Soft session limits: priority, QoS class, memory limit | FR-SES-9 | A build in one tab does not slow typing in another (NFR-PERF-6) |
-| A new session in its own git worktree with one command | FR-AG-8 | `fermactl new --worktree <branch> -- claude`; closing offers to remove the worktree |
-| Detaching a tab and bringing it back from a list | FR-TAB-10 | The session lives without a window; `fermactl list` and the overview panel see it |
-| Notifications with actions: "open the tab", "reply" | FR-AG-5, extended | The reply goes to the session without opening a window |
+| `fermactl hooks install`: hooks into `~/.claude/settings.json` with one command, showing the change and asking; `hooks uninstall` | FR-AG-3, extended | The user's own hooks stay; a second run changes nothing |
+| A status of its own for "waiting for permission": which tool and which command; such tabs come first for Cmd+J | FR-AG-1, FR-AG-7, extended | A permission request in Claude Code changes the icon within a frame; the notification names the command |
+| What the agent is doing now: the tool and file from the PreToolUse and PostToolUse hooks under the tab title ("editing term.rs", "cargo test, 2 min") | new | The caption changes on the hook event, no polling; zero frames for a tab not seen |
+| The status line: `fermactl statusline` as Claude Code's `statusLine` prints the line and passes `fermad` the model, context use, cost and changed lines | new | The same data shows in the tab and in the overview panel; local only |
+| An agent overview panel: status, folder, branch, model, context, cost, duration, CPU and memory of the processes | FR-TAB-12, FR-SES-8 | Opens within a frame; waiting agents on top; updates only while seen |
+| Turn marks: where each `UserPromptSubmit` is in the history, to jump between one's requests to the agent as between shell prompts | FR-HIS-8, extended | Cmd+↑/↓ walks the requests, in the warm and cold tiers too |
+| Resuming: a tab remembers Claude Code's `session_id` and folder; after closing or a reboot, "Continue" runs `claude --resume` there | FR-SES-11, extended | After a Mac reboot the agent tabs come back with their conversations |
+| Agents in parallel: a new session in its own git worktree with one command; closing offers to remove the worktree | FR-AG-8 | `fermactl new --worktree <branch> -- claude` |
+| OSC 9;4 progress in the tab bar | new | The progress strip is a layer and does not redraw text |
+| Actions in a notification: "open the tab", "reply"; the reply goes to the session | FR-AG-5, extended | The reply arrives without opening a window |
+| Input for agents: pasting a picture from the clipboard, dropping files as paths, Shift+Enter, Option as Meta — an AppKit scenario for each | FR-IN-*, AT-5 | The scenarios pass; a recording of real Claude Code output in `tests/fixtures/` |
+| The cost of a dozen agents: 10 Claude Code tabs, all working; background tabs are not drawn | NFR-IDLE-4, a new NFR | CPU of the window and `fermad` with 10 working agents in testing.md; no more than one agent's × 10 |
+| Soft session limits: priority and QoS class for an agent's builds | FR-SES-9 | A build in one tab does not slow typing in another (NFR-PERF-6) |
+| Detaching an agent's tab and bringing it back from a list | FR-TAB-10 | The agent works without a window; the overview panel and `fermactl list` see it |
 
 ## 3. Looks
 
