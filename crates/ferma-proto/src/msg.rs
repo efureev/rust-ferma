@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -379,7 +379,11 @@ pub enum Msg<'a> {
     ClearHistory {
         session: u32,
     },
+    /// A window shows its tabs (FR-WIN-4): `adopt` non-zero takes that tab into a new
+    /// window; otherwise `window` (0: any) is a window no client shows yet, or a new one.
     WindowAttach {
+        window: u32,
+        adopt: u32,
         cols: u16,
         rows: u16,
     },
@@ -397,6 +401,16 @@ pub enum Msg<'a> {
     TabMove {
         session: u32,
         index: u32,
+    },
+    /// Moves a tab into another window at `index` (FR-WIN-4).
+    TabToWindow {
+        session: u32,
+        window: u32,
+        index: u32,
+    },
+    /// This window closes; its tabs go to window `into` (FR-WIN-4).
+    WindowClose {
+        into: u32,
     },
     Shutdown,
     /// The settings file changed: fermad reads it again (FR-CFG-3).
@@ -428,9 +442,12 @@ pub enum Msg<'a> {
         request: u32,
         utf8: &'a str,
     },
-    /// Tabs in order and the active one.
+    /// Tabs of this window in order and the active one; `unclaimed` windows with
+    /// tabs that no client shows (to open on start, FR-WIN-4).
     WindowState {
+        window: u32,
         active: u32,
+        unclaimed: u16,
         tabs: List<'a>,
     },
     /// `TabClose` needs a confirmation: something runs in the session.
@@ -470,6 +487,8 @@ mod ty {
     pub const PASTE: u16 = 23;
     pub const RELOAD_SETTINGS: u16 = 24;
     pub const APPEARANCE: u16 = 25;
+    pub const TAB_TO_WINDOW: u16 = 26;
+    pub const WINDOW_CLOSE: u16 = 27;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -516,6 +535,8 @@ impl<'a> Msg<'a> {
             Msg::Shutdown => SHUTDOWN,
             Msg::ReloadSettings => RELOAD_SETTINGS,
             Msg::Appearance { .. } => APPEARANCE,
+            Msg::TabToWindow { .. } => TAB_TO_WINDOW,
+            Msg::WindowClose { .. } => WINDOW_CLOSE,
             Msg::Welcome { .. } => WELCOME,
             Msg::Error { .. } => ERROR,
             Msg::Done => DONE,
@@ -587,10 +608,22 @@ impl<'a> Msg<'a> {
                 put_u16(out, span.to_col);
                 put_u8(out, span.rect as u8);
             }
-            Msg::WindowAttach { cols, rows } | Msg::TabNew { cols, rows } => {
+            Msg::WindowAttach { window, adopt, cols, rows } => {
+                put_u32(out, window);
+                put_u32(out, adopt);
                 put_u16(out, cols);
                 put_u16(out, rows);
             }
+            Msg::TabNew { cols, rows } => {
+                put_u16(out, cols);
+                put_u16(out, rows);
+            }
+            Msg::TabToWindow { session, window, index } => {
+                put_u32(out, session);
+                put_u32(out, window);
+                put_u32(out, index);
+            }
+            Msg::WindowClose { into } => put_u32(out, into),
             Msg::TabClose { session, force } => {
                 put_u32(out, session);
                 put_u8(out, force as u8);
@@ -614,8 +647,10 @@ impl<'a> Msg<'a> {
                 put_u32(out, request);
                 put_str(out, utf8);
             }
-            Msg::WindowState { active, tabs } => {
+            Msg::WindowState { window, active, unclaimed, tabs } => {
+                put_u32(out, window);
                 put_u32(out, active);
+                put_u16(out, unclaimed);
                 tabs.encode(out);
             }
             Msg::ConfirmClose { session, what } => {
@@ -679,7 +714,9 @@ impl<'a> Msg<'a> {
                     rect: d.bool()?,
                 },
             },
-            WINDOW_ATTACH => Msg::WindowAttach { cols: d.u16()?, rows: d.u16()? },
+            WINDOW_ATTACH => Msg::WindowAttach { window: d.u32()?, adopt: d.u32()?, cols: d.u16()?, rows: d.u16()? },
+            TAB_TO_WINDOW => Msg::TabToWindow { session: d.u32()?, window: d.u32()?, index: d.u32()? },
+            WINDOW_CLOSE => Msg::WindowClose { into: d.u32()? },
             TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
             TAB_CLOSE => Msg::TabClose { session: d.u32()?, force: d.bool()? },
             TAB_MOVE => Msg::TabMove { session: d.u32()?, index: d.u32()? },
@@ -690,7 +727,9 @@ impl<'a> Msg<'a> {
             SCREEN => Msg::Screen(ScreenUpdate::decode(d)?),
             SESSION_EVENT => Msg::SessionEvent { session: d.u32()?, event: Event::decode(d)? },
             TEXT => Msg::Text { request: d.u32()?, utf8: d.str()? },
-            WINDOW_STATE => Msg::WindowState { active: d.u32()?, tabs: List::decode(d)? },
+            WINDOW_STATE => {
+                Msg::WindowState { window: d.u32()?, active: d.u32()?, unclaimed: d.u16()?, tabs: List::decode(d)? }
+            }
             CONFIRM_CLOSE => Msg::ConfirmClose { session: d.u32()?, what: d.str()? },
             PASTE_TAKEN => Msg::PasteTaken { session: d.u32()? },
             other => return Err(ProtoError::UnknownType(other)),

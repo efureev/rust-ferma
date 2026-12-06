@@ -57,7 +57,7 @@ define_class!(
             if let Some(session) =
                 id.strip_prefix("session-").and_then(|s| s.split('-').next()).and_then(|s| s.parse().ok())
             {
-                dispatch2::DispatchQueue::main().exec_async(move || app::later(move |a| a.focus_session(session)));
+                dispatch2::DispatchQueue::main().exec_async(move || app::focus_anywhere(session));
             }
             handler.call(());
         }

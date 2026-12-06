@@ -68,7 +68,7 @@ define_class!(
     unsafe impl NSWindowDelegate for Target {
         #[unsafe(method(windowWillClose:))]
         fn windowWillClose(&self, _n: &NSNotification) {
-            app::later(|a| a.settings_closed());
+            app::later_settings(|a| a.settings_closed());
         }
     }
 
@@ -76,35 +76,35 @@ define_class!(
         /// Any control: the window reads all of them and saves what changed.
         #[unsafe(method(changed:))]
         fn changed(&self, _sender: Option<&AnyObject>) {
-            app::later(|a| a.settings_edited());
+            app::later_settings(|a| a.settings_edited());
         }
 
         /// The pane switcher above the panes.
         #[unsafe(method(pane:))]
         fn pane(&self, _sender: Option<&AnyObject>) {
-            app::later(|a| a.settings_pane());
+            app::later_settings(|a| a.settings_pane());
         }
 
         /// The stepper next to the font size.
         #[unsafe(method(stepped:))]
         fn stepped(&self, _sender: Option<&AnyObject>) {
-            app::later(|a| a.settings_stepped());
+            app::later_settings(|a| a.settings_stepped());
         }
 
         #[unsafe(method(themeColors:))]
         fn themeColors(&self, _sender: Option<&AnyObject>) {
-            app::later(|a| a.settings_theme_colors());
+            app::later_settings(|a| a.settings_theme_colors());
         }
 
         #[unsafe(method(openFile:))]
         fn openFile(&self, _sender: Option<&AnyObject>) {
-            app::later(|a| a.settings_open_file());
+            app::later_settings(|a| a.settings_open_file());
         }
 
         /// Cmd+W reaches the window delegate when this window is key.
         #[unsafe(method(closeTab:))]
         fn closeTab(&self, _sender: Option<&AnyObject>) {
-            app::later(|a| a.settings_close());
+            app::later_settings(|a| a.settings_close());
         }
     }
 );

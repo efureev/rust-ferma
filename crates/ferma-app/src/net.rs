@@ -57,23 +57,27 @@ pub struct Shared {
     pub active: u32,
     pub tabs_changed: bool,
     pub notes: Vec<Note>,
+    /// The tab group of this window in fermad and windows no one shows (FR-WIN-4).
+    pub window: u32,
+    pub unclaimed: u16,
 }
 
 pub type SharedRef = Arc<Mutex<Shared>>;
 
-static SCHEDULED: AtomicBool = AtomicBool::new(false);
-
-/// Runs `wake` on the main thread once for any number of updates in a row.
-fn schedule(wake: fn()) {
-    if !SCHEDULED.swap(true, Ordering::AcqRel) {
+/// Runs the window's wake-up on the main thread once for any number of updates in a
+/// row; every window has its own connection and flag.
+fn schedule(scheduled: &Arc<AtomicBool>, wid: usize) {
+    if !scheduled.swap(true, Ordering::AcqRel) {
+        let flag = Arc::clone(scheduled);
         dispatch2::DispatchQueue::main().exec_async(move || {
-            SCHEDULED.store(false, Ordering::Release);
-            wake();
+            flag.store(false, Ordering::Release);
+            crate::app::wake(wid);
         });
     }
 }
 
-pub fn spawn(mut conn: Conn, shared: SharedRef, wake: fn()) {
+pub fn spawn(mut conn: Conn, shared: SharedRef, wid: usize) {
+    let scheduled = Arc::new(AtomicBool::new(false));
     std::thread::Builder::new()
         .name("ferma-net".into())
         .spawn(move || {
@@ -85,7 +89,7 @@ pub fn spawn(mut conn: Conn, shared: SharedRef, wake: fn()) {
                         s.notes.push(Note::Error(format!("connection to fermad lost: {e}")));
                         s.notes.push(Note::Disconnected);
                         drop(s);
-                        schedule(wake);
+                        schedule(&scheduled, wid);
                         return;
                     }
                 };
@@ -104,7 +108,9 @@ pub fn spawn(mut conn: Conn, shared: SharedRef, wake: fn()) {
                             s.screen_pending = true;
                         }
                     }
-                    Msg::WindowState { active, tabs } => {
+                    Msg::WindowState { window, active, unclaimed, tabs } => {
+                        s.window = window;
+                        s.unclaimed = unclaimed;
                         s.active = active;
                         s.tabs = tabs
                             .sessions()
@@ -146,7 +152,7 @@ pub fn spawn(mut conn: Conn, shared: SharedRef, wake: fn()) {
                     _ => {}
                 }
                 drop(s);
-                schedule(wake);
+                schedule(&scheduled, wid);
             }
         })
         .expect("network thread");

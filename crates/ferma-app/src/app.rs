@@ -30,34 +30,74 @@ use crate::notify;
 use crate::settings::SettingsWindow;
 use crate::view::{FermaView, WindowDelegate};
 
-type Deferred = Box<dyn FnOnce(&mut App)>;
+/// The windows of the app (FR-WIN-4), by window number; a closed window leaves None
+/// so that a late call for it finds nothing instead of another window.
+type Apps = Vec<Option<App>>;
+type Deferred = Box<dyn FnOnce(&mut Apps)>;
 
 thread_local! {
-    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static APPS: RefCell<Apps> = const { RefCell::new(Vec::new()) };
     static DEFERRED: RefCell<Vec<Deferred>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn install(app: App) {
-    APP.with(|a| *a.borrow_mut() = Some(app));
+/// Which window a call is for.
+#[derive(Clone, Copy)]
+enum To {
+    Window(usize),
+    /// The key window, else the main one, else a shown one, else any.
+    Front,
+    /// The window that holds the settings window, else the front one.
+    Settings,
 }
 
-/// Runs `f` with the app unless it is already borrowed further up the stack
-/// (AppKit calls back into the view from inside our own calls).
-pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
-    APP.with(|cell| {
+fn pick(apps: &mut Apps, to: To) -> Option<&mut App> {
+    let index = match to {
+        To::Window(w) => Some(w),
+        To::Settings => apps.iter().position(|a| a.as_ref().is_some_and(|a| a.settings.is_some())),
+        To::Front => None,
+    };
+    let index = index.or_else(|| {
+        let by = |p: &dyn Fn(&App) -> bool| apps.iter().position(|a| a.as_ref().is_some_and(p));
+        by(&|a| a.window.as_ref().is_some_and(|w| w.isKeyWindow()))
+            .or_else(|| by(&|a| a.window.as_ref().is_some_and(|w| w.isMainWindow())))
+            .or_else(|| by(&|a| a.window_shown))
+            .or_else(|| by(&|_| true))
+    })?;
+    apps.get_mut(index)?.as_mut()
+}
+
+/// The number the next installed window gets.
+pub fn next_window_number() -> usize {
+    APPS.with(|a| a.borrow().len())
+}
+
+pub fn install(app: App) {
+    APPS.with(|a| a.borrow_mut().push(Some(app)));
+}
+
+fn with_to<R>(to: To, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APPS.with(|cell| {
         let mut b = cell.try_borrow_mut().ok()?;
-        b.as_mut().map(f)
+        pick(&mut b, to).map(f)
     })
 }
 
-/// Like [`with`], but when the app is busy the call runs a moment later.
-pub fn later(f: impl FnOnce(&mut App) + 'static) {
+/// Runs `f` with the front window unless the windows are already borrowed further up
+/// the stack (AppKit calls back into the view from inside our own calls).
+pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    with_to(To::Front, f)
+}
+
+pub fn with_window<R>(wid: usize, f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    with_to(To::Window(wid), f)
+}
+
+/// Runs `f` with all windows now, or a moment later when they are busy.
+pub fn later_global(f: impl FnOnce(&mut Apps) + 'static) {
     let mut f = Some(f);
-    let done = APP.with(|cell| match cell.try_borrow_mut() {
+    let done = APPS.with(|cell| match cell.try_borrow_mut() {
         Ok(mut b) => {
-            if let Some(a) = b.as_mut() {
-                (f.take().unwrap())(a);
-            }
+            (f.take().unwrap())(&mut b);
             true
         }
         Err(_) => false,
@@ -68,21 +108,160 @@ pub fn later(f: impl FnOnce(&mut App) + 'static) {
     }
 }
 
+fn later_to(to: To, f: impl FnOnce(&mut App) + 'static) {
+    later_global(move |apps| {
+        if let Some(a) = pick(apps, to) {
+            f(a);
+        }
+    });
+}
+
+/// Like [`with`], but when the windows are busy the call runs a moment later.
+pub fn later(f: impl FnOnce(&mut App) + 'static) {
+    later_to(To::Front, f);
+}
+
+pub fn later_window(wid: usize, f: impl FnOnce(&mut App) + 'static) {
+    later_to(To::Window(wid), f);
+}
+
+/// For the settings window: its controls belong to whichever window holds it.
+pub fn later_settings(f: impl FnOnce(&mut App) + 'static) {
+    later_to(To::Settings, f);
+}
+
+pub fn later_all(f: impl Fn(&mut App) + 'static) {
+    later_global(move |apps| apps.iter_mut().flatten().for_each(&f));
+}
+
 fn run_deferred() {
     let pending: Vec<Deferred> = DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut()));
     for f in pending {
-        later(f);
+        later_global(f);
     }
 }
 
-/// Called on the main thread when the network thread has news.
-pub fn wake() {
-    let confirms = with(|a| a.on_network()).unwrap_or_default();
+/// Called on the main thread when the network thread of window `wid` has news.
+pub fn wake(wid: usize) {
+    let confirms = with_window(wid, |a| a.on_network()).unwrap_or_default();
     for (session, what) in confirms {
         if confirm_close(&what) {
-            with(|a| a.send(&Msg::TabClose { session, force: true }));
+            with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
         }
     }
+}
+
+/// Opens another window with its own connection to fermad (FR-WIN-4); `adopt`
+/// non-zero takes that tab into it, otherwise it shows a window no one shows yet
+/// or a new one with a shell.
+pub fn open_new_window(adopt: u32) {
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let (config, dark) =
+            with(|a| (a.config.clone(), a.system_dark)).unwrap_or_else(|| (ferma_config::load().0, false));
+        let opened = ferma_client::Conn::connect(&ferma_client::socket_path()).and_then(|mut conn| {
+            conn.hello(ferma_proto::ClientKind::Window).map_err(std::io::Error::other)?;
+            let writer = conn.writer()?;
+            Ok((conn, writer))
+        });
+        let (conn, writer) = match opened {
+            Ok(c) => c,
+            Err(e) => {
+                with(|a| {
+                    a.banner = Some(format!("cannot open a window: {e}"));
+                    a.redraw(false);
+                });
+                return;
+            }
+        };
+        let shared = std::sync::Arc::new(std::sync::Mutex::new(crate::net::Shared::default()));
+        let wid = next_window_number();
+        crate::net::spawn(conn, std::sync::Arc::clone(&shared), wid);
+        let mut app = App::new(mtm, config, Vec::new(), shared, writer, wid);
+        app.adopt = adopt;
+        app.system_dark = dark;
+        install(app);
+        with_window(wid, |a| {
+            a.send(&Msg::Appearance { dark });
+            a.open_window();
+        });
+    });
+}
+
+/// The red button, or the last tab of a window closed: with another window shown this
+/// window goes and its tabs move into that one (no session ends); the last window only
+/// hides, as before (FR-WIN-3).
+pub fn request_close(wid: usize) {
+    later_global(move |apps| {
+        let into = apps.iter().flatten().find(|a| a.wid != wid && a.window_shown).map(|a| (a.wid, a.window_id));
+        let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
+        let Some((other, into)) = into else {
+            me.hide_window();
+            return;
+        };
+        let settings = me.settings.take();
+        me.close_for_good(into);
+        apps[wid] = None;
+        // The settings window stays open; another window holds it now.
+        if let Some(o) = apps.get_mut(other).and_then(Option::as_mut) {
+            o.settings = o.settings.take().or(settings);
+        }
+        set_badge(apps);
+    });
+}
+
+/// Window → Merge All Windows: every tab into the front window.
+pub fn merge_all() {
+    later_global(|apps| {
+        let Some(front) = pick(apps, To::Front).map(|a| (a.wid, a.window_id)) else { return };
+        for i in 0..apps.len() {
+            if i == front.0 {
+                continue;
+            }
+            if let Some(a) = apps[i].as_mut() {
+                let settings = a.settings.take();
+                a.close_for_good(front.1);
+                apps[i] = None;
+                if let Some(f) = apps[front.0].as_mut() {
+                    f.settings = f.settings.take().or(settings);
+                }
+            }
+        }
+        set_badge(apps);
+    });
+}
+
+/// A tab dragged out of window `wid` and let go at `at` (screen points): into the
+/// tab bar of the window there, else into a new window (FR-WIN-4).
+pub fn drop_tab(wid: usize, session: u32, at: NSPoint) {
+    later_global(move |apps| {
+        let target =
+            apps.iter().flatten().filter(|a| a.wid != wid).find_map(|a| a.drop_index(at).map(|i| (a.window_id, i)));
+        let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
+        match target {
+            Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
+            // Its only tab: a new window would leave this one empty for nothing.
+            None if me.tab_count() > 1 => open_new_window(session),
+            None => {}
+        }
+    });
+}
+
+/// A notification click: the window that has the tab shows it.
+pub fn focus_anywhere(session: u32) {
+    later_global(move |apps| {
+        let owner = apps.iter().position(|a| a.as_ref().is_some_and(|a| a.has_tab(session)));
+        if let Some(a) = pick(apps, owner.map_or(To::Front, To::Window)) {
+            a.focus_session(session);
+        }
+    });
+}
+
+/// The Dock badge counts waiting tabs of every window (FR-AG-6).
+fn set_badge(apps: &Apps) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let waiting = apps.iter().flatten().map(App::waiting_count).sum();
+    notify::set_badge(mtm, waiting);
 }
 
 /// Smaller limits for all tabs delete history of open tabs at once (FR-HIS-3).
@@ -162,6 +341,13 @@ pub struct App {
     config_stamp: Option<(SystemTime, u64)>,
     /// The system appearance is dark, for theme = "system" (FR-CFG-4).
     system_dark: bool,
+    /// Number of this window in the app (FR-WIN-4) and its tab group in fermad.
+    wid: usize,
+    window_id: u32,
+    /// A tab to take into this window when it first shows (FR-WIN-4).
+    adopt: u32,
+    /// The first window opens the windows fermad still keeps from the last run.
+    restore: bool,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
@@ -173,7 +359,14 @@ const LEFT_OPTION: usize = 0x20;
 const RIGHT_OPTION: usize = 0x40;
 
 impl App {
-    pub fn new(mtm: MainThreadMarker, config: Config, warnings: Vec<String>, shared: SharedRef, writer: Writer) -> App {
+    pub fn new(
+        mtm: MainThreadMarker,
+        config: Config,
+        warnings: Vec<String>,
+        shared: SharedRef,
+        writer: Writer,
+        wid: usize,
+    ) -> App {
         let scale = objc2_app_kit::NSScreen::mainScreen(mtm).map_or(2.0, |s| s.backingScaleFactor()) as f32;
         let renderer = Renderer::new(&config.font, config.font_size, scale).unwrap_or_else(|e| {
             eprintln!("ferma: {e}");
@@ -218,6 +411,10 @@ impl App {
             settings: None,
             config_stamp: settings_stamp(),
             system_dark: system_is_dark(mtm),
+            wid,
+            window_id: 0,
+            adopt: 0,
+            restore: wid == 0,
         }
     }
 
@@ -256,14 +453,14 @@ impl App {
         window.setTitle(&NSString::from_str("Ferma"));
         window.setTabbingMode(NSWindowTabbingMode::Disallowed);
         window.setContentMinSize(NSSize::new(320.0, 160.0));
-        let view = FermaView::new(mtm, rect);
+        let view = FermaView::new(mtm, rect, self.wid);
         let layer = CAMetalLayer::new();
         self.renderer.configure_layer(&layer);
         view.setLayer(Some(&layer));
         view.setWantsLayer(true);
         // SAFETY: a standard pasteboard type constant.
         view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
-        let delegate = WindowDelegate::new(mtm);
+        let delegate = WindowDelegate::new(mtm, self.wid);
         window.setContentView(Some(&view));
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
         window.setAcceptsMouseMovedEvents(true);
@@ -289,7 +486,8 @@ impl App {
         self.update_layout();
         let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
         self.sent_size = None;
-        self.send(&Msg::WindowAttach { cols, rows });
+        let adopt = std::mem::take(&mut self.adopt);
+        self.send(&Msg::WindowAttach { window: self.window_id, adopt, cols, rows });
     }
 
     pub fn hide_window(&mut self) {
@@ -373,7 +571,7 @@ impl App {
         self.blink_off = false;
         self.blink_gen = self.blink_gen.wrapping_add(1);
         if self.blinking() {
-            schedule_blink(self.blink_gen);
+            schedule_blink(self.wid, self.blink_gen);
         }
     }
 
@@ -383,7 +581,7 @@ impl App {
         }
         self.blink_off = !self.blink_off;
         self.redraw(false);
-        schedule_blink(generation);
+        schedule_blink(self.wid, generation);
     }
 
     pub fn occlusion_changed(&mut self) {
@@ -439,6 +637,12 @@ impl App {
             && let Some(rgba) = self.renderer.render_to_rgba()
         {
             let png = ferma_render::png::encode_rgba(self.layout.width as usize, self.layout.height as usize, &rgba);
+            // Windows after the first write x-1.png, x-2.png, …
+            let mut path = std::path::PathBuf::from(path);
+            if self.wid > 0 {
+                let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                path = path.with_file_name(format!("{stem}-{}.png", self.wid));
+            }
             let _ = std::fs::write(path, png);
         }
         if owed || network {
@@ -520,10 +724,20 @@ impl App {
         if let Some(w) = &self.window {
             w.setTitle(&NSString::from_str(if title.is_empty() { "Ferma" } else { &title }));
         }
-        notify::set_badge(self.mtm, waiting);
+        let _ = waiting;
+        later_global(|apps| set_badge(apps));
+        self.window_id = self.shared.lock().unwrap().window;
         if empty && self.window_shown {
-            // The last tab closed: close the window, keep the app (FR-WIN-3).
-            self.hide_window();
+            // The last tab closed: the window goes; the last window only hides and the
+            // app stays (FR-WIN-3).
+            request_close(self.wid);
+        }
+        // The windows fermad keeps from the last run open again (FR-WIN-4, FR-TAB-9).
+        if std::mem::take(&mut self.restore) {
+            let unclaimed = self.shared.lock().unwrap().unclaimed;
+            for _ in 0..unclaimed {
+                open_new_window(0);
+            }
         }
     }
 
@@ -982,7 +1196,7 @@ impl App {
         let done = block2::RcBlock::new(move |response: isize| {
             let Some(c) = pending.take() else { return };
             let yes = response == NSAlertFirstButtonReturn;
-            later(move |a| if yes { a.save_settings(c) } else { a.settings_revert() });
+            later_settings(move |a| if yes { a.save_settings(c) } else { a.settings_revert() });
         });
         alert.beginSheetModalForWindow_completionHandler(w.window(), Some(&done));
     }
@@ -1032,6 +1246,8 @@ impl App {
             return;
         }
         self.reload_settings();
+        // Other windows see the file changed and read it too.
+        later_all(|a| a.check_settings_file());
     }
 
     /// Ferma came to the front: an edit of the file made in an editor applies now.
@@ -1077,6 +1293,56 @@ impl App {
         let p = std::path::PathBuf::from(p);
         let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         w.snapshot(&p.with_file_name(format!("{stem}-settings.png")));
+    }
+
+    // ---- windows (FR-WIN-4) ----
+
+    pub fn tab_count(&self) -> usize {
+        self.shared.lock().unwrap().tabs.len()
+    }
+
+    pub fn has_tab(&self, session: u32) -> bool {
+        self.shared.lock().unwrap().tabs.iter().any(|t| t.id == session)
+    }
+
+    fn waiting_count(&self) -> usize {
+        self.shared.lock().unwrap().tabs.iter().filter(|t| t.status == Status::Waiting).count()
+    }
+
+    /// Where a tab let go at `at` (screen points) lands in this window: a place in the
+    /// tab bar, or the end when it falls elsewhere on the window.
+    fn drop_index(&self, at: NSPoint) -> Option<u32> {
+        let w = self.window.as_ref().filter(|_| self.window_shown)?;
+        if !objc2_foundation::NSPointInRect(at, w.frame()) {
+            return None;
+        }
+        let view = self.view.as_ref()?;
+        let p = view.convertPoint_fromView(w.convertPointFromScreen(at), None);
+        let (x, y) = (p.x as f32 * self.scale(), p.y as f32 * self.scale());
+        let hit = (y < self.layout.bar_h).then(|| self.hits.iter().find(|h| x >= h.x0 && x < h.x1)).flatten();
+        Some(hit.map_or(self.tab_count() as u32, |h| h.index as u32))
+    }
+
+    /// Window → Move Tab to New Window.
+    pub fn move_tab_to_new_window(&mut self) {
+        if self.tab_count() > 1 {
+            open_new_window(self.active());
+        } else {
+            NSBeep();
+        }
+    }
+
+    /// This window goes for good: its tabs move to window `into` in fermad, the
+    /// connection closes and the network thread ends with it.
+    fn close_for_good(&mut self, into: u32) {
+        self.send(&Msg::WindowClose { into });
+        self.writer.shutdown();
+        self.connected = false;
+        if let Some(w) = self.window.take() {
+            w.orderOut(None);
+            w.close();
+        }
+        self.window_shown = false;
     }
 
     pub fn font_step(&mut self, step: f32) {
@@ -1194,6 +1460,16 @@ impl App {
     pub fn mouse(&mut self, e: &NSEvent, kind: MouseKind) {
         let (x, y) = self.point_px(e);
         let flags = modifier_flags(e);
+        // A tab let go outside its window goes to the window there or a new one (FR-WIN-4).
+        if kind == MouseKind::Up
+            && let Some(id) = self.drag_tab
+            && (x < 0.0 || y < 0.0 || x > self.layout.width || y > self.layout.height)
+            && let Some(w) = &self.window
+        {
+            self.drag_tab = None;
+            drop_tab(self.wid, id, w.convertPointToScreen(e.locationInWindow()));
+            return;
+        }
         if y < self.layout.bar_h && !self.selecting {
             self.tab_bar_mouse(x, kind, e.clickCount());
             return;
@@ -1430,9 +1706,9 @@ fn settings_stamp() -> Option<(SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
-fn schedule_blink(generation: u64) {
+fn schedule_blink(wid: usize, generation: u64) {
     if let Ok(t) = dispatch2::DispatchTime::try_from(Duration::from_millis(500)) {
-        let _ = dispatch2::DispatchQueue::main().after(t, move || later(move |a| a.blink_tick(generation)));
+        let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, move |a| a.blink_tick(generation)));
     }
 }
 

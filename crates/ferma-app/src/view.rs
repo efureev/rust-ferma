@@ -4,7 +4,7 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
-use objc2::{ClassType, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSResponder,
     NSTextInputClient, NSView, NSWindowDelegate,
@@ -31,6 +31,7 @@ define_class!(
     #[unsafe(super(NSView, NSResponder, NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "FermaView"]
+    #[ivars = usize]
     pub struct FermaView;
 
     impl FermaView {
@@ -46,7 +47,7 @@ define_class!(
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
-            if app::with(|a| a.key_down(event)) == Some(KeyOutcome::Interpret) {
+            if app::with_window(*self.ivars(), |a| a.key_down(event)) == Some(KeyOutcome::Interpret) {
                 let events = NSArray::from_retained_slice(&[event.retain()]);
                 self.interpretKeyEvents(&events);
             }
@@ -54,110 +55,115 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
-            app::with(|a| a.mouse(event, app::MouseKind::Down));
+            app::with_window(*self.ivars(), |a| a.mouse(event, app::MouseKind::Down));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            app::with(|a| a.mouse(event, app::MouseKind::Drag));
+            app::with_window(*self.ivars(), |a| a.mouse(event, app::MouseKind::Drag));
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &NSEvent) {
-            app::with(|a| a.mouse(event, app::MouseKind::Up));
+            app::with_window(*self.ivars(), |a| a.mouse(event, app::MouseKind::Up));
         }
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &NSEvent) {
-            app::with(|a| a.mouse(event, app::MouseKind::RightDown));
+            app::with_window(*self.ivars(), |a| a.mouse(event, app::MouseKind::RightDown));
         }
 
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, event: &NSEvent) {
-            app::with(|a| a.mouse(event, app::MouseKind::RightUp));
+            app::with_window(*self.ivars(), |a| a.mouse(event, app::MouseKind::RightUp));
         }
 
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
-            app::with(|a| a.mouse(event, app::MouseKind::Move));
+            app::with_window(*self.ivars(), |a| a.mouse(event, app::MouseKind::Move));
         }
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
-            app::with(|a| a.scroll(event));
+            app::with_window(*self.ivars(), |a| a.scroll(event));
         }
 
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
         fn viewDidChangeEffectiveAppearance(&self) {
             // FR-CFG-4: light and dark follow the system when theme = "system".
-            app::later(|a| a.appearance_changed());
+            app::later_window(*self.ivars(), |a| a.appearance_changed());
         }
 
         #[unsafe(method(viewDidChangeBackingProperties))]
         fn backing_changed(&self) {
-            app::later(|a| a.backing_changed());
+            app::later_window(*self.ivars(), |a| a.backing_changed());
         }
 
         // ---- menu actions (first responder) ----
 
         #[unsafe(method(copy:))]
         fn copy(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.copy());
+            app::with_window(*self.ivars(), |a| a.copy());
         }
 
         #[unsafe(method(paste:))]
         fn paste(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.paste());
+            app::with_window(*self.ivars(), |a| a.paste());
         }
 
         #[unsafe(method(selectAll:))]
         fn select_all(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.select_all());
+            app::with_window(*self.ivars(), |a| a.select_all());
         }
 
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.new_tab());
+            app::with_window(*self.ivars(), |a| a.new_tab());
         }
 
         #[unsafe(method(closeTab:))]
         fn close_tab(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.close_tab(false));
+            app::with_window(*self.ivars(), |a| a.close_tab(false));
         }
 
         #[unsafe(method(clearScrollback:))]
         fn clear_scrollback(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.clear_history());
+            app::with_window(*self.ivars(), |a| a.clear_history());
         }
 
         #[unsafe(method(biggerFont:))]
         fn bigger_font(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.font_step(1.0));
+            app::with_window(*self.ivars(), |a| a.font_step(1.0));
         }
 
         #[unsafe(method(smallerFont:))]
         fn smaller_font(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.font_step(-1.0));
+            app::with_window(*self.ivars(), |a| a.font_step(-1.0));
         }
 
         #[unsafe(method(resetFont:))]
         fn reset_font(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.font_step(0.0));
+            app::with_window(*self.ivars(), |a| a.font_step(0.0));
         }
 
         #[unsafe(method(nextTab:))]
         fn next_tab(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.cycle_tab(1));
+            app::with_window(*self.ivars(), |a| a.cycle_tab(1));
         }
 
         #[unsafe(method(previousTab:))]
         fn previous_tab(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.cycle_tab(-1));
+            app::with_window(*self.ivars(), |a| a.cycle_tab(-1));
+        }
+
+        #[unsafe(method(moveTabToNewWindow:))]
+        fn move_tab_to_new_window(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.move_tab_to_new_window());
         }
 
         #[unsafe(method(nextWaiting:))]
         fn next_waiting(&self, _sender: Option<&AnyObject>) {
-            app::with(|a| a.next_waiting());
+            app::with_window(*self.ivars(), |a| a.next_waiting());
         }
 
         #[unsafe(method(selectTabByTag:))]
@@ -167,7 +173,7 @@ define_class!(
                 Some(s) => unsafe { msg_send![s, tag] },
                 None => 0,
             };
-            app::with(|a| a.select_tab_number(tag as usize));
+            app::with_window(*self.ivars(), |a| a.select_tab_number(tag as usize));
         }
     }
 
@@ -181,24 +187,24 @@ define_class!(
         #[unsafe(method(insertText:replacementRange:))]
         unsafe fn insertText_replacementRange(&self, string: &AnyObject, _range: NSRange) {
             let text = text_of(string);
-            app::with(|a| a.insert_text(&text));
+            app::with_window(*self.ivars(), |a| a.insert_text(&text));
         }
 
         #[unsafe(method(doCommandBySelector:))]
         unsafe fn doCommandBySelector(&self, selector: Sel) {
             let name = selector.name().to_string_lossy().into_owned();
-            app::with(|a| a.command(&name));
+            app::with_window(*self.ivars(), |a| a.command(&name));
         }
 
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
         unsafe fn setMarkedText_selectedRange_replacementRange(&self, string: &AnyObject, _sel: NSRange, _rep: NSRange) {
             let text = text_of(string);
-            app::with(|a| a.set_marked(text));
+            app::with_window(*self.ivars(), |a| a.set_marked(text));
         }
 
         #[unsafe(method(unmarkText))]
         fn unmarkText(&self) {
-            app::with(|a| a.commit_marked());
+            app::with_window(*self.ivars(), |a| a.commit_marked());
         }
 
         #[unsafe(method(selectedRange))]
@@ -208,13 +214,13 @@ define_class!(
 
         #[unsafe(method(markedRange))]
         fn markedRange(&self) -> NSRange {
-            let n = app::with(|a| a.marked_len()).unwrap_or(0);
+            let n = app::with_window(*self.ivars(), |a| a.marked_len()).unwrap_or(0);
             if n == 0 { NSRange::new(objc2_foundation::NSNotFound as usize, 0) } else { NSRange::new(0, n) }
         }
 
         #[unsafe(method(hasMarkedText))]
         fn hasMarkedText(&self) -> bool {
-            app::with(|a| a.marked_len() > 0).unwrap_or(false)
+            app::with_window(*self.ivars(), |a| a.marked_len() > 0).unwrap_or(false)
         }
 
         #[unsafe(method_id(attributedSubstringForProposedRange:actualRange:))]
@@ -233,7 +239,7 @@ define_class!(
 
         #[unsafe(method(firstRectForCharacterRange:actualRange:))]
         unsafe fn firstRectForCharacterRange_actualRange(&self, _range: NSRange, _actual: *mut NSRange) -> NSRect {
-            let local = app::with(|a| a.cursor_rect_points()).unwrap_or_default();
+            let local = app::with_window(*self.ivars(), |a| a.cursor_rect_points()).unwrap_or_default();
             let in_window = self.convertRect_toView(local, None);
             match self.window() {
                 Some(w) => w.convertRectToScreen(in_window),
@@ -258,12 +264,12 @@ define_class!(
 
         #[unsafe(method(performDragOperation:))]
         fn performDragOperation(&self, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            drop_files(sender)
+            drop_files(*self.ivars(), sender)
         }
     }
 );
 
-fn drop_files(sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+fn drop_files(wid: usize, sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
     let pb = sender.draggingPasteboard();
     let classes = NSArray::from_slice(&[NSURL::class()]);
     // SAFETY: NSURL is a class the pasteboard can read; no options.
@@ -273,13 +279,13 @@ fn drop_files(sender: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
         .filter_map(|o| o.downcast::<NSURL>().ok())
         .filter_map(|u| u.path().map(|p| p.to_string()))
         .collect();
-    app::with(|a| a.drop_paths(&paths));
+    app::with_window(wid, |a| a.drop_paths(&paths));
     true
 }
 
 impl FermaView {
-    pub fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<FermaView> {
-        let this = Self::alloc(mtm).set_ivars(());
+    pub fn new(mtm: MainThreadMarker, frame: NSRect, wid: usize) -> Retained<FermaView> {
+        let this = Self::alloc(mtm).set_ivars(wid);
         // SAFETY: NSView's designated initializer.
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
@@ -290,6 +296,7 @@ define_class!(
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
     #[name = "FermaWindowDelegate"]
+    #[ivars = usize]
     pub struct WindowDelegate;
 
     // SAFETY: NSObject already conforms to NSObjectProtocol; nothing is overridden.
@@ -300,41 +307,42 @@ define_class!(
     unsafe impl NSWindowDelegate for WindowDelegate {
         #[unsafe(method(windowDidResize:))]
         fn windowDidResize(&self, _n: &NSNotification) {
-            app::later(|a| a.resized());
+            app::later_window(*self.ivars(), |a| a.resized());
         }
 
         #[unsafe(method(windowDidBecomeKey:))]
         fn windowDidBecomeKey(&self, _n: &NSNotification) {
-            app::later(|a| a.focus_changed(true));
+            app::later_window(*self.ivars(), |a| a.focus_changed(true));
         }
 
         #[unsafe(method(windowDidResignKey:))]
         fn windowDidResignKey(&self, _n: &NSNotification) {
-            app::later(|a| a.focus_changed(false));
+            app::later_window(*self.ivars(), |a| a.focus_changed(false));
         }
 
         #[unsafe(method(windowDidChangeOcclusionState:))]
         fn windowDidChangeOcclusionState(&self, _n: &NSNotification) {
-            app::later(|a| a.occlusion_changed());
+            app::later_window(*self.ivars(), |a| a.occlusion_changed());
         }
 
         #[unsafe(method(windowDidChangeBackingProperties:))]
         fn windowDidChangeBackingProperties(&self, _n: &NSNotification) {
-            app::later(|a| a.backing_changed());
+            app::later_window(*self.ivars(), |a| a.backing_changed());
         }
 
         #[unsafe(method(windowShouldClose:))]
         fn windowShouldClose(&self, _sender: &objc2_app_kit::NSWindow) -> bool {
-            // FR-WIN-3: hide the window, keep the app and the sessions.
-            app::later(|a| a.hide_window());
+            // FR-WIN-3, FR-WIN-4: another window takes the tabs; the last one hides,
+            // and the app and the sessions stay.
+            app::request_close(*self.ivars());
             false
         }
     }
 );
 
 impl WindowDelegate {
-    pub fn new(mtm: MainThreadMarker) -> Retained<WindowDelegate> {
-        let this = Self::alloc(mtm).set_ivars(());
+    pub fn new(mtm: MainThreadMarker, wid: usize) -> Retained<WindowDelegate> {
+        let this = Self::alloc(mtm).set_ivars(wid);
         // SAFETY: NSObject's initializer.
         unsafe { msg_send![super(this), init] }
     }
@@ -369,11 +377,23 @@ define_class!(
         #[unsafe(method(applicationDidBecomeActive:))]
         fn applicationDidBecomeActive(&self, _n: &NSNotification) {
             // FR-CFG-3: the settings file may have been edited while Ferma was in the background.
-            app::later(|a| a.check_settings_file());
+            app::later_all(|a| a.check_settings_file());
         }
     }
 
     impl AppDelegate {
+        /// Shell → New Window (Cmd+N, FR-WIN-4).
+        #[unsafe(method(newWindow:))]
+        fn newWindow(&self, _sender: Option<&AnyObject>) {
+            app::open_new_window(0);
+        }
+
+        /// Window → Merge All Windows (FR-WIN-4).
+        #[unsafe(method(mergeAllWindows:))]
+        fn mergeAllWindows(&self, _sender: Option<&AnyObject>) {
+            app::merge_all();
+        }
+
         /// Ferma → About Ferma (FR-WIN-5).
         #[unsafe(method(showAbout:))]
         fn showAbout(&self, _sender: Option<&AnyObject>) {

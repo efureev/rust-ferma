@@ -144,6 +144,17 @@ struct Client {
     closing: bool,
     /// The tab list changed since the last `WindowState` this window got.
     state_pending: bool,
+    /// The tab group this window client shows (FR-WIN-4).
+    window: Option<u32>,
+}
+
+/// The tabs of one window, in order, and the one in front.
+struct TabWindow {
+    id: u32,
+    tabs: Vec<u32>,
+    active: u32,
+    /// The window client showing it; None until the app opens a window for it.
+    client: Option<usize>,
 }
 
 impl Client {
@@ -167,6 +178,7 @@ impl Client {
             deep: false,
             closing: false,
             state_pending: false,
+            window: None,
         }
     }
 
@@ -206,8 +218,12 @@ pub struct Daemon {
     sessions: Vec<Option<Session>>,
     clients: Vec<Option<Client>>,
     /// Tabs of the window in order (FR-TAB-9).
-    tabs: Vec<u32>,
-    active: u32,
+    /// Tab groups, one per window of the app (FR-WIN-4); they outlive the window
+    /// clients, so a restarted app shows every window again (FR-TAB-9).
+    windows: Vec<TabWindow>,
+    next_window: u32,
+    /// Where a session started by `fermactl new` goes: the window used last.
+    last_window: u32,
     next_id: u32,
     buf: Box<[u8]>,
     more: Vec<usize>,
@@ -284,8 +300,9 @@ impl Daemon {
             _waker: waker,
             sessions: Vec::new(),
             clients: Vec::new(),
-            tabs: Vec::new(),
-            active: 0,
+            windows: Vec::new(),
+            next_window: 1,
+            last_window: 0,
             next_id: 1,
             buf: vec![0u8; READ_BUDGET].into_boxed_slice(),
             more: Vec::new(),
@@ -523,6 +540,13 @@ impl Daemon {
         if let Some(mut c) = self.clients.get_mut(slot).and_then(Option::take) {
             let _ = self.poll.registry().deregister(&mut c.stream);
         }
+        // The window keeps its tabs for the app's next start; an empty one goes.
+        for w in &mut self.windows {
+            if w.client == Some(slot) {
+                w.client = None;
+            }
+        }
+        self.windows.retain(|w| w.client.is_some() || !w.tabs.is_empty());
         // A client taking this slot later must not get answers meant for this one.
         for s in self.sessions.iter_mut().flatten() {
             s.paste_waiters.retain(|&w| w != slot);
@@ -615,7 +639,7 @@ impl Daemon {
                 }
             }
             Msg::List => {
-                self.fill_list(false);
+                self.fill_list();
                 let c = self.clients[slot].as_mut().unwrap();
                 c.send(&Msg::Sessions(self.list.as_list()));
             }
@@ -630,7 +654,7 @@ impl Daemon {
                     return;
                 };
                 let cwd = if cwd.is_empty() { None } else { Some(PathBuf::from(cwd)) };
-                match self.new_session(argv, cwd, printable(name, 256), cols, rows) {
+                match self.new_session(argv, cwd, printable(name, 256), cols, rows, None) {
                     // A new session from a script becomes a tab but does not take the
                     // user's focus (FR-CLI-2); `fermactl focus` shows it.
                     Ok(id) => self.reply(slot, &Msg::Created { session: id }),
@@ -674,9 +698,14 @@ impl Daemon {
                 }
             }
             Msg::Focus { session } => {
-                if self.slot_of(session).is_some() && self.tabs.contains(&session) {
+                if self.slot_of(session).is_some()
+                    && let Some(w) = self.window_of(session)
+                {
                     self.activate(session);
-                    self.broadcast_event(session, Event::Focus);
+                    // Only the window that has the tab comes to the front.
+                    if let Some(c) = self.windows[w].client.and_then(|c| self.clients[c].as_mut()) {
+                        c.send(&Msg::SessionEvent { session, event: Event::Focus });
+                    }
                     self.reply(slot, &Msg::Done);
                 } else {
                     self.reply_error(slot, &format!("no session {session}"));
@@ -790,36 +819,49 @@ impl Daemon {
                     }
                 }
             }
-            Msg::WindowAttach { cols, rows } => {
-                if self.tabs.is_empty()
-                    && let Err(e) = self.new_session(Vec::new(), None, String::new(), cols, rows)
+            Msg::WindowAttach { window, adopt, cols, rows } => {
+                let w = self.attach_window(slot, window, adopt);
+                let id = self.windows[w].id;
+                if self.windows[w].tabs.is_empty()
+                    && let Err(e) = self.new_session(Vec::new(), None, String::new(), cols, rows, Some(id))
                 {
                     self.reply_error(slot, &format!("cannot start the shell: {e}"));
                 }
-                if !self.tabs.contains(&self.active) {
-                    self.active = self.tabs.first().copied().unwrap_or(0);
+                let Some(w) = self.win(id) else { return };
+                let win = &mut self.windows[w];
+                if !win.tabs.contains(&win.active) {
+                    win.active = win.tabs.first().copied().unwrap_or(0);
                 }
-                let active = self.active;
+                let active = win.active;
+                self.last_window = id;
                 self.resize_session(active, cols, rows);
                 if let Some(s) = self.session(active) {
                     s.activity = false;
                     s.attention = false;
                 }
-                let has_tab = self.tabs.contains(&active);
                 if let Some(c) = self.client(slot) {
-                    c.show(has_tab.then_some(active));
+                    c.show((active != 0).then_some(active));
                 }
                 self.window_state_dirty = true;
             }
             Msg::TabNew { cols, rows } => {
-                let cwd = self.session(self.active).map(|s| s.current_dir());
-                match self.new_session(Vec::new(), cwd, String::new(), cols, rows) {
+                let window = self.client_window(slot).map(|w| self.windows[w].id);
+                let active = window.and_then(|id| self.win(id)).map_or(0, |w| self.windows[w].active);
+                let cwd = self.session(active).map(|s| s.current_dir());
+                if let Some(id) = window {
+                    self.last_window = id;
+                }
+                match self.new_session(Vec::new(), cwd, String::new(), cols, rows, window) {
                     Ok(id) => self.activate(id),
                     Err(e) => self.reply_error(slot, &format!("cannot start the shell: {e}")),
                 }
             }
             Msg::TabActivate { session } => {
-                if self.tabs.contains(&session) {
+                // A window switches only among its own tabs.
+                if let Some(w) = self.client_window(slot)
+                    && self.windows[w].tabs.contains(&session)
+                {
+                    self.last_window = self.windows[w].id;
                     self.activate(session);
                 }
             }
@@ -833,13 +875,29 @@ impl Daemon {
                 }
             }
             Msg::TabMove { session, index } => {
-                if let Some(from) = self.tabs.iter().position(|&t| t == session) {
-                    self.tabs.remove(from);
-                    let to = (index as usize).min(self.tabs.len());
-                    self.tabs.insert(to, session);
+                if let Some(w) = self.client_window(slot)
+                    && let Some(from) = self.windows[w].tabs.iter().position(|&t| t == session)
+                {
+                    let tabs = &mut self.windows[w].tabs;
+                    tabs.remove(from);
+                    let to = (index as usize).min(tabs.len());
+                    tabs.insert(to, session);
                     self.window_state_dirty = true;
                 }
             }
+            Msg::TabToWindow { session, window, index } => {
+                if let (Some(_), Some(to)) = (self.window_of(session), self.win(window)) {
+                    let id = self.windows[to].id;
+                    self.take_tab(session);
+                    let Some(to) = self.win(id) else { return };
+                    let tabs = &mut self.windows[to].tabs;
+                    let at = (index as usize).min(tabs.len());
+                    tabs.insert(at, session);
+                    self.last_window = id;
+                    self.activate(session);
+                }
+            }
+            Msg::WindowClose { into } => self.close_window(slot, into),
             Msg::ReloadSettings => self.reload_settings(),
             Msg::Appearance { dark } => {
                 if dark != self.settings.system_dark {
@@ -858,19 +916,18 @@ impl Daemon {
         }
     }
 
-    fn fill_list(&mut self, tabs_only: bool) {
+    /// Sessions for `List`: tabs of every window in order, then sessions without a tab.
+    fn fill_list(&mut self) {
+        let mut ids: Vec<u32> = self.windows.iter().flat_map(|w| w.tabs.iter().copied()).collect();
+        let loose: Vec<u32> =
+            self.sessions.iter().flatten().filter(|s| s.kill.is_none() && !ids.contains(&s.id)).map(|s| s.id).collect();
+        ids.extend(loose);
+        self.fill_ids(&ids);
+    }
+
+    fn fill_ids(&mut self, ids: &[u32]) {
         self.list.clear();
-        let mut ids: Vec<u32> = if tabs_only {
-            self.tabs.clone()
-        } else {
-            let mut v: Vec<u32> = self.tabs.clone();
-            v.extend(
-                self.sessions.iter().flatten().filter(|s| s.kill.is_none() && !self.tabs.contains(&s.id)).map(|s| s.id),
-            );
-            v
-        };
-        ids.dedup();
-        for id in ids {
+        for &id in ids {
             let Some(slot) = self.slot_of(id) else { continue };
             let s = self.sessions[slot].as_ref().unwrap();
             let fg = s.foreground_name().unwrap_or_default();
@@ -940,19 +997,111 @@ impl Daemon {
     }
 
     fn activate(&mut self, id: u32) {
-        if !self.tabs.contains(&id) {
-            return;
-        }
-        self.active = id;
+        let Some(w) = self.window_of(id) else { return };
+        self.windows[w].active = id;
         if let Some(s) = self.session(id) {
             s.activity = false;
             s.attention = false;
             s.last_shown = Instant::now();
         }
-        for c in self.clients.iter_mut().flatten() {
-            if c.is_window() {
-                c.show(Some(id));
+        if let Some(c) = self.windows[w].client.and_then(|c| self.clients[c].as_mut()) {
+            c.show(Some(id));
+        }
+        self.window_state_dirty = true;
+    }
+
+    // ---- windows (FR-WIN-4) ----
+
+    fn win(&self, id: u32) -> Option<usize> {
+        self.windows.iter().position(|w| w.id == id)
+    }
+
+    fn window_of(&self, session: u32) -> Option<usize> {
+        self.windows.iter().position(|w| w.tabs.contains(&session))
+    }
+
+    fn client_window(&self, slot: usize) -> Option<usize> {
+        self.windows.iter().position(|w| w.client == Some(slot))
+    }
+
+    fn add_window(&mut self) -> usize {
+        self.windows.push(TabWindow { id: self.next_window, tabs: Vec::new(), active: 0, client: None });
+        self.next_window += 1;
+        self.windows.len() - 1
+    }
+
+    /// The window a client shows: a new one around `adopt`, the asked one, the first
+    /// that no client shows, or a new empty one.
+    fn attach_window(&mut self, slot: usize, window: u32, adopt: u32) -> usize {
+        if let Some(w) = self.client_window(slot) {
+            self.windows[w].client = None;
+        }
+        let w = if adopt != 0 && self.window_of(adopt).is_some() {
+            self.take_tab(adopt);
+            let w = self.add_window();
+            self.windows[w].tabs.push(adopt);
+            self.windows[w].active = adopt;
+            w
+        } else if let Some(w) = self.windows.iter().position(|w| w.client.is_none() && (window == 0 || w.id == window))
+        {
+            w
+        } else {
+            self.add_window()
+        };
+        self.windows[w].client = Some(slot);
+        let id = self.windows[w].id;
+        if let Some(c) = self.client(slot) {
+            c.window = Some(id);
+        }
+        // Windows emptied by `take_tab` and shown by nobody go.
+        self.windows.retain(|x| x.client.is_some() || !x.tabs.is_empty());
+        self.win(id).unwrap_or(0)
+    }
+
+    /// Takes a tab out of its window without ending the session; the window shows
+    /// its next tab.
+    fn take_tab(&mut self, id: u32) {
+        let Some(w) = self.window_of(id) else { return };
+        let win = &mut self.windows[w];
+        let i = win.tabs.iter().position(|&t| t == id).unwrap_or(0);
+        win.tabs.remove(i);
+        if win.active == id {
+            let next = win.tabs.get(i).or_else(|| win.tabs.get(i.wrapping_sub(1))).copied();
+            match next {
+                Some(n) => self.activate(n),
+                None => {
+                    let win = &mut self.windows[w];
+                    win.active = 0;
+                    if let Some(c) = win.client.and_then(|c| self.clients[c].as_mut()) {
+                        c.view = None;
+                    }
+                }
             }
+        }
+        self.window_state_dirty = true;
+    }
+
+    /// The window of this client closes; its tabs move to window `into` so that no
+    /// session ends with it (sessions outlive windows, FR-WIN-3).
+    fn close_window(&mut self, slot: usize, into: u32) {
+        let Some(me) = self.client_window(slot) else { return };
+        let my_id = self.windows[me].id;
+        let target = self.win(into).filter(|&t| t != me).or_else(|| (0..self.windows.len()).find(|&t| t != me));
+        let Some(target) = target else {
+            // The only window: it keeps its tabs for the next start.
+            self.windows[me].client = None;
+            return;
+        };
+        let tabs = std::mem::take(&mut self.windows[me].tabs);
+        let target_id = self.windows[target].id;
+        self.windows[target].tabs.extend(tabs);
+        self.windows.retain(|w| w.id != my_id);
+        if self.last_window == my_id {
+            self.last_window = target_id;
+        }
+        if let Some(c) = self.client(slot) {
+            c.window = None;
+            c.view = None;
         }
         self.window_state_dirty = true;
     }
@@ -969,13 +1118,17 @@ impl Daemon {
         if !self.clients.iter().flatten().any(ready) {
             return;
         }
-        self.fill_list(true);
-        let active = self.active;
-        for c in self.clients.iter_mut().flatten() {
-            if ready(c) {
-                c.state_pending = false;
-                c.send(&Msg::WindowState { active, tabs: self.list.as_list() });
+        let unclaimed = self.windows.iter().filter(|w| w.client.is_none() && !w.tabs.is_empty()).count() as u16;
+        for slot in 0..self.clients.len() {
+            if !self.clients[slot].as_ref().is_some_and(ready) {
+                continue;
             }
+            let Some(w) = self.client_window(slot) else { continue };
+            let (id, active, tabs) = (self.windows[w].id, self.windows[w].active, self.windows[w].tabs.clone());
+            self.fill_ids(&tabs);
+            let c = self.clients[slot].as_mut().unwrap();
+            c.state_pending = false;
+            c.send(&Msg::WindowState { window: id, active, unclaimed, tabs: self.list.as_list() });
         }
     }
 
@@ -988,6 +1141,7 @@ impl Daemon {
         name: String,
         cols: u16,
         rows: u16,
+        window: Option<u32>,
     ) -> io::Result<u32> {
         let id = self.next_id;
         let use_default = argv.is_empty();
@@ -1025,7 +1179,13 @@ impl Daemon {
         let slot = insert(&mut self.sessions, s);
         let fd = self.sessions[slot].as_ref().unwrap().pty.fd();
         self.poll.registry().register(&mut SourceFd(&fd), session_token(slot), Interest::READABLE)?;
-        self.tabs.push(id);
+        // The asked window, else the one used last, else the first, else a new one.
+        let w = match window.and_then(|w| self.win(w)).or_else(|| self.win(self.last_window)) {
+            Some(w) => w,
+            None if !self.windows.is_empty() => 0,
+            None => self.add_window(),
+        };
+        self.windows[w].tabs.push(id);
         self.counters.sessions_started += 1;
         self.window_state_dirty = true;
         log!("session {id} started");
@@ -1054,22 +1214,9 @@ impl Daemon {
     }
 
     fn remove_tab(&mut self, id: u32) {
-        if let Some(i) = self.tabs.iter().position(|&t| t == id) {
-            self.tabs.remove(i);
-            if self.active == id {
-                let next = self.tabs.get(i).or_else(|| self.tabs.get(i.wrapping_sub(1))).copied();
-                match next {
-                    Some(n) => self.activate(n),
-                    None => {
-                        self.active = 0;
-                        for c in self.clients.iter_mut().flatten() {
-                            if c.view == Some(id) {
-                                c.view = None;
-                            }
-                        }
-                    }
-                }
-            }
+        if self.window_of(id).is_some() {
+            self.take_tab(id);
+            self.windows.retain(|w| w.client.is_some() || !w.tabs.is_empty());
             self.session_gone(id);
             self.window_state_dirty = true;
         }
@@ -1353,7 +1500,7 @@ impl Daemon {
             s.last_output = now;
             s.idle_armed = s.source == Source::Heuristic;
             let mut status_changed = !echo && s.set_status(Status::Working, Source::Heuristic, "");
-            let shown = self.active == id && self.clients.iter().flatten().any(|c| c.view == Some(id));
+            let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));
             let s = self.sessions[slot].as_mut().unwrap();
             if !shown && !s.activity && !echo {
                 s.activity = true;

@@ -80,6 +80,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         &bar,
         "Shell",
         vec![
+            item(mtm, "New Window", Some(sel!(newWindow:)), "n", cmd),
             item(mtm, "New Tab", Some(sel!(newTab:)), "t", cmd),
             item(mtm, "Close Tab", Some(sel!(closeTab:)), "w", cmd),
             sep(),
@@ -123,6 +124,9 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         item(mtm, "Previous Tab", Some(sel!(previousTab:)), "{", cmd),
         item(mtm, "Next Session Waiting for Input", Some(sel!(nextWaiting:)), "j", cmd),
         sep(),
+        item(mtm, "Move Tab to New Window", Some(sel!(moveTabToNewWindow:)), "", NSEventModifierFlags::empty()),
+        item(mtm, "Merge All Windows", Some(sel!(mergeAllWindows:)), "", NSEventModifierFlags::empty()),
+        sep(),
     ];
     for n in 1..=9 {
         let title = if n == 9 { "Last Tab".to_string() } else { format!("Tab {n}") };
@@ -159,8 +163,8 @@ fn main() {
     }
     let writer = conn.writer().unwrap_or_else(|e| fatal(mtm, &e.to_string()));
     let shared = Arc::new(Mutex::new(net::Shared::default()));
-    net::spawn(conn, Arc::clone(&shared), app::wake);
-    app::install(app::App::new(mtm, config, warnings, shared, writer));
+    net::spawn(conn, Arc::clone(&shared), 0);
+    app::install(app::App::new(mtm, config, warnings, shared, writer, 0));
     // fermad may have outlived an edit of the settings file made while Ferma was closed.
     app::with(|a| {
         a.send(&ferma_proto::Msg::ReloadSettings);
@@ -212,6 +216,25 @@ fn main() {
             let appearance = objc2_app_kit::NSAppearance::appearanceNamed(name);
             NSApplication::sharedApplication(mtm).setAppearance(appearance.as_deref());
         });
+    }
+    // FERMA_DEBUG_ACTIONS="new_window\nmove_tab\nmerge\nclose 1\nnew_tab": menu actions one a
+    // second, through the same calls as the menu (FR-WIN-4 checks without clicks).
+    if let Ok(actions) = std::env::var("FERMA_DEBUG_ACTIONS") {
+        for (i, action) in actions.lines().map(str::to_string).enumerate() {
+            let Ok(t) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1 + i as u64)) else {
+                continue;
+            };
+            let _ = dispatch2::DispatchQueue::main().after(t, move || match action.split_once(' ') {
+                Some(("close", w)) => app::request_close(w.parse().unwrap_or(0)),
+                _ => match action.as_str() {
+                    "new_window" => app::open_new_window(0),
+                    "merge" => app::merge_all(),
+                    "move_tab" => app::later(|a| a.move_tab_to_new_window()),
+                    "new_tab" => app::later(|a| a.new_tab()),
+                    other => eprintln!("ferma: FERMA_DEBUG_ACTIONS: no action {other}"),
+                },
+            });
+        }
     }
     // FERMA_DEBUG_SETTINGS=<pane name or number>: open the settings window at start, for checks.
     if let Some(p) = std::env::var_os("FERMA_DEBUG_SETTINGS") {
