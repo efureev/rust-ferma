@@ -173,6 +173,25 @@ processes' CPU time from `ps`; one run per terminal.
 - Input latency of Ferma, Alacritty and iTerm2: the last rows of 2.1. Terminal's is not measured yet: keylat refuses
   to measure the app it runs in, and it ran in Terminal.
 
+### 10 GB (2026-12-06, after the speed-up)
+
+The same setup, but the script `cat`s the same 1 GB file ten times in a row; one run per terminal, in the order
+Ferma, Alacritty, iTerm2, Terminal. Idle does not depend on the amount of output and is in the table above.
+
+| Terminal | 10 GB `cat` | Per GB | CPU time for it | Memory peak | Memory 10 s after |
+|---|---|---|---|---|---|
+| Ferma (window + `fermad`) | 50.2 s | 5.0 s | 52.7 s | 163 MB | 73 MB |
+| Alacritty 0.17.0 | 68.5 s | 6.9 s | 80.0 s | 300 MB | 141 MB |
+| iTerm2 3.7.9 (all its processes) | 95.5 s | 9.5 s | 199.9 s | 273 MB | 225 MB |
+| Terminal (macOS 27.2) | 209.8 s | 21.0 s | 219.1 s | 11 GB | 11 GB |
+
+- Every terminal keeps its pace from 1 GB: the time grows ten times, memory of all but Terminal does not grow. Ferma
+  keeps up to 1 GB of compressed history on disk (the cold budget; older rows go) and 8 MB in memory; `fermad` peaked at 19.7 MB.
+- iTerm2: in the first run its window came out 960×488 pt; the run was repeated at 960×652 pt and is the one above.
+  The first gave nearly the same: 95.4 s, CPU 201.2 s, peak 291 MB.
+- Terminal was already open with other windows, so its figures include them (idle, they add little); its window
+  snaps to whole cells, 958×619 pt. Its memory grows with the output: 1.2 GB per 1 GB.
+
 ## 3. Zero allocations
 
 The test `crates/ferma-core/tests/zero_alloc.rs` installs `dhat` as the global allocator, warms up
