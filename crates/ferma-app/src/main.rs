@@ -283,6 +283,8 @@ fn main() {
                     "merge" => app::merge_all(),
                     "move_tab" => app::later(|a| a.move_tab_to_new_window()),
                     "new_tab" => app::later(|a| a.new_tab()),
+                    // The window as if clicked: focused, so the cursor blinks (measurements).
+                    "key" => app::later(|a| a.make_key()),
                     other => eprintln!("ferma: FERMA_DEBUG_ACTIONS: no action {other}"),
                 },
             });

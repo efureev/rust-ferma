@@ -329,6 +329,8 @@ pub struct App {
     blink_off: bool,
     /// Ticks of an older blink run end on their own.
     blink_gen: u64,
+    /// A blink run is scheduled; a program switching blinking on or off starts or stops it.
+    blink_running: bool,
     theme: Theme,
     renderer: Renderer,
     window: Option<Retained<NSWindow>>,
@@ -409,6 +411,7 @@ impl App {
             config,
             blink_off: false,
             blink_gen: 0,
+            blink_running: false,
             renderer,
             window: None,
             view: None,
@@ -602,20 +605,26 @@ impl App {
     /// focus and can be seen. Otherwise no timer runs at all (NFR-IDLE-2: at most
     /// two wakeups a second while blinking).
     fn blinking(&self) -> bool {
-        self.config.cursor_blink && self.focused && self.visible && self.window_shown
+        // A program that asked for a steady cursor gets one (DECSCUSR 2/4/6, ESC[?12l).
+        let steady = self.shared.lock().unwrap().mirror.modes.contains(Modes::CURSOR_STEADY);
+        self.config.cursor_blink && !steady && self.focused && self.visible && self.window_shown
     }
 
     /// Shows the cursor and starts blinking over (after a key, a focus change).
     fn blink_restart(&mut self) {
         self.blink_off = false;
         self.blink_gen = self.blink_gen.wrapping_add(1);
-        if self.blinking() {
+        self.blink_running = self.blinking();
+        if self.blink_running {
             schedule_blink(self.wid, self.blink_gen);
         }
     }
 
     pub fn blink_tick(&mut self, generation: u64) {
         if generation != self.blink_gen || !self.blinking() {
+            if generation == self.blink_gen {
+                self.blink_running = false;
+            }
             return;
         }
         self.blink_off = !self.blink_off;
@@ -748,6 +757,10 @@ impl App {
         }
         if screen || tabs_changed {
             self.sync_size();
+        }
+        // The program may have asked for a steady or a blinking cursor (FR-VT-11).
+        if self.blinking() != self.blink_running {
+            self.blink_restart();
         }
         self.redraw(screen);
         confirms
@@ -1411,6 +1424,13 @@ impl App {
         let (x, y) = (p.x as f32 * self.scale(), p.y as f32 * self.scale());
         let hit = (y < self.layout.bar_h).then(|| self.hits.iter().find(|h| x >= h.x0 && x < h.x1)).flatten();
         Some(hit.map_or(self.tab_count() as u32, |h| h.index as u32))
+    }
+
+    /// FERMA_DEBUG_ACTIONS "key": the window takes the keyboard focus as after a click.
+    pub fn make_key(&mut self) {
+        if let Some(w) = &self.window {
+            w.makeKeyWindow();
+        }
     }
 
     /// Window → Move Tab to New Window.

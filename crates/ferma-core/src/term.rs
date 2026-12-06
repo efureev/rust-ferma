@@ -105,6 +105,9 @@ impl Modes {
     pub const MOUSE_DRAG: Modes = Modes(1 << 13);
     pub const MOUSE_MOTION: Modes = Modes(1 << 14);
     pub const MOUSE_SGR: Modes = Modes(1 << 15);
+    /// The program asked for a cursor that does not blink (DECSCUSR 2/4/6, `ESC[?12l`):
+    /// the window does not blink it even with `cursor_blink` on (FR-VT-11).
+    pub const CURSOR_STEADY: Modes = Modes(1 << 16);
 
     #[inline]
     pub const fn raw(self) -> u32 {
@@ -1062,6 +1065,9 @@ impl State {
                 if let Some(m) = dec_mode(n) {
                     self.modes.set(m, on);
                 }
+                if n == 12 {
+                    self.modes.set(Modes::CURSOR_STEADY, !on);
+                }
             }
         }
     }
@@ -1433,17 +1439,20 @@ impl State {
                 }
             }
             ([b' '], 'q') => {
+                // None: 0, the user's default; Some(blink): what the program asks for.
                 let (shape, blink) = match arg(params, 0, 0) {
-                    0 | 1 => (CursorShape::Block, true),
-                    2 => (CursorShape::Block, false),
-                    3 => (CursorShape::Underline, true),
-                    4 => (CursorShape::Underline, false),
-                    5 => (CursorShape::Bar, true),
-                    6 => (CursorShape::Bar, false),
+                    0 => (CursorShape::Block, None),
+                    1 => (CursorShape::Block, Some(true)),
+                    2 => (CursorShape::Block, Some(false)),
+                    3 => (CursorShape::Underline, Some(true)),
+                    4 => (CursorShape::Underline, Some(false)),
+                    5 => (CursorShape::Bar, Some(true)),
+                    6 => (CursorShape::Bar, Some(false)),
                     _ => return,
                 };
                 self.cursor_shape = shape;
-                self.modes.set(Modes::CURSOR_BLINK, blink);
+                self.modes.set(Modes::CURSOR_BLINK, blink == Some(true));
+                self.modes.set(Modes::CURSOR_STEADY, blink == Some(false));
             }
             ([b'>'], 'q') => {
                 let _ = write!(self.responses, "\x1bP>|Ferma {VERSION}\x1b\\");

@@ -1320,6 +1320,9 @@ impl Daemon {
                         self.counters.bytes_read += n as u64;
                         let data = &self.buf[..n];
                         let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            if test_panic(data) {
+                                panic!("FERMA_TEST_PANIC: a panic asked for by a test");
+                            }
                             s.term.advance(data, &mut s.history);
                         }));
                         if ok.is_err() {
@@ -1812,6 +1815,20 @@ fn history_view(s: &mut Session, offset: usize) -> Terminal {
 
 /// Runs per-session work inside the panic boundary (ADR-0007). On a panic the
 /// screen starts over; false tells the caller to resend it to viewers.
+/// Debug builds only: output with the bytes of FERMA_TEST_PANIC makes parsing panic, so
+/// tests reach the recovery of ADR-0007, which nothing else can trigger on purpose.
+#[cfg(debug_assertions)]
+fn test_panic(data: &[u8]) -> bool {
+    static MARKER: std::sync::OnceLock<Option<Vec<u8>>> = std::sync::OnceLock::new();
+    let marker = MARKER.get_or_init(|| std::env::var_os("FERMA_TEST_PANIC").map(|m| m.into_encoded_bytes()));
+    marker.as_deref().is_some_and(|m| !m.is_empty() && data.windows(m.len()).any(|w| w == m))
+}
+
+#[cfg(not(debug_assertions))]
+fn test_panic(_: &[u8]) -> bool {
+    false
+}
+
 fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {
     let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *s))).is_ok();
     if !ok {

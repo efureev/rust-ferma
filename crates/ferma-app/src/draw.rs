@@ -178,24 +178,21 @@ fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         // The label is drawn character by character: no strings built per frame.
         let number = (i < 9).then(|| char::from_digit(i as u32 + 1, 10).unwrap_or(' '));
         let renaming = f.renaming.filter(|(id, _)| *id == tab.id).map(|(_, n)| n);
-        let label_len;
         {
-            let chars: Box<dyn Iterator<Item = char>> = match renaming {
-                Some(name) => Box::new(name.chars().chain(std::iter::once('▏'))),
-                None => Box::new(number.into_iter().chain(number.map(|_| ' ')).chain(tab.title.chars())),
-            };
-            let mut n = 0;
-            for (c, ch) in (col + 3..).zip(chars) {
-                if n < room {
-                    let mut b = [0u8; 4];
-                    r.text(c, 0, ch.encode_utf8(&mut b), if is_active { BOLD } else { 0 }, fg);
+            let chars = || -> Box<dyn Iterator<Item = char>> {
+                match renaming {
+                    Some(name) => Box::new(name.chars().chain(std::iter::once('▏'))),
+                    None => Box::new(number.into_iter().chain(number.map(|_| ' ')).chain(tab.title.chars())),
                 }
-                n += 1;
+            };
+            let (shown, cut) = fit_label(chars().count(), room);
+            for (c, ch) in (col + 3..).zip(chars()).take(shown) {
+                let mut b = [0u8; 4];
+                r.text(c, 0, ch.encode_utf8(&mut b), if is_active { BOLD } else { 0 }, fg);
             }
-            label_len = n;
-        }
-        if label_len > room && room > 0 {
-            r.text(col + 3 + room - 1, 0, "…", 0, fg);
+            if cut && room > 0 {
+                r.text(col + 3 + room - 1, 0, "…", 0, fg);
+            }
         }
         if hovered && w >= 6 {
             r.text(col + w - 2, 0, "×", 0, t.bar_text);
@@ -217,6 +214,12 @@ fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
 }
 
 /// Draws a whole frame; `hits` gets where the tabs are (reused between frames).
+/// How many characters of a tab label `len` long go into `room` cells, and whether
+/// "…" ends it: a label that does not fit gives its last cell to "…" alone.
+fn fit_label(len: usize, room: usize) -> (usize, bool) {
+    if len > room { (room.saturating_sub(1), true) } else { (len, false) }
+}
+
 pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     let l = f.layout;
     let t = f.theme;
@@ -361,6 +364,14 @@ pub fn word_at(m: &Mirror, y: usize, x: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_label_leaves_the_last_cell_to_the_ellipsis() {
+        // FR-TAB-8: "…" overlapped the last character shown.
+        assert_eq!(fit_label(12, 5), (4, true));
+        assert_eq!(fit_label(5, 5), (5, false));
+        assert_eq!(fit_label(3, 0), (0, true));
+    }
 
     #[test]
     fn active_tab_stays_visible() {
