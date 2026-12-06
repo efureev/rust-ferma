@@ -985,6 +985,71 @@ fn focus_brings_forward_only_the_window_that_has_the_tab() {
 }
 
 #[test]
+fn closing_the_only_window_keeps_its_tabs() {
+    // FR-WIN-3, FR-WIN-4: with no other window to take them, the tabs wait for the next start.
+    let d = Daemon::start(&[]);
+    let (mut a, (_, _, _, ta)) = attach(&d, 0);
+    a.send(&Msg::WindowClose { into: 0 }).unwrap();
+    drop(a);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    wait_for("the window to go", Duration::from_secs(5), || counter(&mut ctl, "daemon.clients") == 1);
+    let (_again, (_, _, _, back)) = attach(&d, 0);
+    assert_eq!(back, ta);
+}
+
+#[test]
+fn a_window_switches_only_among_its_own_tabs() {
+    // FR-WIN-4: TabActivate for a tab of another window changes nothing.
+    let d = Daemon::start(&[]);
+    let (mut a, (_, _, _, ta)) = attach(&d, 0);
+    let (mut b, (_, _, _, tb)) = attach(&d, 0);
+    a.send(&Msg::TabActivate { session: tb[0] }).unwrap();
+    a.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    let (_, active, _, tabs) = win_state_until(&mut a, |s| s.3.len() == 2);
+    assert_eq!(tabs[0], ta[0]);
+    assert_eq!(active, tabs[1], "the new tab is in front, not the other window's tab");
+    b.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    while let Ok(m) = b.recv() {
+        if let Msg::WindowState { tabs, active, .. } = m {
+            let ids: Vec<u32> = tabs.sessions().map(|s| s.unwrap().id).collect();
+            assert_eq!((ids, active), (tb.clone(), tb[0]), "window B keeps its tab");
+        }
+    }
+}
+
+#[test]
+fn fermactl_new_goes_to_the_window_used_last() {
+    // FR-WIN-4, FR-CLI-2.
+    let d = Daemon::start(&[]);
+    let (mut a, (_, _, _, ta)) = attach(&d, 0);
+    let (mut b, _) = attach(&d, 0);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    let first = new_session(&mut ctl, &["sh", "-c", "sleep 30"]);
+    win_state_until(&mut b, |s| s.3.contains(&first));
+    a.send(&Msg::TabActivate { session: ta[0] }).unwrap();
+    // Messages of one connection are handled in order: the activation is in once List is answered.
+    a.send(&Msg::List).unwrap();
+    while !matches!(a.recv().unwrap(), Msg::Sessions(_)) {}
+    let second = new_session(&mut ctl, &["sh", "-c", "sleep 30"]);
+    win_state_until(&mut a, |s| s.3.contains(&second));
+}
+
+#[test]
+fn focus_brings_a_tab_of_an_unshown_window_into_a_shown_one() {
+    // FR-WIN-4: `fermactl focus` on a tab whose window no client shows.
+    let d = Daemon::start(&[]);
+    let (mut a, _) = attach(&d, 0);
+    let (b, (_, _, _, tb)) = attach(&d, 0);
+    drop(b);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    wait_for("window B to go", Duration::from_secs(5), || counter(&mut ctl, "daemon.clients") == 2);
+    ctl.send(&Msg::Focus { session: tb[0] }).unwrap();
+    assert!(matches!(ctl.recv().unwrap(), Msg::Done));
+    let (_, active, unclaimed, _) = win_state_until(&mut a, |s| s.3.contains(&tb[0]));
+    assert_eq!((active, unclaimed), (tb[0], 0));
+}
+
+#[test]
 fn a_paste_piece_is_answered_once_the_program_has_it() {
     // FR-IN-6: the window sends the next piece only after PasteTaken, so Ctrl+C can stop the rest.
     let d = Daemon::start(&[]);
