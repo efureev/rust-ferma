@@ -48,7 +48,7 @@ The file, every key is optional:
 ```toml
 font = "Menlo"
 font_size = 13
-theme = "dark"              # or "light"
+theme = "dark"              # "light", or "system" to follow macOS
 option_as_meta = "left"     # "right", "both", "none"
 command = []                # command for new tabs, the login shell by default
 cursor_blink = false        # cursor blinking, only while the window has focus

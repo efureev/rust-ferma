@@ -48,7 +48,7 @@ Notifications. Изменения действуют без перезапуск
 ```toml
 font = "Menlo"
 font_size = 13
-theme = "dark"              # или "light"
+theme = "dark"              # "light" или "system" — как в macOS
 option_as_meta = "left"     # "right", "both", "none"
 command = []                # команда новых вкладок, по умолчанию login-шелл
 cursor_blink = false        # мигание курсора, только при фокусе окна

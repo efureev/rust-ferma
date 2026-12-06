@@ -183,6 +183,7 @@ Unix-сокет. Кадр: `u32 длина | u16 тип | данные`, little-
 | `FrameReady` | Кредит кадра |
 | `Copy { request, session, span }` | Получить текст выделения: абсолютные строки и колонки, прямоугольник или нет |
 | `ReloadSettings` | Файл настроек изменился: перечитать его (раздел 6.7) |
+| `Appearance { dark }` | Оформление системы, для `theme = "system"` (раздел 6.7) |
 | `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Прочее, в том числе команды `fermactl` |
 
 | fermad → клиент | Назначение |
@@ -301,6 +302,10 @@ Window
   значением сохраняет действующее значение (`ferma_config::load_over`), окно показывает предупреждение; пока в файле
   есть хоть одно предупреждение, общие лимиты не уменьшаются.
   `--idle-after` и `--kill-grace` в командной строке главнее файла.
+- **Тема по системе** (FR-CFG-4): `theme = "system"` окно разрешает в тёмную или светлую по
+  `NSApp.effectiveAppearance`, заново — по `viewDidChangeEffectiveAppearance`. `fermad` оформления не видит: окно шлёт
+  `Appearance { dark }` при запуске и при каждой смене, и `fermad` пересчитывает цвета, которые сообщает программам
+  (OSC 10/11/12), и у идущих сессий. Пока окно не сообщило, `fermad` считает оформление тёмным.
 - **About Ferma** (FR-WIN-5): стандартная панель `orderFrontStandardAboutPanelWithOptions:`. Версия берётся из
   `Cargo.toml`, сборка в скобках — `CFBundleVersion`, который `scripts/bundle.sh` ставит равным коммиту (с `+`, если
   есть незакоммиченные изменения); в описании — сайт из `repository` в `Cargo.toml` ссылкой и лицензия.

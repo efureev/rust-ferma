@@ -183,6 +183,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `FrameReady` | Frame credit |
 | `Copy { request, session, span }` | Get the selection text: absolute rows and columns, rectangular or not |
 | `ReloadSettings` | The settings file changed: read it again (section 6.7) |
+| `Appearance { dark }` | The system appearance, for `theme = "system"` (section 6.7) |
 | `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Other, including `fermactl` commands |
 
 | fermad → client | Purpose |
@@ -301,6 +302,10 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
   with a wrong value keeps the value in force (`ferma_config::load_over`) and the window shows a warning; while the file
   has any warning, limits for all tabs do not get smaller.
   `--idle-after` and `--kill-grace` on the command line win over the file.
+- **Theme after the system** (FR-CFG-4): `theme = "system"` is resolved to dark or light by the window from
+  `NSApp.effectiveAppearance`, again on `viewDidChangeEffectiveAppearance`. `fermad` cannot see the appearance: the
+  window sends `Appearance { dark }` at start and on every change, and `fermad` recomputes the colours it reports to
+  programs (OSC 10/11/12), running sessions included. Until a window tells it, `fermad` takes dark.
 - **About Ferma** (FR-WIN-5): the standard `orderFrontStandardAboutPanelWithOptions:` panel. The version comes from
   `Cargo.toml`, the build in parentheses is `CFBundleVersion`, which `scripts/bundle.sh` sets to the commit (with `+`
   for uncommitted changes); the credits carry the site from `repository` in `Cargo.toml` as a link and the license.
