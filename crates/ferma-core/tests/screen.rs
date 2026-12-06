@@ -560,3 +560,21 @@ fn ed3_clears_only_rows_evicted_before_it() {
     assert!(sink.0.iter().all(|&abs| abs >= 4), "rows from before ED 3 came back: {:?}", sink.0);
     assert!(sink.0.contains(&5), "rows printed after ED 3 are kept: {:?}", sink.0);
 }
+
+#[test]
+fn a_program_asks_for_a_steady_or_blinking_cursor() {
+    // FR-VT-11: DECSCUSR and mode 12 tell the window whether to blink.
+    let mut t = term(10, 3);
+    let steady = |t: &ferma_core::Terminal| t.modes().contains(Modes::CURSOR_STEADY);
+    assert!(!steady(&t), "nothing asked: the user's choice");
+    feed(&mut t, "\x1b[2 q");
+    assert!(steady(&t));
+    assert_eq!(t.cursor().shape, CursorShape::Block);
+    feed(&mut t, "\x1b[5 q");
+    assert!(!steady(&t) && t.cursor().blinking);
+    assert_eq!(t.cursor().shape, CursorShape::Bar);
+    feed(&mut t, "\x1b[?12l");
+    assert!(steady(&t) && !t.cursor().blinking);
+    feed(&mut t, "\x1b[0 q");
+    assert!(!steady(&t) && !t.cursor().blinking, "0 gives the choice back to the user");
+}

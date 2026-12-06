@@ -20,6 +20,11 @@ impl Daemon {
 
     /// With a settings file (FR-CFG-1) written into the test's home.
     fn start_with(extra: &[&str], config: &str) -> Daemon {
+        Daemon::start_env(extra, config, &[])
+    }
+
+    /// With a settings file and environment variables for fermad.
+    fn start_env(extra: &[&str], config: &str, env: &[(&str, &str)]) -> Daemon {
         let dir = std::env::temp_dir().join(format!("fermad-test-{}-{}", std::process::id(), rand()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("config.toml"), config).unwrap();
@@ -31,6 +36,7 @@ impl Daemon {
             .env("SHELL", "/bin/sh")
             .env("HOME", &dir)
             .env("FERMA_CONFIG", dir.join("config.toml"))
+            .envs(env.iter().copied())
             .stdin(Stdio::null())
             // FERMA_TEST_LOG=1 shows the daemon log.
             .stderr(if std::env::var_os("FERMA_TEST_LOG").is_some() { Stdio::inherit() } else { Stdio::null() })
@@ -1047,6 +1053,33 @@ fn focus_brings_a_tab_of_an_unshown_window_into_a_shown_one() {
     assert!(matches!(ctl.recv().unwrap(), Msg::Done));
     let (_, active, unclaimed, _) = win_state_until(&mut a, |s| s.3.contains(&tb[0]));
     assert_eq!((active, unclaimed), (tb[0], 0));
+}
+
+#[test]
+fn a_session_lives_on_after_a_panic_with_its_settings() {
+    // ADR-0007, invariant 6: a panic while parsing resets the screen of that session
+    // only; the session keeps running with its settings (here: the light theme).
+    let d = Daemon::start_env(&[], "theme = \"light\"\n", &[("FERMA_TEST_PANIC", "boom-for-the-test")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let go = d.dir.join("go");
+    let script = format!(
+        "stty raw -echo; printf boom-for-the-test; while [ ! -f {} ]; do sleep 0.05; done; printf '\\033]11;?\\007'; head -c 24 | tr -dc 'a-z0-9:/'; echo; sleep 30",
+        go.display()
+    );
+    let id = new_session(&mut c, &["sh", "-c", &script]);
+    let calm = new_session(&mut c, &["sh", "-c", "echo calm-neighbour; sleep 30"]);
+    wait_for("the panic", Duration::from_secs(10), || counter(&mut c, "daemon.panics") == 1);
+    std::fs::write(&go, "").unwrap();
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    let screen = screen_until(&mut v, &mut m, "rgb:fafa/fafa/fafa");
+    assert!(screen.contains("the screen was reset"), "{screen}");
+    let mut w = d.conn(ClientKind::Attach);
+    w.send(&Msg::Attach { session: calm, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut w, &mut m, "calm-neighbour");
+    assert_eq!(counter(&mut c, "daemon.panics"), 1, "the neighbour never panicked");
 }
 
 #[test]
