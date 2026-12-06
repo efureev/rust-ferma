@@ -289,15 +289,17 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
   "10,240", is not taken), and `ferma_config::save` rewrites only the keys that differ from what the window showed, so an
   edit made meanwhile in an editor stays: in place, keeping a comment on the same line; a missing key goes to the end of
   its section, or next to dotted keys of that section at the top. The file is replaced whole (a temporary file and
-  `rename`) with its permissions; a symlink, even one whose target is not there yet, is written where it points.
-  Smaller limits for all tabs are confirmed first: they delete history of open tabs at once.
+  `rename`; the temporary file is created with the target's permissions, never over an existing file); a symlink,
+  even one whose target is not there yet, is written where it points. Smaller limits for all tabs are confirmed first
+  in a sheet on the settings window (not a modal loop): they delete history of open tabs at once.
 - **Applying** (FR-CFG-3). After a save, and when Ferma comes to the front with a changed file (modification time and
   length), the window reads the file again: theme, colors, font and size, blinking, Option as Meta and notifications
   apply at once, and `ReloadSettings` goes to `fermad`; the window also sends it once at start, since `fermad` may have
   outlived an edit made while Ferma was closed. `fermad` reads the file too: colors for programs (OSC 10/11/12)
   of running sessions too, the closing timeout and the idle threshold at once, the budgets for all sessions at once;
   the command, hot rows, the budgets of one session and the disk choice apply to sessions started afterwards. A key
-  with a wrong value keeps the value in force (`ferma_config::load_over`) and the window shows a warning.
+  with a wrong value keeps the value in force (`ferma_config::load_over`) and the window shows a warning; while the file
+  has any warning, limits for all tabs do not get smaller.
   `--idle-after` and `--kill-grace` on the command line win over the file.
 
 ## 7. Output pipeline

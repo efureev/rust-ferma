@@ -206,7 +206,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 ### 5.8 Settings
 
 - **FR-CFG-1 (M).** File `~/.config/ferma/config.toml`. Without the file, default values apply. An invalid
-  key: the default value and a warning in the window.
+  key: a warning in the window and the default value; when the file is read again, the value in force stays.
 - **FR-CFG-2 (M).** Configurable: font and size, theme (built-in dark and light; 16-color palette,
   text, background, cursor and selection colors), default command, Option as Meta, history budgets,
   termination timeouts, notifications.
