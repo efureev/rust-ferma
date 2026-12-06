@@ -138,6 +138,7 @@ whole project is measured by `cargo llvm-cov --workspace --features ferma-app/ap
 | Bundle size | ferma 0.8 MB, fermad 0.76 MB, fermactl 0.65 MB | — |
 | Window in focus, cursor blinking (2026-12-06; `FERMA_DEBUG_ACTIONS=key`, 30 s and three 12 s runs) | CPU 0.03 s per 30 s (~0.1%); footprint ~140 MB against ~50 MB without blinking: 89 MB of Metal graphics memory stays dirty instead of reclaimable | NFR-IDLE-2 ("cursor only") — **not met**; fixed below |
 | The same after the cursor became a Core Animation layer (2026-12-06, same method) | CPU 0.01 s per 30 s, as without blinking; footprint 45 MB with and without blinking | NFR-IDLE-2 — met |
+| Input latency (2026-12-06; [keylat](https://github.com/efureev/rust-keylat) 6c6fa36, self-test passed: a 50 ms bait delay measured as 48.6 ms; release build on its own socket, `cat`, cursor not blinking, window 960×652 pt on the external 6016×3384 display, refresh rate not determined; 200 presses) | min 5.3, p50 11.9, mean 13.1, p90 19.9, p99 23.9, max 24.1 ms; 0 lost. keylat's own bait window (plain AppKit drawing) on the same Mac: mean 12.6, p50 12.2, p99 21.9 ms | NFR-PERF-4 — not decided: Alacritty not measured yet |
 
 ## 3. Zero allocations
 
