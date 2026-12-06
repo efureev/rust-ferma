@@ -1532,7 +1532,8 @@ impl Daemon {
             let echo = now.duration_since(s.last_input) < ECHO_WINDOW;
             s.last_output = now;
             s.idle_armed = s.source == Source::Heuristic;
-            s.trim_armed = true;
+            // Only when there is something to give back: an echo or a prompt sets no deadline.
+            s.trim_armed = s.history.spare_bytes() > 0 || s.history.pending_writes() > 0;
             let mut status_changed = !echo && s.set_status(Status::Working, Source::Heuristic, "");
             let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));
             let s = self.sessions[slot].as_mut().unwrap();

@@ -55,7 +55,7 @@ pub struct Session {
     pub last_input: Instant,
     /// Idle heuristic armed: silence since `last_output`.
     pub idle_armed: bool,
-    /// Output came since the history last gave back its spare buffers; they go
+    /// The history holds spare buffers (or writes that will return some): they go
     /// after the same silence as the idle heuristic, whatever the status source.
     pub trim_armed: bool,
     pub activity: bool,
