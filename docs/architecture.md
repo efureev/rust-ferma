@@ -227,7 +227,7 @@ neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
 - **Closing a window ends no session.** `WindowClose { into }` appends the tabs to group `into` and drops the group;
   the last window only hides (FR-WIN-3). "Merge All Windows" closes every other window into the front one.
 - **Which window.** `fermactl new` adds the tab to the window used last; `Focus` (`fermactl focus`, a notification click)
-  is sent only to the window that has the tab.
+  is sent only to the window that has the tab, and a tab in a group no window shows moves into a shown window first.
 
 ## 6. ferma client
 
@@ -254,7 +254,8 @@ Switching tabs: the client discards `SessionView`, sends `TabActivate` and recei
 thread, renderer and Metal layer; the main thread keeps them in a list by window number, and AppKit callbacks name
 the window they are for. Settings, the theme and the Dock badge (waiting tabs of every window) are shared; a closed
 window drops its connection, and its thread ends. Shell → New Window (Cmd+N), Window → Move Tab to New Window,
-Window → Merge All Windows; a tab dragged out of the tab bar goes into the window it is let go over, or a new one.
+Window → Merge All Windows; a tab dragged out of the tab bar goes into the topmost window it is let go over, or a new
+one unless it is its window's only tab. With the last window hidden, Cmd+N shows it again instead of a new one.
 
 ### 6.3 Rendering (ferma-render)
 
@@ -329,8 +330,9 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
   window sends `Appearance { dark }` at start and on every change, and `fermad` recomputes the colours it reports to
   programs (OSC 10/11/12), running sessions included. Until a window tells it, `fermad` takes dark.
 - **About Ferma** (FR-WIN-5): the standard `orderFrontStandardAboutPanelWithOptions:` panel. The version comes from
-  `Cargo.toml`, the build in parentheses is `CFBundleVersion`, which `scripts/bundle.sh` sets to the commit (with `+`
-  for uncommitted changes); the credits carry the site from `repository` in `Cargo.toml` as a link and the license.
+  `Cargo.toml`, the commit in parentheses from `FermaCommit` in `Info.plist`, which `scripts/bundle.sh` writes (with `+`
+  for changes not committed); `CFBundleVersion` is the number of commits, as Apple wants a number. The credits carry
+  the site from `repository` in `Cargo.toml` as a link and the license.
 
 ## 7. Output pipeline
 
