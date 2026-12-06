@@ -18,6 +18,8 @@ pub enum OptionAsMeta {
 pub enum ThemeName {
     Dark,
     Light,
+    /// Dark or light after the system appearance (FR-CFG-4).
+    System,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,11 +59,21 @@ pub struct Config {
 }
 
 impl Config {
-    /// Text, background and cursor colours after the theme and the overrides. The
-    /// window draws with them and fermad reports them to programs (OSC 10/11/12).
+    /// System resolved to dark or light: the window knows the appearance and tells
+    /// fermad; whoever draws or answers colours uses the result.
+    pub fn resolved(&self, system_dark: bool) -> Config {
+        let mut c = self.clone();
+        if c.theme == ThemeName::System {
+            c.theme = if system_dark { ThemeName::Dark } else { ThemeName::Light };
+        }
+        c
+    }
+
+    /// Text, background and cursor colours after the theme and the overrides; an
+    /// unresolved System counts as dark ([`Config::resolved`] first).
     pub fn terminal_colors(&self) -> [[u8; 3]; 3] {
         let base = match self.theme {
-            ThemeName::Dark => [[0xd8; 3], [0x1e; 3], [0xd8; 3]],
+            ThemeName::Dark | ThemeName::System => [[0xd8; 3], [0x1e; 3], [0xd8; 3]],
             ThemeName::Light => [[0x38, 0x3a, 0x42], [0xfa; 3], [0x38, 0x3a, 0x42]],
         };
         [
@@ -258,6 +270,7 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
             c.theme = match s.as_str() {
                 "dark" => ThemeName::Dark,
                 "light" => ThemeName::Light,
+                "system" => ThemeName::System,
                 _ => return false,
             }
         }
@@ -330,6 +343,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
             s(match c.theme {
                 ThemeName::Dark => "dark",
                 ThemeName::Light => "light",
+                ThemeName::System => "system",
             }),
         ),
         ("cursor_blink".into(), b(c.cursor_blink)),
@@ -908,5 +922,20 @@ mod tests {
         assert_eq!(number_text("10,240"), None);
         assert_eq!(number_text("1,000"), None);
         assert_eq!(number_text("2048").as_deref(), Some("2048"));
+    }
+
+    #[test]
+    fn the_system_theme_follows_the_appearance() {
+        // FR-CFG-4.
+        let (c, w) = parse("theme = \"system\"\n");
+        assert!(w.is_empty());
+        assert_eq!(c.theme, ThemeName::System);
+        assert_eq!(c.resolved(true).theme, ThemeName::Dark);
+        assert_eq!(c.resolved(false).terminal_colors()[1], [0xfa; 3]);
+        assert_eq!(c.resolved(true).terminal_colors()[1], [0x1e; 3]);
+        // Dark and light stay what they are whatever the system shows.
+        assert_eq!(parse("theme = \"light\"").0.resolved(true).theme, ThemeName::Light);
+        let text = edit("", &Config::default(), &c);
+        assert_eq!(text, "theme = \"system\"\n");
     }
 }

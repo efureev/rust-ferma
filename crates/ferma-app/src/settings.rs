@@ -133,6 +133,8 @@ pub struct SettingsWindow {
     theme: Retained<NSPopUpButton>,
     font: Retained<NSPopUpButton>,
     fonts: Vec<String>,
+    /// The system appearance is dark: colour wells show the colours in force.
+    pub system_dark: bool,
     /// A font from the file that the list of monospaced fonts lacks, added to it.
     extra_font: Option<String>,
     font_size: Retained<NSTextField>,
@@ -334,7 +336,7 @@ fn set_on(b: &NSButton, value: bool) {
 const METAS: [OptionAsMeta; 4] = [OptionAsMeta::Left, OptionAsMeta::Right, OptionAsMeta::Both, OptionAsMeta::None];
 
 impl SettingsWindow {
-    pub fn new(mtm: MainThreadMarker, config: &Config) -> SettingsWindow {
+    pub fn new(mtm: MainThreadMarker, config: &Config, system_dark: bool) -> SettingsWindow {
         let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEIGHT));
         let style = NSWindowStyleMask::Titled | NSWindowStyleMask::Closable;
         // SAFETY: standard initializer; the window is kept alive by SettingsWindow
@@ -377,7 +379,7 @@ impl SettingsWindow {
 
         let mut panes = PANES.iter().map(|_| Rows { mtm, pane: Pane::new(mtm), target: &target, y: 18.0 });
         let mut r = panes.next().unwrap();
-        let theme = r.popup("Theme:", &["Dark", "Light"]);
+        let theme = r.popup("Theme:", &["Dark", "Light", "Match System"]);
         let fonts = monospaced_families(mtm, &config.font);
         let names: Vec<&str> = fonts.iter().map(String::as_str).collect();
         let font = r.popup("Font:", &names);
@@ -473,6 +475,7 @@ impl SettingsWindow {
             font,
             fonts,
             extra_font: None,
+            system_dark,
             font_size,
             stepper,
             blink,
@@ -544,6 +547,7 @@ impl SettingsWindow {
         self.theme.selectItemAtIndex(match c.theme {
             ThemeName::Dark => 0,
             ThemeName::Light => 1,
+            ThemeName::System => 2,
         });
         // A font set in the file but missing from the list joins it, in order: the next
         // change elsewhere in the window must not put the old font back. Only the
@@ -565,7 +569,7 @@ impl SettingsWindow {
         self.font_size.setStringValue(&NSString::from_str(&number("font_size")));
         self.stepper.setDoubleValue(c.font_size as f64);
         set_on(&self.blink, c.cursor_blink);
-        let theme = Theme::from_config(c);
+        let theme = Theme::from_config(&c.resolved(self.system_dark));
         self.wells.foreground.setColor(&ns_color(theme.foreground));
         self.wells.background.setColor(&ns_color(theme.background));
         self.wells.cursor.setColor(&ns_color(theme.cursor));
@@ -597,7 +601,11 @@ impl SettingsWindow {
     /// The settings the controls show, or the keys whose text the file would not accept.
     pub fn read(&self, current: &Config) -> Result<Config, Vec<&'static str>> {
         let mut c = current.clone();
-        c.theme = if self.theme.indexOfSelectedItem() == 1 { ThemeName::Light } else { ThemeName::Dark };
+        c.theme = match self.theme.indexOfSelectedItem() {
+            1 => ThemeName::Light,
+            2 => ThemeName::System,
+            _ => ThemeName::Dark,
+        };
         if let Some(f) = usize::try_from(self.font.indexOfSelectedItem()).ok().and_then(|i| self.fonts.get(i)) {
             c.font = f.clone();
         }
@@ -612,7 +620,7 @@ impl SettingsWindow {
             let shown = was.unwrap_or([base.0[0], base.0[1], base.0[2]]);
             if rgb == shown { was } else { Some(rgb) }
         };
-        let old = Theme::from_config(current);
+        let old = Theme::from_config(&current.resolved(self.system_dark));
         c.colors.foreground = pick(&self.wells.foreground, old.foreground, current.colors.foreground);
         c.colors.background = pick(&self.wells.background, old.background, current.colors.background);
         c.colors.cursor = pick(&self.wells.cursor, old.cursor, current.colors.cursor);

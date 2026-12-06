@@ -162,7 +162,11 @@ fn main() {
     net::spawn(conn, Arc::clone(&shared), app::wake);
     app::install(app::App::new(mtm, config, warnings, shared, writer));
     // fermad may have outlived an edit of the settings file made while Ferma was closed.
-    app::with(|a| a.send(&ferma_proto::Msg::ReloadSettings));
+    app::with(|a| {
+        a.send(&ferma_proto::Msg::ReloadSettings);
+        let dark = a.system_dark();
+        a.send(&ferma_proto::Msg::Appearance { dark });
+    });
     build_menu(mtm, &app);
     let delegate = view::AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -189,6 +193,25 @@ fn main() {
                 }
             });
         }
+    }
+    // FERMA_DEBUG_APPEARANCE=dark|light: a second after start the app takes that appearance,
+    // as when the system switches (FR-CFG-4 checks without touching system settings).
+    if let (Ok(look), Ok(t)) =
+        (std::env::var("FERMA_DEBUG_APPEARANCE"), dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1)))
+    {
+        let _ = dispatch2::DispatchQueue::main().after(t, move || {
+            let Some(mtm) = MainThreadMarker::new() else { return };
+            // SAFETY: AppKit's appearance name constants.
+            let name = unsafe {
+                if look == "dark" {
+                    objc2_app_kit::NSAppearanceNameDarkAqua
+                } else {
+                    objc2_app_kit::NSAppearanceNameAqua
+                }
+            };
+            let appearance = objc2_app_kit::NSAppearance::appearanceNamed(name);
+            NSApplication::sharedApplication(mtm).setAppearance(appearance.as_deref());
+        });
     }
     // FERMA_DEBUG_SETTINGS=<pane name or number>: open the settings window at start, for checks.
     if let Some(p) = std::env::var_os("FERMA_DEBUG_SETTINGS") {

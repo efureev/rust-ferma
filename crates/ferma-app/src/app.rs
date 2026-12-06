@@ -8,9 +8,9 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSBackingStoreType, NSBeep, NSEvent, NSEventModifierFlags,
-    NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypeString, NSWindow, NSWindowOcclusionState, NSWindowStyleMask,
-    NSWindowTabbingMode,
+    NSAlert, NSAlertFirstButtonReturn, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSBackingStoreType, NSBeep, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeFileURL,
+    NSPasteboardTypeString, NSWindow, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTabbingMode,
 };
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
@@ -160,6 +160,8 @@ pub struct App {
     settings: Option<SettingsWindow>,
     /// Modification time and length of the settings file we last read (FR-CFG-3).
     config_stamp: Option<(SystemTime, u64)>,
+    /// The system appearance is dark, for theme = "system" (FR-CFG-4).
+    system_dark: bool,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
@@ -180,7 +182,7 @@ impl App {
         let layout = Layout::new(800.0, 600.0, renderer.cell_size(), scale);
         App {
             mtm,
-            theme: Theme::from_config(&config),
+            theme: Theme::from_config(&config.resolved(system_is_dark(mtm))),
             font_size: config.font_size,
             config,
             blink_off: false,
@@ -215,6 +217,7 @@ impl App {
             answered_size: None,
             settings: None,
             config_stamp: settings_stamp(),
+            system_dark: system_is_dark(mtm),
         }
     }
 
@@ -896,7 +899,8 @@ impl App {
     pub fn show_settings(&mut self, pane: Option<usize>) {
         // The window shows the file as it is now, also after an edit made while Ferma was in front.
         self.check_settings_file();
-        let w = self.settings.get_or_insert_with(|| SettingsWindow::new(self.mtm, &self.config));
+        let (mtm, dark) = (self.mtm, self.system_dark);
+        let w = self.settings.get_or_insert_with(|| SettingsWindow::new(mtm, &self.config, dark));
         w.show(pane);
         NSApplication::sharedApplication(self.mtm).activate();
         self.settings_snapshot();
@@ -914,6 +918,27 @@ impl App {
             w.switch_pane();
         }
         self.settings_snapshot();
+    }
+
+    /// The system switched between light and dark (FR-CFG-4).
+    pub fn appearance_changed(&mut self) {
+        let dark = system_is_dark(self.mtm);
+        if dark == self.system_dark {
+            return;
+        }
+        self.system_dark = dark;
+        self.theme = Theme::from_config(&self.config.resolved(dark));
+        // fermad answers programs asking for colours (OSC 10/11/12) with the same theme.
+        self.send(&Msg::Appearance { dark });
+        if let Some(w) = &mut self.settings {
+            w.system_dark = dark;
+            w.show_values(&self.config);
+        }
+        self.redraw(false);
+    }
+
+    pub fn system_dark(&self) -> bool {
+        self.system_dark
     }
 
     pub fn settings_closed(&mut self) {
@@ -1028,7 +1053,7 @@ impl App {
             // fermad reads the same file: colours for programs, timeouts, budgets, the command.
             self.send(&Msg::ReloadSettings);
         }
-        self.theme = Theme::from_config(&c);
+        self.theme = Theme::from_config(&c.resolved(self.system_dark));
         self.config = c;
         if !warnings.is_empty() || self.banner.as_deref().is_some_and(|b| b.starts_with("settings: ")) {
             self.banner = (!warnings.is_empty()).then(|| format!("settings: {}", warnings.join("; ")));
@@ -1385,6 +1410,16 @@ fn open_url(uri: &str) {
     if let Ok(child) = cmd.arg(uri).spawn() {
         reap(child);
     }
+}
+
+/// The appearance the app shows now is a dark one.
+pub fn system_is_dark(mtm: MainThreadMarker) -> bool {
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: AppKit's appearance name constants.
+    let names = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
+    app.effectiveAppearance()
+        .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&names))
+        .is_some_and(|n| &*n == names[1])
 }
 
 /// What tells an edit of the settings file apart without reading it.

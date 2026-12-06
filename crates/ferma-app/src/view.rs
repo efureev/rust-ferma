@@ -87,6 +87,12 @@ define_class!(
             app::with(|a| a.scroll(event));
         }
 
+        #[unsafe(method(viewDidChangeEffectiveAppearance))]
+        fn viewDidChangeEffectiveAppearance(&self) {
+            // FR-CFG-4: light and dark follow the system when theme = "system".
+            app::later(|a| a.appearance_changed());
+        }
+
         #[unsafe(method(viewDidChangeBackingProperties))]
         fn backing_changed(&self) {
             app::later(|a| a.backing_changed());

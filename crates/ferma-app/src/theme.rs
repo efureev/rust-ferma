@@ -64,7 +64,8 @@ fn rgb(c: [u8; 3]) -> Rgba {
 impl Theme {
     pub fn from_config(c: &Config) -> Theme {
         let (base16, sel, bar, bar_active, bar_text, bar_dim) = match c.theme {
-            ThemeName::Dark => (
+            // System is resolved before (Config::resolved); unresolved it counts as dark.
+            ThemeName::Dark | ThemeName::System => (
                 DARK16,
                 [0x3e, 0x51, 0x6e],
                 [0x16, 0x16, 0x16],

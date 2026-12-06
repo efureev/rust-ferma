@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 4;
+pub const VERSION: u16 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -401,6 +401,10 @@ pub enum Msg<'a> {
     Shutdown,
     /// The settings file changed: fermad reads it again (FR-CFG-3).
     ReloadSettings,
+    /// The system appearance, for theme = "system" (FR-CFG-4).
+    Appearance {
+        dark: bool,
+    },
     // ---- fermad -> client ----
     Welcome {
         version: u16,
@@ -465,6 +469,7 @@ mod ty {
     pub const SHUTDOWN: u16 = 22;
     pub const PASTE: u16 = 23;
     pub const RELOAD_SETTINGS: u16 = 24;
+    pub const APPEARANCE: u16 = 25;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -510,6 +515,7 @@ impl<'a> Msg<'a> {
             Msg::TabMove { .. } => TAB_MOVE,
             Msg::Shutdown => SHUTDOWN,
             Msg::ReloadSettings => RELOAD_SETTINGS,
+            Msg::Appearance { .. } => APPEARANCE,
             Msg::Welcome { .. } => WELCOME,
             Msg::Error { .. } => ERROR,
             Msg::Done => DONE,
@@ -549,6 +555,7 @@ impl<'a> Msg<'a> {
             | Msg::TabActivate { session }
             | Msg::Created { session }
             | Msg::PasteTaken { session } => put_u32(out, session),
+            Msg::Appearance { dark } => put_u8(out, dark as u8),
             Msg::Rename { session, name } => {
                 put_u32(out, session);
                 put_str(out, name);
@@ -647,6 +654,7 @@ impl<'a> Msg<'a> {
             DONE => Msg::Done,
             SHUTDOWN => Msg::Shutdown,
             RELOAD_SETTINGS => Msg::ReloadSettings,
+            APPEARANCE => Msg::Appearance { dark: d.u8()? != 0 },
             NEW => Msg::New { cwd: d.str()?, name: d.str()?, argv: List::decode(d)?, cols: d.u16()?, rows: d.u16()? },
             KILL => Msg::Kill { session: d.u32()? },
             FOCUS => Msg::Focus { session: d.u32()? },

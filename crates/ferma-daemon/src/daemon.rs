@@ -70,6 +70,8 @@ pub struct Settings {
     pub pinned_kill_grace: bool,
     /// The settings file as last applied: a wrong value on reload keeps its value from here.
     pub config: ferma_config::Config,
+    /// The system appearance the window reported, for theme = "system" (FR-CFG-4).
+    pub system_dark: bool,
 }
 
 impl Settings {
@@ -87,7 +89,7 @@ impl Settings {
         self.warm_total = c.warm_total_bytes;
         self.cold_total = c.cold_total_bytes;
         self.default_command = c.command.clone();
-        self.colors = c.terminal_colors();
+        self.colors = c.resolved(self.system_dark).terminal_colors();
         self.config = c.clone();
     }
 }
@@ -112,6 +114,7 @@ impl Default for Settings {
             pinned_idle_after: false,
             pinned_kill_grace: false,
             config: ferma_config::Config::default(),
+            system_dark: true,
         }
     }
 }
@@ -838,6 +841,14 @@ impl Daemon {
                 }
             }
             Msg::ReloadSettings => self.reload_settings(),
+            Msg::Appearance { dark } => {
+                if dark != self.settings.system_dark {
+                    self.settings.system_dark = dark;
+                    let c = self.settings.config.clone();
+                    self.settings.apply_config(&c);
+                    self.push_colors();
+                }
+            }
             Msg::Shutdown => {
                 log!("shutdown requested");
                 self.reply(slot, &Msg::Done);
@@ -1213,6 +1224,14 @@ impl Daemon {
             log!("settings: {w}");
         }
         self.settings.apply_config(&config);
+        self.push_colors();
+        self.enforce_warm_total();
+        self.enforce_cold_total();
+        log!("settings reloaded");
+    }
+
+    /// Colours of the settings into running sessions: what OSC 10/11/12 report.
+    fn push_colors(&mut self) {
         let [fg, bg, cursor] = self.settings.colors;
         for s in self.sessions.iter_mut().flatten() {
             s.config.foreground = fg;
@@ -1220,9 +1239,6 @@ impl Daemon {
             s.config.cursor = cursor;
             s.term.set_colors(fg, bg, cursor);
         }
-        self.enforce_warm_total();
-        self.enforce_cold_total();
-        log!("settings reloaded");
     }
 
     /// The warm budget of all sessions (FR-HIS-3, ADR-0006): sessions shown longest
