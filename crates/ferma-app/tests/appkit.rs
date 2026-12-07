@@ -135,6 +135,12 @@ fn row_of(text: &str) -> Option<usize> {
     screen().iter().position(|l| l == text)
 }
 
+/// A row that starts with `text`, and the shell's prompt on a row below it.
+fn prompt_below(text: &str) -> bool {
+    let s = screen();
+    s.iter().position(|r| r.starts_with(text)).is_some_and(|i| s[i + 1..].iter().any(|r| r.ends_with('$')))
+}
+
 /// The shell waits for a command: its prompt ends a row.
 fn prompt() -> bool {
     screen().iter().any(|l| l.ends_with('$'))
@@ -885,7 +891,9 @@ fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
         }),
         until("the prompt", prompt),
         act("print a path and a URL", move || type_text(&format!("cd proj && echo '{line}'\n"))),
-        until("the line", move || row_of(line).is_some()),
+        // The prompt after the output first: output that comes after a hover makes the window
+        // look again, and Cmd is not held on the real keyboard, so the underline would go.
+        until("the line and the prompt after it", move || prompt_below(line)),
         act("the pointer over the path without Cmd", move || {
             let (x, y) = at("run");
             hover(wid(), x, y);
@@ -937,7 +945,7 @@ fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
             let pad = shown()[0].cols - 5;
             type_text(&format!("printf '\\033[?1000h%0{pad}d src/run.command:3\\n' 0\n"));
         }),
-        until("the path on two rows", || screen().iter().any(|r| r.ends_with(" src/") && r.starts_with("000"))),
+        until("the path on two rows, and the prompt after it", || prompt_below("run.command:3")),
         act("Cmd over the part on the second row", || {
             let r = screen().iter().position(|r| r.starts_with("run.command:3")).expect("the second row");
             let (x, y) = cell_px(1, r);
