@@ -200,12 +200,15 @@ mod tests {
     /// full way. The fast way must give the same bytes.
     fn reference(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>) {
         scratch.clear();
+        // The padding a wide character left at the end of a wrapped row is no part of it
+        // (flags 0b11: wrapped, padding; FR-VT-13).
+        let cells = if row.flags.raw() & 0b11 == 0b11 { &row.cells[..row.cells.len() - 1] } else { row.cells };
         // Cells up to the last one that shows something (text, background, link).
         let visible = |c: &ferma_core::Cell| !c.is_empty() || c.style() != StyleId::DEFAULT || c.link() != 0;
-        let end = row.cells.iter().rposition(visible).map_or(0, |i| i + 1);
+        let end = cells.iter().rposition(visible).map_or(0, |i| i + 1);
         let mut style = StyleId::DEFAULT;
         let mut link = 0u16;
-        for &cell in &row.cells[..end] {
+        for &cell in &cells[..end] {
             if cell.kind() == CellKind::WideTail {
                 continue;
             }
