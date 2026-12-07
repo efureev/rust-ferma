@@ -250,10 +250,14 @@ fn on_this_mac(p: &Path, automounts: &[PathBuf]) -> Option<PathBuf> {
             c => out.push(c),
         }
     }
-    let data = Path::new("/System/Volumes/Data");
+    // Case first, then the data volume: "/system/volumes/data/NET" is "/net" too.
     let fold = |p: &Path| {
-        let p = p.strip_prefix(data).map_or_else(|_| p.to_path_buf(), |rest| Path::new("/").join(rest));
-        p.to_string_lossy().to_lowercase()
+        let s = p.to_string_lossy().to_lowercase();
+        match s.strip_prefix("/system/volumes/data") {
+            Some("") => "/".to_string(),
+            Some(rest) if rest.starts_with('/') => rest.to_string(),
+            _ => s,
+        }
     };
     let here = fold(&out);
     let under = |root: &Path| {
@@ -419,6 +423,8 @@ mod tests {
             "/NET/example.com/a.rs",
             "/tmp/../Network/Servers/x",
             "/System/Volumes/Data/net/h/x",
+            "/system/volumes/data/NET/h/x",
+            "/SYSTEM/Volumes/DATA/home/x",
             "/home/someone/a.rs",
             "/HOME/x",
             "/tmp/a/../../../../net/h/x",
@@ -430,6 +436,8 @@ mod tests {
             Some(PathBuf::from("/Volumes/dev/b.rs"))
         );
         assert_eq!(on_this_mac(Path::new("/network-tools/x"), &mounted), Some(PathBuf::from("/network-tools/x")));
+        let data_x = Path::new("/System/Volumes/Data-x/net/a");
+        assert_eq!(on_this_mac(data_x, &mounted), Some(data_x.to_path_buf()));
     }
 
     #[test]
