@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferma_app::platform::testing::{
-    SavedPasteboard, Step, act, answer_modal, check, click, clipboard, drag, drive, hover, modal_open, pause, scroll,
-    set_clipboard, type_text, until,
+    SavedPasteboard, Step, act, answer_modal, check, click, clipboard, cmd_click, cmd_hover, drag, drive, hover,
+    modal_open, modifiers, pause, scroll, set_clipboard, type_text, until,
 };
 use ferma_app::platform::{app, start};
 use ferma_app::theme::Theme;
@@ -67,6 +67,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "the_wheel_scrolls_through_history", config: "", steps: the_wheel_scrolls_through_history },
     Scenario { name: "the_window_rests_and_wakes_up", config: "", steps: the_window_rests_and_wakes_up },
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
+    Scenario {
+        name: "cmd_click_opens_paths_and_urls",
+        config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
+        steps: cmd_click_opens_paths_and_urls,
+    },
 ];
 
 // ---- what the scenarios look at ----
@@ -493,6 +498,107 @@ fn a_narrower_window_wraps_lines_anew() -> Vec<Step> {
         until("the line on three rows, every digit in order", move || rows_of(&l2) == 3),
         act("the wide window again", || app::set_content_size(wid(), WIDE.0, WIDE.1)),
         until("the line on one row again", move || cols() > 90 && rows_of(&l3) == 1),
+    ]
+}
+
+fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
+    // FR-IN-10, FR-IN-11: with Cmd held a path or a URL under the pointer is underlined,
+    // and Cmd+click opens it: the file in the editor of the settings at its line and
+    // column, the URL with `open`. Without Cmd nothing is underlined or opened.
+    fn home() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+    }
+    let file = || std::fs::canonicalize(home().join("proj/src/main.rs")).unwrap();
+    let opened = || std::fs::read_to_string(home().join("opened.txt")).unwrap_or_default();
+    let urls = || app::OPENED.lock().unwrap().iter().filter(|a| a[0] == "/usr/bin/open").count();
+    let link = || shown().first().and_then(|w| w.link.clone());
+    let line = "see src/main.rs:12:5 and https://example.com/x_(y).";
+    let at = move |word: &str| {
+        let r = row_of(line).expect("the line on the screen");
+        cell_px(line.find(word).unwrap(), r)
+    };
+    vec![
+        act("a project and an editor that writes down what it got", move || {
+            std::fs::create_dir_all(home().join("proj/src")).unwrap();
+            std::fs::write(home().join("proj/src/main.rs"), "fn main() {}\n").unwrap();
+            let script = home().join("opened.sh");
+            std::fs::write(&script, "#!/bin/sh\nprintf '%s|' \"$@\" > \"$HOME/opened.txt\"\n").unwrap();
+            std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        }),
+        until("the prompt", prompt),
+        act("print a path and a URL", move || type_text(&format!("cd proj && echo '{line}'\n"))),
+        until("the line", move || row_of(line).is_some()),
+        act("the pointer over the path without Cmd", move || {
+            let (x, y) = at("main");
+            hover(wid(), x, y);
+        }),
+        pause(200),
+        check("nothing underlined", move || link().is_none()),
+        act("the pointer over the path with Cmd", move || {
+            let (x, y) = at("main");
+            cmd_hover(wid(), x, y);
+        }),
+        until("the path underlined, place and all", move || {
+            link().is_some_and(|(t, ((r0, c0), (r1, c1)))| {
+                t == format!("{}:12:5", file().display()) && r0 == r1 && c1 - c0 + 1 == "src/main.rs:12:5".len()
+            })
+        }),
+        act("new output while the path is underlined", || type_text("echo next\n")),
+        // New output makes the window look again; Cmd is not held on the real keyboard, so
+        // nothing stays underlined over what the rows show next.
+        until("the underline gone with it", move || link().is_none()),
+        act("the pointer over the path with Cmd again", move || {
+            let (x, y) = at("main");
+            cmd_hover(wid(), x, y);
+        }),
+        until("underlined again", move || link().is_some()),
+        act("Cmd let go", || modifiers(wid(), objc2_app_kit::NSEventModifierFlags::empty())),
+        until("the underline gone", move || link().is_none()),
+        act("Cmd+click on the path", move || {
+            let (x, y) = at("src");
+            cmd_click(wid(), x, y);
+        }),
+        until("the editor got the file, the line and the column", move || {
+            opened() == format!("{}|12|5|", file().display())
+        }),
+        act("a click on the URL without Cmd", move || {
+            let (x, y) = at("example");
+            click(wid(), x, y, 1);
+        }),
+        pause(300),
+        check("nothing opened", move || urls() == 0),
+        act("Cmd+click on the URL", move || {
+            let (x, y) = at("example");
+            cmd_click(wid(), x, y);
+        }),
+        until("the URL opened without the dot after it", move || {
+            app::OPENED.lock().unwrap().iter().any(|a| a == &["/usr/bin/open", "https://example.com/x_(y)"])
+        }),
+        act("a program that reads the mouse, and a path cut by the edge of the screen", || {
+            let _ = std::fs::remove_file(home().join("opened.txt"));
+            let pad = shown()[0].cols - 5;
+            type_text(&format!("printf '\\033[?1000h%0{pad}d src/main.rs:3\\n' 0\n"));
+        }),
+        until("the path on two rows", || screen().iter().any(|r| r.ends_with(" src/") && r.starts_with("000"))),
+        act("Cmd over the part on the second row", || {
+            let r = screen().iter().position(|r| r.starts_with("main.rs:3")).expect("the second row");
+            let (x, y) = cell_px(1, r);
+            cmd_hover(wid(), x, y);
+        }),
+        until("both rows underlined", move || {
+            link().is_some_and(|(t, ((r0, c0), (r1, c1)))| {
+                t == format!("{}:3", file().display()) && r1 == r0 + 1 && c0 == shown()[0].cols - 4 && c1 == 8
+            })
+        }),
+        act("Cmd+click there", || {
+            let r = screen().iter().position(|r| r.starts_with("main.rs:3")).unwrap();
+            let (x, y) = cell_px(1, r);
+            cmd_click(wid(), x, y);
+        }),
+        until("the editor got it, though the program reads the mouse", move || {
+            opened() == format!("{}|3|1|", file().display())
+        }),
+        act("mouse reports off", || type_text("printf '\\033[?1000l'\n")),
     ]
 }
 

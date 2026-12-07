@@ -1,0 +1,29 @@
+[31mF[0m[31m                                                                                            [100%][0m
+============================================= FAILURES =============================================
+[31m[1m_____________________________________________ test_add _____________________________________________[0m
+
+    [0m[94mdef[39;49;00m[90m [39;49;00m[92mtest_add[39;49;00m():[90m[39;49;00m
+>       [94massert[39;49;00m add([94m2[39;49;00m, [94m2[39;49;00m) == [94m4[39;49;00m[90m[39;49;00m
+[1m[31mE       assert 0 == 4[0m
+[1m[31mE        +  where 0 = add(2, 2)[0m
+
+[1m[31mtest_calc.py[0m:5: AssertionError
+[36m[1m===================================== short test summary info ======================================[0m
+[31mFAILED[0m test_calc.py::[1mtest_add[0m - assert 0 == 4
+[31m[31m[1m1 failed[0m[31m in 0.02s[0m[0m
+[31mF[0m[31m                                                                                            [100%][0m
+============================================= FAILURES =============================================
+[1m[31mE   assert 0 == 4[0m
+[1m[31m     +  where 0 = add(2, 2)[0m
+/private/tmp/calc-ps9w7wyl/test_calc.py:5: assert 0 == 4
+[36m[1m===================================== short test summary info ======================================[0m
+[31mFAILED[0m test_calc.py::[1mtest_add[0m - assert 0 == 4
+[31m[31m[1m1 failed[0m[31m in 0.00s[0m[0m
+Traceback (most recent call last):
+  File [35m"/private/tmp/calc-ps9w7wyl/crash.py"[0m, line [35m3[0m, in [35m<module>[0m
+    print([31madd[0m[1;31m(1, None)[0m)
+          [31m~~~[0m[1;31m^^^^^^^^^[0m
+  File [35m"/private/tmp/calc-ps9w7wyl/calc.py"[0m, line [35m2[0m, in [35madd[0m
+    return [31ma [0m[1;31m-[0m[31m b[0m
+           [31m~~[0m[1;31m^[0m[31m~~[0m
+[1;35mTypeError[0m: [35munsupported operand type(s) for -: 'int' and 'NoneType'[0m

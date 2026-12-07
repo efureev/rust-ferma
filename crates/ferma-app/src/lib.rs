@@ -1,8 +1,9 @@
-//! The Ferma window. `draw`, `keys`, `state` and `theme` need no AppKit and are
+//! The Ferma window. `draw`, `keys`, `links`, `state` and `theme` need no AppKit and are
 //! tested as plain functions; `platform` is the AppKit layer.
 
 pub mod draw;
 pub mod keys;
+pub mod links;
 #[allow(unsafe_code)]
 pub mod platform;
 pub mod state;

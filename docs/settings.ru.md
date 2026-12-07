@@ -14,6 +14,7 @@ font_size = 12
 theme = "dark"              # "light" или "system" — как в macOS
 option_as_meta = "left"     # "right", "both", "none"
 command = []                # команда новых вкладок, по умолчанию login-шелл
+editor = ""                 # открывает путь из вывода по Cmd+щелчку; пусто — текстовый редактор по умолчанию
 cursor_blink = false        # мигание курсора, только при фокусе окна
 notifications.enabled = true
 notifications.min_interval = 30   # секунд между уведомлениями одной вкладки
@@ -33,6 +34,21 @@ idle_after = 5              # тишина, после которой сесси
 [colors]
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
+
+## Редактор
+
+Cmd+щелчок по пути в выводе (FR-IN-11) запускает `editor`: командную строку, в которой `{file}`, `{line}` и
+`{column}` заменяются абсолютным путём и местом, которое дал вывод (1, если не дал); без `{file}` путь идёт
+последним. Имя программы без пути ищется по PATH login-шелла, как в терминале; `~/` — домашняя папка. Без настройки
+файл открывается в текстовом редакторе macOS по умолчанию, с начала.
+
+| Редактор | `editor` |
+|---|---|
+| VS Code, Cursor | `code -g {file}:{line}:{column}`, `cursor -g {file}:{line}:{column}` |
+| Zed | `zed {file}:{line}:{column}` |
+| Sublime Text | `subl {file}:{line}:{column}` |
+| IDE JetBrains | `idea --line {line} --column {column} {file}` |
+| Xcode | `xed -l {line} {file}` |
 
 ## Сочетания клавиш
 

@@ -350,6 +350,12 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
   the program leaves paste mode. A paste goes to the tab where it started.
 - Selection is stored in absolute row numbers. The text for Cmd+C is assembled by `fermad` (`Copy`), because the
   selection may extend into history that the client does not have.
+- Links (FR-IN-10, FR-IN-11) are looked for only while Cmd is held: on mouse moves and in `flagsChanged:`. The window
+  takes the logical line under the pointer from the mirror (rows joined by soft wraps), `links.rs` finds a URL or a
+  path with a place in the file in it, and the path is checked on disk from the folders of the program in front and of
+  the shell (`proc_pidinfo` by the session's pid) and from the folders above them. What is found is underlined in the
+  frame; the same cell is not checked again until new output comes. A Cmd+click on a link does not go to the program,
+  even one that reads the mouse: `open` opens a URL, the `editor` command a file, Finder a folder.
 
 ### 6.6 Notifications and Dock
 
@@ -362,7 +368,7 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
 
 - **Settings window** (FR-CFG-6): Ferma → Settings… (Cmd+,), AppKit controls in six panes: Appearance (theme,
   font, size, cursor blinking), Colors (text, background, cursor, selection, 16 palette colors, back to the theme's),
-  Keyboard (Option as Meta), Shell (command of new tabs, closing timeout, idle threshold), History (all budgets and
+  Keyboard (Option as Meta), Shell (command of new tabs, editor for paths, closing timeout, idle threshold), History (all budgets and
   disk), Notifications. The window is created when opened and released when closed.
 - **Writing.** A changed control: the window reads all controls, checks numbers with the same rules as the
   file (`ferma_config::with_value`; a value out of range beeps and goes back; a comma before exactly three digits,

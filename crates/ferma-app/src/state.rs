@@ -97,6 +97,8 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     exit_code: t.exit_code,
                     activity: t.activity,
                     attention: t.attention,
+                    pid: t.pid,
+                    cwd: t.cwd.to_string(),
                 })
                 .collect();
             s.tabs_changed = true;

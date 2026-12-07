@@ -22,7 +22,9 @@ Done on 2026-12-07: updating Ferma no longer ends sessions (FR-SES-10); the "red
 turned out to be a fault of the setup — a window there costs 0.000% CPU and 48–49 MB in 10 runs out of 10
 ([testing.md](testing.md), 2.2); the window takes 36–40 MB instead of 48–50: at rest it keeps one drawable instead of
 two (NFR-MEM-5, [testing.md](testing.md), 2.1); lines are laid out again when the width changes, and recordings of
-`ls`, `git log` and Claude Code come back cell for cell after a resize there and back (FR-VT-13).
+`ls`, `git log` and Claude Code come back cell for cell after a resize there and back (FR-VT-13); Cmd+click opens
+a path from the output of cargo, tsc, pytest or Claude Code in the editor at its line, and a plain URL in the browser
+(FR-IN-10, FR-IN-11).
 
 ## Rules for every item
 
@@ -79,13 +81,13 @@ anything. Each one works from the keyboard and with the mouse, the macOS way, at
 
 **There already:** sessions live in `fermad`, so Cmd+Q and a closed window do not end the agents; a
 confirmation when closing a tab with a running program; word and line selection with double and triple clicks,
-rectangles with Option; opening links; dragging and renaming tabs; settings without a restart.
+rectangles with Option; Cmd+click on a link, a URL or a path in the output (`src/term.rs:120:5` opens in the editor at
+that line); dragging and renaming tabs; settings without a restart.
 
 | What | Done when |
 |---|---|
 | First start: one card over the tab — Cmd+T, Cmd+J, where the settings are, a "Connect the agent hooks" button | Shown once, closed with Esc, costs nothing afterwards |
 | Bringing back a closed tab: Cmd+Shift+T while the session is still ending (`kill_grace`) cancels the close; later, a new tab in the same folder with the same command | An accidental Cmd+W loses nothing |
-| Paths in the output: Cmd+click on `src/term.rs:120:5` opens the file in the chosen editor at that line; with Cmd held the path is underlined | Works on the output of cargo, rustc, tsc, pytest and Claude Code; zero cost without Cmd |
 | Copying the last answer: Cmd+Shift+C copies the output of the last command or the agent's last turn (OSC 133 and hook marks) | No trailing spaces, no control sequences |
 | Scrolling: a thin marker of the place in the history while scrolling; a "new output below ↓" chip when scrolled up | The marker fades after a second; frames only while scrolling |
 | Quick switching: Cmd+P finds a tab by name, folder, status | Opens within a frame, all from the keyboard |

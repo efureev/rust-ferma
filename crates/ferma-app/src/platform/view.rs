@@ -90,6 +90,11 @@ define_class!(
             app::with_window(*self.ivars(), |a| a.mouse(event, app::MouseKind::Move));
         }
 
+        #[unsafe(method(flagsChanged:))]
+        fn flags_changed(&self, event: &NSEvent) {
+            app::with_window(*self.ivars(), |a| a.modifiers_changed(event));
+        }
+
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &NSEvent) {
             app::with_window(*self.ivars(), |a| a.scroll(event));

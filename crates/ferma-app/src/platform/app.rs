@@ -2,6 +2,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use objc2::rc::Retained;
@@ -9,15 +10,16 @@ use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
-    NSBackingStoreType, NSBeep, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeFileURL,
+    NSBackingStoreType, NSBeep, NSCursor, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeFileURL,
     NSPasteboardTypeString, NSWindow, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTabbingMode,
 };
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CAMetalLayer;
 
-use crate::draw::{self, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit, cursor_spot};
+use crate::draw::{self, CellSpan, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit, cursor_spot};
 use crate::keys::{self, Key, Mods};
+use crate::links;
 use crate::state::{self, WindowInfo};
 use crate::theme::Theme;
 use ferma_client::Writer;
@@ -101,6 +103,8 @@ pub struct Seen {
     /// Grid columns of the window, and whether text is selected.
     pub cols: usize,
     pub selected: bool,
+    /// The link underlined under the pointer (FR-IN-11): what it opens, its first and last cell.
+    pub link: Option<(String, CellSpan)>,
 }
 
 /// Sets the size of the content of window `wid` in points, as dragging its edge does (tests).
@@ -155,6 +159,7 @@ pub fn seen() -> Vec<Seen> {
                     frame: (a.layout.width, a.layout.height),
                     cols: a.layout.cols,
                     selected: a.selection.is_some(),
+                    link: a.hover_link.as_ref().map(|h| (h.target.to_string(), (h.from, h.to))),
                 }
             })
             .collect()
@@ -413,6 +418,41 @@ pub enum MouseKind {
     Move,
 }
 
+/// What Cmd+click on a link opens (FR-IN-10, FR-IN-11).
+#[derive(Clone, Debug, PartialEq)]
+enum Opened {
+    Url(String),
+    File { path: PathBuf, line: Option<u32>, column: Option<u32> },
+    Folder(PathBuf),
+}
+
+impl std::fmt::Display for Opened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Opened::Url(u) => f.write_str(u),
+            Opened::Folder(p) => write!(f, "{}", p.display()),
+            Opened::File { path, line, column } => {
+                write!(f, "{}", path.display())?;
+                if let Some(l) = line {
+                    write!(f, ":{l}")?;
+                }
+                if let Some(c) = column {
+                    write!(f, ":{c}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A link under the pointer: its first and last cell (absolute row, column) and what it opens.
+#[derive(Clone, Debug, PartialEq)]
+struct Hover {
+    from: (u64, usize),
+    to: (u64, usize),
+    target: Opened,
+}
+
 pub struct App {
     mtm: MainThreadMarker,
     config: Config,
@@ -448,6 +488,12 @@ pub struct App {
     marked: String,
     hits: Vec<TabHit>,
     hover_tab: Option<u32>,
+    /// FR-IN-10, FR-IN-11: the link under the pointer while Cmd is held, underlined.
+    hover_link: Option<Hover>,
+    /// The cell last looked at for a link (absolute row, column); new output forgets it.
+    link_probe: Option<(u64, usize)>,
+    /// A press with Cmd on a link: neither it nor its release goes to the program.
+    link_press: bool,
     drag_tab: Option<u32>,
     scroll_accum: f64,
     next_request: u32,
@@ -533,6 +579,9 @@ impl App {
             marked: String::new(),
             hits: Vec::new(),
             hover_tab: None,
+            hover_link: None,
+            link_probe: None,
+            link_press: false,
             drag_tab: None,
             scroll_accum: 0.0,
             next_request: 1,
@@ -759,6 +808,10 @@ impl App {
 
     pub fn focus_changed(&mut self, focused: bool) {
         self.focused = focused;
+        // Cmd+Tab away: the release of Cmd goes to the other app.
+        if !focused {
+            self.clear_link();
+        }
         if focused {
             let active = self.active();
             self.last_notified.remove(&active);
@@ -861,6 +914,7 @@ impl App {
             marked: &self.marked,
             banner: self.banner.as_deref(),
             renaming: self.renaming.as_ref().map(|e| (e.id, e.text.as_str(), e.selected)),
+            link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
         };
         draw::draw(&mut self.renderer, &frame, &mut self.hits);
         if self.renderer.take_atlas_reset() {
@@ -945,6 +999,18 @@ impl App {
         }
         if screen || tabs_changed {
             self.sync_size();
+        }
+        // New output under an underlined link: look again (FR-IN-11).
+        if screen {
+            self.link_probe = None;
+            if self.hover_link.is_some() {
+                if NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command) {
+                    let cell = self.pointer_cell();
+                    self.probe_link(cell);
+                } else {
+                    self.clear_link();
+                }
+            }
         }
         // The program may have asked for a steady or a blinking cursor (FR-VT-11).
         if self.blinking() != self.blink_running {
@@ -1880,6 +1946,9 @@ impl App {
             }
         }
         if y < self.layout.bar_h && !self.selecting {
+            if self.clear_link() {
+                self.redraw(false);
+            }
             self.tab_bar_mouse(x, kind, e.clickCount());
             return;
         }
@@ -1898,13 +1967,26 @@ impl App {
             y
         };
         if kind == MouseKind::Move {
-            if self.hover_tab.take().is_some() {
+            let mut changed = self.hover_tab.take().is_some();
+            // FR-IN-11: with Cmd held the link under the pointer is underlined; without Cmd
+            // nothing is looked for.
+            changed |= if flags.contains(NSEventModifierFlags::Command) {
+                self.probe_link(self.layout.cell_at(x, y))
+            } else {
+                self.clear_link()
+            };
+            if changed {
                 self.redraw(false);
             }
             return;
         }
         let Some((col, row)) = self.layout.cell_at(x, y) else { return };
+        // A Cmd+click on a link is the terminal's, even when the program reads the mouse.
+        if kind == MouseKind::Down {
+            self.link_press = flags.contains(NSEventModifierFlags::Command) && self.link_at(col, row).is_some();
+        }
         let report = match kind {
+            MouseKind::Down | MouseKind::Drag | MouseKind::Up if self.link_press => false,
             MouseKind::Down => {
                 self.mouse_button = Some(0);
                 self.mouse_report(0, col, row, true, false, flags)
@@ -1960,24 +2042,112 @@ impl App {
                 if self.selection.is_some_and(|s| s.mode == SelectMode::Char && s.anchor == s.head) {
                     self.selection = None;
                 }
-                // Cmd+click opens a hyperlink (FR-IN-10).
-                if flags.contains(NSEventModifierFlags::Command) {
-                    let uri = {
-                        let s = self.shared.lock().unwrap();
-                        let m = &s.mirror;
-                        (row < m.rows && col < m.cols)
-                            .then(|| m.row(row)[col])
-                            .and_then(|cell| m.link(cell))
-                            .map(|l| l.uri.to_string())
-                    };
-                    if let Some(uri) = uri {
-                        open_url(&uri);
-                    }
+                // Cmd+click opens a link (FR-IN-10, FR-IN-11); a drag selects instead.
+                self.link_press = false;
+                if flags.contains(NSEventModifierFlags::Command)
+                    && self.selection.is_none()
+                    && let Some(h) = self.link_at(col, row)
+                {
+                    open_link(&h.target, &self.config.editor);
                 }
             }
             _ => {}
         }
         self.redraw(false);
+    }
+
+    // ---- links (FR-IN-10, FR-IN-11) ----
+
+    /// The link at a cell of the screen: an OSC 8 hyperlink, a URL in the text, or a path
+    /// that exists in the folders of the session.
+    fn link_at(&self, col: usize, row: usize) -> Option<Hover> {
+        let (from, to, target, pid, cwd) = {
+            let s = self.shared.lock().unwrap();
+            let m = &s.mirror;
+            if row >= m.rows || col >= m.cols {
+                return None;
+            }
+            let (abs, cells) = (m.abs_row(row), m.row(row));
+            if let Some(l) = m.link(cells[col]) {
+                let same = |x: usize| m.link(cells[x]).is_some_and(|o| o.uri == l.uri);
+                let a = (0..col).rev().take_while(|&x| same(x)).last().unwrap_or(col);
+                let b = (col + 1..m.cols).take_while(|&x| same(x)).last().unwrap_or(col);
+                return Some(Hover { from: (abs, a), to: (abs, b), target: Opened::Url(l.uri.to_string()) });
+            }
+            let line = links::Line::at(m, row);
+            let (range, target) = links::find(&line.text, line.offset(row, col)?)?;
+            let ((r0, c0), (r1, c1)) = line.cells_of(range)?;
+            let tab = s.tabs.iter().find(|t| t.id == s.active);
+            let (pid, cwd) = tab.map_or((0, String::new()), |t| (t.pid, t.cwd.clone()));
+            ((m.abs_row(r0), c0), (m.abs_row(r1), c1), target, pid, cwd)
+        };
+        let target = match target {
+            links::Target::Url(u) => Opened::Url(u),
+            links::Target::Path { path, line, column } => {
+                let home = std::env::var_os("HOME").map(PathBuf::from);
+                let p = links::resolve(&path, &session_folders(pid, &cwd), home.as_deref())?;
+                if p.is_dir() { Opened::Folder(p) } else { Opened::File { path: p, line, column } }
+            }
+        };
+        Some(Hover { from, to, target })
+    }
+
+    /// Looks for a link at the cell under the pointer while Cmd is held; true when what is
+    /// underlined changed. A cell looked at already, or inside the link, is not looked at again.
+    fn probe_link(&mut self, cell: Option<(usize, usize)>) -> bool {
+        let probe = cell.map(|(col, row)| (self.shared.lock().unwrap().mirror.abs_row(row), col));
+        let inside = |h: &Hover| probe.is_some_and(|p| p >= h.from && p <= h.to);
+        // New output forgets the probe and the link with it: the same rows may hold other text.
+        let known =
+            self.link_probe.is_some() && (probe == self.link_probe || self.hover_link.as_ref().is_some_and(inside));
+        if probe.is_some() && known {
+            return false;
+        }
+        self.link_probe = probe;
+        let next = cell.and_then(|(col, row)| self.link_at(col, row));
+        self.set_link(next)
+    }
+
+    /// Underlines nothing and forgets the cell looked at; true when that changed something drawn.
+    fn clear_link(&mut self) -> bool {
+        self.link_probe = None;
+        self.set_link(None)
+    }
+
+    /// Underlines `next` instead of what was; true when that changed (the caller redraws).
+    fn set_link(&mut self, next: Option<Hover>) -> bool {
+        if next == self.hover_link {
+            return false;
+        }
+        if next.is_some() { NSCursor::pointingHandCursor() } else { NSCursor::arrowCursor() }.set();
+        self.hover_link = next;
+        true
+    }
+
+    /// The cell under the pointer now, when the pointer is over the grid of this window.
+    fn pointer_cell(&self) -> Option<(usize, usize)> {
+        let (w, view) = (self.window.as_ref()?, self.view.as_ref()?);
+        let p = view.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None);
+        let size = view.bounds().size;
+        if p.x < 0.0 || p.y < 0.0 || p.x >= size.width || p.y >= size.height {
+            return None;
+        }
+        let scale = self.scale();
+        self.layout.cell_at(p.x as f32 * scale, p.y as f32 * scale)
+    }
+
+    /// Cmd pressed or let go (flagsChanged): the link under a pointer that stays still.
+    pub fn modifiers_changed(&mut self, e: &NSEvent) {
+        let changed = if e.modifierFlags().contains(NSEventModifierFlags::Command) {
+            self.link_probe = None;
+            let cell = self.pointer_cell();
+            self.probe_link(cell)
+        } else {
+            self.clear_link()
+        };
+        if changed {
+            self.redraw(false);
+        }
     }
 
     fn tab_bar_mouse(&mut self, x: f32, kind: MouseKind, clicks: isize) {
@@ -2083,18 +2253,86 @@ fn set_clipboard(text: &str) {
     pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
 }
 
-/// Cmd+click on a link. A file link is shown in Finder, never opened: the
-/// visible text of a link can say anything, and opening could run the file.
-fn open_url(uri: &str) {
-    let mut cmd = std::process::Command::new("/usr/bin/open");
-    if uri.starts_with("file://") {
-        cmd.arg("-R");
-    } else if !(uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("mailto:")) {
-        return;
+/// Cmd+click on a link (FR-IN-10, FR-IN-11): a URL in the browser, a file in the editor of
+/// the settings at its line, a folder shown in Finder.
+fn open_link(target: &Opened, editor: &str) {
+    match target {
+        Opened::Url(u) => open_url(u),
+        // Opening a folder could start it: an .app is a folder.
+        Opened::Folder(p) => run(vec!["/usr/bin/open".into(), "-R".into(), p.to_string_lossy().into_owned()]),
+        Opened::File { path, line, column } => run(links::editor_command(editor, path, *line, *column)),
     }
-    if let Ok(child) = cmd.arg(uri).spawn() {
+}
+
+/// A URL. A file link is shown in Finder, never opened: the visible text of a link can say
+/// anything, and opening could run the file.
+fn open_url(uri: &str) {
+    let open = |args: &[&str]| run(["/usr/bin/open"].iter().chain(args).map(|s| s.to_string()).collect());
+    if uri.starts_with("file://") {
+        open(&["-R", uri]);
+    } else if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("mailto:") {
+        open(&[uri]);
+    }
+}
+
+/// Commands that links started, for the AppKit tests; `open` itself is not run there.
+#[cfg(feature = "appkit-tests")]
+pub static OPENED: std::sync::Mutex<Vec<Vec<String>>> = std::sync::Mutex::new(Vec::new());
+
+/// Starts the program of a link without waiting for it. `~/` at the start is the home
+/// folder; a bare name is found as in a terminal, through the PATH of a login shell (an app
+/// started from the Dock has only the system folders in its PATH).
+fn run(mut argv: Vec<String>) {
+    #[cfg(feature = "appkit-tests")]
+    {
+        OPENED.lock().unwrap().push(argv.clone());
+        if argv.first().is_some_and(|a| a == "/usr/bin/open") {
+            return;
+        }
+    }
+    let Some(first) = argv.first_mut() else { return };
+    if let Some(rest) = first.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        *first = Path::new(&home).join(rest).to_string_lossy().into_owned();
+    }
+    let mut cmd = if argv[0].contains('/') {
+        let mut c = std::process::Command::new(&argv[0]);
+        c.args(&argv[1..]);
+        c
+    } else {
+        // The words go to the shell as arguments, never as text it would parse.
+        let mut c = std::process::Command::new(login_shell());
+        c.args(["-l", "-c", "exec \"$@\"", "ferma"]).args(&argv);
+        c
+    };
+    let null = std::process::Stdio::null;
+    if let Ok(child) = cmd.stdin(null()).stdout(null()).stderr(null()).spawn() {
         reap(child);
     }
+}
+
+/// The user's login shell when it reads `-c` as sh does, else zsh.
+fn login_shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .map(PathBuf::from)
+        .filter(|p| p.file_name().is_some_and(|n| ["zsh", "bash", "sh", "ksh", "dash"].iter().any(|s| n == *s)))
+        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
+}
+
+/// Folders a relative path from the output of a session may start from: those of the
+/// program in front and of the shell, and the one the session reported last.
+fn session_folders(pid: i32, reported: &str) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    if pid > 0 {
+        let front = ferma_pty::terminal_foreground(pid).and_then(ferma_pty::process_cwd);
+        out.extend(front.into_iter().chain(ferma_pty::process_cwd(pid)));
+    }
+    if !reported.is_empty() {
+        out.push(PathBuf::from(reported));
+    }
+    out.dedup();
+    out
 }
 
 /// The appearance the app shows now is a dark one.

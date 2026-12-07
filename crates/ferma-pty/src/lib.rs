@@ -351,6 +351,18 @@ pub fn session_groups(sid: i32) -> Vec<i32> {
     groups
 }
 
+/// The foreground process group of the terminal that process `pid` belongs to (macOS
+/// `proc_pidinfo`): what runs in front in a session, known from its shell's pid alone.
+pub fn terminal_foreground(pid: i32) -> Option<i32> {
+    // SAFETY: the struct is plain data; proc_pidinfo writes at most its size.
+    unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let n = libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&mut info as *mut libc::proc_bsdinfo).cast(), size);
+        (n == size && info.e_tpgid > 0).then_some(info.e_tpgid as i32)
+    }
+}
+
 /// Current directory of a process (macOS `proc_pidinfo`).
 pub fn process_cwd(pid: i32) -> Option<PathBuf> {
     // SAFETY: the struct is plain data; proc_pidinfo writes at most its size.

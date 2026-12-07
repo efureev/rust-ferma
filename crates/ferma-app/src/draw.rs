@@ -57,6 +57,10 @@ pub struct Tab {
     pub exit_code: i32,
     pub activity: bool,
     pub attention: bool,
+    /// The session's process and the folder it reported, where paths of its output start
+    /// from (FR-IN-11).
+    pub pid: i32,
+    pub cwd: String,
 }
 
 /// Where a tab is in the bar, for mouse hits.
@@ -121,7 +125,13 @@ pub struct Frame<'a> {
     /// A tab being renamed and the name typed so far (FR-TAB-6).
     /// The tab being renamed, its name so far, and whether that name is selected.
     pub renaming: Option<(u32, &'a str, bool)>,
+    /// FR-IN-10, FR-IN-11: the link under the pointer while Cmd is held, from its first to
+    /// its last cell (absolute row, column); it is underlined.
+    pub link: Option<CellSpan>,
 }
+
+/// Cells from the first to the last, each as (absolute row, column).
+pub type CellSpan = ((u64, usize), (u64, usize));
 
 fn status_mark(t: &Tab) -> (&'static str, Rgba) {
     match t.status {
@@ -328,6 +338,25 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
             }
             if st.attrs.contains(Attrs::STRIKE) {
                 r.line_cells(x, y, width, true, fg);
+            }
+        }
+        // FR-IN-11: the link under the pointer while Cmd is held; rows without it pay one check.
+        if let Some((a, b)) = f.link
+            && abs >= a.0
+            && abs <= b.0
+        {
+            let (from, to) = (if abs == a.0 { a.1 } else { 0 }, if abs == b.0 { b.1 + 1 } else { cols });
+            for (x, &cell) in row.iter().enumerate().take(to.min(cols)).skip(from) {
+                let st = m.style(cell);
+                if cell.kind() == CellKind::WideTail
+                    || st.attrs.underline() != UnderlineStyle::None
+                    || m.link(cell).is_some()
+                {
+                    continue;
+                }
+                let (fg, _) = t.cell_colors(&st);
+                let width = if cell.kind() == CellKind::Wide { 2 } else { 1 };
+                r.line_cells(x, y, width, false, t.underline_color(&st, fg));
             }
         }
     }

@@ -11,7 +11,7 @@ A claim of "faster" or "less memory" without a before-and-after measurement is n
 |---|---|---|
 | Unit | Grid operations, styles, row encoding, protocol | `cargo test` |
 | Screen snapshots | Bytes in → text snapshot of the screen, styles, links, wide characters and cursor | `tests/recordings.rs` |
-| Recordings of real output | Raw bytes from Claude Code, vim, top, less, git, ls → snapshot | `scripts/record.py`, files in `crates/ferma-core/tests/fixtures/` |
+| Recordings of real output | Raw bytes from Claude Code, vim, top, less, git, ls, cargo, tsc, pytest → snapshot; links found in them (`crates/ferma-app/tests/links.rs`) | `scripts/record.py`, files in `crates/ferma-core/tests/fixtures/` |
 | Differential | The fast path and plain `vte` leave everything observable the same on random data in random chunks | `tests/fuzz.rs`, `fast_path_matches_the_parser` |
 | Fuzzing | The core does not panic on any input, the screen stays consistent | `tests/fuzz.rs` (stable Rust) |
 | Compatibility | xterm sequences | esctest (automated), vttest (manual, with snapshots) |

@@ -11,7 +11,7 @@
 |---|---|---|
 | Модульные | Операции над сеткой, стили, кодирование строк, протокол | `cargo test` |
 | Снимки экрана | Байты на вход → текстовый снимок экрана, стилей, ссылок, широких символов и курсора | `tests/recordings.rs` |
-| Записи реального вывода | Сырые байты из Claude Code, vim, top, less, git, ls → снимок | `scripts/record.py`, файлы в `crates/ferma-core/tests/fixtures/` |
+| Записи реального вывода | Сырые байты из Claude Code, vim, top, less, git, ls, cargo, tsc, pytest → снимок; ссылки в них (`crates/ferma-app/tests/links.rs`) | `scripts/record.py`, файлы в `crates/ferma-core/tests/fixtures/` |
 | Разностный | Быстрый путь и чистый `vte` оставляют всё наблюдаемое одинаковым на случайных данных случайными кусками | `tests/fuzz.rs`, `fast_path_matches_the_parser` |
 | Фаззинг | Ядро не паникует на любом входе, экран остаётся целостным | `tests/fuzz.rs` (стабильный Rust) |
 | Совместимость | Последовательности xterm | esctest (автоматически), vttest (вручную, со снимками) |

@@ -1,0 +1,54 @@
+size 100x30
+cursor 0,16 visible=true shape=Block
+modes autowrap
+kitty-keyboard 0
+history 0 rows
+--- screen
+   0|   Compiling calc v0.1.0 (/private/tmp/calc-ps9w7wyl)
+   1|error[E0308]: mismatched types
+   2| --> src/main.rs:4:18
+   3|  |
+   4|4 |     let n: u32 = math::add(2, 2);
+   5|  |            ---   ^^^^^^^^^^^^^^^ expected `u32`, found `i64`
+   6|  |            |
+   7|  |            expected due to this
+   8|  |
+   9|help: you can convert an `i64` to a `u32` and panic if the converted value doesn't fit
+  10|  |
+  11|4 |     let n: u32 = math::add(2, 2).try_into().unwrap();
+  12|  |                                 ++++++++++++++++++++
+  13|
+  14|For more information about this error, try `rustc --explain E0308`.
+  15|error: could not compile `calc` (bin "calc") due to 1 previous error
+  16|
+  17|
+  18|
+  19|
+  20|
+  21|
+  22|
+  23|
+  24|
+  25|
+  26|
+  27|
+  28|
+  29|
+--- styles
+   0 0..12 fg=10 bold
+   1 0..12 fg=9 bold, 12..30 bold
+   2 1..5 fg=12 bold
+   3 2..3 fg=12 bold
+   4 0..1 fg=12 bold, 2..3 fg=12 bold
+   5 2..3 fg=12 bold, 15..18 fg=12 bold, 21..36 fg=9 bold, 37..64 fg=9 bold
+   6 2..3 fg=12 bold, 15..16 fg=12 bold
+   7 2..3 fg=12 bold, 15..35 fg=12 bold
+   8 2..3 fg=12 bold
+   9 0..4 fg=14 bold
+  10 2..3 fg=12 bold
+  11 0..1 fg=12 bold, 2..4 fg=12 bold, 36..56 fg=10
+  12 2..3 fg=12 bold, 36..56 fg=10
+  14 0..67 bold
+  15 0..5 fg=9 bold
+--- links
+--- wide

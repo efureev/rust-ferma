@@ -212,6 +212,9 @@ pub struct Config {
     pub option_as_meta: OptionAsMeta,
     /// Default command of new tabs; empty means the login shell (FR-SES-2).
     pub command: Vec<String>,
+    /// FR-IN-11: the command that opens a path from the output, with {file}, {line} and
+    /// {column}; empty means the default text editor of macOS.
+    pub editor: String,
     pub cursor_blink: bool,
     pub history_rows: usize,
     /// FR-HIS-3 budgets: warm per session and for all sessions, cold per session (bytes).
@@ -274,6 +277,7 @@ impl Default for Config {
             colors: Colors { foreground: None, background: None, cursor: None, selection: None, palette: [None; 16] },
             option_as_meta: OptionAsMeta::Left,
             command: Vec::new(),
+            editor: String::new(),
             cursor_blink: false,
             history_rows: 2000,
             warm_bytes: 8 << 20,
@@ -475,6 +479,7 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         }
         ("command", Array(a)) => c.command = a,
         ("command", Str(s)) => c.command = vec![s],
+        ("editor", Str(s)) => c.editor = s,
         ("cursor_blink", Bool(b)) => c.cursor_blink = b,
         ("history.hot_rows", Num(n)) if (100.0..=100_000.0).contains(&n) => c.history_rows = n as usize,
         ("history.warm_mb", Num(n)) if (1.0..=4096.0).contains(&n) => c.warm_bytes = (n * 1048576.0) as usize,
@@ -553,6 +558,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
             }),
         ),
         ("command".into(), Some(format!("[{}]", c.command.iter().map(|a| quote(a)).collect::<Vec<_>>().join(", ")))),
+        ("editor".into(), s(&c.editor)),
         ("session.kill_grace".into(), n(c.kill_grace)),
         ("session.idle_after".into(), n(c.idle_after)),
         ("history.hot_rows".into(), n(c.history_rows as f64)),

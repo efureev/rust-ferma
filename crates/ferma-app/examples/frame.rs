@@ -58,6 +58,7 @@ fn main() {
         marked: "",
         banner: None,
         renaming: None,
+        link: None,
     };
     draw(&mut r, &frame, &mut Vec::new());
     let rgba = r.render_to_rgba().unwrap();

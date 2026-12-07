@@ -192,6 +192,39 @@ pub fn hover(wid: usize, x: f32, y: f32) {
     mouse(wid, x, y, NSEventType::MouseMoved, 0, NSEventModifierFlags::empty());
 }
 
+/// The mouse moves to a point in pixels with Cmd held (FR-IN-11).
+pub fn cmd_hover(wid: usize, x: f32, y: f32) {
+    mouse(wid, x, y, NSEventType::MouseMoved, 0, NSEventModifierFlags::Command);
+}
+
+/// A click with Cmd held at a point in pixels.
+pub fn cmd_click(wid: usize, x: f32, y: f32) {
+    let cmd = NSEventModifierFlags::Command;
+    mouse(wid, x, y, NSEventType::LeftMouseDown, 1, cmd);
+    mouse(wid, x, y, NSEventType::LeftMouseUp, 1, cmd);
+}
+
+/// Modifier keys pressed or let go over window `wid`: the flagsChanged event AppKit sends.
+pub fn modifiers(wid: usize, flags: NSEventModifierFlags) {
+    let Some((window, p)) = app::window_point(wid, 0.0, 0.0) else { return };
+    let none = NSString::new();
+    let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::FlagsChanged,
+        p,
+        flags,
+        0.0,
+        window.windowNumber(),
+        None,
+        &none,
+        &none,
+        false,
+        55,
+    );
+    if let (Some(e), Some(view)) = (e, window.contentView()) {
+        view.flagsChanged(&e);
+    }
+}
+
 /// A click (`clicks` = 2: a double click) at a point in pixels.
 pub fn click(wid: usize, x: f32, y: f32, clicks: isize) {
     let none = NSEventModifierFlags::empty();

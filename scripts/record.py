@@ -11,10 +11,16 @@ same answers as ferma-core gives; other queries stay unanswered.
 
 After recording, regenerate and review the snapshots:
     FERMA_BLESS=1 cargo test -p ferma-core --test recordings
+
+Compilers and test runners (cargo-error, tsc-error, pytest-fail, claude-paths) run in
+a small project with mistakes that the script writes into a temporary folder; tsc comes
+through npx, pytest is $PYTEST (default: pytest on PATH).
 """
 
 import os
 import pty
+import re
+import tempfile
 import select
 import signal
 import struct
@@ -44,7 +50,38 @@ SCENARIOS = {
                  "printf '\\033[1;31mbold red\\033[0m \\033[4:3munder\\033[0m \\033[38;2;10;200;30mrgb\\033[0m\\n'; "
                  "printf '\\033]8;;https://example.com\\033\\\\link\\033]8;;\\033\\\\\\n'; sleep 2"], [1.0]),
     "claude-start": (["claude"], [6.0, b"/", 1.5]),
+    # FR-IN-11: places in files as tools print them, in the project of make_project().
+    "cargo-error": (["sh", "-c", "CARGO_TERM_COLOR=always exec cargo build"], [20.0]),
+    "tsc-error": (["sh", "-c", "npx -y -p typescript@5 tsc --noEmit --pretty app.ts; "
+                   "npx -y -p typescript@5 tsc --noEmit --pretty false app.ts"], [60.0]),
+    "pytest-fail": (["sh", "-c", '"${PYTEST:-pytest}" -q --color=yes test_calc.py; '
+                     '"${PYTEST:-pytest}" -q --color=yes --tb=line test_calc.py; python3 crash.py'], [20.0]),
+    "claude-paths": (["claude"], [6.0, b"\x1b[B", 0.5, b"\r", 6.0,
+                      b"Where is fn add defined? Answer with path:line only, read nothing else.", 0.5, b"\r", 40.0]),
 }
+
+IN_PROJECT = {"cargo-error", "tsc-error", "pytest-fail", "claude-paths"}
+
+PROJECT_FILES = {
+    "Cargo.toml": '[package]\nname = "calc"\nversion = "0.1.0"\nedition = "2021"\n',
+    "src/main.rs": "mod math;\n\nfn main() {\n    let n: u32 = math::add(2, 2);\n    println!(\"{n}\");\n}\n",
+    "src/math.rs": "pub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n",
+    "app.ts": "const total: number = sum([1, 2]);\n\nfunction sum(xs: number[]): string {\n  return xs.join();\n}\n",
+    "calc.py": "def add(a, b):\n    return a - b\n",
+    "test_calc.py": "from calc import add\n\n\ndef test_add():\n    assert add(2, 2) == 4\n",
+    "crash.py": "from calc import add\n\nprint(add(1, None))\n",
+}
+
+
+def make_project():
+    # In /tmp: the paths the tools print go into the recordings and say nothing of the Mac.
+    root = os.path.realpath(tempfile.mkdtemp(prefix="calc-", dir="/tmp"))
+    for name, text in PROJECT_FILES.items():
+        path = os.path.join(root, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+    return root
 
 ANSWERS = [
     (b"\x1b[>c", b"\x1b[>1;10;0c"),
@@ -52,6 +89,10 @@ ANSWERS = [
     (b"\x1b[c", b"\x1b[?62;22c"),
     (b"\x1b[0c", b"\x1b[?62;22c"),
 ]
+
+
+# What a recording must not keep: the plan of the Claude account in the banner of Claude Code.
+SCRUB = [re.compile(rb" \xc2\xb7 Claude (?:Pro|Max|Ultra|Team|Enterprise)\b")]
 
 
 def answer(chunk, fd):
@@ -79,10 +120,12 @@ def drain(fd, out, seconds):
         answer(chunk, fd)
 
 
-def record(name, argv, steps):
+def record(name, argv, steps, cwd=None):
     pid, fd = pty.fork()
     if pid == 0:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+        if cwd:
+            os.chdir(cwd)
         env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE") and k != "TMUX"}
         env.update(TERM="xterm-256color", LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8", COLUMNS=str(COLS), LINES=str(ROWS))
         env.pop("COLORTERM", None)
@@ -98,18 +141,22 @@ def record(name, argv, steps):
     os.kill(pid, signal.SIGKILL)
     os.waitpid(pid, 0)
     os.close(fd)
+    data = bytes(out)
+    for pattern in SCRUB:
+        data = pattern.sub(lambda m: b" " * len(m.group(0)), data)
     path = os.path.join(FIXTURES, name + ".bytes")
     with open(path, "wb") as f:
-        f.write(out)
+        f.write(data)
     print(f"{name}: {len(out)} bytes")
 
 
 def main():
     os.makedirs(FIXTURES, exist_ok=True)
     names = sys.argv[1:] or list(SCENARIOS)
+    project = make_project() if IN_PROJECT.intersection(names) else None
     for name in names:
         argv, steps = SCENARIOS[name]
-        record(name, argv, steps)
+        record(name, argv, steps, project if name in IN_PROJECT else None)
 
 
 if __name__ == "__main__":

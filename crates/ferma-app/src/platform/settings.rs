@@ -143,6 +143,7 @@ pub struct SettingsWindow {
     wells: Wells,
     meta: Retained<NSPopUpButton>,
     command: Retained<NSTextField>,
+    editor: Retained<NSTextField>,
     kill_grace: Retained<NSTextField>,
     idle_after: Retained<NSTextField>,
     hot_rows: Retained<NSTextField>,
@@ -425,6 +426,9 @@ impl SettingsWindow {
         let command = r.field("Command for new tabs:", 300.0, "");
         command.setPlaceholderString(Some(&NSString::from_str("Login shell")));
         r.note("Empty: your login shell. Applies to new tabs.");
+        let editor = r.field("Editor for paths:", 300.0, "");
+        editor.setPlaceholderString(Some(&NSString::from_str("Default text editor")));
+        r.note("Cmd+click on a path in the output runs this, with {file}, {line} and {column} put in.");
         let kill_grace = r.field("Closing a tab waits:", 56.0, "seconds");
         r.note("Time between SIGHUP, SIGTERM and SIGKILL.");
         let idle_after = r.field("A tab is idle after:", 56.0, "seconds");
@@ -489,6 +493,7 @@ impl SettingsWindow {
             wells: Wells { foreground, background, cursor, selection, palette },
             meta,
             command,
+            editor,
             kill_grace,
             idle_after,
             hot_rows,
@@ -527,6 +532,7 @@ impl SettingsWindow {
             "font_size" => self.font_size.setStringValue(&s),
             "blink" => set_on(&self.blink, value == "on"),
             "command" => self.command.setStringValue(&s),
+            "editor" => self.editor.setStringValue(&s),
             "hot_rows" => self.hot_rows.setStringValue(&s),
             "warm_total_mb" => self.warm_total_mb.setStringValue(&s),
             "background" => {
@@ -586,6 +592,7 @@ impl SettingsWindow {
         }
         self.meta.selectItemAtIndex(METAS.iter().position(|m| *m == c.option_as_meta).unwrap_or(0) as isize);
         self.command.setStringValue(&NSString::from_str(&ferma_config::join_command(&c.command)));
+        self.editor.setStringValue(&NSString::from_str(&c.editor));
         for (field, key) in [
             (&self.kill_grace, "session.kill_grace"),
             (&self.idle_after, "session.idle_after"),
@@ -619,6 +626,7 @@ impl SettingsWindow {
         c.cursor_blink = on(&self.blink);
         c.option_as_meta = METAS[usize::try_from(self.meta.indexOfSelectedItem()).unwrap_or(0).min(3)];
         c.command = ferma_config::split_command(&text_of(&self.command));
+        c.editor = text_of(&self.editor).trim().to_string();
         c.history_disk = on(&self.disk);
         c.notifications = on(&self.notifications);
         // A colour the well shows unchanged stays as it was: the file only gets what was chosen.

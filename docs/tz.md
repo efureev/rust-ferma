@@ -152,8 +152,13 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   rectangular (with Option), with auto-scroll through history. Cmd+C copies: soft wraps do not produce line
   breaks, trailing spaces are trimmed.
 - **FR-IN-9 (M).** Cmd+K clears the screen and the entire session history, including files on disk.
-- **FR-IN-10 (M).** Cmd+click on an OSC 8 hyperlink opens it in the browser. Recognition of plain URLs
-  in text — S.
+- **FR-IN-10 (M).** Cmd+click on an OSC 8 hyperlink or on a plain URL in the text (http, https, mailto) opens
+  it in the browser; a `file://` link is shown in Finder. With Cmd held the link under the pointer is underlined.
+- **FR-IN-11 (S).** Cmd+click on a path in the output (`src/term.rs:120:5`, `app.ts(1,7)`, `File "x.py", line 3`)
+  opens the file at that line and column in the editor of the `editor` setting, or in the default text editor of
+  macOS without it; a folder is shown in Finder. A relative path is looked for from the folders of the program in
+  front and of the shell and from the folders above them. With Cmd held the path is underlined; without Cmd nothing
+  is looked for.
 
 ### 5.5 Scrollback history
 
