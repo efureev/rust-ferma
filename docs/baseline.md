@@ -17,22 +17,22 @@ Each terminal was started afresh with one window of 960×652 pt at the same plac
 defaults, a non-blinking cursor), every benchmark ran up to 10 s. The table has the median time of a sample, in ms;
 lower is better, the best of each row is in bold.
 
-| Benchmark | Ferma 0.1.3 | Ghostty 1.4.0 | Warp 0.2026.12.02 | Terminal (macOS 27.2) |
-|---|---|---|---|---|
-| cursor_motion | **4** | **4** | 7 | 56 |
-| dense_cells | 7 | **4** | 7 | 129 |
-| light_cells | 6 | **3** | 10 | 20 |
-| medium_cells | 5 | **4** | 10 | 39 |
-| scrolling | 40 | **17** | 36 | 141 |
-| scrolling_bottom_region | 158 | **12** | 23 | 120 |
-| scrolling_bottom_small_region | 88 | **12** | 34 | 120 |
-| scrolling_fullscreen | **4** | 6 | 11 | 22 |
-| scrolling_top_region | 157 | **12** | 23 | 10684 |
-| scrolling_top_small_region | 91 | **12** | 32 | 119 |
-| sync_medium_cells | 5 | **4** | 16 | 40 |
-| unicode | 6 | **2** | 8 | 74 |
+| Benchmark | Ferma 0.1.3 | Ghostty 1.4.0 | iTerm2 3.7.9 | Warp 0.2026.12.02 | Terminal (macOS 27.2) |
+|---|---|---|---|---|---|
+| cursor_motion | **4** | **4** | 121 | 7 | 56 |
+| dense_cells | 7 | **4** | 36 | 7 | 129 |
+| light_cells | 6 | **3** | 21 | 10 | 20 |
+| medium_cells | 5 | **4** | 307 | 10 | 39 |
+| scrolling | 40 | **17** | 22 | 36 | 141 |
+| scrolling_bottom_region | 158 | **12** | 2862 | 23 | 120 |
+| scrolling_bottom_small_region | 88 | **12** | 1760 | 34 | 120 |
+| scrolling_fullscreen | **4** | 6 | 8 | 11 | 22 |
+| scrolling_top_region | 157 | **12** | 2735 | 23 | 10684 |
+| scrolling_top_small_region | 91 | **12** | 1770 | 32 | 119 |
+| sync_medium_cells | 5 | **4** | 323 | 16 | 40 |
+| unicode | 6 | **2** | 107 | 8 | 74 |
 
-The setup is `scripts/bench-terminals/vtebench.py --vtebench <a built clone> ferma ghostty warp terminal`; the raw
+The setup is `scripts/bench-terminals/vtebench.py --vtebench <a built clone> ferma ghostty warp terminal` (and `--iterm-running iterm`); the raw
 samples go to `target/bench/vtebench/<terminal>.dat`. On macOS the benchmarks as published read the window size wrongly:
 `ps -o tty=` pads the terminal's name with spaces, `/dev/ttys017 ` does not exist, so `cursor_motion` and
 `light_cells` print nothing (vtebench drops them) and `dense_cells` and the region setups get no size. The script runs a
@@ -42,13 +42,15 @@ What a number covers: the time until the terminal has *read* the output. For Fer
 it into the screen and the history; the window draws separately and may skip frames. Warp's number is its terminal
 server's in the same way. Frame rate and latency are not in it.
 
-Not measured this time: iTerm2 — its session server held the owner's sessions, and starting and quitting it from the
-setup could touch them; Alacritty — not installed.
+iTerm2 ran as the owner had it open, with a window of the owner's beside the measured one (`--iterm-running`: the
+setup opens a window of its own and closes only that one, it does not quit iTerm2). Alacritty is not measured: it is
+not installed.
 
 ### What it shows
 
 - **Scrolling inside a region** (`DECSTBM`; how vim, less, tmux and full-screen programs scroll part of the screen):
-  Ferma takes 88–158 ms per sample, Ghostty 12, Warp 23–34 — 7 to 13 times Ghostty, close to Terminal. NFR-PERF-2 ("no
+  Ferma takes 88–158 ms per sample, Ghostty 12, Warp 23–34, iTerm2 1.7–2.9 s — 7 to 13 times Ghostty, close to
+  Terminal. NFR-PERF-2 ("no
   worse than Alacritty and Ghostty") is not met here; the roadmap has it (section 1).
 - **Whole-screen updates** (`dense_cells`, `light_cells`, `medium_cells`, `unicode`): Ferma takes 1.25–3 times
   Ghostty, ahead of Warp and Terminal.

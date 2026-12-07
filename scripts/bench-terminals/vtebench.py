@@ -83,6 +83,8 @@ def main():
     ap.add_argument("--ferma-app", default=bench.ROOT / "target/Ferma.app")
     ap.add_argument("--alacritty-app", default="/Applications/Alacritty.app")
     ap.add_argument("--ghostty-app", default="/Applications/Ghostty.app")
+    ap.add_argument("--iterm-running", action="store_true",
+                    help="measure in the iTerm2 that runs: a window of its own, iTerm2 is not quit")
     a = ap.parse_args()
     vte = a.vtebench.resolve()
     if not (vte / "target/release/vtebench").exists():

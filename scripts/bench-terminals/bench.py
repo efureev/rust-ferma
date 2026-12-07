@@ -217,9 +217,25 @@ class ITerm:
     def __init__(self, a, work, cmd):
         self.file = command_file(work, cmd)
         self.pattern = "/Applications/iTerm.app/Contents/(MacOS|XPCServices)/"
-        not_running("iTerm2", "/Applications/iTerm.app/Contents/MacOS/iTerm2")
+        # A running iTerm2 is the user's: it is not quit, the measurement gets a window of its own
+        # (with --iterm-running; its memory then counts the user's windows too).
+        self.live = getattr(a, "iterm_running", False)
+        if not self.live:
+            not_running("iTerm2", "/Applications/iTerm.app/Contents/MacOS/iTerm2")
 
     def launch(self):
+        if self.live:
+            self.pid = sorted(pgrep("/Applications/iTerm.app/Contents/MacOS/iTerm2$"))[0]
+            r = run("osascript", "-e", 'tell application "iTerm"', "-e",
+                    f'set w to (create window with default profile command "{self.file}")', "-e",
+                    # Placed here: the windows of a running iTerm2 may not show to Accessibility.
+                    f"set bounds of w to {{{X}, {Y}, {X + W}, {Y + H}}}", "-e",
+                    "return id of w", "-e", "end tell")
+            self.window = r.stdout.strip()
+            if not self.window:
+                sys.exit(f"iTerm2 opened no window: {r.stderr.strip()}")
+            return
+        self.window = None
         run("open", "-a", "iTerm")
         self.pid = new_process("/Applications/iTerm.app/Contents/MacOS/iTerm2$", set())[0]
         time.sleep(4)
@@ -231,6 +247,9 @@ class ITerm:
         return sorted(pgrep(self.pattern))
 
     def stop(self):
+        if self.live:
+            run("osascript", "-e", f'tell application "iTerm" to close (first window whose id is {self.window})')
+            return
         run("osascript", "-e", 'tell application "iTerm" to quit')
 
 
@@ -331,6 +350,8 @@ def main():
     ap.add_argument("--ferma-app", default=ROOT / "target/Ferma.app")
     ap.add_argument("--alacritty-app", default="/Applications/Alacritty.app")
     ap.add_argument("--ghostty-app", default="/Applications/Ghostty.app")
+    ap.add_argument("--iterm-running", action="store_true",
+                    help="measure in the iTerm2 that runs: a window of its own, iTerm2 is not quit")
     a = ap.parse_args()
     if a.idle < 30:
         ap.error("--idle below 30 s measures the start-up, not idle (idle is counted from 15 s on)")

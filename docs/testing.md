@@ -266,7 +266,7 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 | AppKit tests (windows open on screen) | `cargo test -p ferma-app --features appkit-tests --test appkit [name]` |
 | Coverage | `cargo llvm-cov --workspace --summary-only` (once: `rustup component add llvm-tools`, `cargo install cargo-llvm-cov --locked`) |
 | Record program output | `python3 scripts/record.py [name…]` |
-| vtebench in each terminal ([baseline.md](baseline.md)) | `scripts/bench-terminals/vtebench.py --vtebench <a built clone> ferma ghostty warp terminal` |
+| vtebench in each terminal ([baseline.md](baseline.md)) | `scripts/bench-terminals/vtebench.py --vtebench <a built clone> ferma ghostty warp terminal` (and `--iterm-running iterm`) |
 | Rewrite snapshots (then read them!) | `FERMA_BLESS=1 cargo test -p ferma-core --test recordings` |
 | Show a recording's screen | `cargo run -p ferma-core --example replay -- <file> [100x30]` |
 | Long fuzzing | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
