@@ -450,6 +450,14 @@ time from 4.8 to 8.4 s — handing every kilobyte to another thread costs more t
 standalone setup outside the window showed the opposite (+25%), so such changes are measured in the window
 (testing.md, 2.1). The thread's QoS class made no difference.
 
+How Ghostty 1.4 reads (`sample` during `cat` of 1 GB, 2026-12-08): a thread `io-gather` only reads — 73% of its
+time in `read`, 26% in `poll`, so several reads per `poll` — and wakes the parsing thread `io-reader` through a
+futex (`__ulock_wake`, about 1% of the samples); the parser is busy 40% of the time and waits the other 60%. Neither
+thread is an event loop: handing data over costs one futex wake, and only while the parser waits. The prototype
+above woke `fermad`'s whole loop (kevent, then frames, clients, upkeep) for every kilobyte; that, not the thread, is
+what a next try has to avoid — for example by waking the loop only after a batch (tens of kilobytes or a fraction of a
+millisecond), which costs at most that much latency.
+
 **UTF-8 split at a read boundary.** `vte` 0.15 loses bytes when it completes a character split between
 calls and more characters follow it in the same chunk (`advance_partial_utf8` returns
 `valid_bytes - old_bytes`). Therefore `Terminal::advance` itself holds back an incomplete sequence
