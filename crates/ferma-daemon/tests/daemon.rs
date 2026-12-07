@@ -1449,3 +1449,82 @@ fn a_reply_asked_for_during_the_hand_over_arrives() {
     v.send(&Msg::Attach { session: asks, cols: 60, rows: 5 }).unwrap();
     screen_until(&mut v, &mut Mirror::default(), "033   [");
 }
+
+#[test]
+fn a_state_of_format_1_is_still_read() {
+    // Review round 2: fermad 8d6dcb1..5cee835 hands over format 1, without the part that
+    // never changes; the screens and sessions come through.
+    let d = Daemon::start_env(&[], "", &[("FERMA_TEST_HANDOVER_FORMAT1", "1")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let a = new_session(&mut c, &["sh", "-c", "echo first-screen; sleep 60"]);
+    let b = new_session(&mut c, &["sh", "-c", "echo second-screen; sleep 60"]);
+    for (id, text) in [(a, "first-screen"), (b, "second-screen")] {
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 40, rows: 5 }).unwrap();
+        screen_until(&mut v, &mut Mirror::default(), text);
+    }
+    let before: Vec<_> = list(&mut c).iter().map(|r| (r.id, r.pid)).collect();
+    ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = d.conn(ClientKind::Ctl);
+    assert_eq!(list(&mut c).iter().map(|r| (r.id, r.pid)).collect::<Vec<_>>(), before);
+    for (id, text) in [(a, "first-screen"), (b, "second-screen")] {
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 40, rows: 5 }).unwrap();
+        screen_until(&mut v, &mut Mirror::default(), text);
+    }
+}
+
+#[test]
+fn a_target_that_keeps_its_output_open_does_not_hold_fermad() {
+    // Review round 2: --state-formats was read to the end with no deadline; a program
+    // leaving a background child on its output froze fermad.
+    let d = Daemon::start(&[]);
+    let script = d.dir.join("lingers.sh");
+    std::fs::write(&script, "#!/bin/sh\n( sleep 8 ) &\nexit 0\n").unwrap();
+    Command::new("chmod").arg("+x").arg(&script).status().unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "sleep 60"]);
+    let start = Instant::now();
+    let err = ferma_client::upgrade(&d.socket, &script).unwrap_err();
+    assert!(err.to_string().contains("did not happen"), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(4), "fermad held for {:?}", start.elapsed());
+    let mut c = d.conn(ClientKind::Ctl);
+    assert!(list(&mut c).iter().any(|r| r.id == id));
+}
+
+#[test]
+fn a_failed_exec_is_reported_and_fermad_goes_on() {
+    // Review: when exec itself failed the requester waited 10 s for nothing.
+    let d = Daemon::start_env(&[], "", &[("FERMA_TEST_HANDOVER_EXEC", "/nonexistent/fermad")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "stty -echo; while read x; do echo got $x; done"]);
+    let start = Instant::now();
+    let err = ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).unwrap_err();
+    assert!(err.to_string().contains("did not happen"), "{err}");
+    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 5 }).unwrap();
+    v.send(&Msg::Input { session: id, bytes: b"after\n" }).unwrap();
+    screen_until(&mut v, &mut Mirror::default(), "got after");
+    // Its descriptors close on exec again: a new session does not get them.
+    let other = new_session(&mut c, &["sh", "-c", "sleep 60"]);
+    let pid = list(&mut c).into_iter().find(|r| r.id == other).unwrap().pid;
+    let lsof = Command::new("lsof").args(["-p", &pid.to_string()]).output().unwrap();
+    let ptys = String::from_utf8_lossy(&lsof.stdout).lines().filter(|l| l.contains("ptmx")).count();
+    assert_eq!(ptys, 0, "{}", String::from_utf8_lossy(&lsof.stdout));
+}
+
+#[test]
+fn no_hand_over_while_stopping() {
+    // Review: an Upgrade during Shutdown handed over sessions that were being stopped.
+    let d = Daemon::start(&["--kill-grace", "3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let marker = format!("sleep 1003.{}", std::process::id());
+    let script = format!("trap '' HUP TERM; {marker}; sleep 5");
+    new_session(&mut c, &["sh", "-c", &script]);
+    wait_for("the program", Duration::from_secs(5), || !pids_of(&marker).is_empty());
+    c.send(&Msg::Shutdown).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let err = ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).unwrap_err();
+    assert!(err.to_string().contains("stopping"), "{err}");
+}

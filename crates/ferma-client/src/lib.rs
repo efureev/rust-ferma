@@ -247,6 +247,23 @@ mod tests {
     }
 
     #[test]
+    fn a_new_program_file_has_another_build_and_chmod_keeps_it() {
+        // Review: build_of followed ctime, which chmod changes without changing the program.
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("ferma-build-of-{}", std::process::id()));
+        std::fs::write(&path, b"one").unwrap();
+        let first = build_of(&path);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(build_of(&path), first);
+        std::thread::sleep(Duration::from_millis(20));
+        let tmp = path.with_extension("new");
+        std::fs::write(&tmp, b"two!").unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        assert_ne!(build_of(&path), first);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn releases_are_ordered() {
         assert!(release_key("0.1.0+120") < release_key("0.1.0+121"));
         assert!(release_key("0.1.9+500") < release_key("0.2.0+1"));

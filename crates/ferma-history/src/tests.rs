@@ -499,3 +499,28 @@ fn a_new_fermad_takes_the_history_over() {
     drop(n);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_worker_is_idle_only_when_its_files_are_written() {
+    // FR-SES-10 (review): a hand-over waits for this before exec, so when it says idle,
+    // every block handed to it is on disk and every deletion done.
+    let wait_idle = |w: &Worker| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !w.idle() {
+            assert!(Instant::now() < end, "the worker stays busy");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let dir = temp_dir("idle");
+    let worker = Worker::start(Box::new(|| {}));
+    assert!(worker.idle());
+    let budgets = Budgets { warm: 64 * 1024, cold: 1024 * 1024 * 1024, disk: true };
+    let mut h = History::new(11, dir.clone(), budgets, Some(worker.clone()));
+    feed(&mut h, 0..60_000);
+    wait_idle(&worker);
+    h.collect();
+    assert!(h.moving.is_empty(), "{} blocks still being written", h.moving.len());
+    drop(h);
+    wait_idle(&worker);
+    assert!(!dir.exists(), "the deletion is still to come");
+}
