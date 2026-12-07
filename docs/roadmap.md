@@ -143,7 +143,7 @@ stretched. Three rules on top of the rules above:
 
 | What | Done when |
 |---|---|
-| Stage 0: the numbers of section 6 of the specification refined from [baseline.md](baseline.md) (Alacritty in vtebench too) | A table from one machine and one macOS version |
+| Stage 0: the numbers of section 6 of the specification refined from [baseline.md](baseline.md) | A table from one machine and one macOS version |
 | Measurements in CI: `criterion` against the `main` baseline, a nightly setup on a Mac | A regression over 5% fails the check (NFR-MAINT-5) |
 | A Homebrew cask and a DMG; the signed and notarized zip is there already (`scripts/bundle.sh`) | `brew install --cask ferma` installs the latest version |
 | Updates: a check for a new version only if the user wants it, no telemetry | One request at start, when turned on |
