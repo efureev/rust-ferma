@@ -74,7 +74,11 @@ def cpu_seconds(pids):
 
 
 def sample(pids):
-    return {"t": time.time(), "mb": footprint_mb(pids), "cpu": cpu_seconds(pids)}
+    # The time is the moment of the CPU reading: footprint takes about half a second, and a
+    # time taken before it once put the start of the output into the last idle sample.
+    cpu = cpu_seconds(pids)
+    t = time.time()
+    return {"t": t, "mb": footprint_mb(pids), "cpu": cpu}
 
 
 def mtime(path):
@@ -267,19 +271,24 @@ def measure(pids, marks, timeout):
         if time.time() - start > timeout:
             sys.exit("timed out waiting for the output to end")
         time.sleep(SAMPLE_EVERY)
-    flood = mtime(marks / "flood-start")
+    return summarize(samples, start, mtime(marks / "flood-start"), end)
 
-    def at(t):
-        return min(samples, key=lambda s: abs(s["t"] - t))
 
-    idle_a, idle_b = at(start + 15), at(flood)
-    fl_a, fl_b = at(flood), at(end)
+def summarize(samples, start, flood, end):
+    """Idle is measured strictly before the output starts: the sample nearest to its start
+    may already hold up to SAMPLE_EVERY of the output (2.3% and the output's memory peak
+    once read as idle)."""
+    idle = [s for s in samples if start + 15 <= s["t"] < flood]
+    if len(idle) < 2:
+        sys.exit("too few idle samples: use a longer --idle")
+    idle_a, idle_b = idle[0], idle[-1]
+    fl_b = min((s for s in samples if s["t"] >= end), key=lambda s: s["t"], default=samples[-1])
     return {
         "idle_secs": idle_b["t"] - idle_a["t"],
         "idle_cpu_pct": 100 * (idle_b["cpu"] - idle_a["cpu"]) / max(idle_b["t"] - idle_a["t"], 1e-9),
-        "idle_mb": idle_b["mb"],
+        "idle_mb": max(s["mb"] for s in idle),
         "output_secs": end - flood,
-        "output_cpu_secs": fl_b["cpu"] - fl_a["cpu"],
+        "output_cpu_secs": fl_b["cpu"] - idle_b["cpu"],
         "peak_mb": max(s["mb"] for s in samples if flood <= s["t"] <= end + 1),
         "after_mb": samples[-1]["mb"],
         "samples": samples,

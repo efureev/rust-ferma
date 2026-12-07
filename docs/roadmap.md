@@ -16,9 +16,11 @@ specification; a new one is added to the specification before the work starts.
 | Memory after 10 GB | 73 MB, history on disk | Alacritty 141 MB | same |
 | Input latency, p50 | 9.7 ms | Alacritty 11.1 ms | same, 2.1 |
 
-Known debts: the window takes about 50 MB against a target of 40 (NFR-MEM-5); a window in the Stage Manager
-strip keeps redrawing (2.3% CPU and 157 MB idle); stage 0 (Ghostty, vtebench) is not done. Updating Ferma no
-longer ends sessions (FR-SES-10, done on 2026-12-07).
+Known debts: the window takes about 50 MB against a target of 40 (NFR-MEM-5); stage 0 (Ghostty, vtebench) is not done.
+
+Done on 2026-12-07: updating Ferma no longer ends sessions (FR-SES-10); the "redrawing in the Stage Manager strip"
+turned out to be a fault of the setup — a window there costs 0.000% CPU and 48–49 MB in 10 runs out of 10
+([testing.md](testing.md), 2.2).
 
 ## Rules for every item
 
@@ -37,8 +39,6 @@ Ferma becomes the terminal it is developed in.
 
 | What | Requirement | Done when |
 |---|---|---|
-| Update without losing sessions. First a new window with the old `fermad` at the same protocol version, then handing the PTYs and screens to a new `fermad` | FR-SES-10 | Reinstalling while `claude` runs in two tabs: both go on, history in place |
-| No redrawing in the Stage Manager strip and in thumbnails | NFR-IDLE-1, -3 | The setup run from Terminal: idle < 0.1% CPU and ~50 MB in 10 runs out of 10 |
 | The window within 40 MB: frame buffers sized to the window, a purgeable atlas, less of AppKit's heap | NFR-MEM-5 | `footprint` of a 960×652 pt window ≤ 40 MB |
 | History search with Cmd+F, the cold tier included, with highlights | FR-HIS-6 | 1 GB of history searched in under 2 s, the window does not freeze, memory within budget |
 | Rewrapping lines when the width changes | FR-VT-13 | Recordings of `ls`, `git log`, Claude Code look the same after a resize there and back |

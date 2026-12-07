@@ -150,6 +150,7 @@ whole project is measured by `cargo llvm-cov --workspace --features ferma-app/ap
 | Where the time went, before (`sample`) | core: 85% in `vte`'s `print` per character → fast path (architecture.md, 7); history: encoding every cell the full way, a copy of every block sent to disk, a new zstd context per block | — |
 | The kernel's ceiling: `cat` of 1 GB into a PTY, read and discarded (ad-hoc tool, not kept) | ~350 MB/s, about 1 KiB per read | — |
 | 1 GB `cat` in the window, before and after in turns (2026-12-06; the setup of 2.2, two runs each) | 8.05 → 4.9 s; CPU time 9.0 → 4.8 s; `fermad` peak 20.5 → 15.0 MB; window and `fermad` 10 s after: 74 → 68 MB. The window's peak of ~150 MB is the Metal driver's graphics memory while it draws ("owned unmapped (graphics)" in `vmmap`); once drawing stops it is marked reclaimable and leaves the footprint | NFR-MEM-4 (`fermad` ≤ 2.3 + 8.4 + 8 = 18.7 MB) — met after, not before |
+| Window idle, the setup run from Terminal, Stage Manager on: the window in the side strip (2026-12-07, a25a0ea, 10 runs) | CPU 0.000% in all 10 (`ps` counted not even 0.01 s in 24 s), memory 48–49 MB. 1 GB `cat` in turns a25a0ea / e2c6b03 (before section 1 of the roadmap) / ea4cfaa (the 4.9 s measurement), 4 runs each: 5.57 / 5.67 / 5.32 s, CPU time 5.50 / 5.57 / 5.54 s, peak 157 MB for all — within the spread of 4.5–6.7 s | NFR-IDLE-1, -3 — met; no regression |
 
 ## 2.2 Against other terminals (2026-12-06)
 
@@ -172,12 +173,19 @@ own. Measured terminals compete with everything else on the Mac: compare version
 | Alacritty 0.17.0 | < 0.1% | 84 MB | 6.8 s | 7.7 s | 295 MB | 135 MB |
 | iTerm2 3.7.9 (all its processes) | 0.86% | 220 MB | 9.4 s | 19.8 s | 283 MB | 278 MB |
 | Terminal (macOS 27.2) | < 0.1% | 68 MB | 20.0 s | 20.9 s | 1225 MB | 1198 MB |
-| Warp 0.2026.12.02 (window + its terminal server) | 0.70% | 404 MB | 18.8 s | 19.3 s | 410 MB | 386 MB |
+| Warp 0.2026.12.02 (window + its terminal server) | 0.52% | 387 MB | 18.8 s | 19.3 s | 410 MB | 386 MB |
 
 - Ferma: after the speed-up of 2026-12-06, the mean of two runs; before it, the same setup gave 8.2 s, 8.5 s, 166 MB and
   76 MB (2.1 has both, measured in turns). Most of its peak is the Metal driver's graphics memory while the window
   draws (2.1).
 - Idle CPU below 0.1% is below what `ps` can tell (0.01 s per 25 s).
+- Before 2026-12-07 the setup ended idle at the sample nearest to the start of the output and timed each sample
+  before `footprint` (half a second) rather than at the CPU reading, so up to a second of output could count as idle.
+  That is where Ferma's 2.3% and 157 MB, once listed as a Stage Manager debt, came from: the same samples read by
+  the fixed rule give 0.041% and 50 MB. Now idle ends strictly before the output starts, and a sample's time is its
+  CPU reading. Warp was measured again (two runs: 0.51% and 0.53%, 398 and 375 MB; the table has the means; its
+  other columns are from before). iTerm2 was not: the development session ran in it, so its 0.86% and 220 MB may
+  be overstated.
 - History differs by default: Ferma keeps the whole output (warm tier in memory, cold tier on disk), Terminal keeps it
   all in memory, which is its 1.2 GB.
 - GPU: without root only the whole device's utilisation is readable (`ioreg`, "Device Utilization %"). It stayed at
