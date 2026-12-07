@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::hash::Keyed;
+
 /// A colour: terminal default, palette index or 24-bit RGB, packed into 4 bytes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Color(u32);
@@ -125,7 +127,7 @@ impl Attrs {
 }
 
 /// Colours and attributes of text. 16 bytes; stored once per screen in a [`StyleTable`].
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Style {
     pub fg: Color,
     pub bg: Color,
@@ -134,6 +136,15 @@ pub struct Style {
 }
 
 const _: () = assert!(std::mem::size_of::<Style>() == 16);
+
+impl std::hash::Hash for Style {
+    /// Two words instead of four fields: the hash runs for every cell whose style changes.
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
+        h.write_u64(u64::from(self.fg.raw()) | u64::from(self.bg.raw()) << 32);
+        h.write_u64(u64::from(self.underline_color.raw()) | u64::from(self.attrs.raw()) << 32);
+    }
+}
 
 /// Index into a [`StyleTable`]. 0 is the default style.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
@@ -151,7 +162,7 @@ const MAX_STYLE_CAP: usize = 16 * 1024;
 /// compacts it (drops styles no cell uses) and the cap doubles if it stays crowded.
 pub struct StyleTable {
     styles: Vec<Style>,
-    index: HashMap<Style, u16>,
+    index: HashMap<Style, u16, Keyed>,
     cap: usize,
 }
 
@@ -163,7 +174,7 @@ impl Default for StyleTable {
 
 impl StyleTable {
     pub fn new() -> Self {
-        let mut index = HashMap::new();
+        let mut index = HashMap::default();
         index.insert(Style::default(), 0);
         Self { styles: vec![Style::default()], index, cap: INITIAL_STYLE_CAP }
     }

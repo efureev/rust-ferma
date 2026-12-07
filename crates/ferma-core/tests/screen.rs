@@ -578,3 +578,24 @@ fn a_program_asks_for_a_steady_or_blinking_cursor() {
     feed(&mut t, "\x1b[0 q");
     assert!(!steady(&t) && !t.cursor().blinking, "0 gives the choice back to the user");
 }
+
+/// Non-ASCII text skips the parser's second decoding, but a C1 control written in UTF-8
+/// (U+0080..U+009F) is executed by the parser, not printed: the shortcut must leave it to
+/// the parser (NFR-PERF-2, found by the differential run).
+#[test]
+fn c1_controls_in_utf8_go_to_the_parser() {
+    for input in
+        ["ab\r\ncd\u{8d}é", "x\u{85}y\u{2026}z", "\u{2026}\u{9b}31mq\u{1F600}", "e\u{301}\u{200d}\u{8e}w\u{4e2d}"]
+    {
+        let mut fast = term(8, 3);
+        let mut slow = term(8, 3);
+        slow.disable_fast_path();
+        feed(&mut fast, input);
+        feed(&mut slow, input);
+        assert_eq!(screen(&fast), screen(&slow), "{input:?}");
+        assert_eq!((fast.cursor().x, fast.cursor().y), (slow.cursor().x, slow.cursor().y), "{input:?}");
+        for y in 0..3 {
+            assert_eq!(fast.row(y), slow.row(y), "{input:?} row {y}");
+        }
+    }
+}

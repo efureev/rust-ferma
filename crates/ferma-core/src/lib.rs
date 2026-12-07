@@ -6,6 +6,7 @@
 mod cell;
 mod charset;
 mod grid;
+mod hash;
 mod osc;
 mod sgr;
 mod style;

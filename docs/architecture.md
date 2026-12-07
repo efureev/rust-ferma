@@ -430,7 +430,9 @@ then calls `print` for each character. Measured, that path gave 260 MB/s against
 the time in `print`), so `Terminal` has its own fast path. While the parser is known to be in its ground state,
 printable ASCII goes into the cells a row segment at a time (`State::print_ascii`: the pen and link once, one store
 per cell; insert mode, autowrap off, the DEC charset and a pending ZWJ fall back to `print` per character), and C0
-controls are executed directly, as the parser would. ESC, other text and anything uncertain go to `vte`:
+controls are executed directly, as the parser would. Other text without ESC and controls is checked as UTF-8 once and printed a character at a time,
+without the parser decoding it again; a C1 control written in UTF-8 (U+0080..U+009F) is executed by the parser, so
+a run with one goes to it. ESC, invalid UTF-8 and anything uncertain go to `vte`:
 `advance_until_terminated` runs it until a sequence ends with the parser back in ground —
 `csi_dispatch`, `esc_dispatch` and a BEL-terminated `osc_dispatch` always leave it there. A string ended by
 `ESC \` (OSC, DCS) ends in `esc_dispatch` and counts too. CAN and SUB are not marked, and the text after them

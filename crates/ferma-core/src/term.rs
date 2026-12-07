@@ -373,10 +373,20 @@ impl Terminal {
                 }
                 _ => {
                     let n = rest.iter().position(|&b| b < 0x80).unwrap_or(rest.len());
-                    if std::str::from_utf8(&rest[..n]).is_ok() {
-                        // No ESC in it: the parser prints it and stays in the ground state.
+                    let run = &rest[..n];
+                    // U+0080..U+009F (0xC2 0x80..0x9F) are C1 controls the parser executes.
+                    let c1 = run.windows(2).any(|w| w[0] == 0xC2 && w[1] < 0xA0);
+                    if let (Ok(text), false) = (std::str::from_utf8(run), c1) {
+                        // No ESC and no control in it: what the parser would do is print each
+                        // character, so print them here and skip decoding the run a second time.
+                        for c in text.chars() {
+                            self.st.print(c, sink);
+                        }
+                        i += n;
+                    } else if std::str::from_utf8(run).is_ok() {
+                        // No ESC in it: the parser takes the run and stays in the ground state.
                         let mut p = Performer { st: &mut self.st, sink: &mut *sink, ended: false };
-                        self.parser.advance(&mut p, &rest[..n]);
+                        self.parser.advance(&mut p, run);
                         i += n;
                     } else {
                         self.ground = false;
@@ -1385,8 +1395,15 @@ impl State {
         if style == self.cur.pen.style {
             return;
         }
+        let old_bg = self.cur.pen.style.bg;
         self.cur.pen.style = style;
         self.cur.pen.id = self.intern_style(style, sink);
+        // SGR that changes only the foreground or attributes keeps the erase style: no
+        // second lookup (one per coloured cell). Checked against the table, so an erase
+        // that once fell back to the default for want of room is looked up again.
+        if style.bg == old_bg && self.styles.get(self.cur.pen.erase.style()).bg == style.bg {
+            return;
+        }
         let erase = Style { bg: style.bg, ..Style::default() };
         let erase_id = if erase == Style::default() { StyleId::DEFAULT } else { self.intern_style(erase, sink) };
         self.cur.pen.erase = Cell::blank(erase_id);

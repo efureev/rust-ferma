@@ -36,7 +36,10 @@ dim, italic, underline kind, blink, inverse, hidden, strikethrough), 16 bytes.
 
 Styles, grapheme clusters and hyperlinks are stored **in one table per terminal** (screen and hot history
 together) without duplicates. The pen's style index is computed once on an SGR change, so printing a run in one style
-does not touch the table.
+does not touch the table. An SGR that keeps the background keeps the erase style too, without a second lookup.
+The tables hash with a keyed multiply-fold hash (`hash.rs`, as foldhash) instead of the standard SipHash: on
+colourful output a lookup runs for every cell, and SipHash took a fifth of the core's time there. The key is drawn
+per table, so output written to collide cannot aim at buckets it does not know.
 
 The tables are bounded because program output fills them:
 

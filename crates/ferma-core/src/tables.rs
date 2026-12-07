@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+use crate::hash::Keyed;
+
 use crate::cell::{Cell, CellKind};
 
 /// Longest cluster kept in one cell; further combining marks are dropped.
@@ -18,7 +20,7 @@ const MAX_LINKS: usize = u16::MAX as usize;
 #[derive(Default)]
 pub struct GraphemeTable {
     items: Vec<Box<str>>,
-    index: HashMap<Box<str>, u32>,
+    index: HashMap<Box<str>, u32, Keyed>,
     bytes: usize,
 }
 
@@ -88,7 +90,7 @@ pub struct Link {
 /// Hyperlinks referenced by cells. Id 0 means "no link".
 pub struct LinkTable {
     items: Vec<Link>,
-    index: HashMap<Link, u16>,
+    index: HashMap<Link, u16, Keyed>,
     cap: usize,
     bytes: usize,
 }
@@ -99,7 +101,12 @@ fn link_bytes(l: &Link) -> usize {
 
 impl Default for LinkTable {
     fn default() -> Self {
-        Self { items: vec![Link { id: None, uri: "".into() }], index: HashMap::new(), cap: INITIAL_LINK_CAP, bytes: 0 }
+        Self {
+            items: vec![Link { id: None, uri: "".into() }],
+            index: HashMap::default(),
+            cap: INITIAL_LINK_CAP,
+            bytes: 0,
+        }
     }
 }
 
