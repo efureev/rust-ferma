@@ -1047,8 +1047,6 @@ impl Daemon {
         }
     }
 
-    /// An event that only matters as its latest value: a window far behind does
-    /// not get it (its tab state comes with the next `WindowState`).
     /// NFR-REL-5: what the histories have to tell, sent to the windows once per event; "the
     /// oldest history was dropped" at most once a minute per session.
     fn history_notices(&mut self, now: Instant) {
@@ -1075,6 +1073,8 @@ impl Daemon {
         }
     }
 
+    /// An event that only matters as its latest value: a window far behind does
+    /// not get it (its tab state comes with the next `WindowState`).
     fn broadcast_lossy(&mut self, session: u32, event: Event<'_>) {
         for c in self.clients.iter_mut().flatten() {
             if c.is_window() && c.out.len() - c.sent <= LOSSY_BACKLOG {

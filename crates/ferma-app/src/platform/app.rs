@@ -108,6 +108,8 @@ pub struct Seen {
     /// Grid columns of the window, and whether text is selected.
     pub cols: usize,
     pub selected: bool,
+    /// A mouse selection is under way (the button is down).
+    pub selecting: bool,
     /// Tabs whose mark flashes after a BEL (FR-VT-12), and the frames drawn so far.
     pub flashing: Vec<u32>,
     pub frames: u64,
@@ -178,6 +180,7 @@ pub fn seen() -> Vec<Seen> {
                     frame: (a.layout.width, a.layout.height),
                     cols: a.layout.cols,
                     selected: a.selection.is_some(),
+                    selecting: a.selecting,
                     flashing: a.bell_flash.clone(),
                     frames: a.frames,
                     link: a.hover_link.as_ref().map(|h| (h.target.to_string(), (h.from, h.to))),
@@ -512,6 +515,8 @@ pub struct App {
     /// FR-VT-12: tabs whose mark flashes after a BEL, and the flash run they belong to.
     bell_flash: Vec<u32>,
     bell_gen: u64,
+    /// A press on the message at the bottom: its drag and release are the message's too.
+    banner_press: bool,
     /// When the bell sound last played: a flood of BEL plays it at most once a second.
     last_beep: Option<Instant>,
     /// Frames drawn, for the AppKit tests.
@@ -609,6 +614,7 @@ impl App {
             hover_tab: None,
             bell_flash: Vec::new(),
             bell_gen: 0,
+            banner_press: false,
             last_beep: None,
             frames: 0,
             hover_link: None,
@@ -956,7 +962,9 @@ impl App {
             draw::draw(&mut self.renderer, &frame, &mut self.hits);
             self.renderer.take_atlas_reset();
         }
-        let cursor = if layered { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
+        // No cursor over the message at the bottom: the row under it is not drawn.
+        let under_banner = self.banner.is_some() && s.mirror.cursor.y + 1 >= self.layout.rows;
+        let cursor = if layered && !under_banner { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
         drop(guard);
         self.renderer.present(&layer);
         self.frames += 1;
@@ -1150,6 +1158,10 @@ impl App {
     /// settings ask for it, and the notification goes out as for any wait (FR-AG-5).
     fn bell(&mut self, session: u32) {
         self.maybe_notify(session, None);
+        // Every window hears every BEL: the one with the tab answers it.
+        if !self.has_tab(session) {
+            return;
+        }
         let now = Instant::now();
         if self.config.bell_sound && self.last_beep.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
             self.last_beep = Some(now);
@@ -2121,13 +2133,16 @@ impl App {
             return;
         }
         let Some((col, row)) = self.layout.cell_at(x, y) else { return };
-        // The message at the bottom covers the last row: its clicks are its own.
-        if row + 1 == self.layout.rows
+        // The message at the bottom covers the last row: a press there is its own, and so is
+        // the release of that press. A drag or release that comes from elsewhere goes on as
+        // usual (a selection dragged below the grid ends on this row).
+        if kind == MouseKind::Down
+            && row + 1 == self.layout.rows
             && let Some(b) = &self.banner
         {
-            if kind == MouseKind::Down
-                && let Some(&(_, _, act)) =
-                    draw::banner_buttons(self.layout.cols, b).iter().find(|(x0, x1, _)| col >= *x0 && col < *x1)
+            self.banner_press = true;
+            if let Some(&(_, _, act)) =
+                draw::banner_buttons(self.layout.cols, b).iter().find(|(x0, x1, _)| col >= *x0 && col < *x1)
             {
                 match act {
                     None => self.banner = None,
@@ -2135,6 +2150,10 @@ impl App {
                 }
                 self.redraw(false);
             }
+            return;
+        }
+        if self.banner_press && matches!(kind, MouseKind::Drag | MouseKind::Up) {
+            self.banner_press = kind == MouseKind::Drag;
             return;
         }
         // A Cmd+click on a link is the terminal's, even when the program reads the mouse.
@@ -2418,9 +2437,13 @@ fn open_link(target: &Opened, editor: &str) {
         // Opening a folder could start it: an .app is a folder.
         Opened::Folder(p) => run(vec!["/usr/bin/open".into(), "-R".into(), p.to_string_lossy().into_owned()]),
         // The default app of the file first; without one that shows files, the editor setting.
+        // The app and its signature are checked off the main thread (up to a second).
         Opened::File { path, line, column } => {
-            run(default_app(path, *line, *column)
-                .unwrap_or_else(|| links::editor_command(editor, path, *line, *column)))
+            let (path, line, column, editor) = (path.clone(), *line, *column, editor.to_string());
+            let _ = std::thread::Builder::new().name("ferma-open".into()).spawn(move || {
+                run(default_app(&path, line, column)
+                    .unwrap_or_else(|| links::editor_command(&editor, &path, line, column)))
+            });
         }
     }
 }
@@ -2449,24 +2472,23 @@ unsafe extern "C" {
     fn CFRelease(cf: *const std::ffi::c_void);
 }
 
-/// The app is what its bundle id says: signed with a certificate Apple issued (Apple's own,
-/// the App Store or a Developer ID) for that very identifier. A bundle id in an Info.plist
-/// alone is anyone's to write. The executable is checked, not every resource: that would
-/// take seconds for a large IDE.
+/// The app is intact and signed for its bundle id by a developer Apple knows (Apple itself, the
+/// App Store or a Developer ID): the whole bundle is checked, resources included, since the
+/// command run may be a script inside it. A bundle id in an Info.plist alone is anyone's to
+/// write. Takes up to a second for a large IDE: called off the main thread.
 fn signed_as(app: &Path, id: &str) -> bool {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
         return false;
     }
     let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&app.to_string_lossy()));
     let text = NSString::from_str(&format!("identifier \"{id}\" and anchor apple generic"));
-    const DO_NOT_VALIDATE_RESOURCES: u32 = 1 << 2;
     // SAFETY: NSURL and NSString are toll-free bridged to CFURL and CFString and outlive the
     // calls; the code and requirement objects the calls create are released once each.
     unsafe {
         let (mut code, mut req) = (std::ptr::null(), std::ptr::null());
         let made = SecStaticCodeCreateWithPath(Retained::as_ptr(&url).cast(), 0, &mut code) == 0
             && SecRequirementCreateWithString(Retained::as_ptr(&text).cast(), 0, &mut req) == 0;
-        let valid = made && SecStaticCodeCheckValidity(code, DO_NOT_VALIDATE_RESOURCES, req) == 0;
+        let valid = made && SecStaticCodeCheckValidity(code, 0, req) == 0;
         for p in [code, req] {
             if !p.is_null() {
                 CFRelease(p);
@@ -2488,7 +2510,10 @@ fn default_app(path: &Path, line: Option<u32>, column: Option<u32>) -> Option<Ve
     let id = bundle.bundleIdentifier()?.to_string();
     let exe = bundle.executableURL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())).unwrap_or_default();
     let commands = links::default_app_commands(path, runs, &app_path, &id, &exe, line, column);
-    if commands.is_empty() || !signed_as(&app_path, &id) {
+    // Xcode opens through the system's own xed, which starts the Xcode of xcode-select, not
+    // the app LaunchServices names: nothing of that app runs.
+    let system_tool = commands.first().is_some_and(|a| a[0] == "/usr/bin/xed");
+    if commands.is_empty() || (!system_tool && !signed_as(&app_path, &id)) {
         return None;
     }
     commands.into_iter().find(|argv| Path::new(&argv[0]).exists())

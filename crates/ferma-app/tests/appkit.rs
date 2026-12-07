@@ -79,6 +79,16 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_stopped_fermad_can_be_started_again,
     },
     Scenario {
+        name: "one_bell_one_sound_in_two_windows",
+        config: "bell_sound = true\n",
+        steps: one_bell_one_sound_in_two_windows,
+    },
+    Scenario {
+        name: "a_selection_dragged_onto_the_message_ends",
+        config: "no_such_key = 1\n",
+        steps: a_selection_dragged_onto_the_message_ends,
+    },
+    Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
         steps: cmd_click_opens_paths_and_urls,
@@ -605,6 +615,47 @@ fn a_stopped_fermad_can_be_started_again() -> Vec<Step> {
             Box::new(|| banner().is_none() && prompt()),
             Duration::from_secs(20),
         ),
+    ]
+}
+
+fn one_bell_one_sound_in_two_windows() -> Vec<Step> {
+    // FR-VT-12, review: every window hears every BEL; only the one with the tab answers it.
+    use std::sync::atomic::Ordering::Relaxed;
+    thread_local! {
+        static MARK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let first_tab = || app::seen().first().and_then(|w| w.tabs.first().copied()).unwrap_or(0);
+    vec![
+        until("the prompt", prompt),
+        act("a second window", || app::open_new_window(0)),
+        until("two windows with a tab each", || shown().len() == 2 && shown().iter().all(|w| w.tabs.len() == 1)),
+        pause(1100),
+        act("a BEL in the first window's tab", move || {
+            MARK.set(app::BEEPS.load(Relaxed));
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            c.send(&ferma_proto::Msg::Input { session: first_tab(), bytes: b"printf '\\a'\n" }).unwrap();
+        }),
+        until("its tab lit", move || app::seen().first().is_some_and(|w| !w.flashing.is_empty())),
+        pause(300),
+        check("one sound, not one per window", || app::BEEPS.load(Relaxed) == MARK.get() + 1),
+    ]
+}
+
+fn a_selection_dragged_onto_the_message_ends() -> Vec<Step> {
+    // Review: with a message at the bottom, the release of a drag that ended on its row was
+    // lost, and the selection went on with the button up.
+    vec![
+        until("the prompt and the message about the settings", || prompt() && banner().is_some()),
+        act("echo drag-me", || type_text("echo drag-me\n")),
+        until("the output", || row_of("drag-me").is_some()),
+        act("a drag from the output to below the window's grid", || {
+            let r = row_of("drag-me").unwrap();
+            let rows = shown()[0].screen.len();
+            drag(wid(), cell_px(0, r), cell_px(3, rows + 2));
+        }),
+        check("text selected, and the selection over", || shown().first().is_some_and(|w| w.selected && !w.selecting)),
+        check("the message still there", || banner().is_some()),
     ]
 }
 

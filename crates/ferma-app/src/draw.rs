@@ -459,7 +459,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         }
     }
     // IME composition over the cursor (FR-IN-3); wide characters take two cells.
-    if !f.marked.is_empty() && c.y < rows {
+    if !f.marked.is_empty() && c.y < rows && covered != Some(c.y) {
         use unicode_width::UnicodeWidthChar;
         let n: usize = f.marked.chars().map(|ch| ch.width().unwrap_or(1).max(1)).sum();
         r.fill_cells(c.x, c.y, n.min(cols.saturating_sub(c.x)), t.background);

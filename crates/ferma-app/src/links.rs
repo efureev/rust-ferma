@@ -366,7 +366,11 @@ const VIEWERS: [&str; 13] = [
 
 /// Kinds of files that run, install or open something else when opened, and projects an IDE
 /// would open as a whole (with their build settings and tasks) rather than show as a file.
-const RUNNING_KINDS: [&str; 26] = [
+/// `PROJECT_FILES` are such projects known by name.
+const PROJECT_FILES: [&str; 6] =
+    ["Package.swift", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
+
+const RUNNING_KINDS: [&str; 30] = [
     "app",
     "command",
     "tool",
@@ -393,6 +397,10 @@ const RUNNING_KINDS: [&str; 26] = [
     "playground",
     "sublime-project",
     "sublime-workspace",
+    "sln",
+    "csproj",
+    "fsproj",
+    "vbproj",
 ];
 
 /// The ways to open `file` in its default app (`app`: its folder, `id`: its bundle id,
@@ -411,7 +419,8 @@ pub fn default_app_commands(
     column: Option<u32>,
 ) -> Vec<Vec<String>> {
     let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if runs || RUNNING_KINDS.contains(&kind.as_str()) {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if runs || RUNNING_KINDS.contains(&kind.as_str()) || PROJECT_FILES.contains(&name.as_str()) {
         return Vec::new();
     }
     let f = file.to_string_lossy().into_owned();
@@ -433,6 +442,13 @@ pub fn default_app_commands(
     if !editor && !VIEWERS.contains(&id) {
         return Vec::new();
     }
+    // Xcode always through the system's xed (the Xcode of xcode-select), never the app itself.
+    if id == "com.apple.dt.Xcode" {
+        return vec![match line {
+            Some(l) => vec!["/usr/bin/xed".into(), "-l".into(), l.to_string(), f],
+            None => vec!["/usr/bin/xed".into(), f],
+        }];
+    }
     let mut out = Vec::new();
     if line.is_some() {
         let tool = |rel: &str| s(&app.join(rel));
@@ -448,7 +464,6 @@ pub fn default_app_commands(
             "com.sublimetext.4" | "com.sublimetext.3" => {
                 Some(vec![tool("Contents/SharedSupport/bin/subl"), at.clone()])
             }
-            "com.apple.dt.Xcode" => Some(vec!["/usr/bin/xed".into(), "-l".into(), l.to_string(), f.clone()]),
             "com.macromates.TextMate" => {
                 Some(vec![tool("Contents/MacOS/mate"), "-l".into(), format!("{l}:{c}"), f.clone()])
             }
@@ -825,6 +840,22 @@ mod tests {
             [["/usr/bin/open", "-a", "/System/Applications/Preview.app", "/w/shot.png"]]
         );
         assert_eq!(default_app_commands(f, false, goland, "com.jetbrains.goland", goland, None, None).len(), 1);
+    }
+
+    #[test]
+    fn projects_by_name_and_any_xcode_file_never_reach_the_default_app() {
+        // Review: Xcode opens Package.swift as a whole package (fetches and builds); a .c file
+        // without a line went to "open -a" of whatever LaunchServices calls Xcode.
+        let app = Path::new("/Applications/X.app");
+        for f in ["/w/Package.swift", "/w/pom.xml", "/w/build.gradle.kts", "/w/App.sln", "/w/App.csproj"] {
+            assert!(
+                default_app_commands(Path::new(f), false, app, "com.jetbrains.rider", app, Some(1), None).is_empty(),
+                "{f}"
+            );
+        }
+        let xcode = Path::new("/Applications/Xcode.app");
+        let cmds = default_app_commands(Path::new("/w/a.c"), false, xcode, "com.apple.dt.Xcode", xcode, None, None);
+        assert_eq!(cmds, [["/usr/bin/xed", "/w/a.c"]]);
     }
 
     #[test]

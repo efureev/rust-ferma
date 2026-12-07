@@ -87,11 +87,14 @@ underlined. Rows scrolled up into the history are taken one by one.
 **What opens.** A file — in its default app, the one Finder would open it with, when that app is known to only show
 files: an editor or IDE of the table below (the file opens at its line and column through the app's own command),
 or a viewer — Preview, TextEdit, QuickTime Player, Console, Pages, Numbers, Keynote, Nova, BBEdit, CotEditor
-(`open -a`) — and when the app's signature says so: a certificate Apple issued, for that very bundle id. Any other default app might run the file rather than show it (a terminal runs a `.command`,
+(`open -a`) — and when its signature holds: the whole app intact, resources included, and signed for its bundle id
+by a developer Apple knows (Apple itself, the App Store or a Developer ID). The check runs off the main thread and
+takes up to a second for a large IDE. A file whose default app is Xcode opens through the system's `xed`, which starts
+the Xcode chosen with `xcode-select`. Any other default app might run the file rather than show it (a terminal runs a `.command`,
 Python Launcher a script, a browser the scripts of a page), and a program can print the path of any file it wrote:
 then, as for a file without a default app, one that runs itself (an executable, `.command`, `.jar`, `.pkg`,
 `.webloc` and the like) or a project an IDE would open whole with its tasks (`.code-workspace`, `.iml`,
-`.sublime-project` and the like), the file opens in the editor of the `editor` setting (below). A folder is shown in Finder (opening could start it: an `.app` is a folder); a URL opens
+`.sublime-project`, `.sln`, `.csproj`, `Package.swift`, `pom.xml`, `build.gradle` and the like), the file opens in the editor of the `editor` setting (below). A folder is shown in Finder (opening could start it: an `.app` is a folder); a URL opens
 in the browser for `http`, `https` and `mailto`; a `file://` link is shown in Finder.
 
 ### Editor
