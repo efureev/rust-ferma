@@ -20,7 +20,7 @@ is `footprint`, CPU is CPU time. Method and every run: [docs/testing.md](docs/te
 
 | Terminal | 1 GB `cat` | CPU time for it | Idle memory | Memory peak | Memory 10 s after | Idle CPU |
 |---|---|---|---|---|---|---|
-| **Ferma** 0.1.2 | **4.9 s** | **4.8 s** | **38 MB** | **161 MB** | **56 MB** | < 0.1% |
+| **Ferma** 0.1.3 | **4.9 s** | **4.8 s** | **38 MB** | **161 MB** | **56 MB** | < 0.1% |
 | Alacritty 0.17.0 | 6.8 s | 7.7 s | 84 MB | 295 MB | 135 MB | < 0.1% |
 | iTerm2 3.7.9 | 9.4 s | 19.8 s | 220 MB | 283 MB | 278 MB | 0.86% |
 | Warp 0.2026.12.02 | 18.8 s | 19.3 s | 387 MB | 410 MB | 386 MB | 0.52% |
