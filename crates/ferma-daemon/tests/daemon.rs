@@ -1735,7 +1735,7 @@ fn a_disk_failure_with_no_window_is_told_to_the_next_window() {
 #[test]
 fn a_disk_failure_goes_with_its_tab_and_ends_with_the_retry() {
     // NFR-REL-5, review round 6: a window that takes the tabs of a closed one hears their
-    // disk failure; a retry ends it even when the settings turned the disk off since.
+    // disk failure; turning the disk off in the settings ends it.
     use std::os::unix::fs::PermissionsExt;
     let d = Daemon::start_with(&[], "[history]\nwarm_mb = 1\n");
     let cache = d.dir.join("Library/Caches/Ferma/history");
@@ -1787,7 +1787,9 @@ fn a_disk_failure_goes_with_its_tab_and_ends_with_the_retry() {
     }
     b.send(&Msg::WindowClose { into: 0 }).unwrap();
     assert!(notice(&mut a, id), "window A, which took the tab, hears it too");
-    // The disk turned off in the settings, then Try the disk again: told no more.
+    // The disk turned off in the settings: the reload answers the failure by itself (the
+    // retry after it has nothing left to do; a_retry_ends_a_failure_that_came_after_the_disk_was_turned_off
+    // covers the retry with the disk off).
     std::fs::write(d.dir.join("config.toml"), "[history]\nwarm_mb = 1\ndisk = false\n").unwrap();
     // From one connection, so that fermad reads the settings before the retry.
     a.send(&Msg::ReloadSettings).unwrap();
