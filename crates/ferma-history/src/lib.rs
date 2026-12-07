@@ -494,6 +494,8 @@ pub struct History {
     on_disk: bool,
     /// What the window should be told; fermad takes it after each pass.
     pub warning: Option<Warning>,
+    /// The disk is off because a write failed, not by choice: a retry may turn it on.
+    disk_failed: bool,
 }
 
 impl History {
@@ -528,6 +530,7 @@ impl History {
             cache: VecDeque::new(),
             on_disk: false,
             warning: None,
+            disk_failed: false,
         }
     }
 
@@ -678,8 +681,9 @@ impl History {
 
     /// After a disk failure (NFR-REL-5): blocks go to disk again, the user having freed space
     /// or fixed the folder. Only when the history has a history thread at all.
+    /// A history whose disk is off by choice (FR-HIS-4) stays off.
     pub fn retry_disk(&mut self) {
-        if self.worker.is_some() {
+        if self.worker.is_some() && std::mem::take(&mut self.disk_failed) {
             self.budgets.disk = true;
         }
     }
@@ -852,6 +856,7 @@ impl History {
                     if std::mem::replace(&mut self.budgets.disk, false) {
                         let (error, full) = err.unwrap_or_default();
                         self.warning = Some(Warning::DiskFailed { error, full });
+                        self.disk_failed = true;
                     }
                     if let Some(b) = moved {
                         self.warm_bytes += b.size();

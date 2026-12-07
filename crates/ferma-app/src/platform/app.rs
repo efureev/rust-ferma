@@ -662,13 +662,16 @@ impl App {
             let socket = ferma_client::socket_path();
             let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
             // What fermad said when it answered and refused this window (another version).
-            let mut refused = None;
+            let mut refused: Option<String>;
             let conn = loop {
-                if let Ok(mut c) = ferma_client::Conn::connect(&socket) {
-                    match c.hello(ferma_proto::ClientKind::Window) {
+                match ferma_client::Conn::connect(&socket) {
+                    Ok(mut c) => match c.hello(ferma_proto::ClientKind::Window) {
                         Ok(_) => break Ok(c),
-                        Err(e) => refused = Some(e.to_string()),
-                    }
+                        // A refusal is fermad's own answer (Error); a closed connection is not.
+                        Err(e) if e.kind() == std::io::ErrorKind::Other => refused = Some(e.to_string()),
+                        Err(_) => refused = None,
+                    },
+                    Err(_) => refused = None,
                 }
                 if std::time::Instant::now() >= end {
                     break Err(refused);
@@ -1126,6 +1129,10 @@ impl App {
         };
         // A tab of another window: that window tells it.
         let Some((n, title)) = tab else { return };
+        if kind == ferma_proto::Notice::HistoryDiskRetried {
+            self.banners.clear(draw::Topic::History);
+            return;
+        }
         let short: String = title.chars().take(30).collect();
         let who =
             if short.len() < title.len() { format!("Tab {n} ({short}…)") } else { format!("Tab {n} ({title})") };
@@ -1149,6 +1156,8 @@ impl App {
             Notice::HistoryDropped => {
                 Banner::text(format!("{who}: the disk is too slow for this output; the oldest history was dropped."))
             }
+            // Answered above.
+            Notice::HistoryDiskRetried => return,
         });
     }
 
@@ -1163,7 +1172,8 @@ impl App {
                     let conn = match ferma_client::Conn::connect_or_spawn(&socket, &daemon) {
                         Ok(mut c) => match c.hello(ferma_proto::ClientKind::Window) {
                             Ok(_) => Ok(c),
-                            Err(e) => Err(Some(e.to_string())),
+                            Err(e) if e.kind() == std::io::ErrorKind::Other => Err(Some(e.to_string())),
+                            Err(_) => Err(None),
                         },
                         Err(_) => Err(None),
                     };

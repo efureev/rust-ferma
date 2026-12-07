@@ -95,6 +95,14 @@ mod tests {
     }
 
     #[test]
+    fn a_retried_disk_notice_roundtrips() {
+        roundtrip(&Msg::SessionEvent {
+            session: 4,
+            event: Event::Notice { kind: Notice::HistoryDiskRetried, detail: "" },
+        });
+    }
+
+    #[test]
     fn a_message_over_the_frame_limit_becomes_an_error() {
         // Review: the receiver refuses frames over MAX_FRAME and drops the connection.
         let big = "x".repeat(wire::MAX_FRAME + 1);

@@ -230,7 +230,7 @@ is sent instead, so that the receiver does not drop the connection.
 |---|---|
 | `Welcome` | Protocol and `fermad` versions |
 | `WindowState { window, active, unclaimed, tabs }` | Tabs of this window: id, title, status, activity and attention marks; how many windows wait to be opened |
-| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped) |
+| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered) |
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
 | `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |

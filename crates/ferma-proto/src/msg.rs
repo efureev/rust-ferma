@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -263,6 +263,9 @@ pub enum Notice {
     HistoryDiskFull = 2,
     /// The disk could not keep up: the oldest history was dropped.
     HistoryDropped = 3,
+    /// A disk failure was answered (a retry, or the disk turned off): what windows show
+    /// about it goes.
+    HistoryDiskRetried = 4,
 }
 
 impl Notice {
@@ -271,6 +274,7 @@ impl Notice {
             1 => Notice::HistoryDiskFailed,
             2 => Notice::HistoryDiskFull,
             3 => Notice::HistoryDropped,
+            4 => Notice::HistoryDiskRetried,
             _ => return Err(ProtoError::BadValue),
         })
     }

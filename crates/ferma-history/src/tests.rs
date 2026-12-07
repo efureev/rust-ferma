@@ -111,6 +111,17 @@ fn a_failed_disk_is_reported_and_tried_again() {
 }
 
 #[test]
+fn a_retry_does_not_turn_on_a_disk_turned_off_by_choice() {
+    // Review round 8: "Try the disk again" turned disk history on for tabs started with
+    // disk = false (FR-HIS-4).
+    let worker = Worker::start(Box::new(|| {}));
+    let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: false };
+    let mut h = History::new(13, temp_dir("bychoice"), budgets, Some(worker));
+    h.retry_disk();
+    assert!(!h.disk_enabled());
+}
+
+#[test]
 fn a_damaged_block_reads_as_unavailable() {
     // NFR-REL-6.
     let dir = temp_dir("damaged");

@@ -1859,3 +1859,42 @@ fn a_retry_ends_a_failure_that_came_after_the_disk_was_turned_off() {
     next.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     assert!(!notice(&mut next), "answered by the retry");
 }
+
+#[test]
+fn a_retry_from_one_window_is_heard_by_the_others() {
+    // Review round 8: window B kept "Try the disk again" after window A had retried.
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start_with(&[], "[history]\nwarm_mb = 1\n");
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    std::fs::create_dir_all(&cache).unwrap();
+    for e in std::fs::read_dir(&cache).unwrap().flatten() {
+        std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let mut l = ListBuf::default();
+    for x in ["sh", "-c", "head -c 2000000 /dev/urandom | od -vAn -tx1; sleep 60"] {
+        l.push_str(x);
+    }
+    b.send(&Msg::New { cwd: "/tmp", name: "", argv: l.as_list(), cols: 40, rows: 10 }).unwrap();
+    let wait = |w: &mut Conn, want: ferma_proto::Notice| {
+        w.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            match w.recv() {
+                Ok(Msg::SessionEvent { event: Event::Notice { kind, .. }, .. }) if kind == want => return true,
+                Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("the window lost its connection: {e}"),
+            }
+        }
+        false
+    };
+    assert!(wait(&mut b, ferma_proto::Notice::HistoryDiskFailed), "B hears the failure");
+    a.send(&Msg::RetryDisk).unwrap();
+    assert!(wait(&mut b, ferma_proto::Notice::HistoryDiskRetried), "B hears that it was answered");
+}

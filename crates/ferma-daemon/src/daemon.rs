@@ -958,8 +958,8 @@ impl Daemon {
                     if allowed {
                         s.history.retry_disk();
                     }
-                    s.disk_notice = None;
                 }
+                self.disk_notices_answered();
             }
             Msg::Appearance { dark } => {
                 if dark != self.settings.system_dark {
@@ -1220,6 +1220,18 @@ impl Daemon {
             c.view = None;
         }
         self.window_state_dirty = true;
+    }
+
+    /// The disk failures are answered: told no more, and every window takes down what it
+    /// shows about them (the retry may have come from another window).
+    fn disk_notices_answered(&mut self) {
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
+            if s.disk_notice.take().is_some() {
+                let id = s.id;
+                self.broadcast_event(id, Event::Notice { kind: ferma_proto::Notice::HistoryDiskRetried, detail: "" });
+            }
+        }
     }
 
     /// A window got tabs from another: after its next tab list it hears what their histories
@@ -1520,9 +1532,7 @@ impl Daemon {
         self.settings.apply_config(&config);
         // History no longer goes to disk: a disk failure is no longer anything to do about.
         if !self.settings.budgets.disk {
-            for s in self.sessions.iter_mut().flatten() {
-                s.disk_notice = None;
-            }
+            self.disk_notices_answered();
         }
         self.push_colors();
         self.enforce_warm_total();

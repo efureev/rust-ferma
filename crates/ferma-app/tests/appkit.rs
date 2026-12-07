@@ -105,6 +105,11 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "a_fermad_of_another_version_is_named", config: "", steps: a_fermad_of_another_version_is_named },
     Scenario {
+        name: "a_retry_from_elsewhere_takes_the_message_down",
+        config: "history.warm_mb = 1\n",
+        steps: a_retry_from_elsewhere_takes_the_message_down,
+    },
+    Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
         steps: cmd_click_opens_paths_and_urls,
@@ -807,6 +812,38 @@ fn a_fermad_of_another_version_is_named() -> Vec<Step> {
             Duration::from_secs(20),
         ),
         check("no Start fermad: one runs already", || banner_button("Start fermad").is_none()),
+    ]
+}
+
+fn a_retry_from_elsewhere_takes_the_message_down() -> Vec<Step> {
+    // Review round 8: after a retry from another window this one kept its disk message.
+    use std::os::unix::fs::PermissionsExt;
+    fn lock(mode: u32) {
+        let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Caches/Ferma/history");
+        std::fs::create_dir_all(&cache).unwrap();
+        for e in std::fs::read_dir(&cache).unwrap().flatten() {
+            std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    vec![
+        until("the prompt", prompt),
+        act("the history folder cannot be written", || lock(0o500)),
+        act("output over the memory budget", || {
+            type_text("head -c 1500000 /dev/urandom | od -vAn -tx1; echo done-1\n")
+        }),
+        Step::Until(
+            "the disk message".into(),
+            Box::new(|| banner().is_some_and(|b| b.contains("can't be written to disk"))),
+            Duration::from_secs(40),
+        ),
+        act("the folder fixed, and a retry from another client", || {
+            lock(0o700);
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            c.send(&ferma_proto::Msg::RetryDisk).unwrap();
+        }),
+        until("the message gone here too", || banner().is_none()),
     ]
 }
 
