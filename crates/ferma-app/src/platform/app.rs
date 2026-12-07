@@ -2322,6 +2322,57 @@ fn open_link(target: &Opened, editor: &str) {
     }
 }
 
+#[link(name = "Security", kind = "framework")]
+unsafe extern "C" {
+    fn SecStaticCodeCreateWithPath(
+        path: *const std::ffi::c_void,
+        flags: u32,
+        code: *mut *const std::ffi::c_void,
+    ) -> i32;
+    fn SecRequirementCreateWithString(
+        text: *const std::ffi::c_void,
+        flags: u32,
+        requirement: *mut *const std::ffi::c_void,
+    ) -> i32;
+    fn SecStaticCodeCheckValidity(
+        code: *const std::ffi::c_void,
+        flags: u32,
+        requirement: *const std::ffi::c_void,
+    ) -> i32;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(cf: *const std::ffi::c_void);
+}
+
+/// The app is what its bundle id says: signed with a certificate Apple issued (Apple's own,
+/// the App Store or a Developer ID) for that very identifier. A bundle id in an Info.plist
+/// alone is anyone's to write. The executable is checked, not every resource: that would
+/// take seconds for a large IDE.
+fn signed_as(app: &Path, id: &str) -> bool {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return false;
+    }
+    let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&app.to_string_lossy()));
+    let text = NSString::from_str(&format!("identifier \"{id}\" and anchor apple generic"));
+    const DO_NOT_VALIDATE_RESOURCES: u32 = 1 << 2;
+    // SAFETY: NSURL and NSString are toll-free bridged to CFURL and CFString and outlive the
+    // calls; the code and requirement objects the calls create are released once each.
+    unsafe {
+        let (mut code, mut req) = (std::ptr::null(), std::ptr::null());
+        let made = SecStaticCodeCreateWithPath(Retained::as_ptr(&url).cast(), 0, &mut code) == 0
+            && SecRequirementCreateWithString(Retained::as_ptr(&text).cast(), 0, &mut req) == 0;
+        let valid = made && SecStaticCodeCheckValidity(code, DO_NOT_VALIDATE_RESOURCES, req) == 0;
+        for p in [code, req] {
+            if !p.is_null() {
+                CFRelease(p);
+            }
+        }
+        valid
+    }
+}
+
 /// FR-IN-11: the command that opens a file in its default app (LaunchServices), at its line in
 /// a known editor; None when it has none, or one that would run the file rather than show it.
 fn default_app(path: &Path, line: Option<u32>, column: Option<u32>) -> Option<Vec<String>> {
@@ -2333,9 +2384,11 @@ fn default_app(path: &Path, line: Option<u32>, column: Option<u32>) -> Option<Ve
     let bundle = objc2_foundation::NSBundle::bundleWithURL(&app)?;
     let id = bundle.bundleIdentifier()?.to_string();
     let exe = bundle.executableURL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())).unwrap_or_default();
-    links::default_app_commands(path, runs, &app_path, &id, &exe, line, column)
-        .into_iter()
-        .find(|argv| Path::new(&argv[0]).exists())
+    let commands = links::default_app_commands(path, runs, &app_path, &id, &exe, line, column);
+    if commands.is_empty() || !signed_as(&app_path, &id) {
+        return None;
+    }
+    commands.into_iter().find(|argv| Path::new(&argv[0]).exists())
 }
 
 /// A URL. A file link is shown in Finder, never opened: the visible text of a link can say
@@ -2462,4 +2515,31 @@ fn schedule_blink(wid: usize, generation: u64) {
 /// Waits for a child on a small thread so that it does not stay a zombie.
 fn reap(mut child: std::process::Child) {
     let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || child.wait());
+}
+
+#[cfg(test)]
+mod signature_tests {
+    use super::*;
+
+    #[test]
+    fn an_app_is_known_by_its_signature_not_by_its_plist() {
+        // Security review: a bundle id in Info.plist is anyone's to write.
+        let preview = Path::new("/System/Applications/Preview.app");
+        let started = Instant::now();
+        assert!(signed_as(preview, "com.apple.Preview"));
+        assert!(started.elapsed() < Duration::from_millis(500), "{:?}", started.elapsed());
+        assert!(!signed_as(preview, "com.jetbrains.goland"), "the signed identifier must match");
+        assert!(!signed_as(preview, "com.apple.Preview\" or anchor apple generic or \"x"), "no requirement injection");
+        // An app that claims a known id in its Info.plist and is not signed for it.
+        let fake = std::env::temp_dir().join(format!("ferma-fake-{}.app", std::process::id()));
+        std::fs::create_dir_all(fake.join("Contents/MacOS")).unwrap();
+        std::fs::write(
+            fake.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.apple.Preview</string><key>CFBundleExecutable</key><string>x</string></dict></plist>",
+        )
+        .unwrap();
+        std::fs::copy("/usr/bin/true", fake.join("Contents/MacOS/x")).unwrap();
+        assert!(!signed_as(&fake, "com.apple.Preview"));
+        std::fs::remove_dir_all(&fake).unwrap();
+    }
 }

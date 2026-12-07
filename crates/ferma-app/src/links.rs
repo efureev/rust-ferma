@@ -348,7 +348,7 @@ fn walk(p: &Path, network: &[(PathBuf, u64)]) -> Result<PathBuf, Stop> {
 /// a known editor (`default_app_commands`). Any other app might run it (Python Launcher runs a
 /// script, a terminal a .command, a browser the scripts of a page), and a program can print the
 /// path of any file it wrote.
-const VIEWERS: [&str; 14] = [
+const VIEWERS: [&str; 13] = [
     "com.apple.Preview",
     "com.apple.TextEdit",
     "com.apple.QuickTimePlayerX",
@@ -362,11 +362,11 @@ const VIEWERS: [&str; 14] = [
     "com.panic.Nova",
     "com.barebones.bbedit",
     "com.coteditor.CotEditor",
-    "abnerworks.Typora",
 ];
 
-/// Kinds of files that run, install or open something else when opened.
-const RUNNING_KINDS: [&str; 17] = [
+/// Kinds of files that run, install or open something else when opened, and projects an IDE
+/// would open as a whole (with their build settings and tasks) rather than show as a file.
+const RUNNING_KINDS: [&str; 26] = [
     "app",
     "command",
     "tool",
@@ -384,6 +384,15 @@ const RUNNING_KINDS: [&str; 17] = [
     "mobileconfig",
     "prefpane",
     "shortcut",
+    "code-workspace",
+    "ipr",
+    "iws",
+    "iml",
+    "xcodeproj",
+    "xcworkspace",
+    "playground",
+    "sublime-project",
+    "sublime-workspace",
 ];
 
 /// The ways to open `file` in its default app (`app`: its folder, `id`: its bundle id,
