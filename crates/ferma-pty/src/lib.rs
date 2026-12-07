@@ -156,8 +156,12 @@ impl Pty {
     /// The session a previous fermad handed over: its master descriptor (kept open
     /// across the exec) and its child.
     pub fn adopt(master: RawFd, pid: i32) -> io::Result<Pty> {
-        // SAFETY: the descriptor came through exec from the fermad that owned it and
-        // nothing else in this process refers to it.
+        // SAFETY: F_GETFD only checks that the descriptor is open.
+        if master < 0 || unsafe { libc::fcntl(master, libc::F_GETFD) } == -1 {
+            return Err(io::Error::other(format!("descriptor {master} is not open")));
+        }
+        // SAFETY: the descriptor is open, came through exec from the fermad that owned it,
+        // and the caller checked that no other session or file here refers to it.
         let master = unsafe { File::from_raw_fd(master) };
         set_flags(master.as_raw_fd(), true)?;
         Ok(Pty { master: Some(master), pid, status: None })

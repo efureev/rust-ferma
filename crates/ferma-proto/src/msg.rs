@@ -429,7 +429,7 @@ pub enum Msg<'a> {
     Welcome {
         version: u16,
         daemon: &'a str,
-        /// What fermad runs: the inode and change time of its program when it started.
+        /// What fermad runs: the inode, modification time and size of its program file.
         /// A client whose own fermad differs asks for an `Upgrade`.
         build: &'a str,
     },

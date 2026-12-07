@@ -21,7 +21,9 @@ use super::{Daemon, TabWindow, insert, log, session_token};
 use crate::session::{Kill, KillStage, Session, Source};
 
 const MAGIC: &[u8; 4] = b"FRMD";
-const FORMAT: u8 = 1;
+/// 2: the ids, descriptors and pids of the sessions come first and never change.
+/// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
+const FORMAT: u8 = 2;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -155,6 +157,12 @@ impl Daemon {
                 let n = self.sessions.iter().flatten().count();
                 state.truncate(4 + 1 + 4 + n * 12 + 4);
             }
+            if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT1").is_some() {
+                // What fermad 8d6dcb1..5cee835 wrote: format 1, no part that never changes.
+                let n = self.sessions.iter().flatten().count();
+                state.drain(5..5 + 4 + n * 12);
+                state[4] = 1;
+            }
             if let Some(ms) = std::env::var("FERMA_TEST_HANDOVER_DELAY").ok().and_then(|v| v.parse().ok()) {
                 std::thread::sleep(Duration::from_millis(ms));
             }
@@ -183,6 +191,8 @@ impl Daemon {
             args.extend(["--socket".into(), self.settings.socket.to_string_lossy().into_owned()]);
         }
         log!("handing {} sessions over to {}", self.sessions.iter().flatten().count(), path.display());
+        #[cfg(debug_assertions)]
+        let path = &std::env::var_os("FERMA_TEST_HANDOVER_EXEC").map_or_else(|| path.to_path_buf(), PathBuf::from);
         let e = std::process::Command::new(path)
             .args(&args)
             .arg("--resume")
@@ -262,10 +272,25 @@ impl Daemon {
             return Err(io::Error::other("the hand-over state is not fermad's"));
         }
         let format = r.u8().unwrap_or(0);
-        let owned: Vec<(u32, i32, i32)> =
-            (0..r.u32().unwrap_or(0)).map_while(|_| Some((r.u32()?, r.i32()?, r.i32()?))).collect();
+        // Descriptors that cannot be a session's terminal: ours, and any seen twice.
+        let mut used: Vec<i32> =
+            [self.settings.lock_fd, Some(self.listener.as_raw_fd())].into_iter().flatten().collect();
+        let mut owned: Vec<(u32, i32, i32)> = Vec::new();
+        if format >= 2 {
+            for _ in 0..r.u32().unwrap_or(0) {
+                let Some(entry) = (|| Some((r.u32()?, r.i32()?, r.i32()?)))() else { break };
+                if owned.iter().any(|o| o.0 == entry.0) || (entry.1 >= 0 && used.contains(&entry.1)) {
+                    log!("hand-over state names session {} or descriptor {} twice; skipped", entry.0, entry.1);
+                    continue;
+                }
+                if entry.1 >= 0 {
+                    used.push(entry.1);
+                }
+                owned.push(entry);
+            }
+        }
         let mut taken = Vec::new();
-        if format == FORMAT {
+        if format == FORMAT || format == 1 {
             if self.decode_state(&mut r, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
             }
@@ -276,9 +301,13 @@ impl Daemon {
             self.adopt_blank(id, fd, pid);
             self.next_id = self.next_id.max(id + 1);
         }
-        if self.windows.is_empty() && !owned.is_empty() {
-            let w = self.add_window();
-            self.windows[w].tabs = self.sessions.iter().flatten().map(|s| s.id).collect();
+        // Every session in some window: the first, or a new one when none was read. A
+        // window reconnecting with a number that is gone gets one no client shows yet.
+        let shown: Vec<u32> = self.windows.iter().flat_map(|w| w.tabs.iter().copied()).collect();
+        let orphans: Vec<u32> = self.sessions.iter().flatten().map(|s| s.id).filter(|id| !shown.contains(id)).collect();
+        if !orphans.is_empty() {
+            let w = if self.windows.is_empty() { self.add_window() } else { 0 };
+            self.windows[w].tabs.extend(orphans);
         }
         // Programs that ended during the hand-over: their SIGCHLD went to the old process.
         self.reap();
@@ -299,6 +328,10 @@ impl Daemon {
         for _ in 0..r.u32()? {
             let (id, fd, pid) = (r.u32()?, r.i32()?, r.i32()?);
             let (name, title, cwd, command, status_message) = (r.str()?, r.str()?, r.str()?, r.str()?, r.str()?);
+            if taken.contains(&id) || self.slot_of(id).is_some() {
+                log!("hand-over state names session {id} twice; skipped");
+                continue;
+            }
             let start_cwd = PathBuf::from(r.str()?);
             let default_shell = r.u8()? != 0;
             let status = Status::from_u8(r.u8()?).unwrap_or_default();
@@ -429,10 +462,11 @@ impl Daemon {
     }
 
     fn install_taken(&mut self, s: Session, fd: i32) {
+        let id = s.id;
         let slot = insert(&mut self.sessions, s);
         if fd >= 0 {
             if let Err(e) = self.poll.registry().register(&mut SourceFd(&fd), session_token(slot), Interest::READABLE) {
-                log!("session: {e}");
+                log!("session {id}: its terminal cannot be watched: {e}");
             }
             self.more.push(slot);
             self.pty_write(slot);
@@ -465,17 +499,24 @@ fn check_target(path: &Path) -> io::Result<()> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()?;
-    let end = Instant::now() + Duration::from_secs(2);
-    while child.try_wait()?.is_none() {
-        if Instant::now() >= end {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::other(format!("{} does not answer --state-formats", path.display())));
-        }
-        std::thread::sleep(Duration::from_millis(10));
+    // Read on a thread: a program that leaves something holding its output open must not
+    // hold fermad past the deadline.
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut o) = child.stdout.take() {
+        std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = o.read_to_string(&mut s);
+            let _ = tx.send(s);
+        });
     }
-    let mut out = String::new();
-    child.stdout.take().map(|mut o| o.read_to_string(&mut out));
+    let answer = rx.recv_timeout(Duration::from_secs(2));
+    if child.try_wait()?.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let Ok(out) = answer else {
+        return Err(io::Error::other(format!("{} does not answer --state-formats", path.display())));
+    };
     let reads = |name: &str, ours: u8| {
         let mut words = out.split_whitespace();
         while let Some(w) = words.next() {

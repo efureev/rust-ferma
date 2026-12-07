@@ -172,8 +172,8 @@ A newer `fermad` takes every session over from the running one; the programs nev
    program, an older `fermad`): the requester gets an error and nothing changes.
 3. It lets every parser come to rest (`Terminal::at_rest`) and acts on what they produced (replies to the programs,
    titles, bells), waits for the history thread to finish its writes and deletions (`Worker::idle`, at most 2 s) and
-   writes a state file next to the socket (0600). The file starts with the id, PTY master and pid of every session, a
-   part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
+   writes a state file next to the socket (0600). The file (format 2) starts with the id, PTY master and pid of every
+   session, a part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
    snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
@@ -181,7 +181,8 @@ A newer `fermad` takes every session over from the running one; the programs nev
 5. The new `fermad` rebuilds the sessions: `History::take_over` first, then `Terminal::restore` replays the screen
    with the history as the place for rows a smaller hot history does not hold. A session it cannot read goes on with a
    blank screen; a file it cannot read past the first part gives every session a blank screen; none is left without an
-   owner. It collects programs that ended meanwhile (their SIGCHLD went to the old process), keeps the history folders
+   owner, and a session in no window it read goes to the first one. Format 1 (fermad before that part existed) is
+   still read. It collects programs that ended meanwhile (their SIGCHLD went to the old process), keeps the history folders
    and deletes the state file. Clients lose their connections and connect again.
 
 The screens travel as terminal output (text, SGR, OSC 8, cursor moves) plus a short versioned header, so a newer core
