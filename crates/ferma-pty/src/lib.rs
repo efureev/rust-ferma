@@ -9,8 +9,9 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 /// What to run in a new pseudo-terminal.
 #[derive(Clone, Debug, Default)]
@@ -30,7 +31,10 @@ pub struct SpawnSpec {
 /// The master is non-blocking and close-on-exec.
 pub struct Pty {
     master: Option<File>,
-    child: Child,
+    /// The child; kept by pid, so a new fermad that took the session over (FR-SES-10)
+    /// waits for it as the old one did: an exec keeps the process, and so the children.
+    pid: i32,
+    status: Option<ExitStatus>,
 }
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
@@ -146,7 +150,17 @@ impl Pty {
             });
         }
         let child = cmd.spawn()?;
-        Ok(Pty { master: Some(master), child })
+        Ok(Pty { master: Some(master), pid: child.id() as i32, status: None })
+    }
+
+    /// The session a previous fermad handed over: its master descriptor (kept open
+    /// across the exec) and its child.
+    pub fn adopt(master: RawFd, pid: i32) -> io::Result<Pty> {
+        // SAFETY: the descriptor came through exec from the fermad that owned it and
+        // nothing else in this process refers to it.
+        let master = unsafe { File::from_raw_fd(master) };
+        set_flags(master.as_raw_fd(), true)?;
+        Ok(Pty { master: Some(master), pid, status: None })
     }
 
     /// Master descriptor for registration with a poller; -1 after [`Pty::close`].
@@ -155,7 +169,7 @@ impl Pty {
     }
 
     pub fn pid(&self) -> i32 {
-        self.child.id() as i32
+        self.pid
     }
 
     pub fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -197,7 +211,20 @@ impl Pty {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        self.child.try_wait()
+        if self.status.is_some() {
+            return Ok(self.status);
+        }
+        let mut raw = 0;
+        // SAFETY: waitpid writes the status into an integer we own.
+        let r = unsafe { libc::waitpid(self.pid, &mut raw, libc::WNOHANG) };
+        match r {
+            0 => Ok(None),
+            -1 => Err(io::Error::last_os_error()),
+            _ => {
+                self.status = Some(ExitStatus::from_raw(raw));
+                Ok(self.status)
+            }
+        }
     }
 
     /// Exit code of the child if it has exited (128 + signal when killed), without
@@ -225,8 +252,40 @@ impl Pty {
 
     /// Collects the exited child. Call when the session is forgotten.
     pub fn reap(&mut self) {
-        let _ = self.child.try_wait();
+        let _ = self.try_wait();
     }
+}
+
+impl Pty {
+    /// A session handed over while it was being closed: no master any more, only the
+    /// child to wait for.
+    pub fn closed(pid: i32) -> Pty {
+        Pty { master: None, pid, status: None }
+    }
+}
+
+/// Keeps `fd` open across exec (`inherit`) or closes it there again (FR-SES-10).
+pub fn set_inherited(fd: RawFd, inherit: bool) -> io::Result<()> {
+    // SAFETY: fcntl on a descriptor the caller owns; no memory is passed.
+    unsafe {
+        let fl = cvt(libc::fcntl(fd, libc::F_GETFD))?;
+        let fl = if inherit { fl & !libc::FD_CLOEXEC } else { fl | libc::FD_CLOEXEC };
+        cvt(libc::fcntl(fd, libc::F_SETFD, fl))?;
+    }
+    Ok(())
+}
+
+/// A descriptor a previous fermad passed through exec, owned from now on; None when
+/// `fd` is not open.
+pub fn inherited_fd(fd: RawFd) -> Option<OwnedFd> {
+    // SAFETY: F_GETFD only checks that the descriptor is open.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } == -1 {
+        return None;
+    }
+    // SAFETY: the descriptor is open and was handed over to this process alone.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    set_inherited(fd.as_raw_fd(), false).ok()?;
+    Some(fd)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

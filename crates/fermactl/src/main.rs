@@ -26,6 +26,8 @@ const USAGE: &str = "usage: fermactl <command>
   attach ID                             show a session here; Ctrl+] detaches
   stats [--json]                        memory, output, frames, wakeups
   hooks print                           Claude Code hook settings for statuses
+  upgrade                               hand every session to the fermad next to
+                                        fermactl, without stopping them
   shutdown                              stop fermad and every session
   version";
 
@@ -328,6 +330,13 @@ fn run(args: &[String]) -> io::Result<()> {
         "stats" => stats(json),
         "hooks" if rest.first().map(String::as_str) == Some("print") => {
             println!("{HOOKS}");
+            Ok(())
+        }
+        "upgrade" => {
+            // FR-SES-10: the fermad installed next to this fermactl takes over.
+            let daemon = ferma_client::daemon_path();
+            ferma_client::upgrade(&socket(), &daemon)?;
+            println!("fermad now runs {}", daemon.display());
             Ok(())
         }
         "shutdown" => match connect(false) {

@@ -159,6 +159,29 @@ the "working" status. The silence threshold (5 s by default) is counted by a loo
 `fermactl status` finds the session by `FERMA_SESSION`, connects to `FERMA_SOCKET`, sends one
 message and exits. Without the variables it exits immediately with code 0 (FR-AG-4).
 
+### 4.8 Updating without stopping sessions (FR-SES-10)
+
+A newer `fermad` takes every session over from the running one; the programs never notice.
+
+1. A client sends `Upgrade { path }`. It is accepted before `Hello` and never changes, so a client of any protocol
+   version can ask an older `fermad` to make way for its own. `fermactl upgrade` sends it with the `fermad` next to
+   it and waits until `fermad` answers as that program: `Welcome` carries the inode and change time of the program
+   file (`ferma_client::build_of`).
+2. `fermad` lets every parser come to rest (`Terminal::at_rest`), then writes a state file next to the socket (0600):
+   windows and the order of their tabs, and for each session its metadata, the PTY master and the pid, the screen
+   snapshot (`Terminal::snapshot`), the history (`History::hand_over`: cold index, warm blocks including those on
+   their way to disk, the block being built) and the input not yet written.
+3. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
+   program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
+   its children (their exit codes come by `waitpid` on the pid), the lock is never released and the socket keeps
+   accepting connections.
+4. The new `fermad` rebuilds the sessions (`Terminal::restore` replays the screens; `History::take_over`), keeps the
+   history folders and deletes the state file. Clients lose their connections and connect again.
+
+The screens travel as terminal output (text, SGR, OSC 8, cursor moves) plus a short versioned header, so a newer core
+reads them whatever its cells look like. If the exec fails, the descriptors close on exec again, the file goes and the
+old `fermad` goes on. Lost on the way: a sequence half-read at that moment and the link of an erased cell.
+
 ## 5. Protocol (ferma-proto)
 
 ### 5.1 Transport
@@ -186,6 +209,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `Copy { request, session, span }` | Get the selection text: absolute rows and columns, rectangular or not |
 | `ReloadSettings` | The settings file changed: read it again (section 6.7) |
 | `Appearance { dark }` | The system appearance, for `theme = "system"` (section 6.7) |
+| `Upgrade { path }` | Hand every session over to the `fermad` at `path`; accepted before `Hello` (section 4.8) |
 | `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Other, including `fermactl` commands |
 
 | fermad → client | Purpose |

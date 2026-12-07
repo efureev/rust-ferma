@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -413,6 +413,12 @@ pub enum Msg<'a> {
         into: u32,
     },
     Shutdown,
+    /// Hand every session over to the fermad at `path` (FR-SES-10). Accepted before
+    /// `Hello` and kept as it is in every version: a client of any protocol version can
+    /// ask an older fermad to make way for its own.
+    Upgrade {
+        path: &'a str,
+    },
     /// The settings file changed: fermad reads it again (FR-CFG-3).
     ReloadSettings,
     /// The system appearance, for theme = "system" (FR-CFG-4).
@@ -423,6 +429,9 @@ pub enum Msg<'a> {
     Welcome {
         version: u16,
         daemon: &'a str,
+        /// What fermad runs: the inode and change time of its program when it started.
+        /// A client whose own fermad differs asks for an `Upgrade`.
+        build: &'a str,
     },
     Error {
         text: &'a str,
@@ -489,6 +498,8 @@ mod ty {
     pub const APPEARANCE: u16 = 25;
     pub const TAB_TO_WINDOW: u16 = 26;
     pub const WINDOW_CLOSE: u16 = 27;
+    /// Never renumbered (see `Msg::Upgrade`).
+    pub const UPGRADE: u16 = 28;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -533,6 +544,7 @@ impl<'a> Msg<'a> {
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
             Msg::Shutdown => SHUTDOWN,
+            Msg::Upgrade { .. } => UPGRADE,
             Msg::ReloadSettings => RELOAD_SETTINGS,
             Msg::Appearance { .. } => APPEARANCE,
             Msg::TabToWindow { .. } => TAB_TO_WINDOW,
@@ -632,10 +644,12 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 put_u32(out, index);
             }
-            Msg::Welcome { version, daemon } => {
+            Msg::Welcome { version, daemon, build } => {
                 put_u16(out, version);
                 put_str(out, daemon);
+                put_str(out, build);
             }
+            Msg::Upgrade { path } => put_str(out, path),
             Msg::Error { text } => put_str(out, text),
             Msg::Sessions(l) | Msg::Counters(l) => l.encode(out),
             Msg::Screen(u) => u.encode_raw(out),
@@ -720,7 +734,8 @@ impl<'a> Msg<'a> {
             TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
             TAB_CLOSE => Msg::TabClose { session: d.u32()?, force: d.bool()? },
             TAB_MOVE => Msg::TabMove { session: d.u32()?, index: d.u32()? },
-            WELCOME => Msg::Welcome { version: d.u16()?, daemon: d.str()? },
+            WELCOME => Msg::Welcome { version: d.u16()?, daemon: d.str()?, build: d.str()? },
+            UPGRADE => Msg::Upgrade { path: d.str()? },
             ERROR => Msg::Error { text: d.str()? },
             SESSIONS => Msg::Sessions(List::decode(d)?),
             COUNTERS => Msg::Counters(List::decode(d)?),

@@ -45,6 +45,9 @@ const CACHE_BLOCKS: usize = 4;
 /// Cold blocks indexed per session: the index lives in memory (about 64 B each),
 /// so it has its own bound besides the disk budget.
 const MAX_COLD_BLOCKS: usize = 64 * 1024;
+/// State handed to a new fermad (FR-SES-10).
+const STATE_MAGIC: &[u8; 4] = b"FRMY";
+const STATE_FORMAT: u8 = 1;
 /// Text shown for rows whose block is lost (NFR-REL-6).
 pub const LOST_ROW: &str = "\x1b[2m[part of the history is unavailable]\x1b[0m";
 
@@ -381,6 +384,28 @@ fn row_offsets(raw: &[u8]) -> Vec<u32> {
     out
 }
 
+struct StateReader<'a>(&'a [u8]);
+
+impl<'a> StateReader<'a> {
+    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+        let (a, b) = self.0.split_at_checked(n)?;
+        self.0 = b;
+        Some(a)
+    }
+
+    fn u8(&mut self) -> Option<u8> {
+        Some(self.take(1)?[0])
+    }
+
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    fn u64(&mut self) -> Option<u64> {
+        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+}
+
 struct Cached {
     first: u64,
     rows: u64,
@@ -461,6 +486,116 @@ impl History {
             on_disk: false,
             warning: None,
         }
+    }
+
+    /// Everything a new fermad needs to go on with this history (FR-SES-10): the cold
+    /// index, the warm blocks (with those on their way to disk: the history thread does
+    /// not survive the exec) and the block being built. The files stay where they are.
+    pub fn hand_over(&mut self) -> Vec<u8> {
+        self.collect();
+        let mut blocks: Vec<&Warm> = self.moving.iter().chain(self.warm.iter()).collect();
+        blocks.sort_by_key(|b| b.first);
+        let mut out = Vec::new();
+        out.extend_from_slice(STATE_MAGIC);
+        out.push(STATE_FORMAT);
+        out.extend_from_slice(&self.generation.to_le_bytes());
+        for v in [self.first, self.end, self.segment_bytes, self.cold_bytes] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&self.segment.to_le_bytes());
+        out.extend_from_slice(&self.first_segment.to_le_bytes());
+        out.push(u8::from(self.on_disk));
+        out.extend_from_slice(&(self.cold.len() as u32).to_le_bytes());
+        for c in &self.cold {
+            out.extend_from_slice(&c.first.to_le_bytes());
+            out.extend_from_slice(&c.rows.to_le_bytes());
+            out.extend_from_slice(&c.raw_len.to_le_bytes());
+            out.extend_from_slice(&c.segment.to_le_bytes());
+            out.extend_from_slice(&c.offset.to_le_bytes());
+            out.extend_from_slice(&c.len.to_le_bytes());
+        }
+        out.extend_from_slice(&(blocks.len() as u32).to_le_bytes());
+        for b in blocks {
+            out.extend_from_slice(&b.first.to_le_bytes());
+            out.extend_from_slice(&b.rows.to_le_bytes());
+            out.extend_from_slice(&b.raw_len.to_le_bytes());
+            out.extend_from_slice(&(b.lz4.len() as u32).to_le_bytes());
+            out.extend_from_slice(&b.lz4);
+        }
+        out.extend_from_slice(&self.building_first.to_le_bytes());
+        out.extend_from_slice(&(self.building_offsets.len() as u32).to_le_bytes());
+        for o in &self.building_offsets {
+            out.extend_from_slice(&o.to_le_bytes());
+        }
+        out.extend_from_slice(&(self.building.len() as u32).to_le_bytes());
+        out.extend_from_slice(&self.building);
+        out
+    }
+
+    /// The history handed over by [`History::hand_over`]; None for a state this
+    /// version cannot read (the session then goes on with empty history).
+    pub fn take_over(
+        owner: u64,
+        dir: PathBuf,
+        budgets: Budgets,
+        worker: Option<Worker>,
+        state: &[u8],
+    ) -> Option<History> {
+        let mut r = StateReader(state);
+        if r.take(4)? != STATE_MAGIC || r.u8()? != STATE_FORMAT {
+            return None;
+        }
+        let generation = r.u32()?;
+        let (first, end, segment_bytes, cold_bytes) = (r.u64()?, r.u64()?, r.u64()?, r.u64()?);
+        let (segment, first_segment) = (r.u32()?, r.u32()?);
+        let on_disk = r.u8()? != 0;
+        let mut cold = VecDeque::new();
+        for _ in 0..r.u32()? {
+            let (first, rows, raw_len, segment, offset, len) =
+                (r.u64()?, r.u32()?, r.u32()?, r.u32()?, r.u64()?, r.u32()?);
+            cold.push_back(Cold { first, rows, raw_len, segment, offset, len });
+        }
+        let mut warm = VecDeque::new();
+        let mut warm_bytes = 0;
+        for _ in 0..r.u32()? {
+            let (first, rows, raw_len) = (r.u64()?, r.u32()?, r.u32()?);
+            let n = r.u32()? as usize;
+            let bytes = r.take(n)?;
+            let mut buf = Vec::with_capacity(n.div_ceil(PAGE).max(1) * PAGE);
+            buf.extend_from_slice(bytes);
+            warm_bytes += buf.capacity();
+            warm.push_back(Warm { first, rows, raw_len, lz4: Arc::new(buf) });
+        }
+        let building_first = r.u64()?;
+        let offsets = (0..r.u32()?).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
+        let n = r.u32()? as usize;
+        let building = r.take(n)?.to_vec();
+        let mut h = History::new(owner, dir, budgets, worker);
+        if let Some(w) = &h.worker {
+            w.set_live(owner, Some(generation));
+        }
+        h.generation = generation;
+        h.first = first;
+        h.end = end;
+        h.segment = segment;
+        h.segment_bytes = segment_bytes;
+        h.first_segment = first_segment;
+        h.cold = cold;
+        h.cold_bytes = cold_bytes;
+        h.on_disk = on_disk;
+        h.warm = warm;
+        h.warm_bytes = warm_bytes;
+        h.building_first = building_first;
+        h.building_offsets = offsets;
+        h.building = building;
+        // Over the budget of this version: the oldest blocks go to disk now.
+        h.enforce();
+        Some(h)
+    }
+
+    /// The folder of this session's segment files.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// Rows available here: `first..end` in absolute numbers.

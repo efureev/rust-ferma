@@ -72,6 +72,10 @@ pub struct Settings {
     pub config: ferma_config::Config,
     /// The system appearance the window reported, for theme = "system" (FR-CFG-4).
     pub system_dark: bool,
+    /// The descriptor holding the daemon lock: kept across a hand-over (FR-SES-10).
+    pub lock_fd: Option<std::os::fd::RawFd>,
+    /// The command line, given again to the fermad a hand-over starts.
+    pub args: Vec<String>,
 }
 
 impl Settings {
@@ -115,6 +119,8 @@ impl Default for Settings {
             pinned_kill_grace: false,
             config: ferma_config::Config::default(),
             system_dark: true,
+            lock_fd: None,
+            args: Vec::new(),
         }
     }
 }
@@ -242,6 +248,10 @@ pub struct Daemon {
     stopping: Option<Instant>,
     /// Memory pressure: warm history still has to go to disk.
     pressure: bool,
+    /// What this fermad runs (see `ferma_client::build_of`), sent in `Welcome`.
+    build: String,
+    /// A client asked for a hand-over to this program; done once replies are out.
+    upgrade_to: Option<PathBuf>,
 }
 
 fn session_token(slot: usize) -> Token {
@@ -260,6 +270,8 @@ fn log(msg: std::fmt::Arguments<'_>) {
 macro_rules! log {
     ($($a:tt)*) => { log(format_args!($($a)*)) };
 }
+
+mod handover;
 
 fn insert<T>(v: &mut Vec<Option<T>>, item: T) -> usize {
     match v.iter().position(Option::is_none) {
@@ -318,6 +330,8 @@ impl Daemon {
             quit: false,
             stopping: None,
             pressure: false,
+            build: std::env::current_exe().map(|p| ferma_client::build_of(&p)).unwrap_or_default(),
+            upgrade_to: None,
         })
     }
 
@@ -381,6 +395,10 @@ impl Daemon {
             self.maintenance(Instant::now());
             self.send_frames(Instant::now());
             self.flush_clients();
+            if let Some(path) = self.upgrade_to.take() {
+                // Returns only when the exec failed; this fermad goes on.
+                let _ = self.upgrade(&path);
+            }
             if self.should_exit() {
                 log!("no sessions and no clients; exiting");
                 break;
@@ -624,7 +642,7 @@ impl Daemon {
 
     fn handle(&mut self, slot: usize, m: Msg<'_>) {
         let kind = self.clients[slot].as_ref().and_then(|c| c.kind);
-        if kind.is_none() && !matches!(m, Msg::Hello { .. }) {
+        if kind.is_none() && !matches!(m, Msg::Hello { .. } | Msg::Upgrade { .. }) {
             self.reply_error(slot, "expected Hello");
             return;
         }
@@ -638,10 +656,12 @@ impl Daemon {
                     self.reply_error(slot, &text);
                     return;
                 }
+                let build = std::mem::take(&mut self.build);
                 if let Some(c) = self.client(slot) {
                     c.kind = Some(kind);
-                    c.send(&Msg::Welcome { version: VERSION, daemon: env!("CARGO_PKG_VERSION") });
+                    c.send(&Msg::Welcome { version: VERSION, daemon: env!("CARGO_PKG_VERSION"), build: &build });
                 }
+                self.build = build;
             }
             Msg::List => {
                 self.fill_list();
@@ -926,6 +946,17 @@ impl Daemon {
                     self.push_colors();
                 }
             }
+            Msg::Upgrade { path } => {
+                // FR-SES-10: the same user only (NFR-SEC-1), and a program file.
+                let path = PathBuf::from(path);
+                if !path.is_file() {
+                    self.reply_error(slot, &format!("{} is not a program", path.display()));
+                    return;
+                }
+                log!("hand-over to {} requested", path.display());
+                self.reply(slot, &Msg::Done);
+                self.upgrade_to = Some(path);
+            }
             Msg::Shutdown => {
                 log!("shutdown requested");
                 self.reply(slot, &Msg::Done);
@@ -1161,6 +1192,21 @@ impl Daemon {
 
     // ---- sessions ----
 
+    /// The core settings of a session: hot history rows and theme colours.
+    fn term_config(&self) -> ferma_core::Config {
+        ferma_core::Config {
+            max_history: self.settings.history_rows,
+            foreground: self.settings.colors[0],
+            background: self.settings.colors[1],
+            cursor: self.settings.colors[2],
+        }
+    }
+
+    /// History budgets of one session; no disk without a history folder.
+    fn session_budgets(&self) -> Budgets {
+        Budgets { disk: self.settings.budgets.disk && self.settings.history_root.is_some(), ..self.settings.budgets }
+    }
+
     fn new_session(
         &mut self,
         argv: Vec<String>,
@@ -1188,17 +1234,9 @@ impl Daemon {
                 .as_ref()
                 .map(|r| r.join(format!("{}-{id}", std::process::id())))
                 .unwrap_or_default(),
-            budgets: Budgets {
-                disk: self.settings.budgets.disk && self.settings.history_root.is_some(),
-                ..self.settings.budgets
-            },
+            budgets: self.session_budgets(),
             worker: Some(self.worker.clone()),
-            config: ferma_core::Config {
-                max_history: self.settings.history_rows,
-                foreground: self.settings.colors[0],
-                background: self.settings.colors[1],
-                cursor: self.settings.colors[2],
-            },
+            config: self.term_config(),
         })?;
         // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
         s.default_shell = use_default;

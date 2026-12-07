@@ -52,9 +52,14 @@ impl Conn {
 
     /// Sends `Hello` and waits for `Welcome`.
     pub fn hello(&mut self, kind: ClientKind) -> io::Result<String> {
+        self.hello_build(kind).map(|(daemon, _)| daemon)
+    }
+
+    /// `Hello`: the version of fermad and what program it runs (see [`build_of`]).
+    pub fn hello_build(&mut self, kind: ClientKind) -> io::Result<(String, String)> {
         self.send(&Msg::Hello { version: VERSION, kind })?;
         match self.recv()? {
-            Msg::Welcome { daemon, .. } => Ok(daemon.to_string()),
+            Msg::Welcome { daemon, build, .. } => Ok((daemon.to_string(), build.to_string())),
             Msg::Error { text } => Err(io::Error::other(text.to_string())),
             other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
         }
@@ -117,6 +122,56 @@ pub fn socket_path() -> PathBuf {
 }
 
 /// `fermad` next to the running executable, or `$FERMA_DAEMON`.
+/// What a fermad program file is: its inode and change time. A rebuilt or reinstalled
+/// fermad has another; fermad reports its own in `Welcome` (FR-SES-10).
+pub fn build_of(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(path) {
+        Ok(m) => format!("{}:{}.{}", m.ino(), m.ctime(), m.ctime_nsec()),
+        Err(_) => String::new(),
+    }
+}
+
+/// Asks the fermad on `socket`, of any protocol version that knows `Upgrade`, to hand
+/// its sessions over to the program `daemon` (FR-SES-10), then waits until it answers
+/// as that program.
+pub fn upgrade(socket: &Path, daemon: &Path) -> io::Result<()> {
+    let daemon = daemon.canonicalize()?;
+    let want = build_of(&daemon);
+    let mut c = Conn::connect(socket)?;
+    let path = daemon.to_str().ok_or_else(|| io::Error::other("the program path is not UTF-8"))?;
+    c.send(&Msg::Upgrade { path })?;
+    match c.recv()? {
+        Msg::Done => {}
+        Msg::Error { text } => return Err(io::Error::other(text.to_string())),
+        other => return Err(io::Error::other(format!("unexpected reply {other:?}"))),
+    }
+    // The exec closes this connection: only then does a new hello reach the new program.
+    c.stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    loop {
+        match c.recv() {
+            Ok(_) => {}
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
+                return Err(io::Error::other("fermad did not hand over; it goes on as it was"));
+            }
+            Err(_) => break,
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        if let Ok(mut c) = Conn::connect(socket)
+            && let Ok((_, build)) = c.hello_build(ClientKind::Ctl)
+            && build == want
+        {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::other("fermad did not come back as the new program; it goes on as it was"));
+        }
+    }
+}
+
 pub fn daemon_path() -> PathBuf {
     if let Some(p) = std::env::var_os("FERMA_DAEMON") {
         return PathBuf::from(p);

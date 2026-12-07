@@ -15,6 +15,13 @@ use daemon::{Daemon, Settings};
 const USAGE: &str =
     "usage: fermad [--socket PATH] [--foreground] [--stay] [--idle-after SECONDS] [--kill-grace SECONDS]";
 
+/// Set by a fermad handing its sessions over (FR-SES-10): its state and descriptors.
+struct Resume {
+    state: PathBuf,
+    lock_fd: i32,
+    listener_fd: i32,
+}
+
 fn default_socket() -> PathBuf {
     ferma_client::socket_path()
 }
@@ -52,6 +59,14 @@ fn main() {
     let mut settings = Settings { socket: default_socket(), ..Settings::default() };
     settings.apply_config(&config);
     let mut foreground = false;
+    settings.args = std::env::args().skip(1).collect();
+    let (mut state, mut lock_fd, mut listener_fd) = (None, None, None);
+    let fd = |v: Option<String>| -> i32 {
+        v.and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            eprintln!("{USAGE}");
+            std::process::exit(2)
+        })
+    };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -66,6 +81,9 @@ fn main() {
                 settings.kill_grace = secs(args.next());
                 settings.pinned_kill_grace = true;
             }
+            "--resume" => state = args.next().map(PathBuf::from),
+            "--lock-fd" => lock_fd = Some(fd(args.next())),
+            "--listener-fd" => listener_fd = Some(fd(args.next())),
             "--version" => {
                 println!("fermad {}", env!("CARGO_PKG_VERSION"));
                 return;
@@ -76,13 +94,20 @@ fn main() {
             }
         }
     }
-    if let Err(e) = run(settings, foreground) {
+    let resume = match (state, lock_fd, listener_fd) {
+        (Some(state), Some(lock_fd), Some(listener_fd)) => Some(Resume { state, lock_fd, listener_fd }),
+        _ => None,
+    };
+    if let Err(e) = run(settings, foreground, resume) {
         eprintln!("fermad: {e}");
         std::process::exit(1);
     }
 }
 
-fn run(settings: Settings, foreground: bool) -> io::Result<()> {
+fn run(settings: Settings, foreground: bool, resume: Option<Resume>) -> io::Result<()> {
+    if let Some(r) = resume {
+        return run_resumed(settings, r);
+    }
     let dir = settings.socket.parent().unwrap_or(Path::new("/")).to_path_buf();
     // A folder we create is private; an existing one is left as it is (the socket
     // itself is 0600 and only the same user is accepted).
@@ -116,7 +141,31 @@ fn run(settings: Settings, foreground: bool) -> io::Result<()> {
     if let Some(root) = &settings.history_root {
         ferma_history::remove_stale(root);
     }
+    settings.lock_fd = Some(std::os::fd::AsRawFd::as_raw_fd(&lock));
     let result = Daemon::new(listener, settings).and_then(|mut d| d.run());
+    let _ = std::fs::remove_file(&socket);
+    drop(lock);
+    result
+}
+
+/// The fermad a hand-over started (FR-SES-10): the lock, the listening socket and the
+/// PTYs came through exec; the history folders are the sessions' own, not stale.
+fn run_resumed(mut settings: Settings, r: Resume) -> io::Result<()> {
+    let lock = File::from(ferma_pty::inherited_fd(r.lock_fd).ok_or_else(|| io::Error::other("no lock descriptor"))?);
+    let listener = UnixListener::from(
+        ferma_pty::inherited_fd(r.listener_fd).ok_or_else(|| io::Error::other("no listening descriptor"))?,
+    );
+    let socket = settings.socket.clone();
+    settings.history_root = settings
+        .history_root
+        .take()
+        .map(|root| root.join(format!("{:016x}", fnv(socket.as_os_str().as_encoded_bytes()))));
+    settings.lock_fd = Some(std::os::fd::AsRawFd::as_raw_fd(&lock));
+    let mut d = Daemon::new(listener, settings)?;
+    if let Err(e) = d.resume(&r.state) {
+        eprintln!("fermad: {e}");
+    }
+    let result = d.run();
     let _ = std::fs::remove_file(&socket);
     drop(lock);
     result
