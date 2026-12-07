@@ -442,6 +442,14 @@ delivers them (CR LF); with history, 850 and 520 MB/s (testing.md, 2.1). The dif
 (tests/fuzz.rs) feeds random input in random chunks with resizes to a terminal with the fast path and to one
 without it and compares everything observable after every chunk.
 
+**Reading the PTY: one thread, no reader of its own** (2026-12-08). Under a flood the macOS kernel hands a PTY over
+1017 bytes at a time whatever the line speed in termios (tried 9600–230400 baud), one read per wake-up: `cat` of
+1 GB is about a million round trips of `cat` writing and `fermad` reading. A thread per session with blocking reads,
+handing buffers to the loop, was tried in `fermad`: `cat` of 1 GB in the window went from 4.5 to 6.1 s and its CPU
+time from 4.8 to 8.4 s — handing every kilobyte to another thread costs more than the system calls it saves. A
+standalone setup outside the window showed the opposite (+25%), so such changes are measured in the window
+(testing.md, 2.1). The thread's QoS class made no difference.
+
 **UTF-8 split at a read boundary.** `vte` 0.15 loses bytes when it completes a character split between
 calls and more characters follow it in the same chunk (`advance_partial_utf8` returns
 `valid_bytes - old_bytes`). Therefore `Terminal::advance` itself holds back an incomplete sequence
