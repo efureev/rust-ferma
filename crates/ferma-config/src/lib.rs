@@ -982,6 +982,7 @@ mod tests {
             option_as_meta: OptionAsMeta::None,
             command: vec!["claude".into(), "--resume".into()],
             editor: "code -g \"{file}\":{line}:{column}".into(),
+            bell_sound: true,
             cursor_blink: true,
             history_rows: 4000,
             warm_bytes: 3 << 20,
