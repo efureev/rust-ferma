@@ -445,6 +445,8 @@ pub struct App {
     /// Number of this window in the app (FR-WIN-4) and its tab group in fermad.
     wid: usize,
     window_id: u32,
+    /// The window is closing for good: a lost connection is expected, not a restart.
+    closing: bool,
     /// A tab to take into this window when it first shows (FR-WIN-4).
     adopt: u32,
     /// The first window opens the windows fermad still keeps from the last run.
@@ -519,9 +521,58 @@ impl App {
             system_dark: system_is_dark(mtm),
             wid,
             window_id: 0,
+            closing: false,
             adopt: 0,
             restore: wid == 0,
             cascade_from: None,
+        }
+    }
+
+    /// fermad went away, most likely handing its sessions to a new fermad (FR-SES-10):
+    /// connect again from a background thread and show the same tab group.
+    fn reconnect(&mut self) {
+        if self.closing || self.window_id == 0 {
+            return;
+        }
+        self.banner = Some("fermad restarted; connecting again…".into());
+        let wid = self.wid;
+        let _ = std::thread::Builder::new().name("ferma-reconnect".into()).spawn(move || {
+            let socket = ferma_client::socket_path();
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let conn = loop {
+                if let Ok(mut c) = ferma_client::Conn::connect(&socket)
+                    && c.hello(ferma_proto::ClientKind::Window).is_ok()
+                {
+                    break Some(c);
+                }
+                if std::time::Instant::now() >= end {
+                    break None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            };
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                with_window(wid, |a| a.reconnected(conn));
+            });
+        });
+    }
+
+    fn reconnected(&mut self, conn: Option<ferma_client::Conn>) {
+        let writer = conn.as_ref().and_then(|c| c.writer().ok());
+        let (Some(conn), Some(writer)) = (conn, writer) else {
+            self.banner = Some("connection to fermad lost; restart Ferma".into());
+            return;
+        };
+        self.writer = writer;
+        super::net::spawn(conn, std::sync::Arc::clone(&self.shared), self.wid);
+        self.connected = true;
+        self.banner = None;
+        self.send(&Msg::Appearance { dark: self.system_dark });
+        if self.window_shown {
+            self.update_layout();
+            let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+            self.sent_size = None;
+            self.answered_size = None;
+            self.send(&Msg::WindowAttach { window: self.window_id, adopt: 0, cols, rows });
         }
     }
 
@@ -805,7 +856,10 @@ impl App {
                 }
                 Note::Confirm { session, what } => confirms.push((session, what)),
                 Note::Error(e) => self.banner = Some(e),
-                Note::Disconnected => self.connected = false,
+                Note::Disconnected => {
+                    self.connected = false;
+                    self.reconnect();
+                }
                 Note::Focus(session) => self.focus_session(session),
                 Note::PasteTaken(session) => {
                     self.paste.taken(session);
@@ -1636,6 +1690,7 @@ impl App {
     /// connection closes and the network thread ends with it.
     fn close_for_good(&mut self, into: u32) {
         self.send(&Msg::WindowClose { into });
+        self.closing = true;
         self.writer.shutdown();
         self.connected = false;
         if let Some(w) = self.window.take() {

@@ -285,13 +285,43 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     let (config, warnings) = ferma_config::load();
     let socket = ferma_client::socket_path();
-    let mut conn = match Conn::connect_or_spawn(&socket, &ferma_client::daemon_path()) {
+    let daemon = ferma_client::daemon_path();
+    let mut conn = match Conn::connect_or_spawn(&socket, &daemon) {
         Ok(c) => c,
         Err(e) => fatal(mtm, &format!("fermad does not answer: {e}")),
     };
-    if let Err(e) = conn.hello(ClientKind::Window) {
-        // NFR-REL-7: an old fermad keeps the sessions; the window says what to do.
-        fatal(mtm, &e.to_string());
+    // FR-SES-10: a fermad other than the one in this app (an update, another
+    // protocol version) hands its sessions to ours; the sessions go on.
+    let ours = daemon.canonicalize().map(|p| ferma_client::build_of(&p)).unwrap_or_default();
+    let hello = conn.hello_build(ClientKind::Window);
+    let stale = match &hello {
+        Ok((_, build)) => !ours.is_empty() && *build != ours,
+        Err(_) => true,
+    };
+    if stale {
+        drop(conn);
+        conn = match ferma_client::upgrade(&socket, &daemon).and_then(|()| Conn::connect(&socket)) {
+            Ok(mut c) => match c.hello(ClientKind::Window) {
+                Ok(_) => c,
+                Err(e) => fatal(mtm, &e.to_string()),
+            },
+            // NFR-REL-7: an old fermad that cannot hand over keeps the sessions; the
+            // window says what happened. With the same protocol it goes on with that fermad.
+            Err(e) => {
+                let same_protocol = hello.is_ok();
+                let again = Conn::connect(&socket).ok().filter(|_| same_protocol).and_then(|mut c| {
+                    c.hello(ClientKind::Window).ok()?;
+                    Some(c)
+                });
+                match again {
+                    Some(c) => c,
+                    None => {
+                        let why = hello.err().map_or_else(String::new, |h| h.to_string());
+                        fatal(mtm, &format!("{why} ({e})"))
+                    }
+                }
+            }
+        };
     }
     let writer = conn.writer().unwrap_or_else(|e| fatal(mtm, &e.to_string()));
     let shared = Arc::new(Mutex::new(net::Shared::default()));

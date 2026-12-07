@@ -17,8 +17,8 @@ specification; a new one is added to the specification before the work starts.
 | Input latency, p50 | 9.7 ms | Alacritty 11.1 ms | same, 2.1 |
 
 Known debts: the window takes about 50 MB against a target of 40 (NFR-MEM-5); a window in the Stage Manager
-strip keeps redrawing (2.3% CPU and 157 MB idle); updating Ferma ends every session; stage 0 (Ghostty,
-vtebench) is not done.
+strip keeps redrawing (2.3% CPU and 157 MB idle); stage 0 (Ghostty, vtebench) is not done. Updating Ferma no
+longer ends sessions (FR-SES-10, done on 2026-12-07).
 
 ## Rules for every item
 

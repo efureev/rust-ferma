@@ -182,6 +182,11 @@ The screens travel as terminal output (text, SGR, OSC 8, cursor moves) plus a sh
 reads them whatever its cells look like. If the exec fails, the descriptors close on exec again, the file goes and the
 old `fermad` goes on. Lost on the way: a sequence half-read at that moment and the link of an erased cell.
 
+The window asks for it itself: at start it compares the `build` in `Welcome` with the `fermad` in its own bundle and,
+when they differ (an update) or the protocol versions differ, sends `Upgrade` before going on. An open window that
+loses its connection connects again in the background for up to 10 s and shows the same tab group by its number,
+which the hand-over keeps.
+
 ## 5. Protocol (ferma-proto)
 
 ### 5.1 Transport
