@@ -105,6 +105,11 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "a_fermad_of_another_version_is_named", config: "", steps: a_fermad_of_another_version_is_named },
     Scenario {
+        name: "a_retry_takes_the_message_down_in_a_window_without_the_tab",
+        config: "history.warm_mb = 1\n",
+        steps: a_retry_takes_the_message_down_in_a_window_without_the_tab,
+    },
+    Scenario {
         name: "a_retry_from_elsewhere_takes_the_message_down",
         config: "history.warm_mb = 1\n",
         steps: a_retry_from_elsewhere_takes_the_message_down,
@@ -844,6 +849,44 @@ fn a_retry_from_elsewhere_takes_the_message_down() -> Vec<Step> {
             c.send(&ferma_proto::Msg::RetryDisk).unwrap();
         }),
         until("the message gone here too", || banner().is_none()),
+    ]
+}
+
+fn a_retry_takes_the_message_down_in_a_window_without_the_tab() -> Vec<Step> {
+    // Review round 9: a window that showed the disk message and then gave its tab away kept
+    // the message after the retry.
+    use std::os::unix::fs::PermissionsExt;
+    fn lock(mode: u32) {
+        let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Caches/Ferma/history");
+        std::fs::create_dir_all(&cache).unwrap();
+        for e in std::fs::read_dir(&cache).unwrap().flatten() {
+            std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let banners = || app::seen().iter().filter(|w| w.shown).map(|w| w.banner.clone()).collect::<Vec<_>>();
+    vec![
+        until("the prompt", prompt),
+        act("a second tab", || press("cmd+t")),
+        until("two tabs", || tabs().len() == 2),
+        act("the history folder cannot be written", || lock(0o500)),
+        act("output over the memory budget", || {
+            type_text("head -c 1500000 /dev/urandom | od -vAn -tx1; echo done-1\n")
+        }),
+        Step::Until(
+            "the disk message".into(),
+            Box::new(|| banner().is_some_and(|b| b.contains("can't be written to disk"))),
+            Duration::from_secs(40),
+        ),
+        act("the tab moved to a new window", || app::later(|a| a.move_tab_to_new_window())),
+        until("two windows", || shown().len() == 2),
+        act("the folder fixed, and a retry", || {
+            lock(0o700);
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            c.send(&ferma_proto::Msg::RetryDisk).unwrap();
+        }),
+        until("no window keeps a message", move || banners().iter().all(Option::is_none)),
     ]
 }
 

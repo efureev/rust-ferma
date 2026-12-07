@@ -1123,16 +1123,18 @@ impl App {
     /// NFR-REL-5: what fermad tells about the history of a tab of this window, as a message
     /// that says what happened and what to do.
     fn history_notice(&mut self, session: u32, kind: ferma_proto::Notice, detail: &str) {
+        // fermad answers every failure at once: the message goes in every window, also in one
+        // that has given its tab away since it showed it.
+        if kind == ferma_proto::Notice::HistoryDiskRetried {
+            self.banners.clear(draw::Topic::History);
+            return;
+        }
         let tab = {
             let s = self.shared.lock().unwrap();
             s.tabs.iter().position(|t| t.id == session).map(|i| (i + 1, s.tabs[i].title.clone()))
         };
         // A tab of another window: that window tells it.
         let Some((n, title)) = tab else { return };
-        if kind == ferma_proto::Notice::HistoryDiskRetried {
-            self.banners.clear(draw::Topic::History);
-            return;
-        }
         let short: String = title.chars().take(30).collect();
         let who =
             if short.len() < title.len() { format!("Tab {n} ({short}…)") } else { format!("Tab {n} ({title})") };

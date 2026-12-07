@@ -17,7 +17,7 @@ specification; a new one is added to the specification before the work starts.
 | Input latency, p50 | 9.7 ms | Alacritty 11.1 ms | same, 2.1 |
 
 Known debts: stage 0 is not done: Ghostty is measured (2.2), vtebench and `docs/baseline.md` are not. Ghostty prints
-1 GB faster (3.4 s against 4.6 s in turns) at 1.6 times Ferma's CPU and 2–4 times its memory.
+1 GB faster (3.4 s against 4.6 s in turns) at 1.6 times Ferma's CPU and 1.4–4.5 times its memory.
 
 Done on 2026-12-07: updating Ferma no longer ends sessions (FR-SES-10); the "redrawing in the Stage Manager strip"
 turned out to be a fault of the setup — a window there costs 0.000% CPU and 48–49 MB in 10 runs out of 10

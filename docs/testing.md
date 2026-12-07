@@ -188,7 +188,8 @@ own. Measured terminals compete with everything else on the Mac: compare version
   windows): medians of three runs measured in turns with Ferma. Runs: `cat` 3.5, 3.4, 3.4 s; CPU 7.9, 7.5, 7.7 s; idle
   0.70%, 0.33%, < 0.1% and 177, 177, 89 MB; peak 223, 228, 227 MB; 10 s after 92, 190, 99 MB. Ferma in the same turns:
   4.8, 4.5, 4.6 s; 4.9, 4.7, 4.8 s; 144 (once, an outlier), 39, 39 MB; 166, 164, 164 MB; 61, 58, 57 MB. Ghostty prints
-  fastest of all; it spends 1.6 times Ferma's CPU on it and holds 2–4 times its memory.
+  fastest of all; it spends 1.6 times Ferma's CPU on it and holds more memory: 4.5 times idle, 1.4 times at the
+  peak, 1.7 times 10 s after.
 - Idle CPU below 0.1% is below what `ps` can tell (0.01 s per 25 s).
 - Before 2026-12-07 the setup ended idle at the sample nearest to the start of the output and timed each sample
   before `footprint` (half a second) rather than at the CPU reading, so up to a second of output could count as idle.
