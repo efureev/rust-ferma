@@ -498,3 +498,5 @@ impl<'a> Reader<'a> {
     }
 }
 
+#[cfg(test)]
+mod tests;
