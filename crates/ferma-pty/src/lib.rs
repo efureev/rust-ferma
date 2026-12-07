@@ -363,9 +363,19 @@ pub fn terminal_foreground(pid: i32) -> Option<i32> {
     }
 }
 
-/// Folders where autofs mounts on first access (macOS `getfsstat`): looking a name up under
-/// them can reach out to a host on the network and wait for it.
-pub fn automount_points() -> Vec<PathBuf> {
+/// The file systems autofs mounts on first access (macOS `getfsstat`): their folders and
+/// devices. Looking a name up inside one can reach out to a host on the network and wait for it.
+pub fn automounts() -> Vec<(PathBuf, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    // The mount point itself is answered by the file system above it: a stat of it mounts
+    // nothing and gives the device of the files inside.
+    automount_points()
+        .into_iter()
+        .filter_map(|dir| std::fs::symlink_metadata(&dir).ok().map(|m| (dir, m.dev())))
+        .collect()
+}
+
+fn automount_points() -> Vec<PathBuf> {
     // SAFETY: with a null buffer getfsstat only counts the mounts; then it writes at most
     // the size of the buffer it is given, and the names it fills are NUL-terminated.
     unsafe {
@@ -575,19 +585,17 @@ pub fn self_footprint() -> u64 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn automount_points_are_folders_of_the_mounts_listed() {
+    fn automounts_are_the_autofs_mounts_with_their_devices() {
         // FR-IN-11: what the window must not look into while the pointer passes over a path.
-        let points = super::automount_points();
+        use std::os::unix::fs::MetadataExt;
+        let found = super::automounts();
         let listed = String::from_utf8(std::process::Command::new("/sbin/mount").output().unwrap().stdout).unwrap();
-        for p in &points {
-            assert!(p.is_absolute(), "{p:?}");
-            assert!(
-                listed.lines().any(|l| l.contains("(autofs") && l.contains(&*p.to_string_lossy())),
-                "{p:?}\n{listed}"
-            );
+        assert_eq!(found.len(), listed.lines().filter(|l| l.contains("(autofs")).count(), "{found:?}\n{listed}");
+        for (dir, dev) in &found {
+            assert!(listed.lines().any(|l| l.contains("(autofs") && l.contains(&*dir.to_string_lossy())), "{dir:?}");
+            // Not the device of the folder the mount point is in.
+            assert_ne!(std::fs::symlink_metadata(dir.parent().unwrap()).unwrap().dev(), *dev, "{dir:?}");
         }
-        let autofs = listed.lines().filter(|l| l.contains("(autofs")).count();
-        assert_eq!(points.len(), autofs, "{points:?}\n{listed}");
     }
 
     use super::*;

@@ -1,6 +1,7 @@
 //! Links in the output (FR-IN-10, FR-IN-11): URLs and paths of files found in the text of
 //! a logical line under the pointer while Cmd is held. Nothing here runs without Cmd.
 
+use std::ffi::OsString;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
@@ -101,27 +102,32 @@ fn url_char(c: char) -> bool {
 }
 
 fn url_at(text: &str, at: usize) -> Option<(Range<usize>, Target)> {
-    // The URL under `at` is the one that starts last at or before it: one look per scheme,
-    // so the time grows with the line, not with how many schemes it repeats.
-    let mut best: Option<Range<usize>> = None;
+    if !text[at..].chars().next().is_some_and(url_char) {
+        return None;
+    }
+    // The URL under `at` is the first one that starts in the run of URL characters around
+    // it: an archive or a redirect carries another URL inside, and the whole one is meant.
+    let run = text[..at].char_indices().rev().take_while(|&(_, c)| url_char(c)).last().map_or(at, |(i, _)| i);
+    let mut first: Option<(usize, usize)> = None;
     for scheme in SCHEMES {
-        // A scheme is ASCII: one that starts at or before `at` ends at a character boundary there.
-        let mut limit = text.floor_char_boundary(at + scheme.len());
-        // "xhttps://" is not a URL that starts at "h": the one before it may be.
-        let start = loop {
-            let Some(s) = text[..limit].rfind(scheme) else { break None };
-            if !text[..s].chars().next_back().is_some_and(|c| c.is_alphanumeric()) {
-                break Some(s);
+        // A scheme is ASCII: one that starts at or before `at` ends at a character boundary.
+        let limit = text.floor_char_boundary(at + scheme.len());
+        let mut from = run;
+        while let Some(i) = text.get(from..limit).and_then(|s| s.find(scheme)) {
+            let start = from + i;
+            // "xhttps://" is not a URL that starts at "h".
+            if !text[..start].chars().next_back().is_some_and(|c| c.is_alphanumeric()) {
+                if first.is_none_or(|(s, _)| start < s) {
+                    first = Some((start, scheme.len()));
+                }
+                break;
             }
-            limit = s;
-        };
-        let Some(start) = start else { continue };
-        let end = url_end(text, start, scheme.len());
-        if end > start + scheme.len() && at < end && best.as_ref().is_none_or(|b| start > b.start) {
-            best = Some(start..end);
+            from = start + scheme.len();
         }
     }
-    best.map(|r| (r.clone(), Target::Url(text[r].to_string())))
+    let (start, scheme) = first?;
+    let end = url_end(text, start, scheme);
+    (end > start + scheme && at < end).then(|| (start..end, Target::Url(text[start..end].to_string())))
 }
 
 /// Where a URL ends: the first character a URL cannot have, then without the punctuation of
@@ -167,7 +173,8 @@ fn path_at(text: &str, at: usize) -> Option<(Range<usize>, Target)> {
         start += 1;
     }
     // The end of a sentence or of a "file:12:" is not part of the path.
-    while end > start && (text[..end].ends_with(':') || text[..end].ends_with('.')) {
+    // "src/.." keeps its dots: they are a folder, not a full stop.
+    while end > start && (text[..end].ends_with(':') || (text[..end].ends_with('.') && !text[..end].ends_with(".."))) {
         end -= 1;
     }
     let colon = text[start..end].find(':').map_or(end, |i| start + i);
@@ -215,57 +222,86 @@ const DEPTH: usize = 8;
 /// The file or folder a path from the output names, as an absolute path: an absolute path,
 /// `~/`, or a path relative to one of `bases` or to a folder above it (git's `a/` and `b/`
 /// may be dropped). None when nothing there exists.
-pub fn resolve(path: &str, bases: &[PathBuf], home: Option<&Path>, automounts: &[PathBuf]) -> Option<PathBuf> {
-    let on_this_mac = |p: &Path| on_this_mac(p, automounts);
-    let found = if let Some(rest) = path.strip_prefix("~/") {
-        on_this_mac(&home?.join(rest)).filter(|p| p.exists())
+pub fn resolve(path: &str, bases: &[PathBuf], home: Option<&Path>, automounts: &[u64]) -> Option<PathBuf> {
+    let real = |p: &Path| real_path(p, automounts);
+    if let Some(rest) = path.strip_prefix("~/") {
+        real(&home?.join(rest))
     } else if Path::new(path).is_absolute() {
-        on_this_mac(Path::new(path)).filter(|p| p.exists())
+        real(Path::new(path))
     } else {
         let bare = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/"));
         let tries: Vec<&str> = std::iter::once(path).chain(bare).collect();
         bases
             .iter()
             .flat_map(|b| b.ancestors().take(DEPTH))
-            .find_map(|dir| tries.iter().filter_map(|t| on_this_mac(&dir.join(t))).find(|p| p.exists()))
-    }?;
-    std::fs::canonicalize(found).ok()
+            .find_map(|dir| tries.iter().find_map(|t| real(&dir.join(t))))
+    }
 }
 
-/// Folders macOS may mount on first access even when they are not mounted now.
-const AUTOMOUNTS: [&str; 4] = ["/net", "/Network", "/home", "/private/net"];
+/// Symbolic links followed in one path at most, as the kernel allows.
+const MAX_LINKS: usize = 32;
 
-/// The path with `.` and `..` worked out from its text; None under a folder that autofs
-/// mounts on first access (`automounts`, and the usual ones): a path a program prints must
-/// not make the window reach out to a host, and wait for it, when the pointer passes over it.
-/// The file system ignores case, and `/System/Volumes/Data` holds the same folders.
-fn on_this_mac(p: &Path, automounts: &[PathBuf]) -> Option<PathBuf> {
-    let mut out = PathBuf::new();
-    for c in p.components() {
-        match c {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            c => out.push(c),
-        }
+/// The real path of an absolute path that exists (no `.`, `..` or symbolic links), found
+/// one name at a time without ever looking a name up inside a file system that autofs mounts
+/// (`automounts`: their devices). Such a lookup can reach out to a host on the network and
+/// wait for it, and a path a program prints must not make the window do that. The check goes
+/// by the device of each folder on the way, not by the text of the path: the text has too
+/// many spellings (case, `/System/Volumes/Data`, `/.nofollow/`, symbolic links).
+fn real_path(p: &Path, automounts: &[u64]) -> Option<PathBuf> {
+    walk(p, automounts).ok()
+}
+
+/// Why [`walk`] found no path.
+#[derive(Debug, PartialEq, Eq)]
+enum Stop {
+    /// A name on the way does not exist (or cannot be read), or the path is relative.
+    Missing,
+    /// The way leads into an automounted file system; nothing inside it was looked up.
+    Automount,
+}
+
+fn walk(p: &Path, automounts: &[u64]) -> Result<PathBuf, Stop> {
+    use std::os::unix::fs::MetadataExt;
+    if !p.is_absolute() {
+        return Err(Stop::Missing);
     }
-    // Case first, then the data volume: "/system/volumes/data/NET" is "/net" too.
-    let fold = |p: &Path| {
-        let s = p.to_string_lossy().to_lowercase();
-        match s.strip_prefix("/system/volumes/data") {
-            Some("") => "/".to_string(),
-            Some(rest) if rest.starts_with('/') => rest.to_string(),
-            _ => s,
+    let names = |p: &Path| -> Vec<OsString> {
+        p.components()
+            .filter_map(|c| match c {
+                Component::Normal(n) => Some(n.to_os_string()),
+                Component::ParentDir => Some(OsString::from("..")),
+                _ => None,
+            })
+            .rev()
+            .collect()
+    };
+    let mut todo = names(p);
+    let mut cur = PathBuf::from("/");
+    let mut links = 0;
+    while let Some(name) = todo.pop() {
+        if name == ".." {
+            // `cur` holds no symbolic link, so its parent is the folder above.
+            cur.pop();
+            continue;
         }
-    };
-    let here = fold(&out);
-    let under = |root: &Path| {
-        let root = fold(root);
-        here == root || here.starts_with(&format!("{}/", root.trim_end_matches('/')))
-    };
-    let remote = AUTOMOUNTS.iter().map(Path::new).chain(automounts.iter().map(PathBuf::as_path)).any(under);
-    (!remote).then_some(out)
+        let next = cur.join(&name);
+        let meta = std::fs::symlink_metadata(&next).map_err(|_| Stop::Missing)?;
+        if automounts.contains(&meta.dev()) {
+            return Err(Stop::Automount);
+        }
+        if meta.file_type().is_symlink() {
+            links += 1;
+            let target = std::fs::read_link(&next).ok().filter(|_| links <= MAX_LINKS).ok_or(Stop::Missing)?;
+            if target.is_absolute() {
+                cur = PathBuf::from("/");
+            }
+            todo.extend(names(&target));
+            continue;
+        }
+        cur = next;
+    }
+    // Every folder on the way is known now: the names as the file system spells them.
+    std::fs::canonicalize(&cur).map_err(|_| Stop::Missing)
 }
 
 /// The command that opens `file` at a line and column: the `editor` setting with
@@ -345,6 +381,8 @@ mod tests {
             ("+++ b/docs/roadmap.md", "road", "b/docs/roadmap.md", path("b/docs/roadmap.md", None, None)),
             ("⏺ Update(src/term.rs)", "term", "src/term.rs", path("src/term.rs", None, None)),
             ("see ./README.md.", "READ", "./README.md", path("./README.md", None, None)),
+            // Third review: the dots of ".." are a folder, not the end of a sentence.
+            ("cd src/.. now", "src", "src/..", path("src/..", None, None)),
             ("Makefile:12: recipe for target", "Make", "Makefile:12", path("Makefile", Some(12), None)),
             (
                 "~/.config/ferma/config.toml",
@@ -384,6 +422,11 @@ mod tests {
         }
         // The text before the scheme is no part of it.
         assert_eq!(target("go https://example.com", "go"), None);
+        // Third review: a URL inside an archive or a redirect URL is part of it.
+        let archive = "https://web.archive.org/web/2020/https://example.com/a";
+        let redirect = "https://login.example/?next=https://mail.example/inbox";
+        assert_eq!(target(archive, "example.com").map(|t| t.0), Some(archive.to_string()));
+        assert_eq!(target(redirect, "mail").map(|t| t.0), Some(redirect.to_string()));
         // Review: a scheme glued to a word inside a URL hid the URL around it.
         let glued = "https://archive.example/2023xhttps://y.com/a z";
         assert_eq!(
@@ -402,42 +445,68 @@ mod tests {
         std::fs::write(dir.join("Cargo.toml"), "").unwrap();
         let real = std::fs::canonicalize(&dir).unwrap();
         let bases = [sub.clone()];
-        let none: &[PathBuf] = &[];
+        let none: &[u64] = &[];
         assert_eq!(resolve("src/main.rs", &bases, None, none), Some(real.join("crates/app/src/main.rs")));
         assert_eq!(resolve("crates/app/src/main.rs", &bases, None, none), Some(real.join("crates/app/src/main.rs")));
         assert_eq!(resolve("b/Cargo.toml", &bases, None, none), Some(real.join("Cargo.toml")));
         assert_eq!(resolve("~/Cargo.toml", &bases, Some(&dir), none), Some(real.join("Cargo.toml")));
         assert_eq!(resolve("src/nothing.rs", &bases, None, none), None);
-        // A folder of the project under an automount point is not looked in either.
-        assert_eq!(resolve("src/main.rs", &bases, None, &[dir.join("crates")]), None);
+        // A folder of the project on an automounted file system is not looked in either.
+        use std::os::unix::fs::MetadataExt;
+        let dev = std::fs::metadata(&dir).unwrap().dev();
+        assert_eq!(resolve("src/main.rs", &bases, None, &[dev]), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn paths_to_folders_mounted_from_the_network_are_not_looked_at() {
-        // Security review: hovering over "/net/<host>/..." made the window reach the host;
-        // the file system ignores case, and ".." and /System/Volumes/Data lead there too.
-        let mounted = [PathBuf::from("/System/Volumes/Data/home"), PathBuf::from("/Network/Servers")];
+    fn nothing_is_looked_up_inside_an_automounted_file_system() {
+        // Security review: "/net/<host>/..." made the window reach the host, and checks of the
+        // text missed spellings the file system accepts. Here the "automounted" file system is
+        // the temporary folder's: no way into it may get through, a symbolic link included.
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("ferma-automount-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("inside")).unwrap();
+        std::fs::write(dir.join("inside/a.rs"), "").unwrap();
+        let outside = std::env::temp_dir().join(format!("ferma-automount-link-{}", std::process::id()));
+        let _ = std::fs::remove_file(&outside);
+        std::os::unix::fs::symlink(dir.join("inside"), &outside).unwrap();
+        let dev = std::fs::metadata(&dir).unwrap().dev();
+        let tmp = dir.to_string_lossy().into_owned();
         for p in [
-            "/net/example.com/share/a.rs",
-            "/NET/example.com/a.rs",
-            "/tmp/../Network/Servers/x",
-            "/System/Volumes/Data/net/h/x",
-            "/system/volumes/data/NET/h/x",
-            "/SYSTEM/Volumes/DATA/home/x",
-            "/home/someone/a.rs",
-            "/HOME/x",
-            "/tmp/a/../../../../net/h/x",
+            format!("{tmp}/inside/a.rs"),
+            format!("{tmp}/inside/../inside/a.rs"),
+            format!("{}/a.rs", outside.display()),
         ] {
-            assert_eq!(on_this_mac(Path::new(p), &mounted), None, "{p}");
+            assert!(real_path(Path::new(&p), &[]).is_some(), "{p} exists");
+            assert_eq!(real_path(Path::new(&p), &[dev]), None, "{p}");
         }
-        assert_eq!(
-            on_this_mac(Path::new("/Volumes/dev/./a/../b.rs"), &mounted),
-            Some(PathBuf::from("/Volumes/dev/b.rs"))
-        );
-        assert_eq!(on_this_mac(Path::new("/network-tools/x"), &mounted), Some(PathBuf::from("/network-tools/x")));
-        let data_x = Path::new("/System/Volumes/Data-x/net/a");
-        assert_eq!(on_this_mac(data_x, &mounted), Some(data_x.to_path_buf()));
+        std::fs::remove_file(&outside).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn spellings_of_a_real_automount_stop_at_its_folder() {
+        // Third review: /.nofollow/, /.resolve/1/, the long s and other cases reached the
+        // autofs folder of this Mac (auto_home) past a check of the text.
+        let automounts: Vec<u64> = ferma_pty::automounts().into_iter().map(|(_, d)| d).collect();
+        if !ferma_pty::automounts().iter().any(|(d, _)| d == Path::new("/System/Volumes/Data/home")) {
+            return; // A Mac without auto_home: the test above covers the walk.
+        }
+        for p in [
+            "/home/someone/a.rs",
+            "/HOME/someone/a.rs",
+            "/System/Volumes/Data/home/someone",
+            "/system/volumes/data/HOME/x",
+            "/.nofollow/System/Volumes/Data/home/x",
+            "/\u{17f}ystem/volume\u{17f}/data/home/x",
+            "/usr/../home/x",
+        ] {
+            assert_eq!(walk(Path::new(p), &automounts), Err(Stop::Automount), "{p}");
+        }
+        // "/.resolve/1" is no folder by itself: the walk stops there, before the autofs folder.
+        let resolve = Path::new("/.resolve/1/System/Volumes/Data/home/x");
+        assert_eq!(walk(resolve, &automounts), Err(Stop::Missing));
+        assert!(real_path(Path::new("/usr/bin/true"), &automounts).is_some());
     }
 
     #[test]
