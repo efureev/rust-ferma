@@ -213,3 +213,43 @@ pub fn daemon_path() -> PathBuf {
         .and_then(|e| e.parent().map(|d| d.join("fermad")))
         .unwrap_or_else(|| PathBuf::from("fermad"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_older_fermad_is_asked_to_hand_over() {
+        // FR-SES-10, review: no downgrade, and two installed builds do not take fermad
+        // from each other.
+        let ours = "100:1.0:5";
+        let older = Ok(("0.1.0+118".to_string(), "99:1.0:5".to_string()));
+        let newer = Ok(("0.1.0+121".to_string(), "99:1.0:5".to_string()));
+        let same = Ok(("0.1.0+120".to_string(), "100:1.0:5".to_string()));
+        let dev = Ok(("0.1.0+0".to_string(), "98:1.0:5".to_string()));
+        assert!(should_hand_over(&older, ours, "0.1.0+120"));
+        assert!(!should_hand_over(&newer, ours, "0.1.0+120"), "never to an older program");
+        assert!(!should_hand_over(&same, ours, "0.1.0+120"), "the same program");
+        assert!(should_hand_over(&dev, ours, "0.1.0+120"), "a plain cargo build is older");
+        assert!(!should_hand_over(&older, ours, "0.1.0+0"), "a plain cargo build takes nothing over");
+        assert!(!should_hand_over(&older, "", "0.1.0+120"), "no program of our own");
+        assert!(should_hand_over(&older, ours, "0.2.0+1"), "a newer version");
+    }
+
+    #[test]
+    fn another_protocol_is_taken_over_only_when_older() {
+        let msg = |v: u16| {
+            Err(format!("protocol version {VERSION} is not supported by fermad 0.1.0 (version {v}); restart Ferma"))
+        };
+        assert!(should_hand_over(&msg(VERSION - 1), "x", "0.1.0+1"));
+        assert!(!should_hand_over(&msg(VERSION + 1), "x", "0.1.0+1"));
+        assert!(!should_hand_over(&Err("connection refused".into()), "x", "0.1.0+1"));
+    }
+
+    #[test]
+    fn releases_are_ordered() {
+        assert!(release_key("0.1.0+120") < release_key("0.1.0+121"));
+        assert!(release_key("0.1.9+500") < release_key("0.2.0+1"));
+        assert!(release_key("0.1.0") == release_key("0.1.0+0"));
+    }
+}

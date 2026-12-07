@@ -118,7 +118,11 @@ fn over_the_cold_budget_the_oldest_rows_go() {
 fn a_busy_history_thread_does_not_hang_the_caller() {
     // Security review: with the queue full, spilling must give up, not spin.
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let worker = Worker { tx, shared: Arc::new(Mutex::new(Shared::default())) };
+    let worker = Worker {
+        tx,
+        shared: Arc::new(Mutex::new(Shared::default())),
+        pending: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
     let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
     let mut h = History::new(11, temp_dir("busy"), budgets, Some(worker));
     let started = Instant::now();

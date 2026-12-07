@@ -1343,3 +1343,109 @@ fn an_upgrade_keeps_every_session_running() {
     w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 60, rows: 10 }).unwrap();
     assert_eq!(windows(&mut w), tabs, "the tabs in their order");
 }
+
+#[test]
+fn a_hand_over_to_another_program_is_refused() {
+    // Review: Upgrade to something that is not a fermad (or cannot read the state)
+    // ended every session; now fermad refuses and goes on.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "echo alive; sleep 60"]);
+    let err = ferma_client::upgrade(&d.socket, std::path::Path::new("/usr/bin/true")).unwrap_err();
+    assert!(err.to_string().contains("did not happen"), "{err}");
+    let mut c = d.conn(ClientKind::Ctl);
+    let rows = list(&mut c);
+    assert!(rows.iter().any(|r| r.id == id && alive(r.pid)), "the session runs on");
+}
+
+#[test]
+fn sessions_whose_state_is_lost_go_on_blank() {
+    // Review: a state the new fermad could not read left programs running unseen, with
+    // their terminals leaking into new sessions. Now every session is owned, blank.
+    let d = Daemon::start_env(&[], "", &[("FERMA_TEST_HANDOVER_CUT", "1")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "stty -echo; while read x; do echo got $x; done"]);
+    let before = list(&mut c);
+    ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = d.conn(ClientKind::Ctl);
+    let after = list(&mut c);
+    assert_eq!(
+        after.iter().map(|r| (r.id, r.pid)).collect::<Vec<_>>(),
+        before.iter().map(|r| (r.id, r.pid)).collect::<Vec<_>>()
+    );
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 5 }).unwrap();
+    v.send(&Msg::Input { session: id, bytes: b"still here\r" }).unwrap();
+    screen_until(&mut v, &mut Mirror::default(), "got still here");
+    // A new session gets no terminal of the old one.
+    let other = new_session(&mut c, &["sh", "-c", "sleep 60"]);
+    let pid = list(&mut c).into_iter().find(|r| r.id == other).unwrap().pid;
+    let lsof = Command::new("lsof").args(["-p", &pid.to_string()]).output().unwrap();
+    let ptys = String::from_utf8_lossy(&lsof.stdout).lines().filter(|l| l.contains("ptmx")).count();
+    assert_eq!(ptys, 0, "{}", String::from_utf8_lossy(&lsof.stdout));
+}
+
+#[test]
+fn an_exit_during_the_hand_over_is_not_lost() {
+    // Review: a program that ended between the last reap of the old fermad and the start
+    // of the new one stayed "working" for good.
+    let d = Daemon::start_env(&[], "", &[("FERMA_TEST_HANDOVER_DELAY", "800")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "read x; sleep 0.3; exit 3"]);
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = d.conn(ClientKind::Ctl);
+    wait_for("the exit code", Duration::from_secs(5), || {
+        list(&mut c).iter().any(|r| r.id == id && r.status == Status::Exited && r.exit_code == 3)
+    });
+}
+
+#[test]
+fn a_smaller_hot_history_keeps_the_rows_in_the_warm_tier() {
+    // Review: rows above a smaller hot history of the new fermad were lost.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 1000\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "seq 1 1500; echo seq-done; sleep 60"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "seq-done");
+    let top = m.abs_row(0) - m.history as u64;
+    let wanted = |v: &mut Conn, k: u64| copy_rows(v, id, top + k, top + k).trim().to_string();
+    let before: Vec<String> = [700, 1200].iter().map(|&k| wanted(&mut v, k)).collect();
+    assert_eq!(before[0], "701");
+    drop(v);
+    std::fs::write(d.dir.join("config.toml"), "[history]\nhot_rows = 100\n").unwrap();
+    ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    screen_until(&mut v, &mut Mirror::default(), "seq-done");
+    let after: Vec<String> = [700, 1200].iter().map(|&k| wanted(&mut v, k)).collect();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_reply_asked_for_during_the_hand_over_arrives() {
+    // Review: output parsed while fermad let the parsers come to rest was not acted on:
+    // the reply to a cursor position request (DSR) was dropped and the program waited.
+    // A second session holding half a sequence keeps that wait going.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    new_session(&mut c, &["sh", "-c", "printf '\\033['; sleep 60"]);
+    let asks = new_session(
+        &mut c,
+        &[
+            "sh",
+            "-c",
+            "stty raw -echo; read -r x; sleep 0.05; printf '\\033[6n'; head -c 6 | od -c | head -1; sleep 60",
+        ],
+    );
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: asks, cols: 60, rows: 5 }).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    c.send(&Msg::Input { session: asks, bytes: b"go\n" }).unwrap();
+    ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: asks, cols: 60, rows: 5 }).unwrap();
+    screen_until(&mut v, &mut Mirror::default(), "033   [");
+}
