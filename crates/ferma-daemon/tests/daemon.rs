@@ -1528,3 +1528,28 @@ fn no_hand_over_while_stopping() {
     let err = ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).unwrap_err();
     assert!(err.to_string().contains("stopping"), "{err}");
 }
+
+#[test]
+fn a_session_named_twice_does_not_shift_the_next() {
+    // Review round 3: a repeated record was skipped half-read, so the session after it
+    // was read from the wrong bytes.
+    let d = Daemon::start_env(&[], "", &[("FERMA_TEST_HANDOVER_DUP", "1")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let a = new_session(&mut c, &["sh", "-c", "echo first-screen; sleep 60"]);
+    let b = new_session(&mut c, &["sh", "-c", "stty -echo; echo second-screen; while read x; do echo got $x; done"]);
+    for (id, text) in [(a, "first-screen"), (b, "second-screen")] {
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 40, rows: 5 }).unwrap();
+        screen_until(&mut v, &mut Mirror::default(), text);
+    }
+    let before: Vec<_> = list(&mut c).iter().map(|r| (r.id, r.pid)).collect();
+    ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = d.conn(ClientKind::Ctl);
+    assert_eq!(list(&mut c).iter().map(|r| (r.id, r.pid)).collect::<Vec<_>>(), before);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: b, cols: 40, rows: 5 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "second-screen");
+    v.send(&Msg::Input { session: b, bytes: b"after\n" }).unwrap();
+    screen_until(&mut v, &mut m, "got after");
+}
