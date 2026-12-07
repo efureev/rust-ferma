@@ -503,16 +503,17 @@ fn a_narrower_window_wraps_lines_anew() -> Vec<Step> {
 
 fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
     // FR-IN-10, FR-IN-11: with Cmd held a path or a URL under the pointer is underlined,
-    // and Cmd+click opens it: the file in the editor of the settings at its line and
-    // column, the URL with `open`. Without Cmd nothing is underlined or opened.
+    // and Cmd+click opens it: a file in its default app, or, when that app would run it (a
+    // .command file here, on any Mac), in the editor of the settings at its line and column;
+    // the URL with `open`. Without Cmd nothing is underlined or opened.
     fn home() -> PathBuf {
         PathBuf::from(std::env::var_os("HOME").expect("HOME"))
     }
-    let file = || std::fs::canonicalize(home().join("proj/src/main.rs")).unwrap();
+    let file = || std::fs::canonicalize(home().join("proj/src/run.command")).unwrap();
     let opened = || std::fs::read_to_string(home().join("opened.txt")).unwrap_or_default();
     let urls = || app::OPENED.lock().unwrap().iter().filter(|a| a[0] == "/usr/bin/open").count();
     let link = || shown().first().and_then(|w| w.link.clone());
-    let line = "see src/main.rs:12:5 and https://example.com/x_(y).";
+    let line = "see src/run.command:12:5 and https://example.com/x_(y).";
     let at = move |word: &str| {
         let r = row_of(line).expect("the line on the screen");
         cell_px(line.find(word).unwrap(), r)
@@ -520,7 +521,7 @@ fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
     vec![
         act("a project and an editor that writes down what it got", move || {
             std::fs::create_dir_all(home().join("proj/src")).unwrap();
-            std::fs::write(home().join("proj/src/main.rs"), "fn main() {}\n").unwrap();
+            std::fs::write(home().join("proj/src/run.command"), "echo hi\n").unwrap();
             let script = home().join("opened.sh");
             std::fs::write(&script, "#!/bin/sh\nprintf '%s|' \"$@\" > \"$HOME/opened.txt\"\n").unwrap();
             std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -529,18 +530,18 @@ fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
         act("print a path and a URL", move || type_text(&format!("cd proj && echo '{line}'\n"))),
         until("the line", move || row_of(line).is_some()),
         act("the pointer over the path without Cmd", move || {
-            let (x, y) = at("main");
+            let (x, y) = at("run");
             hover(wid(), x, y);
         }),
         pause(200),
         check("nothing underlined", move || link().is_none()),
         act("the pointer over the path with Cmd", move || {
-            let (x, y) = at("main");
+            let (x, y) = at("run");
             cmd_hover(wid(), x, y);
         }),
         until("the path underlined, place and all", move || {
             link().is_some_and(|(t, ((r0, c0), (r1, c1)))| {
-                t == format!("{}:12:5", file().display()) && r0 == r1 && c1 - c0 + 1 == "src/main.rs:12:5".len()
+                t == format!("{}:12:5", file().display()) && r0 == r1 && c1 - c0 + 1 == "src/run.command:12:5".len()
             })
         }),
         act("new output while the path is underlined", || type_text("echo next\n")),
@@ -548,7 +549,7 @@ fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
         // nothing stays underlined over what the rows show next.
         until("the underline gone with it", move || link().is_none()),
         act("the pointer over the path with Cmd again", move || {
-            let (x, y) = at("main");
+            let (x, y) = at("run");
             cmd_hover(wid(), x, y);
         }),
         until("underlined again", move || link().is_some()),
@@ -577,21 +578,21 @@ fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
         act("a program that reads the mouse, and a path cut by the edge of the screen", || {
             let _ = std::fs::remove_file(home().join("opened.txt"));
             let pad = shown()[0].cols - 5;
-            type_text(&format!("printf '\\033[?1000h%0{pad}d src/main.rs:3\\n' 0\n"));
+            type_text(&format!("printf '\\033[?1000h%0{pad}d src/run.command:3\\n' 0\n"));
         }),
         until("the path on two rows", || screen().iter().any(|r| r.ends_with(" src/") && r.starts_with("000"))),
         act("Cmd over the part on the second row", || {
-            let r = screen().iter().position(|r| r.starts_with("main.rs:3")).expect("the second row");
+            let r = screen().iter().position(|r| r.starts_with("run.command:3")).expect("the second row");
             let (x, y) = cell_px(1, r);
             cmd_hover(wid(), x, y);
         }),
         until("both rows underlined", move || {
             link().is_some_and(|(t, ((r0, c0), (r1, c1)))| {
-                t == format!("{}:3", file().display()) && r1 == r0 + 1 && c0 == shown()[0].cols - 4 && c1 == 8
+                t == format!("{}:3", file().display()) && r1 == r0 + 1 && c0 == shown()[0].cols - 4 && c1 == 12
             })
         }),
         act("Cmd+click there", || {
-            let r = screen().iter().position(|r| r.starts_with("main.rs:3")).unwrap();
+            let r = screen().iter().position(|r| r.starts_with("run.command:3")).unwrap();
             let (x, y) = cell_px(1, r);
             cmd_click(wid(), x, y);
         }),
@@ -599,6 +600,26 @@ fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
             opened() == format!("{}|3|1|", file().display())
         }),
         act("mouse reports off", || type_text("printf '\\033[?1000l'\n")),
+        act("a text file without a place in it", || {
+            std::fs::write(home().join("proj/notes.txt"), "notes\n").unwrap();
+            type_text("echo 'read notes.txt'\n");
+        }),
+        until("its line", || row_of("read notes.txt").is_some()),
+        act("Cmd+click on it", || {
+            let r = row_of("read notes.txt").unwrap();
+            let (x, y) = cell_px(6, r);
+            cmd_click(wid(), x, y);
+        }),
+        until("its default app opens it", || {
+            let notes = std::fs::canonicalize(home().join("proj/notes.txt")).unwrap();
+            app::OPENED.lock().unwrap().iter().any(|a| {
+                a.len() == 4
+                    && a[0] == "/usr/bin/open"
+                    && a[1] == "-a"
+                    && a[2].ends_with(".app")
+                    && a[3] == notes.to_string_lossy()
+            })
+        }),
     ]
 }
 
