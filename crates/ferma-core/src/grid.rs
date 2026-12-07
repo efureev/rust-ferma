@@ -82,8 +82,17 @@ pub(crate) struct Grid {
     want_history: usize,
     max_history: usize,
     chunks: Vec<Box<[Cell]>>,
+    /// Flags of each storage slot: they move with the row's cells.
     flags: Vec<RowFlags>,
-    /// Physical slot of logical row 0.
+    /// Storage slot of each ring position. Rows move by moving these numbers, not their
+    /// cells: scrolling inside a region (DECSTBM, IL, DL) rotates a few u32 instead of
+    /// copying every row of the region, as Alacritty and Ghostty move row pointers.
+    slots: Vec<u32>,
+    /// Some slot is not at its own position: until a region first scrolls, a row's slot is
+    /// its position and the hot path does not read `slots` (output that never sets a region
+    /// pays nothing for it).
+    permuted: bool,
+    /// Ring position of logical row 0.
     start: usize,
     /// Logical rows in use: history + visible.
     len: usize,
@@ -103,6 +112,7 @@ impl Grid {
     fn with_len(cols: usize, rows: usize, max_history: usize, len: usize, first_abs: u64) -> Self {
         let n = len.div_ceil(CHUNK_ROWS).max(1);
         let chunks = (0..n).map(|_| vec![Cell::EMPTY; CHUNK_ROWS * cols].into_boxed_slice()).collect();
+        let slots = (0..(n * CHUNK_ROWS) as u32).collect();
         Grid {
             cols,
             rows,
@@ -110,6 +120,8 @@ impl Grid {
             max_history: Self::history_for(max_history, cols),
             chunks,
             flags: vec![RowFlags::default(); n * CHUNK_ROWS],
+            slots,
+            permuted: false,
             start: 0,
             len,
             first_abs,
@@ -121,36 +133,44 @@ impl Grid {
         self.chunks.len() * CHUNK_ROWS
     }
 
+    /// Ring position of a logical row.
     #[inline]
-    fn phys(&self, logical: usize) -> usize {
+    fn pos(&self, logical: usize) -> usize {
         let p = self.start + logical;
         if p >= self.cap() { p - self.cap() } else { p }
     }
 
+    /// Storage slot of a logical row.
+    #[inline]
+    fn slot(&self, logical: usize) -> usize {
+        let p = self.pos(logical);
+        if self.permuted { self.slots[p] as usize } else { p }
+    }
+
     #[inline]
     pub(crate) fn row(&self, logical: usize) -> &[Cell] {
-        let p = self.phys(logical);
-        let o = (p % CHUNK_ROWS) * self.cols;
-        &self.chunks[p / CHUNK_ROWS][o..o + self.cols]
+        let s = self.slot(logical);
+        let o = (s % CHUNK_ROWS) * self.cols;
+        &self.chunks[s / CHUNK_ROWS][o..o + self.cols]
     }
 
     #[inline]
     pub(crate) fn row_mut(&mut self, logical: usize) -> &mut [Cell] {
-        let p = self.phys(logical);
-        let o = (p % CHUNK_ROWS) * self.cols;
+        let s = self.slot(logical);
+        let o = (s % CHUNK_ROWS) * self.cols;
         let cols = self.cols;
-        &mut self.chunks[p / CHUNK_ROWS][o..o + cols]
+        &mut self.chunks[s / CHUNK_ROWS][o..o + cols]
     }
 
     #[inline]
     pub(crate) fn flags(&self, logical: usize) -> RowFlags {
-        self.flags[self.phys(logical)]
+        self.flags[self.slot(logical)]
     }
 
     #[inline]
     pub(crate) fn flags_mut(&mut self, logical: usize) -> &mut RowFlags {
-        let p = self.phys(logical);
-        &mut self.flags[p]
+        let s = self.slot(logical);
+        &mut self.flags[s]
     }
 
     #[inline]
@@ -208,29 +228,44 @@ impl Grid {
 
     /// Bytes held by cell storage (for budgets and stats).
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.chunks.len() * CHUNK_ROWS * (self.cols * std::mem::size_of::<Cell>() + 1)
+        self.chunks.len() * CHUNK_ROWS * (self.cols * std::mem::size_of::<Cell>() + 1 + std::mem::size_of::<u32>())
     }
 
     fn clear_row(&mut self, logical: usize, fill: Cell) {
-        self.row_mut(logical).fill(fill);
-        *self.flags_mut(logical) = if fill == Cell::EMPTY { RowFlags::default() } else { RowFlags::FILL };
+        // One slot lookup for both: this runs for every line that scrolls.
+        let s = self.slot(logical);
+        let (o, cols) = ((s % CHUNK_ROWS) * self.cols, self.cols);
+        self.chunks[s / CHUNK_ROWS][o..o + cols].fill(fill);
+        self.flags[s] = if fill == Cell::EMPTY { RowFlags::default() } else { RowFlags::FILL };
     }
 
-    fn copy_row(&mut self, src: usize, dst: usize) {
-        let cols = self.cols;
-        let (ps, pd) = (self.phys(src), self.phys(dst));
-        let (cs, os) = (ps / CHUNK_ROWS, (ps % CHUNK_ROWS) * cols);
-        let (cd, od) = (pd / CHUNK_ROWS, (pd % CHUNK_ROWS) * cols);
-        if cs == cd {
-            self.chunks[cs].copy_within(os..os + cols, od);
-        } else if cs < cd {
-            let (a, b) = self.chunks.split_at_mut(cd);
-            b[0][od..od + cols].copy_from_slice(&a[cs][os..os + cols]);
-        } else {
-            let (a, b) = self.chunks.split_at_mut(cs);
-            a[cd][od..od + cols].copy_from_slice(&b[0][os..os + cols]);
+    /// Rotates the rows of logical `first..=last` left by `n` (the first `n` rows go to the end)
+    /// by moving their slot numbers. No allocation; a region that wraps around the ring is
+    /// turned by three reversals.
+    fn rotate_rows_left(&mut self, first: usize, last: usize, n: usize) {
+        let len = last + 1 - first;
+        let n = n % len;
+        if n == 0 {
+            return;
         }
-        self.flags[pd] = self.flags[ps];
+        self.permuted = true;
+        let (a, b) = (self.pos(first), self.pos(last));
+        if a <= b {
+            self.slots[a..=b].rotate_left(n);
+            return;
+        }
+        self.reverse_rows(first, first + n - 1);
+        self.reverse_rows(first + n, last);
+        self.reverse_rows(first, last);
+    }
+
+    fn reverse_rows(&mut self, mut i: usize, mut j: usize) {
+        while i < j {
+            let (pi, pj) = (self.pos(i), self.pos(j));
+            self.slots.swap(pi, pj);
+            i += 1;
+            j -= 1;
+        }
     }
 
     /// Scrolls the whole screen up by one row. The top visible row becomes history;
@@ -240,6 +275,8 @@ impl Grid {
             if self.len == self.cap() {
                 debug_assert_eq!(self.start, 0, "the ring grows only before it first rotates");
                 self.chunks.push(vec![Cell::EMPTY; CHUNK_ROWS * self.cols].into_boxed_slice());
+                let old = self.slots.len() as u32;
+                self.slots.extend(old..old + CHUNK_ROWS as u32);
                 self.flags.resize(self.cap(), RowFlags::default());
             }
             self.len += 1;
@@ -269,9 +306,8 @@ impl Grid {
         if n <= bottom - top {
             self.flags_mut(base + bottom).set(ends, false);
         }
-        for y in top..bottom + 1 - n {
-            self.copy_row(base + y + n, base + y);
-        }
+        // The rows scrolled out come round to the bottom and are cleared there.
+        self.rotate_rows_left(base + top, base + bottom, n);
         for y in bottom + 1 - n..=bottom {
             self.clear_row(base + y, fill);
         }
@@ -289,9 +325,8 @@ impl Grid {
         if n <= bottom - top {
             self.flags_mut(base + bottom - n).set(ends, false);
         }
-        for y in (top + n..=bottom).rev() {
-            self.copy_row(base + y - n, base + y);
-        }
+        let len = bottom + 1 - top;
+        self.rotate_rows_left(base + top, base + bottom, len - n);
         for y in top..top + n {
             self.clear_row(base + y, fill);
         }
@@ -653,6 +688,72 @@ mod tests {
         // Rows are kept in order across the ring seam.
         let last_hist = text(g.row(g.history_len()));
         assert_eq!(last_hist, "9");
+    }
+
+    #[test]
+    fn regions_move_rows_like_a_plain_model_across_the_ring_seam() {
+        // Scrolling inside a region moves slot numbers, not cells: check it against moving
+        // the rows of a plain model, with history rotating the ring so that regions also
+        // cross its seam (the rotation by reversals), and with full-screen scrolls between.
+        let (cols, rows) = (3, 7);
+        let mut g = Grid::new(cols, rows, 100);
+        let mut model: Vec<String> = Vec::new();
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut rnd = |m: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % m as u64) as usize
+        };
+        let mut next = 0u32;
+        let mut label = || {
+            next += 1;
+            format!("{}", next % 1000)
+        };
+        for y in 0..rows {
+            let s = label();
+            put(&mut g, y, &s);
+            model.push(s);
+        }
+        let mut seams = 0;
+        for _ in 0..20_000 {
+            let before = g.start;
+            match rnd(4) {
+                0 => {
+                    g.push_line(Cell::EMPTY, &mut |_, _, _| {});
+                    model.remove(0);
+                    let s = label();
+                    put(&mut g, rows - 1, &s);
+                    model.push(s);
+                }
+                op => {
+                    let top = rnd(rows);
+                    let bottom = top + rnd(rows - top);
+                    let n = 1 + rnd(bottom + 1 - top);
+                    if op == 1 {
+                        g.region_up(top, bottom, n, Cell::EMPTY);
+                        model[top..=bottom].rotate_left(n);
+                        model[bottom + 1 - n..=bottom].iter_mut().for_each(String::clear);
+                    } else {
+                        g.region_down(top, bottom, n, Cell::EMPTY);
+                        model[top..=bottom].rotate_right(n);
+                        model[top..top + n].iter_mut().for_each(String::clear);
+                    }
+                    let y = rnd(rows);
+                    if model[y].is_empty() {
+                        let s = label();
+                        put(&mut g, y, &s);
+                        model[y] = s;
+                    }
+                }
+            }
+            if g.start + g.len > g.cap() && before != g.start {
+                seams += 1;
+            }
+            let got: Vec<String> = (0..rows).map(|y| text(g.vrow(y))).collect();
+            assert_eq!(got, model);
+        }
+        assert!(seams > 100, "regions crossed the ring seam {seams} times");
     }
 
     #[test]

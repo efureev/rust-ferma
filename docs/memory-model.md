@@ -65,6 +65,11 @@ over it is cheap and rare, and copying rows between pages does not require re-en
 - Chunks are added while the history grows to the limit; after that the ring rotates, and the oldest row
   moves to the warm tier (the `Scrollback` trait). While output is small, little memory is used: a session with short
   output holds one chunk.
+- Rows move by number, not by cells: each ring position holds the number of a storage slot (four bytes a row),
+  and a row's flags belong to its slot. Scrolling inside a region (DECSTBM, IL, DL, RI) rotates those numbers and
+  clears the rows that come in, as Alacritty and Ghostty move row pointers; before, every row of the region was
+  copied for each line, so a 40-row region cost forty row copies per newline. Until a region first scrolls, the
+  slots are the positions and the hot path does not read them.
 - The **row header** is one byte of flags: soft wrap; *padding* (a wide character that did not fit left a blank in
   the last column); *fill* (the row was erased or scrolled in with a background colour, BCE: the blanks after its
   text reach the end of the row). They serve copying and reflow.

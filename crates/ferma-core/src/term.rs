@@ -685,9 +685,15 @@ impl State {
         self.dirty[y / 64] |= 1 << (y % 64);
     }
 
+    /// Rows `from..=to_inclusive`, a word of 64 rows at a time (every scroll inside a region).
     fn mark_dirty_range(&mut self, from: usize, to_inclusive: usize) {
-        for y in from..=to_inclusive {
-            self.mark_dirty(y);
+        let mut y = from;
+        while y <= to_inclusive {
+            let (w, bit) = (y / 64, y % 64);
+            let n = (to_inclusive + 1 - y).min(64 - bit);
+            let mask = if n == 64 { !0 } else { ((1u64 << n) - 1) << bit };
+            self.dirty[w] |= mask;
+            y += n;
         }
     }
 

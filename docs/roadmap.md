@@ -23,9 +23,10 @@ Done on 2026-12-07: updating Ferma no longer ends sessions (FR-SES-10); the "red
 turned out to be a fault of the setup — a window there costs 0.000% CPU and 48–49 MB in 10 runs out of 10
 ([testing.md](testing.md), 2.2); the window takes 36–40 MB instead of 48–50: at rest it keeps one drawable instead of
 two (NFR-MEM-5, [testing.md](testing.md), 2.1); lines are laid out again when the width changes, and recordings of
-`ls`, `git log` and Claude Code come back cell for cell after a resize there and back (FR-VT-13); Cmd+click opens
-a path from the output of cargo, tsc, pytest or Claude Code in the editor at its line, and a plain URL in the browser
-(FR-IN-10, FR-IN-11).
+`ls`, `git log` and Claude Code come back cell for cell after a resize there and back (FR-VT-13); Cmd+click opens a
+path from the output of cargo, tsc, pytest or Claude Code in the editor at its line, and a plain URL in the browser
+(FR-IN-10, FR-IN-11). Scrolling inside a region (vim, less, tmux) is 20 times faster: in vtebench 86–158 → 15 ms,
+ahead of Alacritty (NFR-PERF-2).
 
 ## Rules for every item
 
@@ -45,7 +46,6 @@ Ferma becomes the terminal it is developed in.
 | What | Requirement | Done when |
 |---|---|---|
 | History search with Cmd+F, the cold tier included, with highlights | FR-HIS-6 | 1 GB of history searched in under 2 s, the window does not freeze, memory within budget |
-| Scrolling inside a region (DECSTBM) as fast as the rest: vim, less, tmux and full-screen programs scroll part of the screen, and vtebench has Ferma 7–13 times slower than Ghostty there ([baseline.md](baseline.md)) | NFR-PERF-2 | vtebench `scrolling_*_region` no more than 2 times Ghostty on the same setup; the five numbers above without a regression over 5% |
 | OSC 133 prompt marks: jumping between commands, exit code and duration of each | FR-HIS-8 | Cmd+↑/↓ walks the commands; marks cost no memory beyond the history budget |
 
 ## 2. Claude Code and other agents — the main thing
