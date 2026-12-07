@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.4] — 2026-12-07
+
 ### Добавлено
 
 - **Файлы открываются в приложении по умолчанию.** Cmd+щелчок по пути открывает файл в том приложении, которым его
@@ -78,7 +80,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.4
 [0.1.3]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.3
 [0.1.2]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.2
 [0.1.1]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.1

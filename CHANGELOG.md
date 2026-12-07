@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.4] — 2026-12-07
+
 ### Added
 
 - **Files open in their default app.** Cmd+click on a path opens the file in the app Finder would open it with, when
@@ -79,7 +81,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.4
 [0.1.3]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.3
 [0.1.2]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.2
 [0.1.1]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.1
