@@ -441,6 +441,66 @@ mod tests {
     }
 
     #[test]
+    fn every_example_of_the_settings_document() {
+        // docs/settings.md, "Links and paths": each example gives the link it says.
+        let url = |u: &str| Some(Target::Url(u.into()));
+        let place = |p: &str, l: Option<u32>, c: Option<u32>| Some(path(p, l, c));
+        let cases: [(&str, &str, &str, Option<Target>); 18] = [
+            ("(see https://example.com/a)", "example", "https://example.com/a", url("https://example.com/a")),
+            (
+                "https://en.wikipedia.org/wiki/Rust_(language)",
+                "wiki",
+                "https://en.wikipedia.org/wiki/Rust_(language)",
+                url("https://en.wikipedia.org/wiki/Rust_(language)"),
+            ),
+            (
+                "https://web.archive.org/web/2020/https://example.com/",
+                "example",
+                "https://web.archive.org/web/2020/https://example.com/",
+                url("https://web.archive.org/web/2020/https://example.com/"),
+            ),
+            (
+                "go to https://a.example/?next=https://b.example/x!",
+                "b.example",
+                "https://a.example/?next=https://b.example/x",
+                url("https://a.example/?next=https://b.example/x"),
+            ),
+            ("src/term.rs:120:5", "term", "src/term.rs:120:5", place("src/term.rs", Some(120), Some(5))),
+            (
+                "tests/test_x.py:42: AssertionError",
+                "test_x",
+                "tests/test_x.py:42",
+                place("tests/test_x.py", Some(42), None),
+            ),
+            ("src/app.ts(12,5): error", "app", "src/app.ts(12,5)", place("src/app.ts", Some(12), Some(5))),
+            ("src/app.ts(12): error", "app", "src/app.ts(12)", place("src/app.ts", Some(12), None)),
+            (
+                "File \"/work/app/main.py\", line 7",
+                "main",
+                "/work/app/main.py",
+                place("/work/app/main.py", Some(7), None),
+            ),
+            ("FAILED test_calc.py::test_add", "calc", "test_calc.py", place("test_calc.py", None, None)),
+            ("--- a/src/math.rs", "math", "a/src/math.rs", place("a/src/math.rs", None, None)),
+            ("⏺ Update(src/term.rs)", "term", "src/term.rs", place("src/term.rs", None, None)),
+            ("see ./README.md.", "READ", "./README.md", place("./README.md", None, None)),
+            ("Checking src/lib.rs...", "lib", "src/lib.rs", place("src/lib.rs", None, None)),
+            ("src/lib.rs:3:fn main()", "lib", "src/lib.rs:3", place("src/lib.rs", Some(3), None)),
+            ("cd src/..", "src", "src/..", place("src/..", None, None)),
+            ("Cargo.toml", "Cargo", "Cargo.toml", place("Cargo.toml", None, None)),
+            ("::src/a.rs", "src", "src/a.rs", place("src/a.rs", None, None)),
+        ];
+        for (text, at, shown, want) in cases {
+            assert_eq!(target(text, at), want.map(|t| (shown.to_string(), t)), "{text}");
+        }
+        // Not links: a scheme glued to a word, a word without a folder, a dot or a line, a
+        // dot that is only the first character.
+        assert_eq!(target("xhttps://example.com", "example").map(|t| t.0), None);
+        assert_eq!(target("error: aborting", "abort"), None);
+        assert_eq!(target(".gitignore", "git"), None);
+    }
+
+    #[test]
     fn words_that_are_not_paths() {
         for (text, at) in [("hello world", "world"), ("error: aborting", "abort"), ("a -- b", "--"), (".. and", "..")] {
             assert_eq!(target(text, at), None, "{text}");

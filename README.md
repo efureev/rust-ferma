@@ -66,8 +66,9 @@ fermactl attach 2                           # view a session from another termin
 
 ## Settings
 
-Ferma → Settings… (Cmd+,), or `~/.config/ferma/config.toml` by hand; changes apply without a restart. Every key and
-the shortcuts of `[keys]`: [docs/settings.md](docs/settings.md).
+Ferma → Settings… (Cmd+,), or `~/.config/ferma/config.toml` by hand; changes apply without a restart. Every key, the
+shortcuts of `[keys]` and which paths and URLs in the output open with Cmd+click:
+[docs/settings.md](docs/settings.md).
 
 ## Documentation
 
