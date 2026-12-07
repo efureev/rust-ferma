@@ -15,6 +15,8 @@ use crate::tables::{
 
 mod snapshot;
 
+pub use snapshot::SNAPSHOT_FORMAT;
+
 /// Size of the OSC buffer inside the parser. Longer OSC strings are truncated by the
 /// parser and then ignored here, so memory stays bounded whatever the program prints.
 pub const OSC_BUFFER: usize = 64 * 1024;

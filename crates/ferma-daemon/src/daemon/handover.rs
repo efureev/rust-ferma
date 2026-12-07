@@ -113,7 +113,16 @@ impl Daemon {
         let Some(lock) = self.settings.lock_fd else {
             return io::Error::other("this fermad was started without its lock descriptor");
         };
-        // Output already read stays consistent: let parsers come to rest first.
+        if self.stopping.is_some() || self.quit {
+            return io::Error::other("fermad is stopping");
+        }
+        // Only a fermad that reads every format this one writes: anything else (another
+        // program, an older fermad) would leave the sessions without an owner.
+        if let Err(e) = check_target(path) {
+            return e;
+        }
+        // Output already read stays consistent: let parsers come to rest first, and act on
+        // what they produced (replies to the program, titles, bells).
         for _ in 0..50 {
             if self.sessions.iter().flatten().all(|s| s.term.at_rest() || s.pty.is_closed()) {
                 break;
@@ -124,9 +133,32 @@ impl Daemon {
                 }
             }
             self.read_sessions();
+            self.after_output(Instant::now());
             std::thread::sleep(Duration::from_millis(2));
         }
-        let state = self.encode_state();
+        self.after_output(Instant::now());
+        // The history thread finishes its writes and deletions: it does not survive exec.
+        let end = Instant::now() + Duration::from_secs(2);
+        while !self.worker.idle() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        for s in self.sessions.iter_mut().flatten() {
+            s.history.collect();
+        }
+        #[allow(unused_mut)]
+        let mut state = self.encode_state();
+        // Debug builds only: tests reach the paths that a real hand-over meets rarely.
+        #[cfg(debug_assertions)]
+        {
+            if std::env::var_os("FERMA_TEST_HANDOVER_CUT").is_some() {
+                // Everything but the part every format keeps.
+                let n = self.sessions.iter().flatten().count();
+                state.truncate(4 + 1 + 4 + n * 12 + 4);
+            }
+            if let Some(ms) = std::env::var("FERMA_TEST_HANDOVER_DELAY").ok().and_then(|v| v.parse().ok()) {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
+        }
         let file = state_path(&self.settings.socket);
         if let Err(e) = write_private(&file, &state) {
             return e;
@@ -167,6 +199,15 @@ impl Daemon {
         let mut o = Out(Vec::new());
         o.0.extend_from_slice(MAGIC);
         o.u8(FORMAT);
+        // Kept as it is in every format: whatever cannot read the rest still owns the
+        // programs and their terminals.
+        let n = self.sessions.iter().flatten().count();
+        o.u32(n as u32);
+        for s in self.sessions.iter().flatten() {
+            o.u32(s.id);
+            o.i32(s.pty.fd());
+            o.i32(s.pty.pid());
+        }
         o.u32(self.next_id);
         o.u32(self.next_window);
         o.u32(self.last_window);
@@ -179,7 +220,6 @@ impl Daemon {
                 o.u32(t);
             }
         }
-        let n = self.sessions.iter().flatten().count();
         o.u32(n as u32);
         for s in self.sessions.iter_mut().flatten() {
             o.u32(s.id);
@@ -212,19 +252,41 @@ impl Daemon {
         o.0
     }
 
-    /// Takes over what an older fermad handed over (`--resume`). Sessions that cannot
-    /// be read are logged; the rest go on.
+    /// Takes over what an older fermad handed over (`--resume`). A session whose state
+    /// cannot be read goes on with a blank screen; none is left without an owner.
     pub fn resume(&mut self, file: &Path) -> io::Result<()> {
         let state = std::fs::read(file)?;
         let _ = std::fs::remove_file(file);
-        self.decode_state(&state).ok_or_else(|| io::Error::other("the hand-over state cannot be read"))
+        let mut r = In(&state);
+        if r.take(4) != Some(MAGIC.as_slice()) {
+            return Err(io::Error::other("the hand-over state is not fermad's"));
+        }
+        let format = r.u8().unwrap_or(0);
+        let owned: Vec<(u32, i32, i32)> =
+            (0..r.u32().unwrap_or(0)).map_while(|_| Some((r.u32()?, r.i32()?, r.i32()?))).collect();
+        let mut taken = Vec::new();
+        if format == FORMAT {
+            if self.decode_state(&mut r, &mut taken).is_none() {
+                log!("the hand-over state is cut short; the rest of the sessions go on blank");
+            }
+        } else {
+            log!("hand-over state format {format} is not known here; the sessions go on blank");
+        }
+        for &(id, fd, pid) in owned.iter().filter(|(id, ..)| !taken.contains(id)) {
+            self.adopt_blank(id, fd, pid);
+            self.next_id = self.next_id.max(id + 1);
+        }
+        if self.windows.is_empty() && !owned.is_empty() {
+            let w = self.add_window();
+            self.windows[w].tabs = self.sessions.iter().flatten().map(|s| s.id).collect();
+        }
+        // Programs that ended during the hand-over: their SIGCHLD went to the old process.
+        self.reap();
+        self.window_state_dirty = true;
+        Ok(())
     }
 
-    fn decode_state(&mut self, state: &[u8]) -> Option<()> {
-        let mut r = In(state);
-        if r.take(4)? != MAGIC || r.u8()? != FORMAT {
-            return None;
-        }
+    fn decode_state(&mut self, r: &mut In<'_>, taken: &mut Vec<u32>) -> Option<()> {
         self.next_id = r.u32()?;
         self.next_window = r.u32()?;
         self.last_window = r.u32()?;
@@ -254,24 +316,15 @@ impl Daemon {
             let history = r.bytes()?;
             let config = self.term_config();
             let budgets = self.session_budgets();
-            let Some(term) = Terminal::restore(config.clone(), snap, &mut ferma_core::NoScrollback) else {
-                log!("session {id}: its screen cannot be read; it goes on blank");
-                continue;
-            };
-            let pty = if fd >= 0 {
-                match ferma_pty::Pty::adopt(fd, pid) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        log!("session {id}: {e}");
-                        continue;
-                    }
-                }
-            } else {
-                ferma_pty::Pty::closed(pid)
-            };
             let worker = Some(self.worker.clone());
-            let history = History::take_over(id as u64, history_dir.clone(), budgets, worker.clone(), history)
+            let mut history = History::take_over(id as u64, history_dir.clone(), budgets, worker.clone(), history)
                 .unwrap_or_else(|| History::new(id as u64, history_dir, budgets, worker));
+            // Rows a smaller hot history of this version does not hold go to the warm tier.
+            let term = Terminal::restore(config.clone(), snap, &mut history).unwrap_or_else(|| {
+                log!("session {id}: its screen cannot be read; it goes on blank");
+                Terminal::new(80, 24, config.clone())
+            });
+            let Some(pty) = adopt_pty(id, fd, pid) else { continue };
             let kill = match kill {
                 0 => None,
                 k => Some(Kill {
@@ -317,17 +370,132 @@ impl Daemon {
                 paste_waiters: Vec::new(),
                 last_shown: now,
             };
-            let slot = insert(&mut self.sessions, s);
-            if fd >= 0 {
-                self.poll.registry().register(&mut SourceFd(&fd), session_token(slot), Interest::READABLE).ok()?;
-                self.more.push(slot);
-                self.pty_write(slot);
-            }
+            self.install_taken(s, fd);
+            taken.push(id);
             log!("session {id} taken over");
         }
-        self.window_state_dirty = true;
         Some(())
     }
+
+    /// A session whose state was lost on the way: its program and terminal go on, with
+    /// a blank screen and no history.
+    fn adopt_blank(&mut self, id: u32, fd: i32, pid: i32) {
+        let Some(pty) = adopt_pty(id, fd, pid) else { return };
+        let config = self.term_config();
+        let history_dir = self
+            .settings
+            .history_root
+            .as_ref()
+            .map(|r| r.join(format!("{}-{id}", std::process::id())))
+            .unwrap_or_default();
+        let budgets = self.session_budgets();
+        let now = Instant::now();
+        let s = Session {
+            id,
+            pty,
+            term: Terminal::new(80, 24, config.clone()),
+            history: History::new(id as u64, history_dir, budgets, Some(self.worker.clone())),
+            name: String::new(),
+            title: String::new(),
+            cwd: String::new(),
+            start_cwd: ferma_pty::home_dir(),
+            command: String::from("(continued after an update)"),
+            default_shell: false,
+            status: Status::Unknown,
+            source: Source::Heuristic,
+            status_message: String::new(),
+            exit_code: None,
+            kill: None,
+            started: SystemTime::now(),
+            last_output: now,
+            last_input: now - Duration::from_secs(60),
+            idle_armed: false,
+            trim_armed: false,
+            activity: false,
+            attention: false,
+            sync_since: None,
+            eof: false,
+            writeq: Default::default(),
+            write_registered: false,
+            changed: true,
+            bytes_read: 0,
+            panics: 0,
+            config,
+            paste_waiters: Vec::new(),
+            last_shown: now,
+        };
+        self.install_taken(s, fd);
+        log!("session {id} taken over without its state");
+    }
+
+    fn install_taken(&mut self, s: Session, fd: i32) {
+        let slot = insert(&mut self.sessions, s);
+        if fd >= 0 {
+            if let Err(e) = self.poll.registry().register(&mut SourceFd(&fd), session_token(slot), Interest::READABLE) {
+                log!("session: {e}");
+            }
+            self.more.push(slot);
+            self.pty_write(slot);
+        }
+    }
+}
+
+/// The terminal of a session handed over, or None when its descriptor is gone (the
+/// session is then dropped: nothing would read or write it).
+fn adopt_pty(id: u32, fd: i32, pid: i32) -> Option<ferma_pty::Pty> {
+    if fd < 0 {
+        return Some(ferma_pty::Pty::closed(pid));
+    }
+    match ferma_pty::Pty::adopt(fd, pid) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            log!("session {id}: {e}");
+            None
+        }
+    }
+}
+
+/// The formats a program reads, by `--state-formats`: a fermad reads ours or it is not
+/// handed anything. Waits at most two seconds for the answer.
+fn check_target(path: &Path) -> io::Result<()> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(path)
+        .arg("--state-formats")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let end = Instant::now() + Duration::from_secs(2);
+    while child.try_wait()?.is_none() {
+        if Instant::now() >= end {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::other(format!("{} does not answer --state-formats", path.display())));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let mut out = String::new();
+    child.stdout.take().map(|mut o| o.read_to_string(&mut out));
+    let reads = |name: &str, ours: u8| {
+        let mut words = out.split_whitespace();
+        while let Some(w) = words.next() {
+            if w == name {
+                return words.next().and_then(|v| v.parse::<u8>().ok()).is_some_and(|v| v >= ours);
+            }
+        }
+        false
+    };
+    if reads("FRMD", FORMAT) && reads("FRMS", ferma_core::SNAPSHOT_FORMAT) && reads("FRMY", ferma_history::STATE_FORMAT)
+    {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("{} cannot take these sessions over", path.display())))
+    }
+}
+
+/// What `fermad --state-formats` prints.
+pub fn state_formats() -> String {
+    format!("FRMD {FORMAT} FRMS {} FRMY {}", ferma_core::SNAPSHOT_FORMAT, ferma_history::STATE_FORMAT)
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {

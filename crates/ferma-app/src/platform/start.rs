@@ -290,14 +290,19 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
         Ok(c) => c,
         Err(e) => fatal(mtm, &format!("fermad does not answer: {e}")),
     };
-    // FR-SES-10: a fermad other than the one in this app (an update, another
-    // protocol version) hands its sessions to ours; the sessions go on.
+    // FR-SES-10: an older fermad than the one in this app (an update) hands its
+    // sessions to ours; the sessions go on. Never the other way: an older Ferma opened
+    // next to a newer fermad uses it as it is.
     let ours = daemon.canonicalize().map(|p| ferma_client::build_of(&p)).unwrap_or_default();
     let hello = conn.hello_build(ClientKind::Window);
-    let stale = match &hello {
-        Ok((_, build)) => !ours.is_empty() && *build != ours,
-        Err(_) => true,
-    };
+    let stale = ferma_client::should_hand_over(
+        &hello.as_ref().map(Clone::clone).map_err(ToString::to_string),
+        &ours,
+        &ferma_client::release(),
+    );
+    if hello.is_err() && !stale {
+        fatal(mtm, &hello.err().map_or_else(String::new, |e| e.to_string()));
+    }
     if stale {
         drop(conn);
         conn = match ferma_client::upgrade(&socket, &daemon).and_then(|()| Conn::connect(&socket)) {

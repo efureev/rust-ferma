@@ -19,7 +19,9 @@ use crate::grid::{Grid, RowFlags};
 use crate::style::{Attrs, Color, ColorKind, Style, StyleId, UnderlineStyle};
 
 const MAGIC: &[u8; 4] = b"FRMS";
-const FORMAT: u8 = 1;
+/// Version of the snapshot layout; a newer core reads every older one.
+pub const SNAPSHOT_FORMAT: u8 = 1;
+const FORMAT: u8 = SNAPSHOT_FORMAT;
 
 /// SGR that sets exactly `style`, starting from a reset.
 pub(crate) fn write_sgr(out: &mut Vec<u8>, s: &Style) {

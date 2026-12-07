@@ -16,11 +16,14 @@ cd "$(dirname "$0")/.."
 if [ "${SIGN_ID:--}" != - ]; then
   export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
 fi
-cargo build --release -p ferma-app -p ferma-daemon -p fermactl
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # CFBundleVersion is a number (the count of commits), as Apple wants; About Ferma shows
 # the commit from FermaCommit, with + when the tree has changes or new files.
 build=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+# The same number goes into the programs: a window hands sessions only to a newer
+# fermad (FR-SES-10).
+export FERMA_BUILD=$build
+cargo build --release -p ferma-app -p ferma-daemon -p fermactl
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 [ -z "$(git status --porcelain 2>/dev/null)" ] || commit="$commit+"
 app=target/Ferma.app

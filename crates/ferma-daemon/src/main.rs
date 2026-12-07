@@ -84,6 +84,11 @@ fn main() {
             "--resume" => state = args.next().map(PathBuf::from),
             "--lock-fd" => lock_fd = Some(fd(args.next())),
             "--listener-fd" => listener_fd = Some(fd(args.next())),
+            "--state-formats" => {
+                // FR-SES-10: what a hand-over from another fermad may give this one.
+                println!("{}", daemon::state_formats());
+                return;
+            }
             "--version" => {
                 println!("fermad {}", env!("CARGO_PKG_VERSION"));
                 return;

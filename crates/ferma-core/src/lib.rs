@@ -17,5 +17,6 @@ pub use grid::RowFlags;
 pub use style::{Attrs, Color, ColorKind, Style, StyleId, StyleTable, UnderlineStyle};
 pub use tables::{GraphemeTable, Link, LinkTable, cells_to_text};
 pub use term::{
-    Config, CursorShape, CursorView, Event, EvictedRow, Modes, NoScrollback, OSC_BUFFER, Scrollback, Terminal,
+    Config, CursorShape, CursorView, Event, EvictedRow, Modes, NoScrollback, OSC_BUFFER, SNAPSHOT_FORMAT, Scrollback,
+    Terminal,
 };

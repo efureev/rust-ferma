@@ -121,14 +121,44 @@ pub fn socket_path() -> PathBuf {
     ferma_pty::user_temp_dir().join("ferma").join(SOCKET_NAME)
 }
 
-/// `fermad` next to the running executable, or `$FERMA_DAEMON`.
-/// What a fermad program file is: its inode and change time. A rebuilt or reinstalled
-/// fermad has another; fermad reports its own in `Welcome` (FR-SES-10).
+/// What a fermad program file is: its inode, modification time and size. A rebuilt or
+/// reinstalled fermad has another; fermad reports its own in `Welcome` (FR-SES-10).
 pub fn build_of(path: &Path) -> String {
     use std::os::unix::fs::MetadataExt;
     match std::fs::metadata(path) {
-        Ok(m) => format!("{}:{}.{}", m.ino(), m.ctime(), m.ctime_nsec()),
+        // Not ctime: chmod or extended attributes change it without changing the program.
+        Ok(m) => format!("{}:{}.{}:{}", m.ino(), m.mtime(), m.mtime_nsec(), m.size()),
         Err(_) => String::new(),
+    }
+}
+
+/// `version+build` of this program: the crate version and the build number bundle.sh
+/// gives (the commit count; 0 for a plain cargo build). fermad reports its own in
+/// `Welcome`; a window hands sessions only to a newer fermad (FR-SES-10).
+pub fn release() -> String {
+    format!("{}+{}", env!("CARGO_PKG_VERSION"), option_env!("FERMA_BUILD").unwrap_or("0"))
+}
+
+/// Orders `release` strings: (major, minor, patch, build).
+pub fn release_key(s: &str) -> (u64, u64, u64, u64) {
+    let (version, build) = s.split_once('+').unwrap_or((s, "0"));
+    let mut v = version.split('.').map(|p| p.parse::<u64>().unwrap_or(0));
+    (v.next().unwrap_or(0), v.next().unwrap_or(0), v.next().unwrap_or(0), build.parse().unwrap_or(0))
+}
+
+/// Whether a window should ask the fermad it reached to hand its sessions to the
+/// window's own fermad (FR-SES-10): only one that is older. `hello` is what `Hello`
+/// got back ((release, build) or the error of another protocol version); `ours` is the
+/// build of the window's own fermad, `own` the window's release.
+pub fn should_hand_over(hello: &Result<(String, String), String>, ours: &str, own: &str) -> bool {
+    match hello {
+        Ok((release, build)) => !ours.is_empty() && build != ours && release_key(release) < release_key(own),
+        // "... (version N)": hand over only to a newer protocol.
+        Err(text) => text
+            .rsplit_once("(version ")
+            .and_then(|(_, v)| v.split(')').next())
+            .and_then(|v| v.parse::<u16>().ok())
+            .is_some_and(|v| v < VERSION),
     }
 }
 
@@ -150,6 +180,7 @@ pub fn upgrade(socket: &Path, daemon: &Path) -> io::Result<()> {
     c.stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     loop {
         match c.recv() {
+            Ok(Msg::Error { text }) => return Err(io::Error::other(text.to_string())),
             Ok(_) => {}
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {
                 return Err(io::Error::other("fermad did not hand over; it goes on as it was"));
@@ -172,6 +203,7 @@ pub fn upgrade(socket: &Path, daemon: &Path) -> io::Result<()> {
     }
 }
 
+/// `fermad` next to the running executable, or `$FERMA_DAEMON`.
 pub fn daemon_path() -> PathBuf {
     if let Some(p) = std::env::var_os("FERMA_DAEMON") {
         return PathBuf::from(p);

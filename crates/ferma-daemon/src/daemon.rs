@@ -251,7 +251,7 @@ pub struct Daemon {
     /// What this fermad runs (see `ferma_client::build_of`), sent in `Welcome`.
     build: String,
     /// A client asked for a hand-over to this program; done once replies are out.
-    upgrade_to: Option<PathBuf>,
+    upgrade_to: Option<(usize, PathBuf)>,
 }
 
 fn session_token(slot: usize) -> Token {
@@ -272,6 +272,7 @@ macro_rules! log {
 }
 
 mod handover;
+pub use handover::state_formats;
 
 fn insert<T>(v: &mut Vec<Option<T>>, item: T) -> usize {
     match v.iter().position(Option::is_none) {
@@ -395,9 +396,11 @@ impl Daemon {
             self.maintenance(Instant::now());
             self.send_frames(Instant::now());
             self.flush_clients();
-            if let Some(path) = self.upgrade_to.take() {
-                // Returns only when the exec failed; this fermad goes on.
-                let _ = self.upgrade(&path);
+            if let Some((slot, path)) = self.upgrade_to.take() {
+                // Returns only when the exec failed; this fermad goes on and says why.
+                let e = self.upgrade(&path);
+                self.reply_error(slot, &format!("the hand-over did not happen: {e}"));
+                self.flush_clients();
             }
             if self.should_exit() {
                 log!("no sessions and no clients; exiting");
@@ -659,7 +662,7 @@ impl Daemon {
                 let build = std::mem::take(&mut self.build);
                 if let Some(c) = self.client(slot) {
                     c.kind = Some(kind);
-                    c.send(&Msg::Welcome { version: VERSION, daemon: env!("CARGO_PKG_VERSION"), build: &build });
+                    c.send(&Msg::Welcome { version: VERSION, daemon: &ferma_client::release(), build: &build });
                 }
                 self.build = build;
             }
@@ -953,9 +956,13 @@ impl Daemon {
                     self.reply_error(slot, &format!("{} is not a program", path.display()));
                     return;
                 }
+                if self.stopping.is_some() || self.quit {
+                    self.reply_error(slot, "fermad is stopping");
+                    return;
+                }
                 log!("hand-over to {} requested", path.display());
                 self.reply(slot, &Msg::Done);
-                self.upgrade_to = Some(path);
+                self.upgrade_to = Some((slot, path));
             }
             Msg::Shutdown => {
                 log!("shutdown requested");

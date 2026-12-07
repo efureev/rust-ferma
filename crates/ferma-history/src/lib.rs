@@ -47,7 +47,7 @@ const CACHE_BLOCKS: usize = 4;
 const MAX_COLD_BLOCKS: usize = 64 * 1024;
 /// State handed to a new fermad (FR-SES-10).
 const STATE_MAGIC: &[u8; 4] = b"FRMY";
-const STATE_FORMAT: u8 = 1;
+pub const STATE_FORMAT: u8 = 1;
 /// Text shown for rows whose block is lost (NFR-REL-6).
 pub const LOST_ROW: &str = "\x1b[2m[part of the history is unavailable]\x1b[0m";
 
@@ -134,6 +134,8 @@ struct Shared {
 pub struct Worker {
     tx: SyncSender<Job>,
     shared: Arc<Mutex<Shared>>,
+    /// Jobs queued and not done yet; a hand-over waits for none (FR-SES-10).
+    pending: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Worker {
@@ -143,11 +145,19 @@ impl Worker {
         let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(32);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let out = Arc::clone(&shared);
+        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let done = Arc::clone(&pending);
         std::thread::Builder::new()
             .name("ferma-history".into())
-            .spawn(move || run_worker(rx, out, wake))
+            .spawn(move || run_worker(rx, out, wake, done))
             .expect("history thread");
-        Worker { tx, shared }
+        Worker { tx, shared, pending }
+    }
+
+    /// No job queued or running and no deletion waiting: the files are as the
+    /// sessions know them.
+    pub fn idle(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::Acquire) == 0 && self.lock().removals.is_empty()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
@@ -179,7 +189,9 @@ impl Worker {
     /// its queue is full the deletion waits in `removals` (never blocks the I/O thread).
     fn remove(&self, path: PathBuf) {
         match self.tx.try_send(Job::Remove(path)) {
-            Ok(()) => {}
+            Ok(()) => {
+                self.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            }
             Err(TrySendError::Full(Job::Remove(p))) => self.lock().removals.push(p),
             Err(TrySendError::Disconnected(Job::Remove(p))) => remove_path(&p),
             Err(_) => unreachable!("a remove job comes back as a remove job"),
@@ -226,7 +238,21 @@ impl Recompress {
     }
 }
 
-fn run_worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, wake: Box<dyn Fn() + Send>) {
+/// Counts a job as done when the iteration that took it ends, `continue` included.
+struct JobDone<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for JobDone<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+fn run_worker(
+    rx: Receiver<Job>,
+    shared: Arc<Mutex<Shared>>,
+    wake: Box<dyn Fn() + Send>,
+    pending: Arc<std::sync::atomic::AtomicUsize>,
+) {
     let mut open: Option<(PathBuf, File)> = None;
     let mut work = Recompress::new();
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -241,6 +267,7 @@ fn run_worker(rx: Receiver<Job>, shared: Arc<Mutex<Shared>>, wake: Box<dyn Fn() 
         }
     };
     while let Ok(job) = rx.recv() {
+        let _done = JobDone(&pending);
         removals(&mut open);
         match job {
             Job::Write { owner, generation, dir, segment, first, rows, raw_len, lz4 } => {
@@ -751,6 +778,7 @@ impl History {
         };
         match worker.tx.try_send(job) {
             Ok(()) => {
+                worker.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 self.on_disk = true;
                 self.segment_bytes += b.lz4.len() as u64;
                 self.moving.push_back(b);

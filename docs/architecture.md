@@ -163,29 +163,36 @@ message and exits. Without the variables it exits immediately with code 0 (FR-AG
 
 A newer `fermad` takes every session over from the running one; the programs never notice.
 
-1. A client sends `Upgrade { path }`. It is accepted before `Hello` and never changes, so a client of any protocol
-   version can ask an older `fermad` to make way for its own. `fermactl upgrade` sends it with the `fermad` next to
-   it and waits until `fermad` answers as that program: `Welcome` carries the inode and change time of the program
-   file (`ferma_client::build_of`).
-2. `fermad` lets every parser come to rest (`Terminal::at_rest`), then writes a state file next to the socket (0600):
-   windows and the order of their tabs, and for each session its metadata, the PTY master and the pid, the screen
-   snapshot (`Terminal::snapshot`), the history (`History::hand_over`: cold index, warm blocks including those on
-   their way to disk, the block being built) and the input not yet written.
-3. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
+1. A client sends `Upgrade { path }`. It is accepted before `Hello` and never changes, so from protocol 8 on a client of
+   any version can ask an older `fermad` to make way for its own (a `fermad` of protocol 7 does not know it: that one
+   last update goes through NFR-REL-7). `fermactl upgrade` sends it with the `fermad` next to it and waits until
+   `fermad` answers as that program: `Welcome` carries its release (`0.1.0+<build>`, the build number from
+   `scripts/bundle.sh`) and the inode, modification time and size of its program file (`ferma_client::build_of`).
+2. `fermad` asks the program for `--state-formats` and refuses one that does not read every format it writes (another
+   program, an older `fermad`): the requester gets an error and nothing changes.
+3. It lets every parser come to rest (`Terminal::at_rest`) and acts on what they produced (replies to the programs,
+   titles, bells), waits for the history thread to finish its writes and deletions (`Worker::idle`, at most 2 s) and
+   writes a state file next to the socket (0600). The file starts with the id, PTY master and pid of every session, a
+   part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
+   snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written.
+4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
-   its children (their exit codes come by `waitpid` on the pid), the lock is never released and the socket keeps
-   accepting connections.
-4. The new `fermad` rebuilds the sessions (`Terminal::restore` replays the screens; `History::take_over`), keeps the
-   history folders and deletes the state file. Clients lose their connections and connect again.
+   its children, the lock is never released and the socket keeps accepting connections.
+5. The new `fermad` rebuilds the sessions: `History::take_over` first, then `Terminal::restore` replays the screen
+   with the history as the place for rows a smaller hot history does not hold. A session it cannot read goes on with a
+   blank screen; a file it cannot read past the first part gives every session a blank screen; none is left without an
+   owner. It collects programs that ended meanwhile (their SIGCHLD went to the old process), keeps the history folders
+   and deletes the state file. Clients lose their connections and connect again.
 
 The screens travel as terminal output (text, SGR, OSC 8, cursor moves) plus a short versioned header, so a newer core
-reads them whatever its cells look like. If the exec fails, the descriptors close on exec again, the file goes and the
-old `fermad` goes on. Lost on the way: a sequence half-read at that moment and the link of an erased cell.
+reads them whatever its cells look like. If the exec fails, the descriptors close on exec again, the file goes, the
+requester gets an error and the old `fermad` goes on. Lost on the way: a sequence half-read at that moment and the
+link of an erased cell.
 
-The window asks for it itself: at start it compares the `build` in `Welcome` with the `fermad` in its own bundle and,
-when they differ (an update) or the protocol versions differ, sends `Upgrade` before going on. An open window that
-loses its connection connects again in the background for up to 10 s and shows the same tab group by its number,
-which the hand-over keeps.
+The window asks for it itself, and only of an older `fermad`: at start it compares the release in `Welcome` with its
+own and the build with the `fermad` in its bundle (`ferma_client::should_hand_over`); an older Ferma next to a newer
+`fermad` uses it as it is. An open window that loses its connection connects again in the background for up to 10 s
+and shows the same tab group by its number, which the hand-over keeps.
 
 ## 5. Protocol (ferma-proto)
 
