@@ -847,10 +847,12 @@ impl History {
                     self.first = self.first.max(entry.first + entry.rows as u64);
                 }
                 (None, err) => {
-                    // NFR-REL-5: the disk failed. Stop writing; the block stays in memory.
-                    self.budgets.disk = false;
-                    let (error, full) = err.unwrap_or_default();
-                    self.warning = Some(Warning::DiskFailed { error, full });
+                    // NFR-REL-5: the disk failed. Stop writing; the block stays in memory. Told
+                    // once: the blocks queued before the first failure fail one by one after it.
+                    if std::mem::replace(&mut self.budgets.disk, false) {
+                        let (error, full) = err.unwrap_or_default();
+                        self.warning = Some(Warning::DiskFailed { error, full });
+                    }
                     if let Some(b) = moved {
                         self.warm_bytes += b.size();
                         let at = self.warm.iter().position(|x| x.first > b.first).unwrap_or(self.warm.len());

@@ -943,18 +943,22 @@ impl Daemon {
                     tabs.insert(at, session);
                     self.last_window = id;
                     self.activate(session);
+                    self.tell_window_again(id);
                 }
             }
             Msg::WindowClose { into } => self.close_window(slot, into),
             Msg::ReloadSettings => self.reload_settings(),
             // NFR-REL-5: the user freed space or fixed the folder; disk history allowed by
             // the settings is tried again.
+            // The failure is answered either way: told no more, even when the settings have
+            // turned the disk off since.
             Msg::RetryDisk => {
-                if self.settings.budgets.disk && self.settings.history_root.is_some() {
-                    for s in self.sessions.iter_mut().flatten() {
+                let allowed = self.settings.budgets.disk && self.settings.history_root.is_some();
+                for s in self.sessions.iter_mut().flatten() {
+                    if allowed {
                         s.history.retry_disk();
-                        s.disk_notice = None;
                     }
+                    s.disk_notice = None;
                 }
             }
             Msg::Appearance { dark } => {
@@ -1206,6 +1210,7 @@ impl Daemon {
         let tabs = std::mem::take(&mut self.windows[me].tabs);
         let target_id = self.windows[target].id;
         self.windows[target].tabs.extend(tabs);
+        self.tell_window_again(target_id);
         self.windows.retain(|w| w.id != my_id);
         if self.last_window == my_id {
             self.last_window = target_id;
@@ -1215,6 +1220,15 @@ impl Daemon {
             c.view = None;
         }
         self.window_state_dirty = true;
+    }
+
+    /// A window got tabs from another: after its next tab list it hears what their histories
+    /// still have to say (NFR-REL-5), as the window they came from did.
+    fn tell_window_again(&mut self, window: u32) {
+        let client = self.win(window).and_then(|w| self.windows[w].client);
+        if let Some(c) = client.and_then(|c| self.clients[c].as_mut()) {
+            c.notices_pending = true;
+        }
     }
 
     /// The tab list goes to windows that are not far behind; a window that is
@@ -1504,6 +1518,12 @@ impl Daemon {
             log!("settings: {w}");
         }
         self.settings.apply_config(&config);
+        // History no longer goes to disk: a disk failure is no longer anything to do about.
+        if !self.settings.budgets.disk {
+            for s in self.sessions.iter_mut().flatten() {
+                s.disk_notice = None;
+            }
+        }
         self.push_colors();
         self.enforce_warm_total();
         self.enforce_cold_total();

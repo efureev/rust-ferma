@@ -1688,7 +1688,9 @@ fn a_disk_failure_with_no_window_is_told_to_the_next_window() {
     lock(0o500);
     let mut c = d.conn(ClientKind::Ctl);
     let id = new_session(&mut c, &["sh", "-c", "head -c 2000000 /dev/urandom | od -vAn -tx1; sleep 60"]);
-    wait_for("the output", Duration::from_secs(30), || counter(&mut c, &format!("session.{id}.output_bytes")) > 5_000_000);
+    wait_for("the output", Duration::from_secs(30), || {
+        counter(&mut c, &format!("session.{id}.output_bytes")) > 5_000_000
+    });
     std::thread::sleep(Duration::from_millis(500));
     let window = |d: &Daemon| {
         let mut w = d.conn(ClientKind::Window);
@@ -1728,4 +1730,74 @@ fn a_disk_failure_with_no_window_is_told_to_the_next_window() {
     std::thread::sleep(Duration::from_millis(300));
     let (_w, _, notice_at) = window(&d);
     assert!(notice_at.is_none(), "told again after the retry");
+}
+
+#[test]
+fn a_disk_failure_goes_with_its_tab_and_ends_with_the_retry() {
+    // NFR-REL-5, review round 6: a window that takes the tabs of a closed one hears their
+    // disk failure; a retry ends it even when the settings turned the disk off since.
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start_with(&[], "[history]\nwarm_mb = 1\n");
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    std::fs::create_dir_all(&cache).unwrap();
+    for e in std::fs::read_dir(&cache).unwrap().flatten() {
+        std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let notice = |w: &mut Conn, id: u32| {
+        w.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            match w.recv() {
+                Ok(Msg::SessionEvent { session, event: Event::Notice { .. } }) if session == id => return true,
+                Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("the window lost its connection: {e}"),
+            }
+        }
+        false
+    };
+    // Window A with a quiet tab, window B with the tab whose history fails.
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    b.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    std::thread::sleep(Duration::from_millis(300));
+    let id = {
+        let mut l = ListBuf::default();
+        for a in ["sh", "-c", "head -c 2000000 /dev/urandom | od -vAn -tx1; sleep 60"] {
+            l.push_str(a);
+        }
+        b.send(&Msg::New { cwd: "/tmp", name: "", argv: l.as_list(), cols: 40, rows: 10 }).unwrap();
+        loop {
+            if let Ok(Msg::Created { session }) = b.recv() {
+                break session;
+            }
+        }
+    };
+    assert!(notice(&mut b, id), "window B hears the failure");
+    // Every window hears the first notice (it is for B's tab): A reads it all away first.
+    a.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    while let Ok(m) = a.recv() {
+        if let Msg::Screen(_) = m {
+            a.send(&Msg::FrameReady).unwrap();
+        }
+    }
+    b.send(&Msg::WindowClose { into: 0 }).unwrap();
+    assert!(notice(&mut a, id), "window A, which took the tab, hears it too");
+    // The disk turned off in the settings, then Try the disk again: told no more.
+    std::fs::write(d.dir.join("config.toml"), "[history]\nwarm_mb = 1\ndisk = false\n").unwrap();
+    // From one connection, so that fermad reads the settings before the retry.
+    a.send(&Msg::ReloadSettings).unwrap();
+    a.send(&Msg::RetryDisk).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    // The next window takes A's tabs, the failed one among them.
+    drop(a);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut e = d.conn(ClientKind::Window);
+    e.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    assert!(!notice(&mut e, id), "no failure left to tell");
 }
