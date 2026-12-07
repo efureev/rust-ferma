@@ -15,8 +15,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   that app only shows files (an editor or IDE, Preview, TextEdit and others) and its signature holds; otherwise, and
   for projects and files that run themselves, in the editor of the `editor` setting (FR-IN-11,
   [docs/settings.md](docs/settings.md#links-and-paths)).
-- **Bell** (FR-VT-12). BEL flashes its tab for 0.4 s. The `bell_sound` setting (Settings → Notifications → Bell) plays the alert
-  sound too, at most once a second and only in the window that shows the tab.
+- **Bell** (FR-VT-12). BEL flashes its tab for 0.4 s. The `bell_sound` setting (Settings → Notifications → Bell)
+  plays the alert sound too, at most once a second and only in the window that shows the tab.
 - **Clear messages in the window** (NFR-REL-5, NFR-REL-7). A message at the bottom of the window says what happened
   and what to do, with a button where one helps: start `fermad` again after it stopped, retry a history disk that
   failed or is full, open the storage settings, open a settings file with an error. A disk failure that happened
