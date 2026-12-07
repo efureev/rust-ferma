@@ -1764,7 +1764,6 @@ fn a_disk_failure_goes_with_its_tab_and_ends_with_the_retry() {
     let mut b = d.conn(ClientKind::Window);
     b.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     b.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
-    let mut c = d.conn(ClientKind::Ctl);
     std::thread::sleep(Duration::from_millis(300));
     let id = {
         let mut l = ListBuf::default();
