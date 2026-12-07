@@ -652,7 +652,9 @@ fn one_bell_one_sound_in_two_windows() -> Vec<Step> {
             c.hello(ferma_proto::ClientKind::Ctl).unwrap();
             c.send(&ferma_proto::Msg::Input { session: first_tab(), bytes: b"printf '\\a'\n" }).unwrap();
         }),
-        until("its tab lit", move || app::seen().first().is_some_and(|w| !w.flashing.is_empty())),
+        // The second window may cover the first, which then lights nothing (no frames for a
+        // window nobody sees): the sound is what is counted.
+        until("the sound", || app::BEEPS.load(Relaxed) > MARK.get()),
         pause(300),
         check("one sound, not one per window", || app::BEEPS.load(Relaxed) == MARK.get() + 1),
     ]
