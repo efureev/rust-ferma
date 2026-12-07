@@ -42,9 +42,10 @@ Ferma's column is the release build of 0.1.3 (dffe20d), as in the other setups. 
 (b8dd39d, `scripts/bundle.sh`, release, no debug settings), two runs: every benchmark within 1–3 ms of the column
 (`scrolling_fullscreen` 3 ms, regions 86–157 ms); what came since 0.1.3 does not touch reading output.
 
-Scrolling inside a region was made 20 times faster on 2026-12-07 (rows move by slot number, memory-model.md, 4): with
-that build all four `scrolling_*_region` benchmarks take 15 ms, ahead of Alacritty and Warp, 1.25 times Ghostty; the
-other benchmarks as in the column (testing.md, 2.1). The column keeps 0.1.3 until the next release.
+Scrolling inside a region was made 6–10 times faster end to end (11–20 times in the core) on 2026-12-07 (rows move by
+slot number, memory-model.md, 4): with that build all four `scrolling_*_region` benchmarks take 15 ms, ahead of
+Alacritty and Warp, 1.25 times Ghostty; the other benchmarks as in the column (testing.md, 2.1). The column keeps
+0.1.3 until the next release.
 
 What a number covers: the time until the terminal has *read* the output. For Ferma that is `fermad` reading and parsing
 it into the screen and the history; the window draws separately and may skip frames. Warp's number is its terminal
@@ -59,8 +60,8 @@ run with `--alacritty-app`.
 
 - **Scrolling inside a region** (`DECSTBM`; how vim, less, tmux and full-screen programs scroll part of the screen):
   Ferma takes 88–158 ms per sample, Ghostty 12, Alacritty 16–39, Warp 23–34, iTerm2 1.7–2.9 s — 7 to 13 times Ghostty,
-  2 to 6 times Alacritty. NFR-PERF-2 ("no worse than Alacritty and Ghostty") is not met here; the roadmap has it
-  (section 1).
+  2 to 6 times Alacritty. NFR-PERF-2 ("no worse than Alacritty and Ghostty") was not met here with 0.1.3; since 191637f
+  the regions take 15 ms (above the table).
 - **Whole-screen updates** (`dense_cells`, `light_cells`, `medium_cells`, `unicode`): Ferma takes 1.25–3 times
   Ghostty, on a par with Alacritty, ahead of Warp and Terminal.
 - **Plain scrolling**: 40 ms against Ghostty's 17 and Alacritty's 19. **Cursor motion, full-screen scrolling and
