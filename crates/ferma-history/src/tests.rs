@@ -81,6 +81,36 @@ fn over_the_warm_budget_blocks_go_to_disk_and_back() {
 }
 
 #[test]
+fn a_failed_disk_is_reported_and_tried_again() {
+    // NFR-REL-5: the write fails (here a folder that cannot be created), the history stays
+    // in memory and says so once; after the user fixes it, a retry writes to disk again.
+    use std::os::unix::fs::PermissionsExt;
+    let parent = temp_dir("readonly");
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let dir = parent.join("h");
+    let worker = Worker::start(Box::new(|| {}));
+    let budgets = Budgets { warm: 64 * 1024, cold: 1 << 30, disk: true };
+    let mut h = History::new(12, dir.clone(), budgets, Some(worker));
+    feed(&mut h, 0..30_000);
+    settle(&mut h);
+    match h.warning.take() {
+        Some(Warning::DiskFailed { error, full }) => assert!(!full && !error.is_empty(), "{error}"),
+        w => panic!("expected a disk failure, got {w:?}"),
+    }
+    assert!(!h.disk_enabled() && h.cold.is_empty());
+    assert_eq!(text(&mut h, 5), "line 000005 tail", "the rows stay in memory");
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    h.retry_disk();
+    feed(&mut h, 30_000..60_000);
+    settle(&mut h);
+    assert!(h.disk_enabled() && !h.cold.is_empty(), "blocks go to disk again");
+    assert!(h.warning.is_none(), "{:?}", h.warning);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&parent);
+}
+
+#[test]
 fn a_damaged_block_reads_as_unavailable() {
     // NFR-REL-6.
     let dir = temp_dir("damaged");

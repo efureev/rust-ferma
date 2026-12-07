@@ -5,7 +5,7 @@ pub mod msg;
 pub mod screen;
 pub mod wire;
 
-pub use msg::{ClientKind, Event, List, ListBuf, Msg, SessionInfo, Span, Status, VERSION};
+pub use msg::{ClientKind, Event, List, ListBuf, Msg, Notice, SessionInfo, Span, Status, VERSION};
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};
 
@@ -68,6 +68,30 @@ mod tests {
         let list = sessions.as_list();
         let s = list.sessions().next().unwrap().unwrap();
         assert_eq!((s.id, s.name, s.status), (3, "агент", Status::Waiting));
+    }
+
+    #[test]
+    fn notices_and_a_retry_roundtrip() {
+        // NFR-REL-5: what fermad tells the window, and the window's answer.
+        for kind in [Notice::HistoryDiskFailed, Notice::HistoryDiskFull, Notice::HistoryDropped] {
+            roundtrip(&Msg::SessionEvent {
+                session: 4,
+                event: Event::Notice { kind, detail: "No space left on device" },
+            });
+        }
+        roundtrip(&Msg::RetryDisk);
+        // The byte that tells two kinds apart, set to a kind that does not exist.
+        let (mut a, mut bad) = (Vec::new(), Vec::new());
+        Msg::SessionEvent { session: 4, event: Event::Notice { kind: Notice::HistoryDiskFull, detail: "" } }
+            .encode(&mut a);
+        Msg::SessionEvent { session: 4, event: Event::Notice { kind: Notice::HistoryDropped, detail: "" } }
+            .encode(&mut bad);
+        let at = (0..a.len()).find(|&i| a[i] != bad[i]).unwrap();
+        bad[at] = 9;
+        let mut r = FrameReader::default();
+        r.read_from(&mut &bad[..]).unwrap();
+        let (t, p) = r.next_frame().unwrap().unwrap();
+        assert!(Msg::decode(t, p).is_err(), "an unknown notice is refused");
     }
 
     #[test]

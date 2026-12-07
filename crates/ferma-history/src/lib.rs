@@ -114,7 +114,18 @@ pub struct Written {
     entry: Option<Cold>,
     first: u64,
     rows: u32,
-    error: Option<String>,
+    /// Why the write failed, and whether the disk was full.
+    error: Option<(String, bool)>,
+}
+
+/// What the window tells the user about a history (NFR-REL-5), once per event.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Warning {
+    /// Writing to disk failed (`full`: no space or no quota left); the history stays in
+    /// memory within the warm budget until [`History::retry_disk`].
+    DiskFailed { error: String, full: bool },
+    /// The disk could not keep up with the output: the oldest rows were dropped.
+    DiskBehind,
 }
 
 /// State shared between sessions and the history thread.
@@ -292,7 +303,11 @@ fn run_worker(
                         rows,
                         error: None,
                     },
-                    Err(e) => Written { owner, generation, entry: None, first, rows, error: Some(e.to_string()) },
+                    Err(e) => {
+                        // ENOSPC and EDQUOT (macOS numbers): the user can free space.
+                        let full = e.kind() == io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(28 | 69));
+                        Written { owner, generation, entry: None, first, rows, error: Some((e.to_string(), full)) }
+                    }
                 };
                 {
                     let mut s = lock();
@@ -477,7 +492,8 @@ pub struct History {
     cache: VecDeque<Cached>,
     /// Blocks were handed to the worker since the last clear: files may exist.
     on_disk: bool,
-    pub warning: Option<String>,
+    /// What the window should be told; fermad takes it after each pass.
+    pub warning: Option<Warning>,
 }
 
 impl History {
@@ -660,6 +676,14 @@ impl History {
         self.cold_bytes
     }
 
+    /// After a disk failure (NFR-REL-5): blocks go to disk again, the user having freed space
+    /// or fixed the folder. Only when the history has a history thread at all.
+    pub fn retry_disk(&mut self) {
+        if self.worker.is_some() {
+            self.budgets.disk = true;
+        }
+    }
+
     /// History may go to disk (FR-HIS-4) and the disk has not failed.
     pub fn disk_enabled(&self) -> bool {
         self.budgets.disk && self.worker.is_some()
@@ -719,7 +743,7 @@ impl History {
                     self.warm_bytes -= b.size();
                     self.first = self.first.max(b.first + b.rows as u64);
                     self.recycle(b.lz4);
-                    self.warning = Some("the disk is behind; the oldest history was dropped".into());
+                    self.warning = Some(Warning::DiskBehind);
                     continue;
                 }
                 break;
@@ -825,7 +849,8 @@ impl History {
                 (None, err) => {
                     // NFR-REL-5: the disk failed. Stop writing; the block stays in memory.
                     self.budgets.disk = false;
-                    self.warning = Some(format!("history is kept in memory only: {}", err.unwrap_or_default()));
+                    let (error, full) = err.unwrap_or_default();
+                    self.warning = Some(Warning::DiskFailed { error, full });
                     if let Some(b) = moved {
                         self.warm_bytes += b.size();
                         let at = self.warm.iter().position(|x| x.first > b.first).unwrap_or(self.warm.len());

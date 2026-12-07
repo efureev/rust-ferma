@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 8;
+pub const VERSION: u16 = 9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -246,6 +246,34 @@ pub enum Event<'a> {
     Activity,
     /// `fermactl focus`: show this session.
     Focus,
+    /// Something the user should know and may act on (NFR-REL-5), with the system's words.
+    Notice {
+        kind: Notice,
+        detail: &'a str,
+    },
+}
+
+/// What a `Notice` is about; the window words it and offers what to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Notice {
+    /// Writing the history to disk failed; it stays in memory within its budget.
+    HistoryDiskFailed = 1,
+    /// The same because the disk is full.
+    HistoryDiskFull = 2,
+    /// The disk could not keep up: the oldest history was dropped.
+    HistoryDropped = 3,
+}
+
+impl Notice {
+    fn from_u8(v: u8) -> Result<Notice> {
+        Ok(match v {
+            1 => Notice::HistoryDiskFailed,
+            2 => Notice::HistoryDiskFull,
+            3 => Notice::HistoryDropped,
+            _ => return Err(ProtoError::BadValue),
+        })
+    }
 }
 
 impl<'a> Event<'a> {
@@ -281,6 +309,11 @@ impl<'a> Event<'a> {
             Event::Closed => put_u8(out, 8),
             Event::Activity => put_u8(out, 9),
             Event::Focus => put_u8(out, 10),
+            Event::Notice { kind, detail } => {
+                put_u8(out, 11);
+                put_u8(out, kind as u8);
+                put_str(out, detail);
+            }
         }
     }
 
@@ -296,6 +329,7 @@ impl<'a> Event<'a> {
             8 => Event::Closed,
             9 => Event::Activity,
             10 => Event::Focus,
+            11 => Event::Notice { kind: Notice::from_u8(d.u8()?)?, detail: d.str()? },
             _ => return Err(ProtoError::BadValue),
         })
     }
@@ -421,6 +455,8 @@ pub enum Msg<'a> {
     },
     /// The settings file changed: fermad reads it again (FR-CFG-3).
     ReloadSettings,
+    /// The user asks to write history to disk again after a failure (NFR-REL-5).
+    RetryDisk,
     /// The system appearance, for theme = "system" (FR-CFG-4).
     Appearance {
         dark: bool,
@@ -500,6 +536,7 @@ mod ty {
     pub const WINDOW_CLOSE: u16 = 27;
     /// Never renumbered (see `Msg::Upgrade`).
     pub const UPGRADE: u16 = 28;
+    pub const RETRY_DISK: u16 = 29;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -546,6 +583,7 @@ impl<'a> Msg<'a> {
             Msg::Shutdown => SHUTDOWN,
             Msg::Upgrade { .. } => UPGRADE,
             Msg::ReloadSettings => RELOAD_SETTINGS,
+            Msg::RetryDisk => RETRY_DISK,
             Msg::Appearance { .. } => APPEARANCE,
             Msg::TabToWindow { .. } => TAB_TO_WINDOW,
             Msg::WindowClose { .. } => WINDOW_CLOSE,
@@ -574,7 +612,8 @@ impl<'a> Msg<'a> {
             | Msg::FrameReady
             | Msg::Done
             | Msg::Shutdown
-            | Msg::ReloadSettings => {}
+            | Msg::ReloadSettings
+            | Msg::RetryDisk => {}
             Msg::New { cwd, name, argv, cols, rows } => {
                 put_str(out, cwd);
                 put_str(out, name);
@@ -703,6 +742,7 @@ impl<'a> Msg<'a> {
             DONE => Msg::Done,
             SHUTDOWN => Msg::Shutdown,
             RELOAD_SETTINGS => Msg::ReloadSettings,
+            RETRY_DISK => Msg::RetryDisk,
             APPEARANCE => Msg::Appearance { dark: d.u8()? != 0 },
             NEW => Msg::New { cwd: d.str()?, name: d.str()?, argv: List::decode(d)?, cols: d.u16()?, rows: d.u16()? },
             KILL => Msg::Kill { session: d.u32()? },

@@ -221,6 +221,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `FrameReady` | Frame credit |
 | `Copy { request, session, span }` | Get the selection text: absolute rows and columns, rectangular or not |
 | `ReloadSettings` | The settings file changed: read it again (section 6.7) |
+| `RetryDisk` | After a disk failure the user asks to write history to disk again (NFR-REL-5) |
 | `Appearance { dark }` | The system appearance, for `theme = "system"` (section 6.7) |
 | `Upgrade { path }` | Hand every session over to the `fermad` at `path`; accepted before `Hello` (section 4.8) |
 | `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Other, including `fermactl` commands |
@@ -229,7 +230,7 @@ is sent instead, so that the receiver does not drop the connection.
 |---|---|
 | `Welcome` | Protocol and `fermad` versions |
 | `WindowState { window, active, unclaimed, tabs }` | Tabs of this window: id, title, status, activity and attention marks; how many windows wait to be opened |
-| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus |
+| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped) |
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
 | `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |
@@ -364,6 +365,12 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
   line in a known editor; LaunchServices) or else the `editor` command a file, Finder a folder.
 
 ### 6.6 Notifications and Dock
+
+Messages in the window (NFR-REL-5, NFR-REL-7) take the bottom row: what happened, in the system's words where it has
+any, and buttons for what to do — "Start fermad" when fermad is gone and did not come back within 10 s, "Try the disk
+again" and "Storage…" for history the disk did not take, "Open the file" for a settings file with a problem, and ×.
+A message without a button closes with any key; one with a button stays until it is used or closed. The row under a
+message is not drawn.
 
 Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this
 the application is built as the Ferma.app bundle with an identifier. The Dock badge is `NSApp.dockTile` (FR-AG-6).

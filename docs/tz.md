@@ -279,7 +279,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-REL-2 | Panic while processing one session | that session's screen is reset, its process keeps running, other sessions unaffected |
 | NFR-REL-3 | Fuzzing of the parser and the core | 24 hours without panics before each release |
 | NFR-REL-4 | 1000 cycles of creating and closing a session | descriptors, processes and footprint return to the initial values |
-| NFR-REL-5 | Disk full or write error | history stays in memory within the budget, warning in the window, the session keeps working |
+| NFR-REL-5 | Disk full or write error | history stays in memory within the budget, a message in the window with the reason and "Try the disk again" (and Storage settings for a full disk), the session keeps working |
 | NFR-REL-6 | A history block or file is corrupted or deleted externally | in its place a mark "part of the history is unavailable", the rest of the history is readable, the session keeps working |
 | NFR-REL-7 | Incompatible protocol version | a clear message in the client, sessions are not interrupted |
 

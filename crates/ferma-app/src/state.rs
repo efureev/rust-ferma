@@ -46,6 +46,12 @@ pub enum Note {
     PasteTaken(u32),
     /// The session is gone (its tab was closed).
     Closed(u32),
+    /// fermad has something to tell about a session's history (NFR-REL-5).
+    Notice {
+        session: u32,
+        kind: ferma_proto::Notice,
+        detail: String,
+    },
     Error(String),
     Disconnected,
 }
@@ -116,6 +122,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                 Event::Clipboard(data) => Some(Note::Clipboard { session, data: data.to_vec() }),
                 Event::Focus => Some(Note::Focus(session)),
                 Event::Closed => Some(Note::Closed(session)),
+                Event::Notice { kind, detail } => Some(Note::Notice { session, kind, detail: detail.into() }),
                 _ => None,
             };
             if let Some(n) = note {

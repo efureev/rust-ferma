@@ -17,7 +17,10 @@ use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CAMetalLayer;
 
-use crate::draw::{self, CellSpan, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit, cursor_spot};
+use crate::draw::{
+    self, Banner, BannerAction, CellSpan, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit,
+    cursor_spot,
+};
 use crate::keys::{self, Key, Mods};
 use crate::links;
 use crate::state::{self, WindowInfo};
@@ -85,6 +88,8 @@ pub struct Seen {
     pub cursor_hidden: Option<bool>,
     pub settings_open: bool,
     pub banner: Option<String>,
+    /// The buttons of the message: label and centre in pixels.
+    pub banner_buttons: Vec<(String, f32, f32)>,
     /// Text of the screen rows of the active tab.
     pub screen: Vec<String>,
     /// Geometry in pixels: the grid origin, the cell, the tab bar height.
@@ -148,7 +153,18 @@ pub fn seen() -> Vec<Seen> {
                     background: a.theme.background.0,
                     cursor_hidden: a.cursor_layer.as_ref().map(|l| l.isHidden()),
                     settings_open: a.settings.is_some(),
-                    banner: a.banner.clone(),
+                    banner: a.banner.as_ref().map(|b| b.text.clone()),
+                    banner_buttons: a.banner.as_ref().map_or_else(Vec::new, |b| {
+                        let (ox, oy) = a.layout.grid_origin();
+                        let y = oy + (a.layout.rows.saturating_sub(1) as f32 + 0.5) * a.layout.cell_h;
+                        draw::banner_buttons(a.layout.cols, b)
+                            .into_iter()
+                            .map(|(x0, x1, act)| {
+                                let x = ox + (x0 + x1) as f32 / 2.0 * a.layout.cell_w;
+                                (act.map_or("×", BannerAction::label).to_string(), x, y)
+                            })
+                            .collect()
+                    }),
                     screen: (0..s.mirror.rows).map(|y| s.mirror.row_text(y)).collect(),
                     grid: a.layout.grid_origin(),
                     cell: (a.layout.cell_w, a.layout.cell_h),
@@ -284,7 +300,7 @@ pub fn open_new_window(adopt: u32) {
             Ok(c) => c,
             Err(e) => {
                 with(|a| {
-                    a.banner = Some(format!("cannot open a window: {e}"));
+                    a.banner = Some(Banner::text(format!("A new window could not reach fermad: {e}.")));
                     a.redraw(false);
                 });
                 return;
@@ -511,7 +527,7 @@ pub struct App {
     next_request: u32,
     copy_request: Option<u32>,
     sent_size: Option<(u32, u16, u16)>,
-    banner: Option<String>,
+    banner: Option<Banner>,
     last_notified: HashMap<u32, Instant>,
     mouse_button: Option<u8>,
     connected: bool,
@@ -603,7 +619,7 @@ impl App {
             next_request: 1,
             copy_request: None,
             sent_size: None,
-            banner: (!warnings.is_empty()).then(|| format!("settings: {}", warnings.join("; "))),
+            banner: (!warnings.is_empty()).then(|| settings_banner(&warnings)),
             last_notified: HashMap::new(),
             mouse_button: None,
             connected: true,
@@ -628,7 +644,7 @@ impl App {
         if self.closing || self.window_id == 0 {
             return;
         }
-        self.banner = Some("fermad restarted; connecting again…".into());
+        self.banner = Some(Banner::text("fermad restarted; connecting to it again…"));
         let wid = self.wid;
         let _ = std::thread::Builder::new().name("ferma-reconnect".into()).spawn(move || {
             let socket = ferma_client::socket_path();
@@ -653,7 +669,8 @@ impl App {
     fn reconnected(&mut self, conn: Option<ferma_client::Conn>) {
         let writer = conn.as_ref().and_then(|c| c.writer().ok());
         let (Some(conn), Some(writer)) = (conn, writer) else {
-            self.banner = Some("connection to fermad lost; restart Ferma".into());
+            self.banner = Some(fermad_gone());
+            self.redraw(false);
             return;
         };
         self.writer = writer;
@@ -673,7 +690,7 @@ impl App {
     pub fn send(&mut self, m: &Msg<'_>) {
         if self.connected && self.writer.send(m).is_err() {
             self.connected = false;
-            self.banner = Some("connection to fermad lost; restart Ferma".into());
+            self.banner = Some(fermad_gone());
         }
     }
 
@@ -928,7 +945,7 @@ impl App {
             focused: self.focused,
             cursor_on: !layered && !self.blink_off,
             marked: &self.marked,
-            banner: self.banner.as_deref(),
+            banner: self.banner.as_ref(),
             renaming: self.renaming.as_ref().map(|e| (e.id, e.text.as_str(), e.selected)),
             link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
             flash: &self.bell_flash,
@@ -978,12 +995,15 @@ impl App {
                         set_clipboard(&String::from_utf8_lossy(&data));
                         let n =
                             self.shared.lock().unwrap().tabs.iter().position(|t| t.id == session).map_or(0, |i| i + 1);
-                        self.banner =
-                            Some(format!("the program in tab {n} copied {} bytes to the clipboard", data.len()));
+                        self.banner = Some(Banner::text(format!(
+                            "The program in tab {n} copied {} bytes to the clipboard.",
+                            data.len()
+                        )));
                     }
                 }
                 Note::Confirm { session, what } => confirms.push((session, what)),
-                Note::Error(e) => self.banner = Some(e),
+                Note::Error(e) => self.banner = Some(Banner::text(e)),
+                Note::Notice { session, kind, detail } => self.history_notice(session, kind, &detail),
                 Note::Disconnected => {
                     self.connected = false;
                     self.reconnect();
@@ -1062,6 +1082,66 @@ impl App {
             for _ in 0..unclaimed {
                 open_new_window(0);
             }
+        }
+    }
+
+    /// NFR-REL-5: what fermad tells about the history of a tab of this window, as a message
+    /// that says what happened and what to do.
+    fn history_notice(&mut self, session: u32, kind: ferma_proto::Notice, detail: &str) {
+        let tab = {
+            let s = self.shared.lock().unwrap();
+            s.tabs.iter().position(|t| t.id == session).map(|i| (i + 1, s.tabs[i].title.clone()))
+        };
+        // A tab of another window: that window tells it.
+        let Some((n, title)) = tab else { return };
+        let short: String = title.chars().take(30).collect();
+        let who =
+            if short.len() < title.len() { format!("Tab {n} ({short}…)") } else { format!("Tab {n} ({title})") };
+        let mb = (self.config.warm_bytes >> 20).max(1);
+        use ferma_proto::Notice;
+        self.banner = Some(match kind {
+            Notice::HistoryDiskFull => Banner::with(
+                format!(
+                    "{who}: the disk is full; history stays in memory (up to {mb} MB, oldest rows dropped). Free some space, then try again."
+                ),
+                &[BannerAction::StorageSettings, BannerAction::RetryDisk],
+            ),
+            Notice::HistoryDiskFailed => Banner::with(
+                format!(
+                    "{who}: history can't be written to disk ({detail}); it stays in memory (up to {mb} MB, oldest rows dropped)."
+                ),
+                &[BannerAction::RetryDisk],
+            ),
+            Notice::HistoryDropped => {
+                Banner::text(format!("{who}: the disk is too slow for this output; the oldest history was dropped."))
+            }
+        });
+    }
+
+    /// A button of the message at the bottom was clicked.
+    fn banner_action(&mut self, a: BannerAction) {
+        match a {
+            BannerAction::StartFermad => {
+                self.banner = Some(Banner::text("Starting fermad…"));
+                let wid = self.wid;
+                let _ = std::thread::Builder::new().name("ferma-start".into()).spawn(move || {
+                    let (socket, daemon) = (ferma_client::socket_path(), ferma_client::daemon_path());
+                    let conn = ferma_client::Conn::connect_or_spawn(&socket, &daemon)
+                        .ok()
+                        .and_then(|mut c| c.hello(ferma_proto::ClientKind::Window).ok().map(|_| c));
+                    dispatch2::DispatchQueue::main().exec_async(move || {
+                        with_window(wid, |a| a.reconnected(conn));
+                    });
+                });
+            }
+            BannerAction::RetryDisk => {
+                self.send(&Msg::RetryDisk);
+                self.banner = None;
+            }
+            BannerAction::StorageSettings => {
+                run(vec!["/usr/bin/open".into(), "x-apple.systempreferences:com.apple.settings.Storage".into()]);
+            }
+            BannerAction::OpenSettingsFile => self.settings_open_file(),
         }
     }
 
@@ -1205,7 +1285,10 @@ impl App {
             }
             return KeyOutcome::Handled;
         }
-        self.banner = None;
+        // A message closes with any key, unless it offers something to do.
+        if self.banner.as_ref().is_some_and(|b| b.actions.is_empty()) {
+            self.banner = None;
+        }
         if let Some(edit) = &mut self.renaming {
             match e.keyCode() {
                 36 | 76 => {
@@ -1643,7 +1726,10 @@ impl App {
         }
         // Only what the window changed: an edit made meanwhile in an editor stays.
         if let Err(e) = ferma_config::save(&self.config, &c) {
-            self.banner = Some(format!("settings: {}: {e}", ferma_config::path().display()));
+            self.banner = Some(Banner::with(
+                format!("The settings could not be saved to {}: {e}.", ferma_config::path().display()),
+                &[BannerAction::OpenSettingsFile],
+            ));
             self.redraw(false);
             return;
         }
@@ -1673,8 +1759,9 @@ impl App {
         }
         self.theme = Theme::from_config(&c.resolved(self.system_dark));
         self.config = c;
-        if !warnings.is_empty() || self.banner.as_deref().is_some_and(|b| b.starts_with("settings: ")) {
-            self.banner = (!warnings.is_empty()).then(|| format!("settings: {}", warnings.join("; ")));
+        let about_settings = |b: &Banner| b.actions.contains(&BannerAction::OpenSettingsFile);
+        if !warnings.is_empty() || self.banner.as_ref().is_some_and(about_settings) {
+            self.banner = (!warnings.is_empty()).then(|| settings_banner(&warnings));
         }
         if let Some(w) = &mut self.settings {
             w.show_values(&self.config);
@@ -2034,6 +2121,22 @@ impl App {
             return;
         }
         let Some((col, row)) = self.layout.cell_at(x, y) else { return };
+        // The message at the bottom covers the last row: its clicks are its own.
+        if row + 1 == self.layout.rows
+            && let Some(b) = &self.banner
+        {
+            if kind == MouseKind::Down
+                && let Some(&(_, _, act)) =
+                    draw::banner_buttons(self.layout.cols, b).iter().find(|(x0, x1, _)| col >= *x0 && col < *x1)
+            {
+                match act {
+                    None => self.banner = None,
+                    Some(a) => self.banner_action(a),
+                }
+                self.redraw(false);
+            }
+            return;
+        }
         // A Cmd+click on a link is the terminal's, even when the program reads the mouse.
         if kind == MouseKind::Down {
             self.link_press = flags.contains(NSEventModifierFlags::Command) && self.link_at(col, row).is_some();
@@ -2400,6 +2503,22 @@ fn open_url(uri: &str) {
     } else if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("mailto:") {
         open(&[uri]);
     }
+}
+
+/// The message when fermad is gone and did not come back.
+fn fermad_gone() -> Banner {
+    Banner::with(
+        "fermad has stopped and its sessions have ended. Start it again to go on.",
+        &[BannerAction::StartFermad],
+    )
+}
+
+/// The message about lines of the settings file that cannot be used.
+fn settings_banner(warnings: &[String]) -> Banner {
+    Banner::with(
+        format!("Some lines of the settings file cannot be used, so their defaults apply: {}.", warnings.join("; ")),
+        &[BannerAction::OpenSettingsFile],
+    )
 }
 
 /// How long the tab of a BEL stays lit (FR-VT-12).

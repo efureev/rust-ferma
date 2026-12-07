@@ -420,6 +420,7 @@ impl Daemon {
                 config,
                 paste_waiters: Vec::new(),
                 last_shown: now,
+                dropped_noticed: None,
             };
             self.install_taken(s, fd);
             taken.push((id, fd));
@@ -474,6 +475,7 @@ impl Daemon {
             config,
             paste_waiters: Vec::new(),
             last_shown: now,
+            dropped_noticed: None,
         };
         self.install_taken(s, fd);
         log!("session {id} taken over without its state");

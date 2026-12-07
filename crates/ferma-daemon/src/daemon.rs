@@ -395,6 +395,7 @@ impl Daemon {
             self.after_output(Instant::now());
             self.maintenance(Instant::now());
             self.send_frames(Instant::now());
+            self.history_notices(Instant::now());
             self.flush_clients();
             if let Some((slot, path)) = self.upgrade_to.take() {
                 // Returns only when the exec failed; this fermad goes on and says why.
@@ -941,6 +942,15 @@ impl Daemon {
             }
             Msg::WindowClose { into } => self.close_window(slot, into),
             Msg::ReloadSettings => self.reload_settings(),
+            // NFR-REL-5: the user freed space or fixed the folder; disk history allowed by
+            // the settings is tried again.
+            Msg::RetryDisk => {
+                if self.settings.budgets.disk && self.settings.history_root.is_some() {
+                    for s in self.sessions.iter_mut().flatten() {
+                        s.history.retry_disk();
+                    }
+                }
+            }
             Msg::Appearance { dark } => {
                 if dark != self.settings.system_dark {
                     self.settings.system_dark = dark;
@@ -1039,6 +1049,32 @@ impl Daemon {
 
     /// An event that only matters as its latest value: a window far behind does
     /// not get it (its tab state comes with the next `WindowState`).
+    /// NFR-REL-5: what the histories have to tell, sent to the windows once per event; "the
+    /// oldest history was dropped" at most once a minute per session.
+    fn history_notices(&mut self, now: Instant) {
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
+            let Some(w) = s.history.warning.take() else { continue };
+            let (id, kind, detail) = match w {
+                ferma_history::Warning::DiskFailed { error, full } => (
+                    s.id,
+                    if full { ferma_proto::Notice::HistoryDiskFull } else { ferma_proto::Notice::HistoryDiskFailed },
+                    error,
+                ),
+                ferma_history::Warning::DiskBehind => {
+                    if s.dropped_noticed.is_some_and(|t| now.duration_since(t) < Duration::from_secs(60)) {
+                        continue;
+                    }
+                    s.dropped_noticed = Some(now);
+                    (s.id, ferma_proto::Notice::HistoryDropped, String::new())
+                }
+            };
+            let detail = printable(&detail, 512);
+            log!("session {id}: {kind:?} {detail}");
+            self.broadcast_event(id, Event::Notice { kind, detail: &detail });
+        }
+    }
+
     fn broadcast_lossy(&mut self, session: u32, event: Event<'_>) {
         for c in self.clients.iter_mut().flatten() {
             if c.is_window() && c.out.len() - c.sent <= LOSSY_BACKLOG {

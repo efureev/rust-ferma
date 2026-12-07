@@ -120,8 +120,8 @@ pub struct Frame<'a> {
     pub cursor_on: bool,
     /// IME composition shown at the cursor.
     pub marked: &'a str,
-    /// A message over the bottom of the screen (settings warnings, errors).
-    pub banner: Option<&'a str>,
+    /// A message over the bottom of the screen (settings warnings, errors) and what it offers.
+    pub banner: Option<&'a Banner>,
     /// A tab being renamed and the name typed so far (FR-TAB-6).
     /// The tab being renamed, its name so far, and whether that name is selected.
     pub renaming: Option<(u32, &'a str, bool)>,
@@ -130,6 +130,67 @@ pub struct Frame<'a> {
     pub link: Option<CellSpan>,
     /// FR-VT-12: tabs lit for a moment after a BEL.
     pub flash: &'a [u32],
+}
+
+/// What a message at the bottom of the window offers to do (clear messages).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BannerAction {
+    /// fermad is gone: start it and connect again.
+    StartFermad,
+    /// History stays in memory after a disk failure: write to disk again.
+    RetryDisk,
+    /// The disk is full: System Settings, General, Storage.
+    StorageSettings,
+    /// The settings file has a problem: open it.
+    OpenSettingsFile,
+}
+
+impl BannerAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            BannerAction::StartFermad => "Start fermad",
+            BannerAction::RetryDisk => "Try the disk again",
+            BannerAction::StorageSettings => "Storage…",
+            BannerAction::OpenSettingsFile => "Open the file",
+        }
+    }
+}
+
+/// A message over the bottom row of the window: what happened, and what to do about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Banner {
+    pub text: String,
+    pub actions: Vec<BannerAction>,
+}
+
+impl Banner {
+    /// A message with nothing to do but read it (any key closes it).
+    pub fn text(text: impl Into<String>) -> Banner {
+        Banner { text: text.into(), actions: Vec::new() }
+    }
+
+    pub fn with(text: impl Into<String>, actions: &[BannerAction]) -> Banner {
+        Banner { text: text.into(), actions: actions.to_vec() }
+    }
+}
+
+/// Where the buttons of a banner are in a row of `cols` cells: first and one-past-last column
+/// of each, right to left from the close button (None) at the end. An action that would leave
+/// the text less than ten cells is left out.
+pub fn banner_buttons(cols: usize, b: &Banner) -> Vec<(usize, usize, Option<BannerAction>)> {
+    // Buttons leave the text this much room at least; the close button always fits.
+    const TEXT_ROOM: usize = 10;
+    let mut out = Vec::new();
+    let mut end = cols;
+    for a in std::iter::once(None).chain(b.actions.iter().rev().copied().map(Some)) {
+        let w = a.map_or(1, |a| a.label().chars().count()) + 2;
+        if end < w + 1 + if a.is_some() { TEXT_ROOM } else { 0 } {
+            break;
+        }
+        out.push((end - w, end, a));
+        end -= w + 1;
+    }
+    out
 }
 
 /// Cells from the first to the last, each as (absolute row, column).
@@ -299,7 +360,12 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     let mut text = String::new();
     let rows = m.rows.min(l.rows);
     let cols = m.cols.min(l.cols);
+    // The row under a message is not drawn: its text would show through the message.
+    let covered = f.banner.map(|_| l.rows.saturating_sub(1));
     for y in 0..rows {
+        if covered == Some(y) {
+            continue;
+        }
         let abs = m.abs_row(y);
         let row = m.row(y);
         // Backgrounds as runs of one colour.
@@ -366,7 +432,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     }
     // Cursor.
     let c = m.cursor;
-    if c.visible && f.cursor_on && c.y < rows && c.x < cols {
+    if c.visible && f.cursor_on && c.y < rows && c.x < cols && covered != Some(c.y) {
         let (x, y) = (ox + c.x as f32 * l.cell_w, oy + c.y as f32 * l.cell_h);
         let cell = m.row(c.y)[c.x];
         let wide = if cell.kind() == CellKind::Wide { 2.0 } else { 1.0 };
@@ -409,14 +475,27 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         }
         r.line_cells(c.x, c.y, x - c.x, false, t.foreground);
     }
-    if let Some(msg) = f.banner {
+    if let Some(banner) = f.banner {
         // Over the window's grid, not the mirror's: visible even without a screen.
         let (cols, y) = (l.cols, l.rows.saturating_sub(1));
-        let n = msg.chars().count().min(cols);
+        let white = Rgba::rgb(0xff, 0xff, 0xff);
         r.fill_cells(0, y, cols, Rgba::rgb(0x5a, 0x1e, 0x1e));
-        for (i, ch) in msg.chars().take(n).enumerate() {
-            let mut b = [0u8; 4];
-            r.text(i, y, ch.encode_utf8(&mut b), 0, Rgba::rgb(0xff, 0xff, 0xff));
+        let buttons = banner_buttons(cols, banner);
+        let room = buttons.last().map_or(cols, |b| b.0.saturating_sub(1));
+        let (shown, cut) = fit_label(banner.text.chars().count(), room);
+        let mut b = [0u8; 4];
+        for (i, ch) in banner.text.chars().take(shown).enumerate() {
+            r.text(i, y, ch.encode_utf8(&mut b), 0, white);
+        }
+        if cut && room > 0 {
+            r.text(room - 1, y, "…", 0, white);
+        }
+        for &(x0, x1, action) in &buttons {
+            r.fill_cells(x0, y, x1 - x0, Rgba::rgb(0x8a, 0x3a, 0x3a));
+            let label = action.map_or("×", BannerAction::label);
+            for (i, ch) in label.chars().enumerate() {
+                r.text(x0 + 1 + i, y, ch.encode_utf8(&mut b), BOLD, white);
+            }
         }
     }
 }
@@ -483,6 +562,19 @@ mod tests {
         let under = cursor_spot(&mirror_of(b"\x1b[3 qabc\x1b[2D", 20, 5), &l, &t).unwrap();
         assert_eq!((under.key.w, under.key.h, under.y), (8, 2, oy + 14.0));
         assert!(cursor_spot(&mirror_of(b"\x1b[?25l", 20, 5), &l, &t).is_none(), "a hidden cursor has no layer");
+    }
+
+    #[test]
+    fn banner_buttons_line_up_from_the_right() {
+        // Clear messages: the close button last, the actions before it, a cell between.
+        let b = Banner::with("x", &[BannerAction::StorageSettings, BannerAction::RetryDisk]);
+        assert_eq!(
+            banner_buttons(80, &b),
+            [(77, 80, None), (56, 76, Some(BannerAction::RetryDisk)), (45, 55, Some(BannerAction::StorageSettings))]
+        );
+        // What does not fit is left out; the close button stays.
+        assert_eq!(banner_buttons(25, &b), [(22, 25, None)]);
+        assert_eq!(banner_buttons(2, &b), []);
     }
 
     #[test]

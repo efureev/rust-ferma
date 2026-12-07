@@ -79,11 +79,11 @@ Ctrl+V and synchronized output, which keeps Claude Code's screen from flickering
 A terminal stays open all day; pleasure comes from small things that never get in the way and never lose
 anything. Each one works from the keyboard and with the mouse, the macOS way, at no cost when idle.
 
-**There already:** sessions live in `fermad`, so Cmd+Q and a closed window do not end the agents; a
-confirmation when closing a tab with a running program; word and line selection with double and triple clicks,
-rectangles with Option; Cmd+click on a link, a URL or a path in the output (`src/term.rs:120:5` opens in the editor at
-that line); the bell as a flash of the tab, the sound by a setting; dragging and renaming tabs; settings without a
-restart.
+**There already:** sessions live in `fermad`, so Cmd+Q and a closed window do not end the agents; a confirmation when
+closing a tab with a running program; word and line selection with double and triple clicks, rectangles with Option;
+Cmd+click on a link, a URL or a path in the output (`src/term.rs:120:5` opens in the editor at that line); the bell as
+a flash of the tab, the sound by a setting; messages at the bottom of the window that say what happened and offer what
+to do (fermad gone, disk full, a settings file with errors); dragging and renaming tabs; settings without a restart.
 
 | What | Done when |
 |---|---|
@@ -92,7 +92,6 @@ restart.
 | Copying the last answer: Cmd+Shift+C copies the output of the last command or the agent's last turn (OSC 133 and hook marks) | No trailing spaces, no control sequences |
 | Scrolling: a thin marker of the place in the history while scrolling; a "new output below ↓" chip when scrolled up | The marker fades after a second; frames only while scrolling |
 | Quick switching: Cmd+P finds a tab by name, folder, status | Opens within a frame, all from the keyboard |
-| Clear messages: `fermad` unreachable, disk full, history kept in memory only — a banner in the window with an action, not a log line | Each message says what happened and what to do |
 | Quiet: "do not disturb" for a tab (no notifications, no badge count); macOS Focus is respected | Toggled from the tab's menu |
 | Context menus for tabs and text: copy, paste, open link, find the selection, rename, close others | Every item also has a shortcut |
 | Responsiveness: a window in 100 ms, a new tab in 50 ms, the settings in 100 ms; resizing without flicker | Measured in testing.md (NFR-PERF-8) |

@@ -76,6 +76,9 @@ pub struct Session {
     /// When the session was last shown; the warm budget of all sessions takes from
     /// those shown longest ago (ADR-0006).
     pub last_shown: Instant,
+    /// When the window was last told that the oldest history was dropped (NFR-REL-5): a
+    /// slow disk would say it on every pass.
+    pub dropped_noticed: Option<Instant>,
 }
 
 pub struct NewSession {
@@ -180,6 +183,7 @@ impl Session {
             config: n.config,
             paste_waiters: Vec::new(),
             last_shown: now,
+            dropped_noticed: None,
         })
     }
 

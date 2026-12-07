@@ -1606,3 +1606,66 @@ fn a_session_named_twice_does_not_shift_the_next() {
     v.send(&Msg::Input { session: b, bytes: b"after\n" }).unwrap();
     screen_until(&mut v, &mut m, "got after");
 }
+
+#[test]
+fn a_failed_disk_is_told_to_the_window_and_tried_again() {
+    // NFR-REL-5: the history folder cannot be written; the window hears it once, with the
+    // system's words, and after the user's retry the history goes to disk again.
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start_with(&[], "[history]\nwarm_mb = 1\n");
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    std::fs::create_dir_all(&cache).unwrap();
+    let lock = |mode: u32| {
+        for e in std::fs::read_dir(&cache).unwrap().flatten() {
+            std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o500);
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let id = new_session(
+        &mut c,
+        &[
+            "sh",
+            "-c",
+            "head -c 2000000 /dev/urandom | od -vAn -tx1; read x; head -c 2000000 /dev/urandom | od -vAn -tx1; sleep 60",
+        ],
+    );
+    let mut notices = Vec::new();
+    let end = Instant::now() + Duration::from_secs(30);
+    w.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    while notices.is_empty() && Instant::now() < end {
+        match w.recv() {
+            Ok(Msg::SessionEvent { session, event: Event::Notice { kind, detail } }) if session == id => {
+                notices.push((kind, detail.to_string()));
+            }
+            Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("the window lost its connection: {e}"),
+        }
+    }
+    assert!(
+        matches!(notices.first(), Some((ferma_proto::Notice::HistoryDiskFailed, d)) if d.contains("ermission")),
+        "{notices:?}"
+    );
+    assert_eq!(counter(&mut c, &format!("session.{id}.cold_bytes")), 0);
+    lock(0o700);
+    w.send(&Msg::RetryDisk).unwrap();
+    c.send(&Msg::Input { session: id, bytes: b"\n" }).unwrap();
+    let key = format!("session.{id}.cold_bytes");
+    let mut cold = 0;
+    let end = Instant::now() + Duration::from_secs(30);
+    while cold == 0 && Instant::now() < end {
+        // The window keeps reading, as a window does.
+        while let Ok(m) = w.recv() {
+            if let Msg::Screen(_) = m {
+                w.send(&Msg::FrameReady).unwrap();
+            }
+        }
+        cold = counter(&mut c, &key);
+    }
+    assert!(cold > 0, "history went to disk again after the retry");
+}

@@ -69,6 +69,16 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
     Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
     Scenario {
+        name: "a_failed_disk_says_what_to_do",
+        config: "history.warm_mb = 1\n",
+        steps: a_failed_disk_says_what_to_do,
+    },
+    Scenario {
+        name: "a_stopped_fermad_can_be_started_again",
+        config: "",
+        steps: a_stopped_fermad_can_be_started_again,
+    },
+    Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
         steps: cmd_click_opens_paths_and_urls,
@@ -499,6 +509,102 @@ fn a_narrower_window_wraps_lines_anew() -> Vec<Step> {
         until("the line on three rows, every digit in order", move || rows_of(&l2) == 3),
         act("the wide window again", || app::set_content_size(wid(), WIDE.0, WIDE.1)),
         until("the line on one row again", move || cols() > 90 && rows_of(&l3) == 1),
+    ]
+}
+
+/// The message at the bottom of the first shown window, and the centre of one of its buttons.
+fn banner() -> Option<String> {
+    shown().first().and_then(|w| w.banner.clone())
+}
+
+fn banner_button(label: &str) -> Option<(f32, f32)> {
+    shown().first()?.banner_buttons.iter().find(|(l, ..)| l == label).map(|&(_, x, y)| (x, y))
+}
+
+fn a_failed_disk_says_what_to_do() -> Vec<Step> {
+    // NFR-REL-5, clear messages: the history cannot go to disk; the window says so with
+    // the system's words and offers to try again, and after that the disk is used again.
+    use std::os::unix::fs::PermissionsExt;
+    fn cache() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Caches/Ferma/history")
+    }
+    fn lock(mode: u32) {
+        std::fs::create_dir_all(cache()).unwrap();
+        for e in std::fs::read_dir(cache()).unwrap().flatten() {
+            std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::fs::set_permissions(cache(), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fn cold() -> u64 {
+        let Ok(mut c) = ferma_client::Conn::connect(&ferma_client::socket_path()) else { return 0 };
+        if c.hello(ferma_proto::ClientKind::Ctl).is_err() || c.send(&ferma_proto::Msg::Stats).is_err() {
+            return 0;
+        }
+        loop {
+            match c.recv() {
+                Ok(ferma_proto::Msg::Counters(l)) => {
+                    return l.counters().flatten().find(|(k, _)| *k == "disk.cold_bytes").map_or(0, |(_, v)| v);
+                }
+                Ok(_) => {}
+                Err(_) => return 0,
+            }
+        }
+    }
+    vec![
+        until("the prompt", prompt),
+        act("the history folder cannot be written", || lock(0o500)),
+        act("output over the memory budget", || {
+            type_text("head -c 1500000 /dev/urandom | od -vAn -tx1; echo done-1\n")
+        }),
+        Step::Until(
+            "the message, with the reason and what to do".into(),
+            Box::new(|| {
+                banner().is_some_and(|b| b.contains("can't be written to disk") && b.contains("ermission"))
+                    && banner_button("Try the disk again").is_some()
+            }),
+            Duration::from_secs(40),
+        ),
+        check("typing does not close it", || {
+            press("x");
+            press("backspace");
+            banner().is_some()
+        }),
+        act("the folder fixed, then Try the disk again", || {
+            lock(0o700);
+            let (x, y) = banner_button("Try the disk again").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("the message gone", || banner().is_none()),
+        act("more output", || type_text("head -c 1500000 /dev/urandom | od -vAn -tx1; echo done-2\n")),
+        Step::Until("history on disk again".into(), Box::new(|| cold() > 0), Duration::from_secs(40)),
+    ]
+}
+
+fn a_stopped_fermad_can_be_started_again() -> Vec<Step> {
+    // Clear messages: fermad is gone for good (killed); after the window gave up waiting
+    // for it, the message says so and its button starts a new one.
+    vec![
+        until("the prompt", prompt),
+        act("fermad killed", || {
+            let socket = ferma_client::socket_path();
+            let _ = Command::new("/usr/bin/pkill").arg("-9").arg("-f").arg(socket.as_os_str()).status();
+        }),
+        Step::Until(
+            "the message with Start fermad".into(),
+            Box::new(|| {
+                banner().is_some_and(|b| b.contains("fermad has stopped")) && banner_button("Start fermad").is_some()
+            }),
+            Duration::from_secs(20),
+        ),
+        act("Start fermad", || {
+            let (x, y) = banner_button("Start fermad").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        Step::Until(
+            "connected again, with a prompt".into(),
+            Box::new(|| banner().is_none() && prompt()),
+            Duration::from_secs(20),
+        ),
     ]
 }
 
