@@ -678,6 +678,19 @@ mod tests {
             ["code", "-g", "/w/src/a b.rs:3:1"]
         );
         assert_eq!(editor_command("xed -l {line}", f, None, None), ["xed", "-l", "1", "/w/src/a b.rs"]);
+        // docs/settings.md: a program path with spaces, quoted, written to the file escaped.
+        let line = r#"editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" -g {file}:{line}:{column}""#;
+        let (c, warnings) = ferma_config::parse(line);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            editor_command(&c.editor, f, Some(3), Some(9)),
+            ["/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code", "-g", "/w/src/a b.rs:3:9"]
+        );
+        let jb = "/Applications/WebStorm.app/Contents/MacOS/webstorm --line {line} --column {column} {file}";
+        assert_eq!(
+            editor_command(jb, f, Some(3), None),
+            ["/Applications/WebStorm.app/Contents/MacOS/webstorm", "--line", "3", "--column", "1", "/w/src/a b.rs"]
+        );
     }
 
     fn mirror_of(bytes: &[u8], cols: usize, rows: usize) -> Mirror {

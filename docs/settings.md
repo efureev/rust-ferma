@@ -91,16 +91,42 @@ a `file://` link is shown in Finder.
 
 Cmd+click on a path in the output runs `editor`: a command line in which `{file}`, `{line}` and
 `{column}` become the absolute path and the place the output gave (1 when it gave none); without `{file}` the path
-goes last. A bare program name is found through the PATH of your login shell, as in a terminal; `~/` is the home
-folder. Without the setting the file opens in the default text editor of macOS, at its start.
+goes last. A bare program name is found through the PATH of your login shell, as in a terminal; `~/` at the start is
+the home folder. Without the setting the file opens in the default text editor of macOS, at its start.
 
-| Editor | `editor` |
-|---|---|
-| VS Code, Cursor | `code -g {file}:{line}:{column}`, `cursor -g {file}:{line}:{column}` |
-| Zed | `zed {file}:{line}:{column}` |
-| Sublime Text | `subl {file}:{line}:{column}` |
-| JetBrains IDEs | `idea --line {line} --column {column} {file}`; without the command-line launcher, the program inside the app: `/Applications/WebStorm.app/Contents/MacOS/webstorm --line {line} --column {column} {file}` |
-| Xcode | `xed -l {line} {file}` |
+The command of an editor goes on PATH when you install its command-line launcher (VS Code: "Shell Command: Install
+'code' command in PATH"; JetBrains: Toolbox → Settings → Tools → Shell scripts). Without it, write the program inside
+the app instead. Apps installed by JetBrains Toolbox live in `~/Applications`: `~/Applications/WebStorm.app/…`.
+
+| Editor | Command on PATH | Program inside the app |
+|---|---|---|
+| VS Code | `code -g {file}:{line}:{column}` | `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" -g {file}:{line}:{column}` |
+| Cursor | `cursor -g {file}:{line}:{column}` | `/Applications/Cursor.app/Contents/Resources/app/bin/cursor -g {file}:{line}:{column}` |
+| Zed | `zed {file}:{line}:{column}` | `/Applications/Zed.app/Contents/MacOS/cli {file}:{line}:{column}` |
+| Sublime Text | `subl {file}:{line}:{column}` | `"/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl" {file}:{line}:{column}` |
+| IntelliJ IDEA | `idea --line {line} --column {column} {file}` | `"/Applications/IntelliJ IDEA.app/Contents/MacOS/idea" --line {line} --column {column} {file}` |
+| IntelliJ IDEA Community | `idea --line {line} --column {column} {file}` | `"/Applications/IntelliJ IDEA CE.app/Contents/MacOS/idea" --line {line} --column {column} {file}` |
+| WebStorm | `webstorm --line {line} --column {column} {file}` | `/Applications/WebStorm.app/Contents/MacOS/webstorm --line {line} --column {column} {file}` |
+| GoLand | `goland --line {line} --column {column} {file}` | `/Applications/GoLand.app/Contents/MacOS/goland --line {line} --column {column} {file}` |
+| PyCharm | `pycharm --line {line} --column {column} {file}` | `/Applications/PyCharm.app/Contents/MacOS/pycharm --line {line} --column {column} {file}` |
+| RustRover | `rustrover --line {line} --column {column} {file}` | `/Applications/RustRover.app/Contents/MacOS/rustrover --line {line} --column {column} {file}` |
+| CLion | `clion --line {line} --column {column} {file}` | `/Applications/CLion.app/Contents/MacOS/clion --line {line} --column {column} {file}` |
+| PhpStorm | `phpstorm --line {line} --column {column} {file}` | `/Applications/PhpStorm.app/Contents/MacOS/phpstorm --line {line} --column {column} {file}` |
+| RubyMine | `rubymine --line {line} --column {column} {file}` | `/Applications/RubyMine.app/Contents/MacOS/rubymine --line {line} --column {column} {file}` |
+| Android Studio | `studio --line {line} --column {column} {file}` | `"/Applications/Android Studio.app/Contents/MacOS/studio" --line {line} --column {column} {file}` |
+| Xcode | `xed -l {line} {file}` | `/usr/bin/xed -l {line} {file}` |
+| TextMate | `mate -l {line}:{column} {file}` | `/Applications/TextMate.app/Contents/MacOS/mate -l {line}:{column} {file}` |
+| BBEdit | `bbedit +{line} {file}` | — |
+
+A path with spaces goes in quotes, as typed in Settings → Shell → "Editor for paths":
+`"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" -g {file}:{line}:{column}`. In
+`config.toml` the inner quotes are escaped:
+
+```toml
+editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" -g {file}:{line}:{column}"
+```
+
+Terminal editors (vim, Neovim, Helix) need a terminal to run in and cannot be the `editor` yet.
 
 ## Shortcuts
 

@@ -91,16 +91,42 @@ URL, внутри которого есть другой, — архив (`https
 
 Cmd+щелчок по пути в выводе запускает `editor`: командную строку, в которой `{file}`, `{line}` и
 `{column}` заменяются абсолютным путём и местом, которое дал вывод (1, если не дал); без `{file}` путь идёт
-последним. Имя программы без пути ищется по PATH login-шелла, как в терминале; `~/` — домашняя папка. Без настройки
-файл открывается в текстовом редакторе macOS по умолчанию, с начала.
+последним. Имя программы без пути ищется по PATH login-шелла, как в терминале; `~/` в начале — домашняя папка. Без
+настройки файл открывается в текстовом редакторе macOS по умолчанию, с начала.
 
-| Редактор | `editor` |
-|---|---|
-| VS Code, Cursor | `code -g {file}:{line}:{column}`, `cursor -g {file}:{line}:{column}` |
-| Zed | `zed {file}:{line}:{column}` |
-| Sublime Text | `subl {file}:{line}:{column}` |
-| IDE JetBrains | `idea --line {line} --column {column} {file}`; без запускателя командной строки — программа внутри приложения: `/Applications/WebStorm.app/Contents/MacOS/webstorm --line {line} --column {column} {file}` |
-| Xcode | `xed -l {line} {file}` |
+Команда редактора попадает в PATH, когда установлен его запускатель командной строки (VS Code: «Shell Command: Install
+'code' command in PATH»; JetBrains: Toolbox → Settings → Tools → Shell scripts). Без него пишется программа внутри
+приложения. Приложения, установленные JetBrains Toolbox, лежат в `~/Applications`: `~/Applications/WebStorm.app/…`.
+
+| Редактор | Команда из PATH | Программа внутри приложения |
+|---|---|---|
+| VS Code | `code -g {file}:{line}:{column}` | `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" -g {file}:{line}:{column}` |
+| Cursor | `cursor -g {file}:{line}:{column}` | `/Applications/Cursor.app/Contents/Resources/app/bin/cursor -g {file}:{line}:{column}` |
+| Zed | `zed {file}:{line}:{column}` | `/Applications/Zed.app/Contents/MacOS/cli {file}:{line}:{column}` |
+| Sublime Text | `subl {file}:{line}:{column}` | `"/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl" {file}:{line}:{column}` |
+| IntelliJ IDEA | `idea --line {line} --column {column} {file}` | `"/Applications/IntelliJ IDEA.app/Contents/MacOS/idea" --line {line} --column {column} {file}` |
+| IntelliJ IDEA Community | `idea --line {line} --column {column} {file}` | `"/Applications/IntelliJ IDEA CE.app/Contents/MacOS/idea" --line {line} --column {column} {file}` |
+| WebStorm | `webstorm --line {line} --column {column} {file}` | `/Applications/WebStorm.app/Contents/MacOS/webstorm --line {line} --column {column} {file}` |
+| GoLand | `goland --line {line} --column {column} {file}` | `/Applications/GoLand.app/Contents/MacOS/goland --line {line} --column {column} {file}` |
+| PyCharm | `pycharm --line {line} --column {column} {file}` | `/Applications/PyCharm.app/Contents/MacOS/pycharm --line {line} --column {column} {file}` |
+| RustRover | `rustrover --line {line} --column {column} {file}` | `/Applications/RustRover.app/Contents/MacOS/rustrover --line {line} --column {column} {file}` |
+| CLion | `clion --line {line} --column {column} {file}` | `/Applications/CLion.app/Contents/MacOS/clion --line {line} --column {column} {file}` |
+| PhpStorm | `phpstorm --line {line} --column {column} {file}` | `/Applications/PhpStorm.app/Contents/MacOS/phpstorm --line {line} --column {column} {file}` |
+| RubyMine | `rubymine --line {line} --column {column} {file}` | `/Applications/RubyMine.app/Contents/MacOS/rubymine --line {line} --column {column} {file}` |
+| Android Studio | `studio --line {line} --column {column} {file}` | `"/Applications/Android Studio.app/Contents/MacOS/studio" --line {line} --column {column} {file}` |
+| Xcode | `xed -l {line} {file}` | `/usr/bin/xed -l {line} {file}` |
+| TextMate | `mate -l {line}:{column} {file}` | `/Applications/TextMate.app/Contents/MacOS/mate -l {line}:{column} {file}` |
+| BBEdit | `bbedit +{line} {file}` | — |
+
+Путь с пробелами берётся в кавычки — так он вводится в Settings → Shell → «Editor for paths»:
+`"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code" -g {file}:{line}:{column}`. В `config.toml`
+внутренние кавычки экранируются:
+
+```toml
+editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" -g {file}:{line}:{column}"
+```
+
+Редакторы в терминале (vim, Neovim, Helix) требуют терминала и пока не могут быть `editor`.
 
 ## Сочетания клавиш
 
