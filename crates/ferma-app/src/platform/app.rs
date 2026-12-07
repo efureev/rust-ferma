@@ -98,6 +98,18 @@ pub struct Seen {
     pub drawable: (f64, f64),
     /// The size frames are drawn at, in pixels.
     pub frame: (f32, f32),
+    /// Grid columns of the window, and whether text is selected.
+    pub cols: usize,
+    pub selected: bool,
+}
+
+/// Sets the size of the content of window `wid` in points, as dragging its edge does (tests).
+pub fn set_content_size(wid: usize, width: f64, height: f64) {
+    with_window(wid, |a| {
+        if let Some(w) = &a.window {
+            w.setContentSize(NSSize::new(width, height));
+        }
+    });
 }
 
 /// A point of the view of window `wid`, in pixels, as a point of its window (tests).
@@ -141,6 +153,8 @@ pub fn seen() -> Vec<Seen> {
                         (s.width, s.height)
                     }),
                     frame: (a.layout.width, a.layout.height),
+                    cols: a.layout.cols,
+                    selected: a.selection.is_some(),
                 }
             })
             .collect()
@@ -695,7 +709,14 @@ impl App {
         let b = view.bounds();
         let scale = self.scale();
         let (w, h) = ((b.size.width as f32 * scale).round(), (b.size.height as f32 * scale).round());
+        let cols = self.layout.cols;
         self.layout = Layout::new(w.max(1.0), h.max(1.0), self.renderer.cell_size(), scale);
+        if self.layout.cols != cols {
+            // A new width lays the lines out again (FR-VT-13): the selected rows and
+            // columns hold other text now.
+            self.selection = None;
+            self.selecting = false;
+        }
         if let Some(layer) = &self.layer {
             layer.setContentsScale(scale as f64);
             layer.setDrawableSize(CGSize { width: w as f64, height: h as f64 });

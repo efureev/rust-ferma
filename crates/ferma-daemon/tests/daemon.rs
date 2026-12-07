@@ -1245,6 +1245,59 @@ fn a_quiet_session_gives_its_spare_history_buffers_back_whatever_its_status() {
     wait_for("spare buffers given back after the silence", Duration::from_secs(10), || spare(&mut c) == 0);
 }
 
+#[test]
+fn a_new_width_lays_the_lines_out_again_and_copies_them_whole() {
+    // FR-VT-13: a resize lays the wrapped line out again; copied, it is one line without
+    // the blank a wide character that did not fit left at the end of its row.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "stty -echo; read x; printf 'abcdefghijkl漢xyz'; sleep 30"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 13, rows: 6 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "");
+    v.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    // The row the output starts on (the Enter may have been echoed before stty).
+    let text = screen_until(&mut v, &mut m, "xyz");
+    let top = text.lines().position(|l| l == "abcdefghijkl").expect("the first row") as u64;
+    assert!(text.contains("abcdefghijkl\n漢xyz"), "{text:?}");
+    let whole = "abcdefghijkl漢xyz";
+    assert_eq!(copy_rows(&mut v, id, top, top + 1), whole);
+    v.send(&Msg::Resize { session: id, cols: 20, rows: 6 }).unwrap();
+    let text = screen_until(&mut v, &mut m, whole);
+    assert!(text.lines().any(|l| l == whole), "{text:?}");
+    v.send(&Msg::Resize { session: id, cols: 6, rows: 6 }).unwrap();
+    let text = screen_until(&mut v, &mut m, "ghijkl");
+    assert!(text.contains("abcdef\nghijkl\n漢xyz"), "{text:?}");
+    assert_eq!(copy_rows(&mut v, id, top, top + 2), whole);
+}
+
+#[test]
+fn the_padding_of_a_wide_character_is_not_copied_from_the_warm_tier_either() {
+    // Review of FR-VT-13: in the warm tier the padding is kept as a blank when it has a
+    // colour; copying the wrapped line must not turn it into a space.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &[
+            "sh",
+            "-c",
+            "stty -echo; read x; printf '\\033[31mabcdefghijkl漢\\033[0mxyz\\nabcdefghijk 漢xyz\\n'; seq 1 150; sleep 30",
+        ],
+    );
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 13, rows: 6 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "");
+    v.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    screen_until(&mut v, &mut m, "150");
+    let copied = copy_rows(&mut v, id, 0, 5);
+    assert!(copied.contains("abcdefghijkl漢xyz\n"), "{copied:?}");
+    // A space typed before the wide character stays (review: it was taken for padding).
+    assert!(copied.contains("abcdefghijk 漢xyz\n"), "{copied:?}");
+}
+
 fn copy_rows(v: &mut Conn, session: u32, from: u64, to: u64) -> String {
     v.send(&Msg::Copy {
         request: 9,

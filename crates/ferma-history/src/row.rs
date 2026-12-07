@@ -3,7 +3,7 @@
 //! Rows are decoded by replaying them through `ferma_core::Terminal`, so the
 //! format is just terminal output and needs no decoder of its own for display.
 
-use ferma_core::{Attrs, CellKind, Color, ColorKind, EvictedRow, Style, StyleId, UnderlineStyle};
+use ferma_core::{Attrs, CellKind, Color, ColorKind, EvictedRow, RowFlags, Style, StyleId, UnderlineStyle};
 
 /// Row flag: the row continues on the next one (soft wrap).
 pub const WRAPPED: u8 = 1;
@@ -56,9 +56,13 @@ fn sgr(out: &mut Vec<u8>, s: &Style) {
 /// Appends one encoded row: varint length, flags, bytes.
 pub fn encode_row(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>) {
     scratch.clear();
+    // The blank a wide character that did not fit left at the end of a wrapped row is no
+    // part of the line (FR-VT-13): copied, it would be a space before that character.
+    let spill = RowFlags::WRAPPED.union(RowFlags::SPILL);
+    let cells = if row.flags.contains(spill) { &row.cells[..row.cells.len().saturating_sub(1)] } else { row.cells };
     // Cells up to the last one that shows something (text, background, link).
     let visible = |c: &ferma_core::Cell| !c.is_empty() || c.style() != StyleId::DEFAULT || c.link() != 0;
-    let end = row.cells.iter().rposition(visible).map_or(0, |i| i + 1);
+    let end = cells.iter().rposition(visible).map_or(0, |i| i + 1);
     let mut style = StyleId::DEFAULT;
     let mut link = 0u16;
     scratch.reserve(end);
@@ -71,7 +75,7 @@ pub fn encode_row(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>
         (mask, want)
     };
     let (mut mask, mut want) = plain(style, link);
-    for &cell in &row.cells[..end] {
+    for &cell in &cells[..end] {
         let raw = cell.raw();
         if raw & mask == want && raw & 0x7F != 0 {
             scratch.push(raw as u8);

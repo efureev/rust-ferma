@@ -1,0 +1,25 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2c52368c0f09d754a45d9db12488db75c87d3a61bd05adda13060967e87a1fad # shrinks to text = "漢字漢字", wide = 4, narrow = 2, rows = 2
+cc 1d540d0f4e30cc517f47845939dfcd23699bd60c3880ec0a7559a944432d5dde # shrinks to text = "aaaaaaaaaaaaaaaaaaaa漢字\u{1b}[40maaaaa漢字\r\n", wide = 30, narrow = 2, rows = 2
+cc f57ce7bddff4f8d74d5e5ee09ee471cb4053d0c41d7bbf60a866ac4255822cbd # shrinks to text = "a 漢字漢字\u{1b}[40m漢字\u{1b}[K\r\n", wide = 2, narrow = 3, rows = 2
+cc 4f82a5e6482ce61ee02d071ec9ccf41cd7950e8270a0501c59050b4f9991f5b6 # shrinks to text = "漢字\u{1b}[K\r\n", wide = 2, narrow = 3, rows = 2
+cc 9d384866544294667122e05705fc09b918d4597a1c92aafcf0bd7f51e2691488 # shrinks to text = "aaaaaaaaaaaaa漢字aaaaaaaaaaaaaaaaaaaaaaaae\u{301}a\r\naaaaaaaaaaaaaaaaaaaaaa\r\n\r\n", wide = 9, narrow = 21, rows = 5
+cc a0718045564a846cb2297706e3ffb886f1406d86def44c86efdcfe26b32e4448 # shrinks to text = "aaaaaaaaa\u{1b}[30m漢字aaaaaa漢字\u{1b}[K\r\n", wide = 12, narrow = 11, rows = 1
+cc d0a03479ffb903b92de401258f9bad692bd9d2412b2bf8eb1e077d6e54d6a2cc # shrinks to text = "aaaa\u{1b}[40m漢字\u{1b}[0m\u{1b}[K", wide = 8, narrow = 7, rows = 1
+cc 44f28f607022b1a19542c7bb74f2cdcb2ef9501efaa3c0361c284c56b72735cc # shrinks to text = "aaaaaaaaaa\u{1b}[30m\u{1b}[40maaaaaaa漢字\u{1b}[K\r\n", wide = 21, narrow = 2, rows = 1
+cc f5c1714fd5fbf75c14a089dea97c1fb3fa8deacd134c4b6eef83d110b8810f68 # shrinks to text = "aaaaaaaaaaaaaaa\u{1b}[40m\u{1b}[J", wide = 16, narrow = 2, rows = 2
+cc ad66ec606f213e5c45b96973dcda5e04a605ed883f582be43c132793a2775479 # shrinks to text = "漢字漢字a\r\n\r\n\t\taaaaa\r", wide = 9, narrow = 2, rows = 1
+cc 5d2a53496f891ca4387f21694c82a05237b9c2b79e33f67ec8b375ef933b8fd3 # shrinks to text = "\u{1b}[8Ga\t\taaa\u{1b}[1K\r\n", wide = 4, narrow = 5, rows = 1
+cc 25dd55d6dc7abfb44eaded6705617146dd218f5ffa1376d5422c5f56890b0909 # shrinks to text = "aaaa\r\u{1b}[1P\r\n", wide = 3, narrow = 4, rows = 1
+cc 839cb882451bea3251ca8c4a5b8da9027ea7fd347707137fae1dfdc68755dfdf # shrinks to text = "\taa漢字\r\u{1b}[2X", wide = 8, narrow = 2, rows = 1
+cc 0158bd918334174d55079586048be9c60bf009d3ce464c1eac862b1480a900d9 # shrinks to text = "\u{1b}[11G漢字漢字aaaaaaaaaaa", wide = 15, narrow = 6, rows = 1
+cc 63ee42126f7c4a64c9d9f754564fa024ddb85f1c0b55d2cd654f89e2a7f34119 # shrinks to text = "aaaaaaa\t \r\u{1b}[1K\u{1b}[6G漢字\u{1b}[30m\u{8}\u{1b}[1K", wide = 6, narrow = 2, rows = 1
+cc 4d207c1d931a52716c08a341aa88b6ece95af7901be793293221ac1a4c404dee # shrinks to text = "aaaaaaaaaaaaaaaaaaaaa\r\n漢字aaaaaaa\u{1b}[A", wide = 2, narrow = 3, rows = 3
+cc 1077743e3c9d57cc9d974845904de7f96ce30f24c90ef8ab9afdb93a1a0e8a51 # shrinks to text = "aaaaaaaaaaaaa\u{1b}[1;2r漢字漢字漢字", wide = 6, narrow = 7, rows = 3
+cc 985e6ce35c2ff1096c16246abe12acb19ef727e0a548b8b903c81b929ef0b367 # shrinks to text = "\r\n漢字\u{1b}[A", wide = 3, narrow = 4, rows = 2
+cc 7f877a4f42eb0751052b0077411f0ad52378136a28335968b9f8d26bfd9458f7 # shrinks to text = "\u{1b}[30m漢字e\u{301}漢字a\u{1b}[1;4re\u{301}\u{1b}[1P \u{1b}[Baaa", wide = 6, narrow = 7, rows = 2

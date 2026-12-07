@@ -5,7 +5,7 @@ use vte::{Params, Perform};
 
 use crate::cell::{Cell, CellKind};
 use crate::charset::{Charset, Charsets};
-use crate::grid::{Grid, RowFlags};
+use crate::grid::{Grid, RowFlags, Spot};
 use crate::osc;
 use crate::sgr;
 use crate::style::{Style, StyleId, StyleTable};
@@ -417,6 +417,12 @@ impl Terminal {
         }
     }
 
+    /// The last column was written and the next character wraps first (DEC "last column
+    /// flag"); the cursor stays on that column meanwhile.
+    pub fn pending_wrap(&self) -> bool {
+        self.st.cur.pending_wrap
+    }
+
     /// Visible row `y` of the active screen.
     pub fn row(&self, y: usize) -> &[Cell] {
         self.st.grid().vrow(y)
@@ -583,6 +589,9 @@ struct State {
     cur: Cursor,
     saved_primary: Option<Saved>,
     saved_alt: Option<Saved>,
+    /// The alternate screen was entered with the primary cursor saved (?1049h), so
+    /// `saved_primary` tells where that cursor is; ?47h and ?1047h save none (FR-VT-13).
+    alt_saved: bool,
     modes: Modes,
     cursor_shape: CursorShape,
     scroll_top: usize,
@@ -630,6 +639,7 @@ impl State {
             cur: Cursor::default(),
             saved_primary: None,
             saved_alt: None,
+            alt_saved: false,
             modes: Modes::initial(),
             cursor_shape: CursorShape::Block,
             scroll_top: 0,
@@ -715,6 +725,18 @@ impl State {
                 return;
             }
             if autowrap {
+                // The last column becomes padding, a blank in the style of its left
+                // neighbour (reflow makes the same, FR-VT-13), unless it is the tail of a
+                // wide character standing there.
+                let (y, cols) = (self.cur.y, self.cols);
+                let grid = self.grid_mut();
+                let row = grid.vrow_mut(y);
+                if row[cols - 1].kind() != CellKind::WideTail {
+                    row[cols - 1] = Cell::blank(row[cols - 2].style());
+                    grid.vflags_mut(y).set(RowFlags::SPILL, true);
+                    // The padding may have taken the row's last character.
+                    self.unlink_if_bare(y);
+                }
                 self.wrap_line(sink);
             } else {
                 self.cur.x = self.cols - 2;
@@ -739,6 +761,8 @@ impl State {
         self.last_char = Some(c);
         let next = x + width;
         if next >= cols {
+            // Text in the last column: no padding and no fill there any more.
+            self.grid_mut().vflags_mut(y).set(RowFlags::SPILL.union(RowFlags::FILL), false);
             self.cur.x = cols - 1;
             self.cur.pending_wrap = autowrap;
         } else {
@@ -789,6 +813,7 @@ impl State {
             self.last_cell = Some((last, y));
             self.last_char = Some(rest[n - 1] as char);
             if x + n >= cols {
+                self.grid_mut().vflags_mut(y).set(RowFlags::SPILL.union(RowFlags::FILL), false);
                 self.cur.x = cols - 1;
                 self.cur.pending_wrap = true;
             } else {
@@ -831,7 +856,10 @@ impl State {
 
     fn wrap_line(&mut self, sink: &mut dyn Scrollback) {
         let y = self.cur.y;
-        self.grid_mut().vflags_mut(y).set(RowFlags::WRAPPED, true);
+        // The line goes on: its row has no end to fill (FR-VT-13).
+        let flags = self.grid_mut().vflags_mut(y);
+        flags.set(RowFlags::WRAPPED, true);
+        flags.set(RowFlags::FILL, false);
         self.cur.x = 0;
         self.linefeed(sink);
     }
@@ -932,9 +960,25 @@ impl State {
         }
         row[from..to].fill(fill);
         if to == cols {
-            grid.vflags_mut(y).set(RowFlags::WRAPPED, false);
+            let flags = grid.vflags_mut(y);
+            flags.set(RowFlags::WRAPPED.union(RowFlags::SPILL), false);
+            // Erased to the end with a background: a fill (FR-VT-13).
+            flags.set(RowFlags::FILL, fill != Cell::EMPTY);
         }
+        self.unlink_if_bare(y);
         self.mark_dirty(y);
+    }
+
+    /// A row left without text is no longer the rest of the line above (ED 2 under a
+    /// wrapped line in history, EL or DCH over the end of one): reflow must not join them
+    /// (FR-VT-13). The look stops at the first character.
+    fn unlink_if_bare(&mut self, y: usize) {
+        let grid = self.grid_mut();
+        if grid.vrow(y).iter().all(|c| c.is_empty() && c.kind() == CellKind::Narrow)
+            && let Some(f) = grid.flags_above_mut(y)
+        {
+            f.set(RowFlags::WRAPPED.union(RowFlags::SPILL), false);
+        }
     }
 
     fn insert_chars(&mut self, n: usize) {
@@ -951,6 +995,9 @@ impl State {
         if row[cols - 1].kind() == CellKind::Wide {
             row[cols - 1] = Cell::blank(row[cols - 1].style());
         }
+        // Text shifted into the last column is no padding.
+        self.grid_mut().vflags_mut(y).set(RowFlags::SPILL, false);
+        self.unlink_if_bare(y);
         self.mark_dirty(y);
         self.cur.pending_wrap = false;
     }
@@ -967,6 +1014,9 @@ impl State {
         if row[x].kind() == CellKind::WideTail {
             row[x] = Cell::blank(row[x].style());
         }
+        // The freed end is erased: a fill when it has a background (FR-VT-13).
+        self.grid_mut().vflags_mut(y).set(RowFlags::FILL, n > 0 && fill != Cell::EMPTY);
+        self.unlink_if_bare(y);
         self.mark_dirty(y);
         self.cur.pending_wrap = false;
     }
@@ -1170,6 +1220,9 @@ impl State {
             }
             47 | 1047 => {
                 if on {
+                    if self.alt.is_none() {
+                        self.alt_saved = false;
+                    }
                     self.enter_alt();
                 } else {
                     self.exit_alt();
@@ -1186,6 +1239,7 @@ impl State {
                 if on {
                     if self.alt.is_none() {
                         self.save_cursor();
+                        self.alt_saved = true;
                     }
                     self.enter_alt();
                 } else if self.alt.is_some() {
@@ -1227,6 +1281,7 @@ impl State {
         self.cur.pending_wrap = false;
         self.charsets = Charsets::default();
         self.saved_primary = None;
+        self.alt_saved = false;
         self.saved_alt = None;
     }
 
@@ -1249,31 +1304,61 @@ impl State {
         if cols == self.cols && rows == self.rows {
             return;
         }
-        let primary_y = match (&self.alt, self.saved_primary) {
-            (None, _) => self.cur.y,
-            (Some(_), Some(s)) => s.cursor.y,
-            (Some(_), None) => 0,
+        let spot = |c: &Cursor| Spot { row: c.y, x: c.x, pending: c.pending_wrap };
+        let put = |c: &mut Cursor, s: Spot| {
+            (c.x, c.y, c.pending_wrap) = (s.x, s.row, s.pending);
+        };
+        // The cursor of the primary screen and its DECSC; behind the alternate screen
+        // the primary cursor is the one saved on the way in.
+        let (primary_cur, primary_saved) = match &self.alt {
+            None => (spot(&self.cur), self.saved_primary.as_ref().map(|s| spot(&s.cursor))),
+            // Entered without saving the cursor (?47h, ?1047h, DECSTR inside; a DECSC from
+            // before says nothing then): the rows up to the last with text stay, as the cursor
+            // would have been below them.
+            Some(_) => {
+                let below_text = || {
+                    let y = self.primary.last_text_row().map_or(0, |y| y + 1).min(self.rows - 1);
+                    Spot { row: y, x: 0, pending: false }
+                };
+                let saved = self.saved_primary.as_ref().filter(|_| self.alt_saved);
+                (saved.map_or_else(below_text, |s| spot(&s.cursor)), None)
+            }
         };
         let State { primary, alt, styles, graphemes, links, .. } = self;
         let mut evict = |abs: u64, cells: &[Cell], flags: RowFlags| {
             sink.evict(EvictedRow { abs, cells, flags, styles, graphemes, links });
         };
-        let new_primary_y = primary.resize(cols, rows, primary_y, &mut evict);
-        let new_y = match alt {
-            Some(a) => a.resize(cols, rows, self.cur.y, &mut |_, _, _| {}),
-            None => new_primary_y,
+        // FR-VT-13: a new width lays the primary screen and its hot history out again; the
+        // alternate screen is cut (its program draws it anew on SIGWINCH).
+        let (new_cur, new_saved) = if cols != self.cols {
+            primary.reflow(cols, rows, primary_cur, primary_saved, &mut evict)
+        } else {
+            let y = primary.resize(cols, rows, primary_cur.row, &mut evict);
+            let clamp = |s: Spot| Spot { x: s.x.min(cols - 1), pending: false, ..s };
+            (
+                Spot { row: y, ..clamp(primary_cur) },
+                primary_saved.map(|s| Spot { row: s.row.min(rows - 1), ..clamp(s) }),
+            )
         };
-        if self.alt.is_some()
-            && let Some(s) = self.saved_primary.as_mut()
-        {
-            s.cursor.y = new_primary_y;
-            s.cursor.x = s.cursor.x.min(cols - 1);
+        match alt {
+            Some(a) => {
+                let y = a.resize(cols, rows, self.cur.y, &mut |_, _, _| {});
+                self.cur.y = y;
+                self.cur.x = self.cur.x.min(cols - 1);
+                self.cur.pending_wrap = false;
+                if let Some(s) = self.saved_primary.as_mut() {
+                    put(&mut s.cursor, new_cur);
+                }
+            }
+            None => {
+                put(&mut self.cur, new_cur);
+                if let (Some(s), Some(n)) = (self.saved_primary.as_mut(), new_saved) {
+                    put(&mut s.cursor, n);
+                }
+            }
         }
         self.cols = cols;
         self.rows = rows;
-        self.cur.y = new_y;
-        self.cur.x = self.cur.x.min(cols - 1);
-        self.cur.pending_wrap = false;
         self.scroll_top = 0;
         self.scroll_bottom = rows - 1;
         let old = self.tabs.len();

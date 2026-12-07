@@ -65,7 +65,23 @@ over it is cheap and rare, and copying rows between pages does not require re-en
 - Chunks are added while the history grows to the limit; after that the ring rotates, and the oldest row
   moves to the warm tier (the `Scrollback` trait). While output is small, little memory is used: a session with short
   output holds one chunk.
-- The **row header** is one byte of flags: soft wrap (for copying and future reflow).
+- The **row header** is one byte of flags: soft wrap; *padding* (a wide character that did not fit left a blank in
+  the last column); *fill* (the row was erased or scrolled in with a background colour, BCE: the blanks after its
+  text reach the end of the row). They serve copying and reflow.
+- **Reflow** (FR-VT-13). A new width lays the primary screen and its hot history out again: rows joined by soft
+  wrap become one line and are cut at the new width; padding is skipped while the next row still starts with its
+  wide character, and a fill reaches the end of the line's last row at any width without making rows of its own.
+  A row left without text by an erase or DCH is no longer the rest of the line above it. The cursor and the saved
+  cursor follow their text; the cursor keeps its row on the screen, and the screen starts where it did when the
+  cursor allows (short output at the top does not go up). Hot history keeps the cells it held, not its count of
+  rows: narrower, the same text takes more rows and stays hot, so it comes back whole when the window is wide
+  again; never more cells than before and never past 16 MiB. What does not fit goes to the warm tier numbered
+  on. Not reflowed: the alternate screen (its program redraws on SIGWINCH), rows already in the warm and cold
+  tiers (their numbers are fixed; a view scrolled that deep shows them as they were cut). The screen goes down
+  for text below a cursor moved up as far as the cursor stays on it; what still does not fit below it is
+  dropped. A saved cursor (DECSC) whose row went up into history comes back on the top row. A session handed
+  over from a `fermad` without these marks keeps a cell a wide character left as a blank of its line. Two passes over the hot rows without a copy of them: 1.6–2.8 ms for
+  2000 rows of 200 columns (testing.md, 2.1).
 - A width change, history clear (ED 3) and history reset under style pressure rebuild the ring from scratch
   and free extra chunks.
 - A chunk pool returning memory via `madvise` is not done yet: chunks are freed by the system allocator.

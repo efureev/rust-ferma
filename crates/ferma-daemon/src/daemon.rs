@@ -1965,9 +1965,12 @@ pub fn copy_text(s: &mut Session, span: Span) -> String {
                 (if row == from.0 { from.1 } else { 0 }, if row == to.0 { to.1 + 1 } else { cells.len() })
             };
             let (a, b) = (a.min(cells.len()), b.min(cells.len()));
+            let wrapped = flags.contains(ferma_core::RowFlags::WRAPPED) && !span.rect && b == cells.len();
+            // The blank a wide character left at the end of the row is no text (FR-VT-13).
+            let b = if wrapped && flags.contains(ferma_core::RowFlags::SPILL) { b.saturating_sub(1).max(a) } else { b };
             let mut line = String::new();
             ferma_core::cells_to_text(&cells[a..b], term.graphemes(), &mut line);
-            (line, flags.contains(ferma_core::RowFlags::WRAPPED) && !span.rect && b == cells.len())
+            (line, wrapped)
         };
         if wrapped {
             out.push_str(&line);

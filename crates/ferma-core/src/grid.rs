@@ -15,6 +15,12 @@ pub struct RowFlags(u8);
 impl RowFlags {
     /// The row continues on the next one (soft wrap).
     pub const WRAPPED: RowFlags = RowFlags(1);
+    /// A wide character did not fit in the last column and went to the next row: the
+    /// last cell is padding, not part of the line (FR-VT-13).
+    pub const SPILL: RowFlags = RowFlags(2);
+    /// The row was erased or scrolled in with a background colour (BCE): the blanks after
+    /// its text are a fill to the end of the row at any width, not text (FR-VT-13).
+    pub const FILL: RowFlags = RowFlags(4);
 
     #[inline]
     pub const fn raw(self) -> u8 {
@@ -32,6 +38,12 @@ impl RowFlags {
     }
 
     #[inline]
+    #[must_use]
+    pub const fn union(self, other: RowFlags) -> RowFlags {
+        RowFlags(self.0 | other.0)
+    }
+
+    #[inline]
     pub(crate) fn set(&mut self, other: RowFlags, on: bool) {
         if on {
             self.0 |= other.0;
@@ -39,6 +51,20 @@ impl RowFlags {
             self.0 &= !other.0;
         }
     }
+}
+
+/// A character or a part of one, not a blank (whatever its background).
+fn is_text(c: Cell) -> bool {
+    !c.is_empty() || c.kind() != CellKind::Narrow
+}
+
+/// A cursor carried through a reflow: a logical row (history + screen), its column, and
+/// whether the last column was written and the next printable wraps first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Spot {
+    pub(crate) row: usize,
+    pub(crate) x: usize,
+    pub(crate) pending: bool,
 }
 
 /// Receives rows leaving the grid: absolute row number, cells, flags.
@@ -164,6 +190,17 @@ impl Grid {
         self.flags_mut(l)
     }
 
+    /// The last visible row with text (not only blanks with a background), if any.
+    pub(crate) fn last_text_row(&self) -> Option<usize> {
+        (0..self.rows).rev().find(|&y| self.vrow(y).iter().any(|c| is_text(*c)))
+    }
+
+    /// Flags of the row just above visible row `y`: the last history row above row 0.
+    pub(crate) fn flags_above_mut(&mut self, y: usize) -> Option<&mut RowFlags> {
+        let l = self.len - self.rows + y;
+        if l == 0 { None } else { Some(self.flags_mut(l - 1)) }
+    }
+
     #[inline]
     pub(crate) fn vflags(&self, y: usize) -> RowFlags {
         self.flags(self.len - self.rows + y)
@@ -176,7 +213,7 @@ impl Grid {
 
     fn clear_row(&mut self, logical: usize, fill: Cell) {
         self.row_mut(logical).fill(fill);
-        *self.flags_mut(logical) = RowFlags::default();
+        *self.flags_mut(logical) = if fill == Cell::EMPTY { RowFlags::default() } else { RowFlags::FILL };
     }
 
     fn copy_row(&mut self, src: usize, dst: usize) {
@@ -220,10 +257,18 @@ impl Grid {
         self.clear_row(last, fill);
     }
 
-    /// Moves visible rows `top+n..=bottom` up by `n` and clears the freed rows.
+    /// Moves visible rows `top+n..=bottom` up by `n` and clears the freed rows. The row
+    /// above the region and the last row moved lose what they went on into (FR-VT-13).
     pub(crate) fn region_up(&mut self, top: usize, bottom: usize, n: usize, fill: Cell) {
         let n = n.min(bottom + 1 - top);
         let base = self.len - self.rows;
+        let ends = RowFlags::WRAPPED.union(RowFlags::SPILL);
+        if let Some(f) = self.flags_above_mut(top) {
+            f.set(ends, false);
+        }
+        if n <= bottom - top {
+            self.flags_mut(base + bottom).set(ends, false);
+        }
         for y in top..bottom + 1 - n {
             self.copy_row(base + y + n, base + y);
         }
@@ -232,10 +277,18 @@ impl Grid {
         }
     }
 
-    /// Moves visible rows `top..=bottom-n` down by `n` and clears the freed rows.
+    /// Moves visible rows `top..=bottom-n` down by `n` and clears the freed rows. The row
+    /// above the region and the last row moved lose what they went on into (FR-VT-13).
     pub(crate) fn region_down(&mut self, top: usize, bottom: usize, n: usize, fill: Cell) {
         let n = n.min(bottom + 1 - top);
         let base = self.len - self.rows;
+        let ends = RowFlags::WRAPPED.union(RowFlags::SPILL);
+        if let Some(f) = self.flags_above_mut(top) {
+            f.set(ends, false);
+        }
+        if n <= bottom - top {
+            self.flags_mut(base + bottom - n).set(ends, false);
+        }
         for y in (top + n..=bottom).rev() {
             self.copy_row(base + y - n, base + y);
         }
@@ -313,6 +366,243 @@ impl Grid {
         }
         *self = next;
         cur_logical - (len - rows)
+    }
+
+    /// The cells of logical row `i` that belong to its line: a wrapped row without its
+    /// spill padding; the line's last row up to its last non-empty cell. When that row is
+    /// filled to its end with one blank after the text (erased or scrolled in with a
+    /// background colour), the fill is returned apart: it reaches the end of the row at
+    /// any width instead of being text that wraps. Only a row marked FILL has one (a blank
+    /// of the same look may be half of a wide character), and it is the run of blanks like
+    /// the last cell.
+    fn line_cells(&self, i: usize, last: bool) -> (&[Cell], Option<Cell>) {
+        let row = self.row(i);
+        if !last {
+            // Padding only while the next row still starts with the wide character that
+            // could not fit: erased or overwritten, it leaves a plain blank behind.
+            let spill = self.flags(i).contains(RowFlags::SPILL) && self.row(i + 1)[0].kind() == CellKind::Wide;
+            return (if spill { &row[..self.cols - 1] } else { row }, None);
+        }
+        let used = row.iter().rposition(|c| *c != Cell::EMPTY).map_or(0, |p| p + 1);
+        let last_cell = row[self.cols - 1];
+        if self.flags(i).contains(RowFlags::FILL)
+            && used == self.cols
+            && last_cell.is_empty()
+            && last_cell.kind() == CellKind::Narrow
+        {
+            // The fill is the run of blanks like the last one; whatever is before it stays.
+            let start = row.iter().rposition(|c| *c != last_cell).map_or(0, |p| p + 1);
+            return (&row[..start], Some(last_cell));
+        }
+        (&row[..used], None)
+    }
+
+    /// Lays logical rows `0..=end` out again at `cols` columns, line by line (rows joined
+    /// by WRAPPED), and hands every new row to `emit` in order. Each of `spots` (logical
+    /// rows of this grid) moves with the cell it is on; only the first (the cursor) past the
+    /// end of its text adds rows to its line, the others stop at the line's last row (a
+    /// saved cursor left far right must not put a blank row into the output). Returns the
+    /// number of rows made.
+    fn rewrap(&self, cols: usize, end: usize, spots: &mut [Spot], emit: &mut dyn FnMut(&[Cell], RowFlags)) -> usize {
+        let mut row = vec![Cell::EMPTY; cols];
+        let mut made = 0usize;
+        let mut flush = |row: &mut [Cell], flags: RowFlags, made: &mut usize| {
+            emit(row, flags);
+            row.fill(Cell::EMPTY);
+            *made += 1;
+        };
+        // Where the spots are now; `spots` gets where they go.
+        let old = spots.to_vec();
+        // The spots of the current line as cell indices; whether each was placed.
+        let mut at: Vec<Option<(usize, bool)>> = vec![None; spots.len()];
+        let mut found = vec![false; spots.len()];
+        let mut start = 0;
+        while start <= end {
+            let mut stop = start;
+            while stop < end && self.flags(stop).contains(RowFlags::WRAPPED) {
+                stop += 1;
+            }
+            let mut len = 0;
+            for r in start..=stop {
+                for (i, s) in old.iter().enumerate() {
+                    if s.row == r {
+                        at[i] = Some((len + s.x, s.pending));
+                    }
+                }
+                len += self.line_cells(r, r == stop).0.len();
+            }
+            let fill = self.line_cells(stop, true).1;
+            // Lay the cells out; `line_row` counts the rows of this line made so far.
+            let (mut x, mut line_row, mut k) = (0usize, 0usize, 0usize);
+            let mut skip_tail = false;
+            for r in start..=stop {
+                for &c in self.line_cells(r, r == stop).0 {
+                    let index = k;
+                    k += 1;
+                    match c.kind() {
+                        CellKind::WideTail if skip_tail => {
+                            skip_tail = false;
+                            continue;
+                        }
+                        CellKind::Wide if cols < 2 => {
+                            skip_tail = true;
+                            continue;
+                        }
+                        CellKind::Wide if x + 1 == cols => {
+                            // Padding as print makes it: a blank in the style of its left neighbour.
+                            row[x] = Cell::blank(row[x - 1].style());
+                            flush(&mut row, RowFlags::WRAPPED.union(RowFlags::SPILL), &mut made);
+                            x = 0;
+                            line_row += 1;
+                        }
+                        _ if x == cols => {
+                            flush(&mut row, RowFlags::WRAPPED, &mut made);
+                            x = 0;
+                            line_row += 1;
+                        }
+                        _ => {}
+                    }
+                    for (i, a) in at.iter().enumerate() {
+                        if let Some((cell, pending)) = *a
+                            && cell == index
+                        {
+                            found[i] = true;
+                            spots[i] = Spot { row: made, x, pending };
+                            if pending {
+                                // Right after this cell: on it with the flag at the end of
+                                // the row, otherwise on the next column.
+                                let width = if c.kind() == CellKind::Wide { 2 } else { 1 };
+                                if x + width < cols {
+                                    spots[i] = Spot { row: made, x: x + width, pending: false };
+                                } else {
+                                    spots[i].x = cols - 1;
+                                }
+                            }
+                        }
+                    }
+                    row[x] = c;
+                    x += 1;
+                }
+            }
+            // Text up to the very end of a row leaves its fill a row of its own.
+            let fill_row = fill.is_some() && x == cols && len > 0;
+            // Spots past the text (a cursor after the prompt, over a fill): as many columns on.
+            let mut rows_needed = line_row + usize::from(fill_row);
+            for (i, a) in at.iter_mut().enumerate() {
+                if let Some((cell, pending)) = a.take() {
+                    if cell == len && !pending && x == cols && len > 0 && !fill_row {
+                        // Right after text that fills the row: waiting to wrap, as after
+                        // printing it.
+                        spots[i] = Spot { row: made, x: cols - 1, pending: true };
+                    } else if cell >= len {
+                        let lin = line_row * cols + x + (cell - len) + usize::from(pending);
+                        let (r, cx) = (lin / cols, lin % cols);
+                        if i == 0 {
+                            spots[i] = Spot { row: made + r - line_row, x: cx, pending: false };
+                            rows_needed = rows_needed.max(r);
+                        } else if r > line_row {
+                            spots[i] = Spot { row: made, x: x.min(cols - 1), pending: false };
+                        } else {
+                            spots[i] = Spot { row: made, x: cx, pending: false };
+                        }
+                    } else if !found[i] {
+                        // On a character that does not fit at all (wide in one column).
+                        spots[i] = Spot { row: made, x: x.min(cols - 1), pending: false };
+                    }
+                }
+                found[i] = false;
+            }
+            while line_row < rows_needed {
+                if let Some(f) = fill {
+                    row[x.min(cols)..].fill(f);
+                }
+                flush(&mut row, RowFlags::WRAPPED, &mut made);
+                x = 0;
+                line_row += 1;
+            }
+            let mut flags = RowFlags::default();
+            if let Some(f) = fill {
+                row[x.min(cols)..].fill(f);
+                flags = RowFlags::FILL;
+            }
+            flush(&mut row, flags, &mut made);
+            start = stop + 1;
+        }
+        made
+    }
+
+    /// Changes the size and lays wrapped lines out again at the new width (FR-VT-13):
+    /// rows joined by WRAPPED become one line and are cut anew. `cursor` and `saved` are
+    /// on visible rows and follow their text; the cursor keeps its row on the screen when it
+    /// can (at the bottom it stays at the bottom, after `clear` at the top), growing pulls
+    /// rows back from history as `resize` does. Rows past the hot history limit go to
+    /// `evict`, numbered on from the rows evicted before. Returns both on visible rows.
+    pub(crate) fn reflow(
+        &mut self,
+        cols: usize,
+        rows: usize,
+        cursor: Spot,
+        saved: Option<Spot>,
+        evict: Evict<'_>,
+    ) -> (Spot, Option<Spot>) {
+        let hist = self.history_len();
+        let cursor_y = cursor.row.min(self.rows - 1);
+        let to_logical = |s: Spot| Spot { row: hist + s.row.min(self.rows - 1), x: s.x.min(self.cols - 1), ..s };
+        let last_text = (0..self.len).rev().find(|&i| self.row(i).iter().any(|c| *c != Cell::EMPTY)).unwrap_or(0);
+        // The cursor, the first cell of the old screen, the last row with text, the saved
+        // cursor.
+        let anchor = Spot { row: hist, x: 0, pending: false };
+        // The tail is the last character, not a blank with a background: rows erased with a
+        // colour below the cursor are no text to keep in view.
+        let text_row = (0..self.len).rev().find(|&i| self.row(i).iter().any(|c| is_text(*c))).unwrap_or(0);
+        let tail_x = self.row(text_row).iter().rposition(|c| is_text(*c)).unwrap_or(0);
+        let tail = Spot { row: text_row, x: tail_x, pending: false };
+        let mut spots = vec![to_logical(cursor), anchor, tail];
+        spots.extend(saved.map(to_logical));
+        let end = spots.iter().map(|s| s.row).fold(last_text, usize::max);
+        // First pass: how many rows, and where the cursor lands.
+        let made = self.rewrap(cols, end, &mut spots, &mut |_, _| {});
+        let (c, a, t) = (spots[0].row, spots[1].row, spots[2].row);
+        let grow = rows.saturating_sub(self.rows);
+        // The screen starts where the old one did (with the row its first cell is now in),
+        // unless that leaves rows free below while the cursor could keep its row (it was at
+        // the bottom: history comes down, after `clear` it stays at the top); growing pulls
+        // rows back as `resize` does. It goes down for text below the cursor (a cursor moved
+        // up) as far as the cursor stays on it, and always far enough for the cursor. Rows
+        // below the screen are dropped: what follows a cursor moved up may go with them.
+        let keep_row = c - (cursor_y + grow).min(rows - 1).min(c);
+        let top = keep_row.min(a).max((t + 1).saturating_sub(rows).min(c)).max((c + 1).saturating_sub(rows));
+        // History keeps the cells it held, not its count of rows: a narrower width cuts the
+        // same text into more rows, and they stay hot (and come back whole when it is wide
+        // again) instead of going to the warm tier cut. Never more than before, and never
+        // past HOT_MAX_BYTES (invariant 4).
+        let held = hist * self.cols;
+        let cap = HOT_MAX_BYTES / (cols * std::mem::size_of::<Cell>());
+        let keep = Self::history_for(self.want_history, cols).max(held.div_ceil(cols).min(cap));
+        let keep_start = top.saturating_sub(keep);
+        let mut next =
+            Grid::with_len(cols, rows, self.want_history, top + rows - keep_start, self.first_abs + keep_start as u64);
+        // Second pass: the same rows, into the new ring or out to history.
+        let mut spots2 = vec![to_logical(cursor), anchor, tail];
+        spots2.extend(saved.map(to_logical));
+        let mut i = 0usize;
+        let first_abs = self.first_abs;
+        self.rewrap(cols, end, &mut spots2, &mut |cells, flags| {
+            if i < keep_start {
+                if keep > 0 {
+                    evict(first_abs + i as u64, cells, flags);
+                }
+            } else if i < top + rows {
+                let dst = i - keep_start;
+                next.row_mut(dst).copy_from_slice(cells);
+                *next.flags_mut(dst) = flags;
+            }
+            i += 1;
+        });
+        debug_assert_eq!(i, made);
+        *self = next;
+        let on_screen = |s: Spot| Spot { row: s.row.saturating_sub(top).min(rows - 1), ..s };
+        (on_screen(spots[0]), spots.get(3).copied().map(on_screen))
     }
 
     pub(crate) fn for_each_cell(&self, mut f: impl FnMut(Cell)) {

@@ -125,7 +125,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-VT-9 (M).** Character width per Unicode 15 and newer. Wide characters occupy two cells. A grapheme cluster
   (emoji with ZWJ, modifiers, flags, combining marks) occupies one position.
 - **FR-VT-10 (M).** Resizing: TIOCSWINSZ and SIGWINCH. Content without reflow (truncation or
-  padding), the cursor stays within the screen.
+  padding), the cursor stays within the screen. A new width reflows the primary screen since FR-VT-13.
 - **FR-VT-11 (M).** Cursor shape DECSCUSR. Blinking is off by default; if enabled, the cursor blinks
   only when the window has focus.
 - **FR-VT-12 (M).** BEL sets an attention mark on the tab; no sound by default.

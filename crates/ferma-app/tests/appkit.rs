@@ -66,6 +66,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "cmd_j_goes_to_waiting_tabs", config: "", steps: cmd_j_goes_to_waiting_tabs },
     Scenario { name: "the_wheel_scrolls_through_history", config: "", steps: the_wheel_scrolls_through_history },
     Scenario { name: "the_window_rests_and_wakes_up", config: "", steps: the_window_rests_and_wakes_up },
+    Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
 ];
 
 // ---- what the scenarios look at ----
@@ -447,6 +448,51 @@ fn the_window_rests_and_wakes_up() -> Vec<Step> {
         act("echo woke-3", || type_text("echo woke-3\n")),
         until("the program printed woke-3", || row_of("woke-3").is_some()),
         until("frames are full size once more", full),
+    ]
+}
+
+fn a_narrower_window_wraps_lines_anew() -> Vec<Step> {
+    // FR-VT-13: a narrower window lays a long line out on more rows, and wide again on
+    // one; a selection made at the old width is dropped (its rows hold other text now).
+    // The window's frame is kept across starts: it ends at the size it starts at.
+    const WIDE: (f64, f64) = (960.0, 620.0);
+    let cols = || shown().first().map_or(0, |w| w.cols);
+    let line = "0123456789".repeat(9);
+    // The rows the output takes: those above the last prompt, read upwards until the line
+    // is whole; 0 when the digits there are not the line.
+    let rows_of = |line: &str| {
+        let s = screen();
+        let Some(prompt) = s.iter().rposition(|r| r.ends_with('$')) else { return 0 };
+        let mut n = 0;
+        let mut got = String::new();
+        while n < prompt && got.len() < line.len() {
+            n += 1;
+            got = s[prompt - n].clone() + &got;
+        }
+        if got == line { n } else { 0 }
+    };
+    let (l1, l2, l3) = (line.clone(), line.clone(), line.clone());
+    vec![
+        until("the prompt", prompt),
+        act("a wide window", || app::set_content_size(wid(), WIDE.0, WIDE.1)),
+        until("more than 90 columns", move || cols() > 90),
+        act("print a line of 90 digits", move || type_text(&format!("printf '%s\\n' {line}\n"))),
+        until("the line on one row", move || rows_of(&l1) == 1),
+        act("select a word of it", || {
+            let r = screen().iter().rposition(|r| r.starts_with("0123456789")).unwrap();
+            let (x, y) = cell_px(1, r);
+            click(wid(), x, y, 2);
+        }),
+        until("a selection", || shown().first().is_some_and(|w| w.selected)),
+        act("a window of about 40 columns", || {
+            let (cw, _) = shown().first().map(|w| w.cell).unwrap();
+            app::set_content_size(wid(), f64::from(cw) / 2.0 * 40.5 + 30.0, WIDE.1);
+        }),
+        until("fewer columns", move || (20..60).contains(&cols())),
+        until("the selection dropped", || shown().first().is_some_and(|w| !w.selected)),
+        until("the line on three rows, every digit in order", move || rows_of(&l2) == 3),
+        act("the wide window again", || app::set_content_size(wid(), WIDE.0, WIDE.1)),
+        until("the line on one row again", move || cols() > 90 && rows_of(&l3) == 1),
     ]
 }
 

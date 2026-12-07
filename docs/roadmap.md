@@ -21,7 +21,8 @@ Known debts: stage 0 (Ghostty, vtebench) is not done.
 Done on 2026-12-07: updating Ferma no longer ends sessions (FR-SES-10); the "redrawing in the Stage Manager strip"
 turned out to be a fault of the setup — a window there costs 0.000% CPU and 48–49 MB in 10 runs out of 10
 ([testing.md](testing.md), 2.2); the window takes 36–40 MB instead of 48–50: at rest it keeps one drawable instead of
-two (NFR-MEM-5, [testing.md](testing.md), 2.1).
+two (NFR-MEM-5, [testing.md](testing.md), 2.1); lines are laid out again when the width changes, and recordings of
+`ls`, `git log` and Claude Code come back cell for cell after a resize there and back (FR-VT-13).
 
 ## Rules for every item
 
@@ -41,7 +42,6 @@ Ferma becomes the terminal it is developed in.
 | What | Requirement | Done when |
 |---|---|---|
 | History search with Cmd+F, the cold tier included, with highlights | FR-HIS-6 | 1 GB of history searched in under 2 s, the window does not freeze, memory within budget |
-| Rewrapping lines when the width changes | FR-VT-13 | Recordings of `ls`, `git log`, Claude Code look the same after a resize there and back |
 | OSC 133 prompt marks: jumping between commands, exit code and duration of each | FR-HIS-8 | Cmd+↑/↓ walks the commands; marks cost no memory beyond the history budget |
 
 ## 2. Claude Code and other agents — the main thing
