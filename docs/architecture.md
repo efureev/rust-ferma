@@ -371,7 +371,7 @@ any, and buttons for what to do — "Start fermad" when fermad is gone and did n
 again" and "Storage…" for history the disk did not take, "Open the file" for a settings file with a problem, and ×.
 A message without a button closes with any key; one with a button stays until it is used or closed, and a later
 message on another topic waits behind it instead of replacing it (a copy to the clipboard does not push "the disk is
-full" away). A fermad that answers with another protocol version is named as such — its sessions keep running, Ferma
+full" away, and is told after it). A fermad that answers with another protocol version is named as such — its sessions keep running, Ferma
 has to be opened again — not reported as stopped. The row under a message is not drawn.
 
 Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this

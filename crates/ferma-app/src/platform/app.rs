@@ -1023,10 +1023,11 @@ impl App {
                         set_clipboard(&String::from_utf8_lossy(&data));
                         let n =
                             self.shared.lock().unwrap().tabs.iter().position(|t| t.id == session).map_or(0, |i| i + 1);
-                        self.banners.say(Banner::text(format!(
-                            "The program in tab {n} copied {} bytes to the clipboard.",
-                            data.len()
-                        )));
+                        self.banners.say(Banner::with(
+                            draw::Topic::Clipboard,
+                            format!("The program in tab {n} copied {} bytes to the clipboard.", data.len()),
+                            &[],
+                        ));
                     }
                 }
                 Note::Confirm { session, what } => confirms.push((session, what)),
@@ -1322,7 +1323,7 @@ impl App {
             return KeyOutcome::Handled;
         }
         // A message closes with any key, unless it offers something to do.
-        if self.banners.shown().is_some_and(|b| b.topic == draw::Topic::Info) {
+        if self.banners.shown().is_some_and(|b| b.actions.is_empty()) {
             self.banners.close();
         }
         if let Some(edit) = &mut self.renaming {

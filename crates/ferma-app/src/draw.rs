@@ -168,6 +168,9 @@ pub enum Topic {
     History,
     /// The settings file.
     Settings,
+    /// A program wrote to the clipboard (OSC 52): the user must see it, so it waits rather
+    /// than goes when another message is in front.
+    Clipboard,
 }
 
 /// A message over the bottom row of the window: what happened, and what to do about it.
@@ -646,6 +649,11 @@ mod tests {
         b.say(Banner::with(Topic::Settings, "bad", &[]));
         b.clear(Topic::Settings);
         assert_eq!(b.shown().map(|x| x.topic), Some(Topic::History));
+        // Security review: a program's write to the clipboard is always told, if later.
+        b.say(Banner::with(Topic::Clipboard, "copied 5 bytes", &[]));
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::History));
+        b.close();
+        assert_eq!(b.shown().map(|x| x.text.as_str()), Some("copied 5 bytes"));
     }
 
     #[test]
