@@ -2,7 +2,7 @@
 //! a logical line under the pointer while Cmd is held. Nothing here runs without Cmd.
 
 use std::ops::Range;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use ferma_core::{CellKind, RowFlags};
 use ferma_proto::Mirror;
@@ -217,18 +217,36 @@ const DEPTH: usize = 8;
 /// may be dropped). None when nothing there exists.
 pub fn resolve(path: &str, bases: &[PathBuf], home: Option<&Path>) -> Option<PathBuf> {
     let found = if let Some(rest) = path.strip_prefix("~/") {
-        Some(home?.join(rest)).filter(|p| p.exists())
+        on_this_mac(&home?.join(rest)).filter(|p| p.exists())
     } else if Path::new(path).is_absolute() {
-        Some(PathBuf::from(path)).filter(|p| p.exists())
+        on_this_mac(Path::new(path)).filter(|p| p.exists())
     } else {
         let bare = path.strip_prefix("a/").or_else(|| path.strip_prefix("b/"));
         let tries: Vec<&str> = std::iter::once(path).chain(bare).collect();
         bases
             .iter()
             .flat_map(|b| b.ancestors().take(DEPTH))
-            .find_map(|dir| tries.iter().map(|t| dir.join(t)).find(|p| p.exists()))
+            .find_map(|dir| tries.iter().filter_map(|t| on_this_mac(&dir.join(t))).find(|p| p.exists()))
     }?;
     std::fs::canonicalize(found).ok()
+}
+
+/// The path with `.` and `..` worked out from its text; None under the folders macOS mounts
+/// from the network on first access: a path a program prints must not make the window reach
+/// out to a host (and wait for it) when the pointer passes over it.
+fn on_this_mac(p: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            c => out.push(c),
+        }
+    }
+    let network = ["/net", "/Network", "/private/net"].iter().any(|r| out.starts_with(r));
+    (!network).then_some(out)
 }
 
 /// The command that opens `file` at a line and column: the `editor` setting with
@@ -370,6 +388,11 @@ mod tests {
         assert_eq!(resolve("b/Cargo.toml", &bases, None), Some(real.join("Cargo.toml")));
         assert_eq!(resolve("~/Cargo.toml", &bases, Some(&dir)), Some(real.join("Cargo.toml")));
         assert_eq!(resolve("src/nothing.rs", &bases, None), None);
+        // A path that leads to an automounted network folder is not looked at.
+        assert_eq!(on_this_mac(Path::new("/net/example.com/share/a.rs")), None);
+        assert_eq!(on_this_mac(Path::new("/tmp/../Network/Servers/x")), None);
+        assert_eq!(on_this_mac(&sub.join("../../../../../../../../../../net/h/x")), None);
+        assert_eq!(on_this_mac(Path::new("/Volumes/dev/./a/../b.rs")), Some(PathBuf::from("/Volumes/dev/b.rs")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
