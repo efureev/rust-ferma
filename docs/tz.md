@@ -363,7 +363,7 @@ measurement output.
 |---|---|
 | Making our own core compatible with TUIs takes longer than expected | Tests on recordings of real output (Claude Code, vim, htop), esctest, comparison with xterm |
 | A `fermad` crash terminates all sessions | Per-session panic isolation (ADR-0007), fuzzing, later FR-SES-10 |
-| Metal framebuffers on large displays do not fit within NFR-MEM-5 | Two buffers, `framebufferOnly`, measurement at stage 3; the target is set for the reference window |
+| Metal framebuffers on large displays do not fit within NFR-MEM-5 | Two buffers, `framebufferOnly`, measurement at stage 3; the target is set for the reference window. At rest one buffer; the first frame after a pause makes the second again, about 1 ms (architecture.md, 6.3) |
 | The fast path diverges from `vte` | Differential test on random data |
 | Notifications require a developer signature | Verification at stage 4; fallback — notification via a system service without a bundle |
 | Amount of manual work: tabs, fonts, IME without a UI framework | Strict adherence to the MVP, everything extra — to the next stages |

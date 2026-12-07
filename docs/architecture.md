@@ -298,6 +298,11 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
 ### 6.3 Rendering (ferma-render)
 
 - `CAMetalLayer` with `maximumDrawableCount = 2` and `framebufferOnly = true`.
+- Rest (NFR-MEM-5): 5 s after the last frame the layer's drawable size becomes one pixel, so the pool frees the
+  spare drawable while the layer keeps showing the last frame; the next frame takes the size back (making a drawable
+  again costs about 1 ms, outside the hot path: only the first frame after a pause). The glyph atlases and the
+  instance buffers become volatile until the next frame; if the system took an atlas, its glyphs are rasterized
+  again. One check per 5 s while frames go on, none in idle.
 - One render pass per frame: backgrounds (runs of cells of the same color), glyphs (instances from the atlas),
   decorations (underline, strikethrough, selection, cursor).
 - The instance buffer lives across frames (`MTLStorageModeShared`). The frame is rebuilt entirely: on a

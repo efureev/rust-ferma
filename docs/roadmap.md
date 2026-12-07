@@ -12,15 +12,16 @@ specification; a new one is added to the specification before the work starts.
 |---|---|---|---|
 | 1 GB `cat` | 4.9 s | Alacritty 6.8 s | [testing.md](testing.md), 2.2 |
 | CPU time for it | 4.8 s | Alacritty 7.7 s | same |
-| Idle memory | 50 MB | Terminal 68 MB | same |
+| Idle memory | 38 MB | Terminal 68 MB | same |
 | Memory after 10 GB | 73 MB, history on disk | Alacritty 141 MB | same |
 | Input latency, p50 | 9.7 ms | Alacritty 11.1 ms | same, 2.1 |
 
-Known debts: the window takes about 50 MB against a target of 40 (NFR-MEM-5); stage 0 (Ghostty, vtebench) is not done.
+Known debts: stage 0 (Ghostty, vtebench) is not done.
 
 Done on 2026-12-07: updating Ferma no longer ends sessions (FR-SES-10); the "redrawing in the Stage Manager strip"
 turned out to be a fault of the setup — a window there costs 0.000% CPU and 48–49 MB in 10 runs out of 10
-([testing.md](testing.md), 2.2).
+([testing.md](testing.md), 2.2); the window takes 36–40 MB instead of 48–50: at rest it keeps one drawable instead of
+two (NFR-MEM-5, [testing.md](testing.md), 2.1).
 
 ## Rules for every item
 
@@ -39,7 +40,6 @@ Ferma becomes the terminal it is developed in.
 
 | What | Requirement | Done when |
 |---|---|---|
-| The window within 40 MB: frame buffers sized to the window, a purgeable atlas, less of AppKit's heap | NFR-MEM-5 | `footprint` of a 960×652 pt window ≤ 40 MB |
 | History search with Cmd+F, the cold tier included, with highlights | FR-HIS-6 | 1 GB of history searched in under 2 s, the window does not freeze, memory within budget |
 | Rewrapping lines when the width changes | FR-VT-13 | Recordings of `ls`, `git log`, Claude Code look the same after a resize there and back |
 | OSC 133 prompt marks: jumping between commands, exit code and duration of each | FR-HIS-8 | Cmd+↑/↓ walks the commands; marks cost no memory beyond the history budget |

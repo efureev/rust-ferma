@@ -93,6 +93,11 @@ pub struct Seen {
     pub bar: Vec<(u32, f32, f32, f32)>,
     /// A tab is being renamed (FR-TAB-6).
     pub renaming: Option<u32>,
+    /// The drawable size of the Metal layer in pixels: one pixel while the window
+    /// rests (NFR-MEM-5).
+    pub drawable: (f64, f64),
+    /// The size frames are drawn at, in pixels.
+    pub frame: (f32, f32),
 }
 
 /// A point of the view of window `wid`, in pixels, as a point of its window (tests).
@@ -131,6 +136,11 @@ pub fn seen() -> Vec<Seen> {
                     bar_h: a.layout.bar_h,
                     bar: a.hits.iter().map(|h| (h.id, h.x0, h.x1, h.close_x0)).collect(),
                     renaming: a.renaming.as_ref().map(|r| r.id),
+                    drawable: a.layer.as_ref().map_or((0.0, 0.0), |l| {
+                        let s = l.drawableSize();
+                        (s.width, s.height)
+                    }),
+                    frame: (a.layout.width, a.layout.height),
                 }
             })
             .collect()
@@ -398,6 +408,9 @@ pub struct App {
     blink_gen: u64,
     /// A blink run is scheduled; a program switching blinking on or off starts or stops it.
     blink_running: bool,
+    /// NFR-MEM-5: when the last frame was drawn, and whether a rest check is due.
+    last_frame: Instant,
+    rest_scheduled: bool,
     /// FR-VT-11, NFR-IDLE-2: while the cursor blinks it is this layer over the Metal frame,
     /// and a blink only hides or shows it: no frame is drawn.
     cursor_layer: Option<Retained<objc2_quartz_core::CALayer>>,
@@ -486,6 +499,8 @@ impl App {
             blink_off: false,
             blink_gen: 0,
             blink_running: false,
+            last_frame: Instant::now(),
+            rest_scheduled: false,
             cursor_layer: None,
             cursor_key: None,
             renderer,
@@ -769,6 +784,21 @@ impl App {
         schedule_blink(self.wid, generation);
     }
 
+    /// NFR-MEM-5: a while after the last frame the window rests (`Renderer::rest`).
+    /// One check per `REST_AFTER` at most while frames go on; none in idle (NFR-IDLE-1).
+    pub fn rest_tick(&mut self) {
+        let since = self.last_frame.elapsed();
+        if since < REST_AFTER {
+            schedule_rest(self.wid, REST_AFTER - since);
+            return;
+        }
+        self.rest_scheduled = false;
+        if std::env::var_os("FERMA_DEBUG").is_some() {
+            eprintln!("ferma: rest");
+        }
+        self.renderer.rest(self.layer.as_deref());
+    }
+
     pub fn occlusion_changed(&mut self) {
         let visible =
             self.window.as_ref().is_some_and(|w| w.occlusionState().contains(NSWindowOcclusionState::Visible));
@@ -820,6 +850,11 @@ impl App {
         let cursor = if layered { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
         drop(guard);
         self.renderer.present(&layer);
+        self.last_frame = Instant::now();
+        if !self.rest_scheduled {
+            self.rest_scheduled = true;
+            schedule_rest(self.wid, REST_AFTER);
+        }
         self.place_cursor_layer(cursor);
         self.write_snapshot();
         if owed || network {
@@ -2065,6 +2100,17 @@ fn with_no_animation(f: impl FnOnce()) {
     objc2_quartz_core::CATransaction::setDisableActions(true);
     f();
     objc2_quartz_core::CATransaction::commit();
+}
+
+/// How long after the last frame the window rests (NFR-MEM-5). The first frame after
+/// a rest makes a drawable again (about 1 ms more); pauses in typing are mostly
+/// shorter than this.
+const REST_AFTER: Duration = Duration::from_secs(5);
+
+fn schedule_rest(wid: usize, after: Duration) {
+    if let Ok(t) = dispatch2::DispatchTime::try_from(after) {
+        let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, |a| a.rest_tick()));
+    }
 }
 
 fn schedule_blink(wid: usize, generation: u64) {

@@ -65,6 +65,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "the_last_window_hides_and_comes_back", config: "", steps: the_last_window_hides_and_comes_back },
     Scenario { name: "cmd_j_goes_to_waiting_tabs", config: "", steps: cmd_j_goes_to_waiting_tabs },
     Scenario { name: "the_wheel_scrolls_through_history", config: "", steps: the_wheel_scrolls_through_history },
+    Scenario { name: "the_window_rests_and_wakes_up", config: "", steps: the_window_rests_and_wakes_up },
 ];
 
 // ---- what the scenarios look at ----
@@ -422,6 +423,30 @@ fn the_wheel_scrolls_through_history() -> Vec<Step> {
         }),
         act("wheel down far", || scroll(wid(), -400)),
         until("the last row again", || row_of("300").is_some()),
+    ]
+}
+
+fn the_window_rests_and_wakes_up() -> Vec<Step> {
+    // NFR-MEM-5: a while after the last frame the window rests (its drawables shrink to
+    // a pixel, so the spare one is freed); the next frame is drawn at the full size.
+    let drawable = || shown().first().map(|w| w.drawable).unwrap_or_default();
+    let full = || shown().first().is_some_and(|w| w.drawable == (f64::from(w.frame.0), f64::from(w.frame.1)));
+    vec![
+        until("the prompt", prompt),
+        act("the window takes the focus", || app::later(|a| a.make_key())),
+        act("echo rest-1", || type_text("echo rest-1\n")),
+        until("the program printed rest-1", || row_of("rest-1").is_some()),
+        // The tab turns idle after 5 s of silence and its icon is drawn: the rest comes
+        // 5 s after that frame.
+        pause(6000),
+        until("the window rests: drawables of one pixel", move || drawable() == (1.0, 1.0)),
+        act("echo woke-2", || type_text("echo woke-2\n")),
+        until("the program printed woke-2", || row_of("woke-2").is_some()),
+        until("frames are full size again", full),
+        until("and the window rests again", move || drawable() == (1.0, 1.0)),
+        act("echo woke-3", || type_text("echo woke-3\n")),
+        until("the program printed woke-3", || row_of("woke-3").is_some()),
+        until("frames are full size once more", full),
     ]
 }
 

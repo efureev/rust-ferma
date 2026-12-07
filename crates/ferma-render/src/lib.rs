@@ -16,8 +16,9 @@ use objc2_foundation::NSString;
 use objc2_metal::{
     MTLBlendFactor, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState,
-    MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
+    MTLPurgeableState, MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLRenderPipelineState, MTLResource, MTLResourceOptions, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
+    MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
@@ -101,6 +102,9 @@ type Texture = ProtocolObject<dyn MTLTexture>;
 type Buffer = ProtocolObject<dyn MTLBuffer>;
 type CommandBuffer = ProtocolObject<dyn MTLCommandBuffer>;
 
+/// The drawable size of a resting layer (`Renderer::rest`).
+const PIXEL: objc2_core_foundation::CGSize = objc2_core_foundation::CGSize { width: 1.0, height: 1.0 };
+
 const MASK_START: usize = 1024;
 const COLOR_START: usize = 512;
 const ATLAS_MAX: usize = 4096;
@@ -132,6 +136,14 @@ pub struct Renderer {
     /// The atlas started over during this frame: glyphs queued before it point
     /// at old places, so the caller draws the frame once more.
     atlas_reset: bool,
+    /// At rest (NFR-MEM-5): the atlases and instance buffers are volatile until
+    /// the next frame begins.
+    resting: bool,
+    /// The drawable size of the layer before a rest shrank it.
+    shrunk: Option<objc2_core_foundation::CGSize>,
+    /// The system emptied an atlas since the last frame began: the glyphs queued
+    /// for it point at lost pixels until the next `begin`.
+    stale: bool,
     origin: (f32, f32),
     width: f32,
     height: f32,
@@ -201,6 +213,9 @@ impl Renderer {
             next: 0,
             clear: Rgba::rgb(0, 0, 0),
             atlas_reset: false,
+            resting: false,
+            shrunk: None,
+            stale: false,
             origin: (0.0, 0.0),
             width: 1.0,
             height: 1.0,
@@ -330,8 +345,65 @@ impl Renderer {
         std::mem::take(&mut self.atlas_reset)
     }
 
+    /// The window has drawn nothing for a while (NFR-MEM-5). The layer's drawables
+    /// shrink to one pixel: the pool lets go of the spare ones (about 10 MB each for
+    /// a 960x652 pt window on Retina) while the layer keeps showing the frame
+    /// presented last; the next frame takes the size back. The glyph atlases and
+    /// instance buffers become volatile, so they are not counted in the footprint
+    /// and the system may take them back; the next frame rasterizes glyphs again
+    /// then.
+    pub fn rest(&mut self, layer: Option<&CAMetalLayer>) {
+        if self.resting {
+            return;
+        }
+        for cb in self.in_flight.iter_mut() {
+            if let Some(cb) = cb.take() {
+                cb.waitUntilCompleted();
+            }
+        }
+        for (b, _) in self.buffers.iter().flatten() {
+            b.setPurgeableState(MTLPurgeableState::Volatile);
+        }
+        self.mask.setPurgeableState(MTLPurgeableState::Volatile);
+        self.color.setPurgeableState(MTLPurgeableState::Volatile);
+        self.resting = true;
+        if let Some(layer) = layer
+            && self.shrunk.is_none()
+        {
+            self.shrunk = Some(layer.drawableSize());
+            layer.setDrawableSize(PIXEL);
+        }
+    }
+
+    /// Takes back what `rest` made volatile, before anything is drawn. Returns true
+    /// when the system had emptied an atlas: glyphs queued before are gone.
+    fn wake(&mut self) -> bool {
+        if !std::mem::take(&mut self.resting) {
+            return false;
+        }
+        for (b, _) in self.buffers.iter().flatten() {
+            b.setPurgeableState(MTLPurgeableState::NonVolatile);
+        }
+        let mask = self.mask.setPurgeableState(MTLPurgeableState::NonVolatile);
+        let color = self.color.setPurgeableState(MTLPurgeableState::NonVolatile);
+        if mask == MTLPurgeableState::Empty || color == MTLPurgeableState::Empty {
+            // The system took the pixels: every glyph is rasterized again into the
+            // same textures. Nothing of this frame is queued yet, so no redraw is needed.
+            let (m, c) = (self.mask.width(), self.color.width());
+            self.mask_shelf = Shelf::new(m);
+            self.color_shelf = Shelf::new(c);
+            self.chars.clear();
+            self.clusters.clear();
+            self.stale = true;
+            return true;
+        }
+        false
+    }
+
     /// Starts a frame of `width` x `height` pixels.
     pub fn begin(&mut self, width: f32, height: f32, clear: Rgba) {
+        self.wake();
+        self.stale = false;
         self.width = width.max(1.0);
         self.height = height.max(1.0);
         self.clear = clear;
@@ -570,6 +642,12 @@ impl Renderer {
 
     /// Draws the frame into the layer's next drawable and presents it.
     pub fn present(&mut self, layer: &CAMetalLayer) -> bool {
+        if let Some(size) = self.shrunk.take()
+            && layer.drawableSize() == PIXEL
+        {
+            // Unless the window took a size of its own meanwhile.
+            layer.setDrawableSize(size);
+        }
         let Some(drawable) = layer.nextDrawable() else { return false };
         let Some(cb) = self.queue.commandBuffer() else { return false };
         let texture = drawable.texture();
@@ -585,6 +663,17 @@ impl Renderer {
 
     /// Draws the frame into memory: RGBA rows, top first (for tests and snapshots).
     pub fn render_to_rgba(&mut self) -> Option<Vec<u8>> {
+        // The frame drawn last, again (a debug snapshot after a rest): gone when the
+        // system emptied the atlases meanwhile, until the next frame. A snapshot is
+        // no frame: the renderer goes back to rest after it.
+        let resting = self.resting;
+        self.wake();
+        if self.stale {
+            if resting {
+                self.rest(None);
+            }
+            return None;
+        }
         let (w, h) = (self.width as usize, self.height as usize);
         // SAFETY: plain render target descriptor.
         let tex = unsafe {
@@ -615,6 +704,9 @@ impl Renderer {
         for p in bgra.as_chunks_mut::<4>().0.iter_mut() {
             p.swap(0, 2);
         }
+        if resting {
+            self.rest(None);
+        }
         Some(bgra)
     }
 
@@ -625,5 +717,169 @@ impl Renderer {
         layer.setFramebufferOnly(true);
         layer.setMaximumDrawableCount(2);
         layer.setOpaque(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLEAR: Rgba = Rgba([10, 20, 30, 255]);
+    const WHITE: Rgba = Rgba([255, 255, 255, 255]);
+
+    fn draw(r: &mut Renderer) -> Vec<u8> {
+        let (cw, ch) = r.cell_size();
+        r.begin((cw * 8.0).round(), ch.round(), CLEAR);
+        for (i, t) in ["A", "g", "€", "\u{1F600}", "e\u{301}"].iter().enumerate() {
+            r.text(i, 0, t, 0, WHITE);
+        }
+        r.render_to_rgba().expect("a frame in memory")
+    }
+
+    fn state(t: &Texture) -> MTLPurgeableState {
+        t.setPurgeableState(MTLPurgeableState::KeepCurrent)
+    }
+
+    fn wipe(r: &Renderer) {
+        for (t, bytes) in [(&r.mask, 1), (&r.color, 4)] {
+            let (w, h) = (t.width(), t.height());
+            let zeros = vec![0u8; w * h * bytes];
+            // SAFETY: the region is the whole texture and the buffer holds all its pixels.
+            unsafe {
+                t.replaceRegion_mipmapLevel_withBytes_bytesPerRow(
+                    region(0, 0, w, h),
+                    0,
+                    NonNull::new_unchecked(zeros.as_ptr() as *mut _),
+                    w * bytes,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_after_a_rest_is_the_same_frame() {
+        // NFR-MEM-5: at rest the atlases are volatile; the next frame takes them back
+        // as they were, and a later rest makes them volatile again.
+        let mut r = Renderer::new("Menlo", 13.0, 1.0).expect("a Metal device and the Menlo font");
+        let before = draw(&mut r);
+        for round in 0..2 {
+            r.rest(None);
+            assert_eq!((state(&r.mask), state(&r.color)), (MTLPurgeableState::Volatile, MTLPurgeableState::Volatile));
+            let after = draw(&mut r);
+            assert!(before == after, "the frame after rest {round} differs");
+            assert_eq!(
+                (state(&r.mask), state(&r.color)),
+                (MTLPurgeableState::NonVolatile, MTLPurgeableState::NonVolatile),
+                "a frame takes the atlases back"
+            );
+            for (b, _) in r.buffers.iter().flatten() {
+                assert_eq!(b.setPurgeableState(MTLPurgeableState::KeepCurrent), MTLPurgeableState::NonVolatile);
+            }
+        }
+    }
+
+    #[test]
+    fn a_rest_keeps_the_glyphs_where_they_are() {
+        // The atlases the system left alone are used as they are: no glyph is
+        // rasterized again after a rest. Wiped behind the renderer's back, the glyphs
+        // are gone from the frame, which shows they come from the atlas.
+        let mut r = Renderer::new("Menlo", 13.0, 1.0).expect("a Metal device and the Menlo font");
+        let before = draw(&mut r);
+        r.rest(None);
+        wipe(&r);
+        let after = draw(&mut r);
+        assert!(before != after, "the glyphs were rasterized again after a rest");
+    }
+
+    fn layer(r: &Renderer, w: f64, h: f64) -> objc2::rc::Retained<CAMetalLayer> {
+        let layer = CAMetalLayer::new();
+        r.configure_layer(&layer);
+        layer.setDrawableSize(objc2_core_foundation::CGSize { width: w, height: h });
+        layer
+    }
+
+    #[test]
+    fn a_resting_layer_lets_its_drawables_go_and_the_next_frame_takes_the_size_back() {
+        // NFR-MEM-5: at rest the drawables shrink to a pixel, so the pool frees the
+        // spare ones; the next frame is drawn at the size the window had.
+        let mut r = Renderer::new("Menlo", 13.0, 2.0).expect("a Metal device and the Menlo font");
+        let layer = layer(&r, 640.0, 480.0);
+        draw(&mut r);
+        assert!(r.present(&layer), "a frame before the rest");
+        for round in 0..2 {
+            r.rest(Some(&layer));
+            assert_eq!(layer.drawableSize(), PIXEL, "rest {round}");
+            draw(&mut r);
+            assert!(r.present(&layer), "a frame after rest {round}");
+            assert_eq!((layer.drawableSize().width, layer.drawableSize().height), (640.0, 480.0));
+        }
+    }
+
+    #[test]
+    fn no_snapshot_from_atlases_the_system_emptied_until_the_next_frame() {
+        // A snapshot after the system took the atlases would show the frame without
+        // its text: there is none until a frame queues the glyphs again.
+        let mut r = Renderer::new("Menlo", 13.0, 1.0).expect("a Metal device and the Menlo font");
+        let before = draw(&mut r);
+        r.rest(None);
+        r.mask.setPurgeableState(MTLPurgeableState::Empty);
+        r.color.setPurgeableState(MTLPurgeableState::Empty);
+        assert!(r.render_to_rgba().is_none(), "the first snapshot after the atlases went");
+        wipe(&r);
+        assert!(r.render_to_rgba().is_none(), "the second snapshot, still before a frame");
+        assert!(r.resting, "snapshots leave the renderer at rest");
+        let after = draw(&mut r);
+        assert!(before == after, "the next frame has its glyphs again");
+    }
+
+    #[test]
+    fn a_snapshot_at_rest_leaves_the_renderer_at_rest() {
+        // A debug snapshot draws the last frame into memory; it is no frame, so the
+        // atlases go back to volatile after it.
+        let mut r = Renderer::new("Menlo", 13.0, 1.0).expect("a Metal device and the Menlo font");
+        let before = draw(&mut r);
+        r.rest(None);
+        let snapshot = r.render_to_rgba().expect("a snapshot");
+        assert!(before == snapshot, "the snapshot shows the last frame");
+        assert!(r.resting);
+        assert_eq!((state(&r.mask), state(&r.color)), (MTLPurgeableState::Volatile, MTLPurgeableState::Volatile));
+    }
+
+    #[test]
+    fn a_size_the_window_set_during_a_rest_is_kept() {
+        // A resize while resting sets the layer's size itself; the next frame must
+        // not put back the size from before the rest.
+        let mut r = Renderer::new("Menlo", 13.0, 2.0).expect("a Metal device and the Menlo font");
+        let layer = layer(&r, 640.0, 480.0);
+        draw(&mut r);
+        assert!(r.present(&layer));
+        r.rest(Some(&layer));
+        layer.setDrawableSize(objc2_core_foundation::CGSize { width: 800.0, height: 600.0 });
+        draw(&mut r);
+        assert!(r.present(&layer));
+        assert_eq!((layer.drawableSize().width, layer.drawableSize().height), (800.0, 600.0));
+        // And the rest after that shrinks from the new size and gives it back.
+        r.rest(Some(&layer));
+        draw(&mut r);
+        assert!(r.present(&layer));
+        assert_eq!((layer.drawableSize().width, layer.drawableSize().height), (800.0, 600.0));
+    }
+
+    #[test]
+    fn atlases_the_system_emptied_at_rest_are_filled_again() {
+        // NFR-MEM-5: the system may discard volatile atlases; the next frame then
+        // rasterizes its glyphs again instead of drawing them from empty textures.
+        let mut r = Renderer::new("Menlo", 13.0, 1.0).expect("a Metal device and the Menlo font");
+        let before = draw(&mut r);
+        r.rest(None);
+        r.mask.setPurgeableState(MTLPurgeableState::Empty);
+        r.color.setPurgeableState(MTLPurgeableState::Empty);
+        r.wake();
+        assert!(r.chars.is_empty() && r.clusters.is_empty(), "no glyph is taken from an emptied atlas");
+        // What the system took is gone: on this Mac Empty may leave the pixels in
+        // place, so they are wiped here.
+        wipe(&r);
+        let after = draw(&mut r);
+        assert!(before == after, "glyphs are missing after the atlases were emptied");
     }
 }

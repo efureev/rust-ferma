@@ -139,7 +139,7 @@ whole project is measured by `cargo llvm-cov --workspace --features ferma-app/ap
 | `fermad` with one session | footprint 2.3 MB | NFR-MEM-1 ≤ 8 MB — met |
 | `fermad`, 10 shells with no output, 600 s | 0 wakeups | NFR-IDLE-1 — met |
 | 1000 new/kill cycles | descriptors 13 → 13, processes 0 → 0 | NFR-REL-4 — met |
-| Window 1920×1240 px, one tab | footprint 48 MB: 19 MB framebuffers (2 × BGRA), 12 MB heap (mostly AppKit), the rest small items; startup peak 148 MB — Metal graphics memory, freed after ~1 s | NFR-MEM-5 ≤ 40 MB — **not met**, analysis at stage 6 |
+| Window 1920×1240 px, one tab | footprint 48 MB: 19 MB framebuffers (2 × BGRA), 12 MB heap (mostly AppKit), the rest small items; startup peak 148 MB — Metal graphics memory, freed after ~1 s | NFR-MEM-5 ≤ 40 MB — **not met**, analysis at stage 6; met since 2026-12-07 (below) |
 | 390 MB stream (base64 of random bytes) without a window | ~95 MB/s (generator limit), `fermad` 17 MB footprint, warm tier 8 MB, cold 287 MB on disk | NFR-MEM-4, AT-3 (lightweight) |
 | Bundle size | ferma 0.8 MB, fermad 0.76 MB, fermactl 0.65 MB | — |
 | Window in focus, cursor blinking (2026-12-06; `FERMA_DEBUG_ACTIONS=key`, 30 s and three 12 s runs) | CPU 0.03 s per 30 s (~0.1%); footprint ~140 MB against ~50 MB without blinking: 89 MB of Metal graphics memory stays dirty instead of reclaimable | NFR-IDLE-2 ("cursor only") — **not met**; fixed below |
@@ -151,6 +151,8 @@ whole project is measured by `cargo llvm-cov --workspace --features ferma-app/ap
 | The kernel's ceiling: `cat` of 1 GB into a PTY, read and discarded (ad-hoc tool, not kept) | ~350 MB/s, about 1 KiB per read | — |
 | 1 GB `cat` in the window, before and after in turns (2026-12-06; the setup of 2.2, two runs each) | 8.05 → 4.9 s; CPU time 9.0 → 4.8 s; `fermad` peak 20.5 → 15.0 MB; window and `fermad` 10 s after: 74 → 68 MB. The window's peak of ~150 MB is the Metal driver's graphics memory while it draws ("owned unmapped (graphics)" in `vmmap`); once drawing stops it is marked reclaimable and leaves the footprint | NFR-MEM-4 (`fermad` ≤ 2.3 + 8.4 + 8 = 18.7 MB) — met after, not before |
 | Window idle, the setup run from Terminal, Stage Manager on: the window in the side strip (2026-12-07, a25a0ea, 10 runs) | CPU 0.000% in all 10 (`ps` counted not even 0.01 s in 24 s), memory 48–49 MB. 1 GB `cat` in turns a25a0ea / e2c6b03 (before section 1 of the roadmap) / ea4cfaa (the 4.9 s measurement), 4 runs each: 5.57 / 5.67 / 5.32 s, CPU time 5.50 / 5.57 / 5.54 s, peak 157 MB for all — within the spread of 4.5–6.7 s | NFR-IDLE-1, -3 — met; no regression |
+| The window at rest (2026-12-07; NFR-MEM-5; 960×652 pt on the built-in Retina display, one tab, release build on its own socket; before = a25a0ea, in turns, 3 runs each) | The window alone, `footprint` 15 s after the start: 48–49 → 36–38 MB; 20 s after three rounds of output: 49–50 → 39–40 MB. Of the two drawables (9.5 MB each) one is left: 5 s after the last frame the layer's drawables shrink to a pixel, the pool frees the spare one and the layer keeps showing the last frame; the glyph atlases and the instance buffers become volatile (another 2 MB). What remains: a 16–17 MB heap (10 MB live, nearly all of it AppKit, LaunchServices and Metal; 6 MB the allocator keeps), ~4 MB of driver memory. The cost: the first frame after a rest makes a drawable again — `present` takes 0.66–1.04 ms against a median of 0.21 ms (the window itself, 9 frames after a rest against 95 others; a prototype gave `nextDrawable` 1.05 against 0.07 ms, and the GPU waking after a pause costs ~3 ms anyway). The window rests about 10 s after the output stops (5 s after it, the tab turns idle and its icon is drawn), so this is paid by a key after such a pause, outside the hot path of output; while the window draws after a rest the driver holds ~5 MB more (the window during `cat` 143 → 148 MB), and gives it back at the next rest. Marking only the spare drawable volatile was tried first and dropped: after a few rounds the pool made a third drawable and kept a spare in memory | NFR-MEM-5 ≤ 40 MB — met |
+| The same with the setup of 2.2 and keylat, in turns (2026-12-07; 4 runs of the setup each, 1 GB and 10 GB; 3 runs of keylat each) | Window and `fermad` idle: 49.4 → 38.3 MB (the three runs of four with no frame during idle; in the fourth two frames were drawn from outside: 0.21% CPU, the driver's spike to 143 MB). 1 GB `cat` 4.47 → 4.44 s, CPU time 4.77 → 4.76 s; peak 156–157 → 157–163 MB (the driver's 5 MB above); 10 s after 66–67 → 55–56 MB. 10 GB `cat` (order: after, before, before, after, before, after, after, before) 44.1 → 45.3 s (+2.7%; the spread within a build 43.2–45.0 and 43.3–47.7 s), CPU time 47.3 → 48.0 s; 10 s after 69–70 → 59–72 MB: the window rests about 10 s after the output, so the sample at 10 s catches the rest or not. keylat p50 10.8 → 10.6 ms, mean 10.7 → 10.6 ms (keys come faster than the rest, so this is the path without it). Idle wakeups of the window over 30 s (`top`): 3 → 2 | no regression |
 
 ## 2.2 Against other terminals (2026-12-06)
 
@@ -169,7 +171,7 @@ own. Measured terminals compete with everything else on the Mac: compare version
 
 | Terminal | CPU idle (last 25 s) | Memory idle | 1 GB `cat` | CPU time for it | Memory peak | Memory 10 s after |
 |---|---|---|---|---|---|---|
-| Ferma (window + `fermad`) | < 0.1% | 50 MB | 4.9 s | 4.8 s | 158 MB | 68 MB |
+| Ferma (window + `fermad`) | < 0.1% | 38 MB | 4.9 s | 4.8 s | 161 MB | 56 MB |
 | Alacritty 0.17.0 | < 0.1% | 84 MB | 6.8 s | 7.7 s | 295 MB | 135 MB |
 | iTerm2 3.7.9 (all its processes) | 0.86% | 220 MB | 9.4 s | 19.8 s | 283 MB | 278 MB |
 | Terminal (macOS 27.2) | < 0.1% | 68 MB | 20.0 s | 20.9 s | 1225 MB | 1198 MB |
@@ -177,7 +179,9 @@ own. Measured terminals compete with everything else on the Mac: compare version
 
 - Ferma: after the speed-up of 2026-12-06, the mean of two runs; before it, the same setup gave 8.2 s, 8.5 s, 166 MB and
   76 MB (2.1 has both, measured in turns). Most of its peak is the Metal driver's graphics memory while the window
-  draws (2.1).
+  draws (2.1). The memory columns are from 2026-12-07, after the window's rest (NFR-MEM-5; idle: the mean of the three runs
+  without frames during idle, peak and 10 s after: of four; before it 49, 156 and 66 MB in turns, 2.1); `cat` and CPU
+  time are from 2026-12-06. The window rests about 10 s after the output, so "10 s after" may catch it or not.
 - Idle CPU below 0.1% is below what `ps` can tell (0.01 s per 25 s).
 - Before 2026-12-07 the setup ended idle at the sample nearest to the start of the output and timed each sample
   before `footprint` (half a second) rather than at the CPU reading, so up to a second of output could count as idle.
@@ -210,6 +214,9 @@ Ferma, Alacritty, iTerm2, Terminal, Warp. Idle does not depend on the amount of 
 
 - Every terminal keeps its pace from 1 GB: the time grows ten times, memory of all but Terminal does not grow. Ferma
   keeps up to 1 GB of compressed history on disk (the cold budget; older rows go) and 8 MB in memory; `fermad` peaked at 19.7 MB.
+- Ferma's row is from before the window's rest (NFR-MEM-5). Measured again on 2026-12-07 in turns with the build
+  before it (2.1): 44.1 → 45.3 s, peak 159–160 → 162–164 MB, 10 s after 69–70 → 59–72 MB (the rest comes about 10 s
+  after the output, so this sample catches it or not).
 - iTerm2: in the first run its window came out 960×488 pt; the run was repeated at 960×652 pt and is the one above.
   The first gave nearly the same: 95.4 s, CPU 201.2 s, peak 291 MB.
 - Warp was measured last, once its own sessions had moved elsewhere: it was quit and started afresh, its restored
