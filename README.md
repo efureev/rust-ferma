@@ -81,6 +81,7 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | [docs/roadmap.md](docs/roadmap.md) | Where Ferma grows next, with the performance rules every item keeps |
 | [docs/architecture.md](docs/architecture.md) | Processes, threads, crates, protocol, rendering, tabs, agent statuses |
 | [docs/memory-model.md](docs/memory-model.md) | Cells, pages, styles, three history tiers, budgets |
+| [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/settings.md](docs/settings.md) | Every setting and shortcut |
 | [docs/testing.md](docs/testing.md) | Test layers and the measurement method for every non-functional requirement |
 | [docs/adr/](docs/adr/) | Accepted architecture decisions |

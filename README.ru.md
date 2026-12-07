@@ -79,6 +79,7 @@ Ferma → Settings… (Cmd+,) или `~/.config/ferma/config.toml` руками;
 | [docs/roadmap.ru.md](docs/roadmap.ru.md) | Куда Ferma растёт дальше и какие правила скорости соблюдает каждый пункт |
 | [docs/architecture.ru.md](docs/architecture.ru.md) | Процессы, потоки, крейты, протокол, отрисовка, вкладки, статусы агентов |
 | [docs/memory-model.ru.md](docs/memory-model.ru.md) | Ячейки, страницы, стили, три уровня истории, бюджеты |
+| [CHANGELOG.ru.md](CHANGELOG.ru.md) | Что изменилось в каждой версии |
 | [docs/settings.ru.md](docs/settings.ru.md) | Все настройки и сочетания клавиш |
 | [docs/testing.ru.md](docs/testing.ru.md) | Слои тестов и методики замеров для каждого нефункционального требования |
 | [docs/adr/](docs/adr/) | Принятые архитектурные решения |

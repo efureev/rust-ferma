@@ -1,0 +1,86 @@
+# Changelog
+
+**English** · [Русский](CHANGELOG.ru.md)
+
+What changed for people who use Ferma, newest first. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
+Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 are requirements of
+[docs/tz.md](docs/tz.md).
+
+## [Unreleased]
+
+### Added
+
+- **Files open in their default app.** Cmd+click on a path opens the file in the app Finder would open it with, when
+  that app only shows files (an editor or IDE, Preview, TextEdit and others) and its signature holds; otherwise, and
+  for projects and files that run themselves, in the editor of the `editor` setting (FR-IN-11,
+  [docs/settings.md](docs/settings.md#links-and-paths)).
+- **Bell** (FR-VT-12). BEL flashes its tab for 0.4 s. The `bell_sound` setting (Settings → Notifications → Bell) plays the alert
+  sound too, at most once a second and only in the window that shows the tab.
+- **Clear messages in the window** (NFR-REL-5, NFR-REL-7). A message at the bottom of the window says what happened
+  and what to do, with a button where one helps: start `fermad` again after it stopped, retry a history disk that
+  failed or is full, open the storage settings, open a settings file with an error. A disk failure that happened
+  while no window was open is told to the next one; a `fermad` of another version that refuses the window is named.
+
+### Changed
+
+- **Scrolling inside a region** (vim, less, tmux) is 6–10 times faster: 12–13 ms instead of 86–158 in vtebench, ahead
+  of Alacritty (NFR-PERF-2).
+- **Plain scrolling** of short lines: 13 ms instead of 40 in vtebench, ahead of Ghostty and Alacritty.
+- **Colourful output** is 16–54% faster and **Unicode** text (CJK, emoji, combining marks) 23% faster in the core.
+
+### Documentation
+
+- [docs/baseline.md](docs/baseline.md): vtebench in Ferma, Alacritty, Ghostty, iTerm2, Warp and Terminal on the same
+  Mac.
+
+## [0.1.3] — 2026-12-07
+
+### Added
+
+- **Paths in the output** (FR-IN-11). Cmd+click on `src/term.rs:120:5` opens the file at that line and column in the
+  editor of the new `editor` setting. Places printed by rustc and cargo, tsc, pytest, Python tracebacks, grep `-n`,
+  git diff and Claude Code are recognised; relative paths are looked for from the folders of the program in front and
+  of its shell. Templates for common editors and IDEs are in [docs/settings.md](docs/settings.md#links-and-paths).
+- **URLs in the text** (FR-IN-10). Plain `http`, `https` and `mailto` addresses open with Cmd+click.
+- While Cmd is held, the link under the pointer is underlined. Nothing is looked up on network file systems.
+
+## [0.1.2] — 2026-12-07
+
+### Added
+
+- **Reflow** (FR-VT-13). Soft-wrapped lines of the screen and of the history in memory are laid out again when the
+  window changes width; the cursor follows its text, and the text comes back whole when the window is wide again.
+
+### Fixed
+
+- Copying a wrapped line no longer puts a space before a wide character that did not fit at the end of a row.
+
+## [0.1.1] — 2026-12-07
+
+### Changed
+
+- **Updates keep the sessions** (FR-SES-10). A newer Ferma hands every session to its own `fermad` without stopping
+  it. Updating from 0.1.0 still needs `fermactl shutdown` first.
+- **A lighter window at rest** (NFR-MEM-5): 36–40 MB instead of 48–50, one frame buffer instead of two after five
+  seconds without frames.
+- Monaco 12 is the default font.
+
+## [0.1.0] — 2026-12-06
+
+First public build.
+
+### Added
+
+- Sessions live in `fermad` and survive closing the window; several windows with tabs; `fermactl` lists, opens,
+  attaches to and closes sessions.
+- Agent statuses (working, waiting, idle) from the agent's hooks or from the output, with notifications and a Dock
+  badge.
+- History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
+- Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
+
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.3
+[0.1.2]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.2
+[0.1.1]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.1
+[0.1.0]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.0
