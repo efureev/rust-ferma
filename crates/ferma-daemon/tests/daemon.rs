@@ -1719,7 +1719,7 @@ fn a_disk_failure_with_no_window_is_told_to_the_next_window() {
     };
     let (w, state_at, notice_at) = window(&d);
     assert!(notice_at.is_some(), "the window heard the failure");
-    assert!(state_at < notice_at, "after its tab list, so it knows the tab");
+    assert!(state_at.is_some() && state_at < notice_at, "after its tab list, so it knows the tab");
     drop(w);
     // Asked to try again: the next window hears nothing more.
     lock(0o700);
