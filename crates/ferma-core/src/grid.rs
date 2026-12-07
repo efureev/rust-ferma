@@ -137,6 +137,16 @@ impl Grid {
         self.first_abs
     }
 
+    /// Numbers the rows from `abs` on (a restored terminal continues the old numbering).
+    pub(crate) fn set_first_abs(&mut self, abs: u64) {
+        self.first_abs = abs;
+    }
+
+    #[inline]
+    pub(crate) fn rows(&self) -> usize {
+        self.rows
+    }
+
     #[inline]
     pub(crate) fn vrow(&self, y: usize) -> &[Cell] {
         self.row(self.len - self.rows + y)

@@ -13,6 +13,8 @@ use crate::tables::{
     GraphemeTable, Link, LinkTable, MAX_CLUSTER_BYTES, MAX_LINK_ID_BYTES, MAX_URI_BYTES, cells_to_text,
 };
 
+mod snapshot;
+
 /// Size of the OSC buffer inside the parser. Longer OSC strings are truncated by the
 /// parser and then ignored here, so memory stays bounded whatever the program prints.
 pub const OSC_BUFFER: usize = 64 * 1024;
