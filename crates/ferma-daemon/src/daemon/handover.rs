@@ -230,8 +230,11 @@ impl Daemon {
                 o.u32(t);
             }
         }
+        let count_at = o.0.len();
         o.u32(n as u32);
+        let mut first_record = 0..0;
         for s in self.sessions.iter_mut().flatten() {
+            let start = o.0.len();
             o.u32(s.id);
             o.i32(s.pty.fd());
             o.i32(s.pty.pid());
@@ -258,7 +261,19 @@ impl Daemon {
             o.str(&s.history.dir().to_string_lossy());
             o.bytes(&s.term.snapshot());
             o.bytes(&s.history.hand_over());
+            if first_record.is_empty() {
+                first_record = start..o.0.len();
+            }
         }
+        // Debug builds only: a damaged file naming the first session twice.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
+            let copy = o.0[first_record.clone()].to_vec();
+            o.0.splice(first_record.end..first_record.end, copy);
+            o.0[count_at..count_at + 4].copy_from_slice(&(n as u32 + 1).to_le_bytes());
+        }
+        #[cfg(not(debug_assertions))]
+        let _ = (count_at, first_record);
         o.0
     }
 
@@ -273,8 +288,9 @@ impl Daemon {
         }
         let format = r.u8().unwrap_or(0);
         // Descriptors that cannot be a session's terminal: ours, and any seen twice.
-        let mut used: Vec<i32> =
+        let reserved: Vec<i32> =
             [self.settings.lock_fd, Some(self.listener.as_raw_fd())].into_iter().flatten().collect();
+        let mut used = reserved.clone();
         let mut owned: Vec<(u32, i32, i32)> = Vec::new();
         if format >= 2 {
             for _ in 0..r.u32().unwrap_or(0) {
@@ -291,13 +307,13 @@ impl Daemon {
         }
         let mut taken = Vec::new();
         if format == FORMAT || format == 1 {
-            if self.decode_state(&mut r, &mut taken).is_none() {
+            if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
             }
         } else {
             log!("hand-over state format {format} is not known here; the sessions go on blank");
         }
-        for &(id, fd, pid) in owned.iter().filter(|(id, ..)| !taken.contains(id)) {
+        for &(id, fd, pid) in owned.iter().filter(|o| !taken.iter().any(|t| t.0 == o.0 || (o.1 >= 0 && t.1 == o.1))) {
             self.adopt_blank(id, fd, pid);
             self.next_id = self.next_id.max(id + 1);
         }
@@ -315,7 +331,8 @@ impl Daemon {
         Ok(())
     }
 
-    fn decode_state(&mut self, r: &mut In<'_>, taken: &mut Vec<u32>) -> Option<()> {
+    /// `taken`: the id and descriptor of every session rebuilt here.
+    fn decode_state(&mut self, r: &mut In<'_>, reserved: &[i32], taken: &mut Vec<(u32, i32)>) -> Option<()> {
         self.next_id = r.u32()?;
         self.next_window = r.u32()?;
         self.last_window = r.u32()?;
@@ -328,10 +345,6 @@ impl Daemon {
         for _ in 0..r.u32()? {
             let (id, fd, pid) = (r.u32()?, r.i32()?, r.i32()?);
             let (name, title, cwd, command, status_message) = (r.str()?, r.str()?, r.str()?, r.str()?, r.str()?);
-            if taken.contains(&id) || self.slot_of(id).is_some() {
-                log!("hand-over state names session {id} twice; skipped");
-                continue;
-            }
             let start_cwd = PathBuf::from(r.str()?);
             let default_shell = r.u8()? != 0;
             let status = Status::from_u8(r.u8()?).unwrap_or_default();
@@ -347,6 +360,11 @@ impl Daemon {
             let history_dir = PathBuf::from(r.str()?);
             let snap = r.bytes()?;
             let history = r.bytes()?;
+            // The whole record is read: a damaged one is skipped without shifting the next.
+            if taken.iter().any(|t| t.0 == id || (fd >= 0 && t.1 == fd)) || (fd >= 0 && reserved.contains(&fd)) {
+                log!("hand-over state names session {id} or descriptor {fd} twice; skipped");
+                continue;
+            }
             let config = self.term_config();
             let budgets = self.session_budgets();
             let worker = Some(self.worker.clone());
@@ -404,7 +422,7 @@ impl Daemon {
                 last_shown: now,
             };
             self.install_taken(s, fd);
-            taken.push(id);
+            taken.push((id, fd));
             log!("session {id} taken over");
         }
         Some(())
