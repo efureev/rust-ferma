@@ -458,8 +458,8 @@ above woke `fermad`'s whole loop (kevent, then frames, clients, upkeep) for ever
 what a next try seemed to have to avoid. It was tried (testing.md, 2.1): batches of 32 KiB or 0.5 ms through kevent
 gave 6.3 s, blocking reads into a shared buffer taken on a wake-up or a 0.5 ms timer 5.8–6.0 s, against 4.3–4.7 s
 for the loop as it is. A reader that only reads sleeps between kilobytes and waits for `cat` to be woken; the loop that
-parses between reads gives `cat` that time to refill the queue. The loop stays as it is; what still sets Ghostty
-apart was not found.
+parses between reads gives `cat` that time to refill the queue. The loop stays as it is. Priority is not it either: lifted to Ghostty's 47, `fermad` reads no faster. What still
+sets Ghostty apart was not found.
 
 **UTF-8 split at a read boundary.** `vte` 0.15 loses bytes when it completes a character split between
 calls and more characters follow it in the same chunk (`advance_partial_utf8` returns
