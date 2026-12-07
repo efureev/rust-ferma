@@ -140,8 +140,11 @@ pub fn run(mut conn: Conn, session: u32) -> io::Result<()> {
         match msg {
             Msg::Screen(u) => {
                 if mirror.apply(&u).is_err() {
-                    // Give the credit back; fermad resends the whole screen.
-                    writer.lock().unwrap().send(&Msg::FrameReady)?;
+                    // Give the credit back; fermad resends the whole screen. A failed send
+                    // means Ctrl+] already closed the connection: attach is over.
+                    if writer.lock().unwrap().send(&Msg::FrameReady).is_err() {
+                        break;
+                    }
                     continue;
                 }
                 let (c, r) = *size.lock().unwrap();
@@ -152,7 +155,9 @@ pub fn run(mut conn: Conn, session: u32) -> io::Result<()> {
                 stdout.write_all(out.as_bytes())?;
                 stdout.flush()?;
                 out.clear();
-                writer.lock().unwrap().send(&Msg::FrameReady)?;
+                if writer.lock().unwrap().send(&Msg::FrameReady).is_err() {
+                    break;
+                }
             }
             Msg::SessionEvent { session: s, event: Event::Closed } if s == session => {
                 note = Some(format!("session {session} closed"));
