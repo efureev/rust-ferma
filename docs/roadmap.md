@@ -27,7 +27,7 @@ two (NFR-MEM-5, [testing.md](testing.md), 2.1); lines are laid out again when th
 path from the output of cargo, tsc, pytest or Claude Code in the editor at its line, and a plain URL in the browser
 (FR-IN-10, FR-IN-11). Scrolling inside a region (vim, less, tmux) is 6–10 times faster: in vtebench 86–158 → 15 ms,
 ahead of Alacritty (NFR-PERF-2). Plain scrolling of short lines: 40 → 13 ms in vtebench, ahead of Ghostty and
-Alacritty. Colourful output 20–54% faster in the core, Unicode 23% (testing.md, 2.1).
+Alacritty. Colourful output 16–54% faster in the core, Unicode 23% (testing.md, 2.1).
 
 ## Rules for every item
 

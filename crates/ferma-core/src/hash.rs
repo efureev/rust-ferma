@@ -61,9 +61,11 @@ impl Hasher for Fold {
         if !rest.is_empty() {
             let mut b = [0u8; 8];
             b[..rest.len()].copy_from_slice(rest);
-            // The length keeps "a" and "a\0" apart.
-            self.word(u64::from_le_bytes(b) ^ ((rest.len() as u64) << 59));
+            self.word(u64::from_le_bytes(b));
         }
+        // The length as a word of its own keeps "a" and "a\0" apart; a tag inside the last
+        // word could be written by the data itself.
+        self.word(bytes.len() as u64);
     }
 
     #[inline]
@@ -106,7 +108,7 @@ mod tests {
         let k = Keyed::default();
         assert_eq!(h(k, &"ab"), h(k, &String::from("ab")));
         let mut seen = std::collections::HashSet::new();
-        for s in ["", "a", "a\0", "ab", "ba", "abcdefgh", "abcdefgh\0", "é", "e\u{301}"] {
+        for s in ["", "a", "a\0", "ab", "ba", "abcdefg", "abcdefg8", "abcdefgh", "abcdefgh\0", "é", "e\u{301}"] {
             assert!(seen.insert(h(k, &s)), "{s:?} collides");
         }
         // Low bits pick the bucket: neighbouring keys must spread over them.
