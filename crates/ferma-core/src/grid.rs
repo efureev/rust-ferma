@@ -93,7 +93,7 @@ pub(crate) struct Grid {
     /// Of each storage slot: the cells from this column on are `Cell::EMPTY` (an upper bound,
     /// as Alacritty's `occ`). Clearing a row and reading it into history stop there instead of
     /// going through every column: a short line costs what its text costs.
-    used: Vec<u16>,
+    used: Vec<u32>,
     /// Some slot is not at its own position: until a region first scrolls, a row's slot is
     /// its position and the hot path does not read `slots` (output that never sets a region
     /// pays nothing for it).
@@ -175,7 +175,7 @@ impl Grid {
         let o = (s % CHUNK_ROWS) * self.cols;
         let cols = self.cols;
         let u = &mut self.used[s];
-        *u = (*u).max(end.min(cols) as u16);
+        *u = (*u).max(end.min(cols) as u32);
         &mut self.chunks[s / CHUNK_ROWS][o..o + cols]
     }
 
@@ -262,7 +262,7 @@ impl Grid {
 
     /// Bytes held by cell storage (for budgets and stats).
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.chunks.len() * CHUNK_ROWS * (self.cols * std::mem::size_of::<Cell>() + 1 + 4 + 2)
+        self.chunks.len() * CHUNK_ROWS * (self.cols * std::mem::size_of::<Cell>() + 1 + 4 + 4)
     }
 
     fn clear_row(&mut self, logical: usize, fill: Cell) {
@@ -283,7 +283,7 @@ impl Grid {
         } else {
             let cols = self.cols;
             self.chunks[s / CHUNK_ROWS][o..o + cols].fill(fill);
-            self.used[s] = cols as u16;
+            self.used[s] = cols as u32;
             self.flags[s] = RowFlags::FILL;
         }
     }

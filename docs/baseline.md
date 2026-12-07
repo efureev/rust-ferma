@@ -65,8 +65,8 @@ run with `--alacritty-app`.
   the regions take 15 ms (above the table).
 - **Whole-screen updates** (`dense_cells`, `light_cells`, `medium_cells`, `unicode`): Ferma takes 1.25–3 times
   Ghostty, on a par with Alacritty, ahead of Warp and Terminal.
-- **Plain scrolling**: 40 ms against Ghostty's 17 and Alacritty's 19. **Cursor motion, full-screen scrolling and
-  synchronized output**: on a par with Ghostty or ahead of it.
+- **Plain scrolling**: 40 ms against Ghostty's 17 and Alacritty's 19 with 0.1.3; since 8623009 13 ms (above the
+  table). **Cursor motion, full-screen scrolling and synchronized output**: on a par with Ghostty or ahead of it.
 - With `cat` of plain text (section 2.2) Ghostty is ahead too: 3.4 s against 4.6 s for 1 GB, at 1.6 times the CPU.
 
 ### Not done yet

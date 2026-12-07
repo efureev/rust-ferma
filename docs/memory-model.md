@@ -70,7 +70,7 @@ over it is cheap and rare, and copying rows between pages does not require re-en
   clears the rows that come in, as Alacritty and Ghostty move row pointers; before, every row of the region was
   copied for each line, so a 40-row region cost forty row copies per newline. Until a region first scrolls, the
   slots are the positions and the hot path does not read them.
-- Each slot also keeps how many cells from the start may hold something (two bytes, as Alacritty's `occ`): past it
+- Each slot also keeps how many cells from the start may hold something (four bytes, as Alacritty's `occ`): past it
   every cell is empty. Clearing a row that scrolls in and reading a row out into history stop there, so a short line
   costs what its text costs, not the width of the window. Writing to a row raises the mark (printing to the end of its
   run, any other change to the whole width); debug builds check the promise on every clear, so the fuzzers do.
