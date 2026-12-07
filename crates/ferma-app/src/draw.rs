@@ -156,21 +156,77 @@ impl BannerAction {
     }
 }
 
+/// What a message is about: a newer message on the same topic replaces it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Topic {
+    /// Something to read once (a copy to the clipboard, an error): any key closes it, and
+    /// any other message replaces it.
+    Info,
+    /// The connection to fermad.
+    Connection,
+    /// History that the disk did not take (NFR-REL-5).
+    History,
+    /// The settings file.
+    Settings,
+}
+
 /// A message over the bottom row of the window: what happened, and what to do about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Banner {
     pub text: String,
     pub actions: Vec<BannerAction>,
+    pub topic: Topic,
 }
 
 impl Banner {
     /// A message with nothing to do but read it (any key closes it).
     pub fn text(text: impl Into<String>) -> Banner {
-        Banner { text: text.into(), actions: Vec::new() }
+        Banner { text: text.into(), actions: Vec::new(), topic: Topic::Info }
     }
 
-    pub fn with(text: impl Into<String>, actions: &[BannerAction]) -> Banner {
-        Banner { text: text.into(), actions: actions.to_vec() }
+    pub fn with(topic: Topic, text: impl Into<String>, actions: &[BannerAction]) -> Banner {
+        Banner { text: text.into(), actions: actions.to_vec(), topic }
+    }
+}
+
+/// The messages of a window: the one shown and those waiting behind it. A message that offers
+/// something to do is not lost to a later one on another topic: it waits, and comes back when
+/// the one in front is closed. Something to read once only shows when nothing else does.
+#[derive(Debug, Default)]
+pub struct Banners {
+    shown: Option<Banner>,
+    waiting: Vec<Banner>,
+}
+
+impl Banners {
+    pub fn shown(&self) -> Option<&Banner> {
+        self.shown.as_ref()
+    }
+
+    pub fn say(&mut self, b: Banner) {
+        let Some(cur) = &self.shown else {
+            self.shown = Some(b);
+            return;
+        };
+        if cur.topic == b.topic || cur.topic == Topic::Info {
+            self.shown = Some(b);
+        } else if b.topic != Topic::Info {
+            self.waiting.retain(|w| w.topic != b.topic);
+            self.waiting.push(b);
+        }
+    }
+
+    /// The message in front is closed (×, Esc-like keys for Info, its button was used).
+    pub fn close(&mut self) {
+        self.shown = (!self.waiting.is_empty()).then(|| self.waiting.remove(0));
+    }
+
+    /// Whatever is said about `topic` no longer holds (fermad is back, the settings are fine).
+    pub fn clear(&mut self, topic: Topic) {
+        self.waiting.retain(|w| w.topic != topic);
+        if self.shown.as_ref().is_some_and(|b| b.topic == topic) {
+            self.close();
+        }
     }
 }
 
@@ -565,9 +621,37 @@ mod tests {
     }
 
     #[test]
+    fn a_message_with_something_to_do_is_not_lost() {
+        // Review round 4: "the disk is full" with its retry button was replaced by a later
+        // message and then closed by a key: history stayed in memory for good.
+        let disk = Banner::with(Topic::History, "disk full", &[BannerAction::RetryDisk]);
+        let mut b = Banners::default();
+        b.say(disk.clone());
+        b.say(Banner::text("copied 5 bytes"));
+        assert_eq!(b.shown(), Some(&disk), "something to read once does not push it out");
+        b.say(Banner::with(Topic::Settings, "bad line", &[BannerAction::OpenSettingsFile]));
+        assert_eq!(b.shown(), Some(&disk), "another topic waits behind it");
+        let again = Banner::with(Topic::History, "disk failed", &[BannerAction::RetryDisk]);
+        b.say(again.clone());
+        assert_eq!(b.shown(), Some(&again), "the same topic, newer news");
+        b.close();
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Settings), "the waiting one comes back");
+        b.close();
+        assert_eq!(b.shown(), None);
+        // A message that no longer holds goes, shown or waiting.
+        b.say(Banner::with(Topic::Connection, "fermad gone", &[BannerAction::StartFermad]));
+        b.say(Banner::with(Topic::History, "disk full", &[BannerAction::RetryDisk]));
+        b.clear(Topic::Connection);
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::History));
+        b.say(Banner::with(Topic::Settings, "bad", &[]));
+        b.clear(Topic::Settings);
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::History));
+    }
+
+    #[test]
     fn banner_buttons_line_up_from_the_right() {
         // Clear messages: the close button last, the actions before it, a cell between.
-        let b = Banner::with("x", &[BannerAction::StorageSettings, BannerAction::RetryDisk]);
+        let b = Banner::with(Topic::History, "x", &[BannerAction::StorageSettings, BannerAction::RetryDisk]);
         let buttons = |cols| banner_buttons(cols, &b).collect::<Vec<_>>();
         assert_eq!(
             buttons(80),

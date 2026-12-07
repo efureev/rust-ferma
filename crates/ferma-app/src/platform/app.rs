@@ -18,7 +18,7 @@ use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CAMetalLayer;
 
 use crate::draw::{
-    self, Banner, BannerAction, CellSpan, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit,
+    self, Banner, BannerAction, Banners, CellSpan, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit,
     cursor_spot,
 };
 use crate::keys::{self, Key, Mods};
@@ -155,8 +155,8 @@ pub fn seen() -> Vec<Seen> {
                     background: a.theme.background.0,
                     cursor_hidden: a.cursor_layer.as_ref().map(|l| l.isHidden()),
                     settings_open: a.settings.is_some(),
-                    banner: a.banner.as_ref().map(|b| b.text.clone()),
-                    banner_buttons: a.banner.as_ref().map_or_else(Vec::new, |b| {
+                    banner: a.banners.shown().map(|b| b.text.clone()),
+                    banner_buttons: a.banners.shown().map_or_else(Vec::new, |b| {
                         let (ox, oy) = a.layout.grid_origin();
                         let y = oy + (a.layout.rows.saturating_sub(1) as f32 + 0.5) * a.layout.cell_h;
                         draw::banner_buttons(a.layout.cols, b)
@@ -302,7 +302,7 @@ pub fn open_new_window(adopt: u32) {
             Ok(c) => c,
             Err(e) => {
                 with(|a| {
-                    a.banner = Some(Banner::text(format!("A new window could not reach fermad: {e}.")));
+                    a.banners.say(Banner::text(format!("A new window could not reach fermad: {e}.")));
                     a.redraw(false);
                 });
                 return;
@@ -511,9 +511,8 @@ pub struct App {
     marked: String,
     hits: Vec<TabHit>,
     hover_tab: Option<u32>,
-    /// FR-VT-12: tabs whose mark flashes after a BEL, and the flash run they belong to.
+    /// FR-VT-12: tabs whose mark flashes after a BEL.
     bell_flash: Vec<u32>,
-    bell_gen: u64,
     /// A press on the message at the bottom: its drag and release are the message's too.
     banner_press: bool,
     /// When the bell sound last played: a flood of BEL plays it at most once a second.
@@ -531,7 +530,7 @@ pub struct App {
     next_request: u32,
     copy_request: Option<u32>,
     sent_size: Option<(u32, u16, u16)>,
-    banner: Option<Banner>,
+    banners: Banners,
     last_notified: HashMap<u32, Instant>,
     mouse_button: Option<u8>,
     connected: bool,
@@ -612,7 +611,6 @@ impl App {
             hits: Vec::new(),
             hover_tab: None,
             bell_flash: Vec::new(),
-            bell_gen: 0,
             banner_press: false,
             last_beep: None,
             frames: 0,
@@ -624,7 +622,13 @@ impl App {
             next_request: 1,
             copy_request: None,
             sent_size: None,
-            banner: (!warnings.is_empty()).then(|| settings_banner(&warnings)),
+            banners: {
+                let mut b = Banners::default();
+                if !warnings.is_empty() {
+                    b.say(settings_banner(&warnings));
+                }
+                b
+            },
             last_notified: HashMap::new(),
             mouse_button: None,
             connected: true,
@@ -649,19 +653,22 @@ impl App {
         if self.closing || self.window_id == 0 {
             return;
         }
-        self.banner = Some(Banner::text("fermad restarted; connecting to it again…"));
+        self.banners.say(Banner::with(draw::Topic::Connection, "fermad restarted; connecting to it again…", &[]));
         let wid = self.wid;
         let _ = std::thread::Builder::new().name("ferma-reconnect".into()).spawn(move || {
             let socket = ferma_client::socket_path();
             let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            // What fermad said when it answered and refused this window (another version).
+            let mut refused = None;
             let conn = loop {
-                if let Ok(mut c) = ferma_client::Conn::connect(&socket)
-                    && c.hello(ferma_proto::ClientKind::Window).is_ok()
-                {
-                    break Some(c);
+                if let Ok(mut c) = ferma_client::Conn::connect(&socket) {
+                    match c.hello(ferma_proto::ClientKind::Window) {
+                        Ok(_) => break Ok(c),
+                        Err(e) => refused = Some(e.to_string()),
+                    }
                 }
                 if std::time::Instant::now() >= end {
-                    break None;
+                    break Err(refused);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));
             };
@@ -671,17 +678,31 @@ impl App {
         });
     }
 
-    fn reconnected(&mut self, conn: Option<ferma_client::Conn>) {
+    /// The end of waiting for fermad: connected, or not (with what fermad said if it answered
+    /// and refused this window).
+    fn reconnected(&mut self, conn: Result<ferma_client::Conn, Option<String>>) {
+        let (conn, refused) = match conn {
+            Ok(c) => (Some(c), None),
+            Err(r) => (None, r),
+        };
         let writer = conn.as_ref().and_then(|c| c.writer().ok());
         let (Some(conn), Some(writer)) = (conn, writer) else {
-            self.banner = Some(fermad_gone());
+            self.banners.say(match refused {
+                // fermad answers but refuses this window: another protocol version (NFR-REL-7).
+                Some(why) => Banner::with(
+                    draw::Topic::Connection,
+                    format!("fermad answers with another version ({why}); its sessions keep running. Quit Ferma and open it again to reach them."),
+                    &[],
+                ),
+                None => fermad_gone(),
+            });
             self.redraw(false);
             return;
         };
         self.writer = writer;
         super::net::spawn(conn, std::sync::Arc::clone(&self.shared), self.wid);
         self.connected = true;
-        self.banner = None;
+        self.banners.clear(draw::Topic::Connection);
         self.send(&Msg::Appearance { dark: self.system_dark });
         if self.window_shown {
             self.update_layout();
@@ -695,7 +716,7 @@ impl App {
     pub fn send(&mut self, m: &Msg<'_>) {
         if self.connected && self.writer.send(m).is_err() {
             self.connected = false;
-            self.banner = Some(fermad_gone());
+            self.banners.say(fermad_gone());
         }
     }
 
@@ -950,7 +971,7 @@ impl App {
             focused: self.focused,
             cursor_on: !layered && !self.blink_off,
             marked: &self.marked,
-            banner: self.banner.as_ref(),
+            banner: self.banners.shown(),
             renaming: self.renaming.as_ref().map(|e| (e.id, e.text.as_str(), e.selected)),
             link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
             flash: &self.bell_flash,
@@ -962,7 +983,7 @@ impl App {
             self.renderer.take_atlas_reset();
         }
         // No cursor over the message at the bottom: the row under it is not drawn.
-        let under_banner = self.banner.is_some() && s.mirror.cursor.y + 1 >= self.layout.rows;
+        let under_banner = self.banners.shown().is_some() && s.mirror.cursor.y + 1 >= self.layout.rows;
         let cursor = if layered && !under_banner { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
         drop(guard);
         self.renderer.present(&layer);
@@ -1002,14 +1023,14 @@ impl App {
                         set_clipboard(&String::from_utf8_lossy(&data));
                         let n =
                             self.shared.lock().unwrap().tabs.iter().position(|t| t.id == session).map_or(0, |i| i + 1);
-                        self.banner = Some(Banner::text(format!(
+                        self.banners.say(Banner::text(format!(
                             "The program in tab {n} copied {} bytes to the clipboard.",
                             data.len()
                         )));
                     }
                 }
                 Note::Confirm { session, what } => confirms.push((session, what)),
-                Note::Error(e) => self.banner = Some(Banner::text(e)),
+                Note::Error(e) => self.banners.say(Banner::text(e)),
                 Note::Notice { session, kind, detail } => self.history_notice(session, kind, &detail),
                 Note::Disconnected => {
                     self.connected = false;
@@ -1106,14 +1127,16 @@ impl App {
             if short.len() < title.len() { format!("Tab {n} ({short}…)") } else { format!("Tab {n} ({title})") };
         let mb = (self.config.warm_bytes >> 20).max(1);
         use ferma_proto::Notice;
-        self.banner = Some(match kind {
+        self.banners.say(match kind {
             Notice::HistoryDiskFull => Banner::with(
+                draw::Topic::History,
                 format!(
                     "{who}: the disk is full; history stays in memory (up to {mb} MB, oldest rows dropped). Free some space, then try again."
                 ),
                 &[BannerAction::StorageSettings, BannerAction::RetryDisk],
             ),
             Notice::HistoryDiskFailed => Banner::with(
+                draw::Topic::History,
                 format!(
                     "{who}: history can't be written to disk ({detail}); it stays in memory (up to {mb} MB, oldest rows dropped)."
                 ),
@@ -1129,13 +1152,17 @@ impl App {
     fn banner_action(&mut self, a: BannerAction) {
         match a {
             BannerAction::StartFermad => {
-                self.banner = Some(Banner::text("Starting fermad…"));
+                self.banners.say(Banner::with(draw::Topic::Connection, "Starting fermad…", &[]));
                 let wid = self.wid;
                 let _ = std::thread::Builder::new().name("ferma-start".into()).spawn(move || {
                     let (socket, daemon) = (ferma_client::socket_path(), ferma_client::daemon_path());
-                    let conn = ferma_client::Conn::connect_or_spawn(&socket, &daemon)
-                        .ok()
-                        .and_then(|mut c| c.hello(ferma_proto::ClientKind::Window).ok().map(|_| c));
+                    let conn = match ferma_client::Conn::connect_or_spawn(&socket, &daemon) {
+                        Ok(mut c) => match c.hello(ferma_proto::ClientKind::Window) {
+                            Ok(_) => Ok(c),
+                            Err(e) => Err(Some(e.to_string())),
+                        },
+                        Err(_) => Err(None),
+                    };
                     dispatch2::DispatchQueue::main().exec_async(move || {
                         with_window(wid, |a| a.reconnected(conn));
                     });
@@ -1143,7 +1170,7 @@ impl App {
             }
             BannerAction::RetryDisk => {
                 self.send(&Msg::RetryDisk);
-                self.banner = None;
+                self.banners.close();
             }
             BannerAction::StorageSettings => {
                 run(vec!["/usr/bin/open".into(), "x-apple.systempreferences:com.apple.settings.Storage".into()]);
@@ -1175,17 +1202,15 @@ impl App {
             return;
         }
         self.bell_flash.push(session);
-        self.bell_gen = self.bell_gen.wrapping_add(1);
-        let (wid, generation, id) = (self.wid, self.bell_gen, session);
+        let (wid, id) = (self.wid, session);
         if let Ok(t) = dispatch2::DispatchTime::try_from(BELL_FLASH) {
-            let _ = dispatch2::DispatchQueue::main()
-                .after(t, move || later_window(wid, move |a| a.bell_off(id, generation)));
+            let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, move |a| a.bell_off(id)));
         }
         self.redraw(false);
     }
 
     /// The end of a flash: the tab is drawn as before, if anyone can see it.
-    pub fn bell_off(&mut self, session: u32, _generation: u64) {
+    pub fn bell_off(&mut self, session: u32) {
         let Some(i) = self.bell_flash.iter().position(|&id| id == session) else { return };
         self.bell_flash.remove(i);
         self.redraw(false);
@@ -1297,8 +1322,8 @@ impl App {
             return KeyOutcome::Handled;
         }
         // A message closes with any key, unless it offers something to do.
-        if self.banner.as_ref().is_some_and(|b| b.actions.is_empty()) {
-            self.banner = None;
+        if self.banners.shown().is_some_and(|b| b.topic == draw::Topic::Info) {
+            self.banners.close();
         }
         if let Some(edit) = &mut self.renaming {
             match e.keyCode() {
@@ -1737,7 +1762,8 @@ impl App {
         }
         // Only what the window changed: an edit made meanwhile in an editor stays.
         if let Err(e) = ferma_config::save(&self.config, &c) {
-            self.banner = Some(Banner::with(
+            self.banners.say(Banner::with(
+                draw::Topic::Settings,
                 format!("The settings could not be saved to {}: {e}.", ferma_config::path().display()),
                 &[BannerAction::OpenSettingsFile],
             ));
@@ -1770,9 +1796,10 @@ impl App {
         }
         self.theme = Theme::from_config(&c.resolved(self.system_dark));
         self.config = c;
-        let about_settings = |b: &Banner| b.actions.contains(&BannerAction::OpenSettingsFile);
-        if !warnings.is_empty() || self.banner.as_ref().is_some_and(about_settings) {
-            self.banner = (!warnings.is_empty()).then(|| settings_banner(&warnings));
+        if warnings.is_empty() {
+            self.banners.clear(draw::Topic::Settings);
+        } else {
+            self.banners.say(settings_banner(&warnings));
         }
         if let Some(w) = &mut self.settings {
             w.show_values(&self.config);
@@ -2141,7 +2168,7 @@ impl App {
         // usual (a selection dragged below the grid ends on this row).
         if matches!(kind, MouseKind::Down | MouseKind::RightDown)
             && row + 1 == self.layout.rows
-            && let Some(b) = &self.banner
+            && let Some(b) = self.banners.shown()
         {
             self.banner_press = true;
             let hit = draw::banner_buttons(self.layout.cols, b).find(|(x0, x1, _)| col >= *x0 && col < *x1);
@@ -2149,7 +2176,7 @@ impl App {
                 && let Some((_, _, act)) = hit
             {
                 match act {
-                    None => self.banner = None,
+                    None => self.banners.close(),
                     Some(a) => self.banner_action(a),
                 }
                 self.redraw(false);
@@ -2544,6 +2571,7 @@ fn open_url(uri: &str) {
 /// The message when fermad is gone and did not come back.
 fn fermad_gone() -> Banner {
     Banner::with(
+        draw::Topic::Connection,
         "fermad has stopped and its sessions have ended. Start it again to go on.",
         &[BannerAction::StartFermad],
     )
@@ -2552,6 +2580,7 @@ fn fermad_gone() -> Banner {
 /// The message about lines of the settings file that cannot be used.
 fn settings_banner(warnings: &[String]) -> Banner {
     Banner::with(
+        draw::Topic::Settings,
         format!("Some lines of the settings file cannot be used, so their defaults apply: {}.", warnings.join("; ")),
         &[BannerAction::OpenSettingsFile],
     )

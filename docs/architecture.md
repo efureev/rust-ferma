@@ -369,8 +369,10 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
 Messages in the window (NFR-REL-5, NFR-REL-7) take the bottom row: what happened, in the system's words where it has
 any, and buttons for what to do — "Start fermad" when fermad is gone and did not come back within 10 s, "Try the disk
 again" and "Storage…" for history the disk did not take, "Open the file" for a settings file with a problem, and ×.
-A message without a button closes with any key; one with a button stays until it is used or closed. The row under a
-message is not drawn.
+A message without a button closes with any key; one with a button stays until it is used or closed, and a later
+message on another topic waits behind it instead of replacing it (a copy to the clipboard does not push "the disk is
+full" away). A fermad that answers with another protocol version is named as such — its sessions keep running, Ferma
+has to be opened again — not reported as stopped. The row under a message is not drawn.
 
 Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this
 the application is built as the Ferma.app bundle with an identifier. The Dock badge is `NSApp.dockTile` (FR-AG-6).

@@ -99,6 +99,12 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_right_click_on_the_message_stays_with_it,
     },
     Scenario {
+        name: "a_message_with_a_button_outlasts_others",
+        config: "history.warm_mb = 1\n",
+        steps: a_message_with_a_button_outlasts_others,
+    },
+    Scenario { name: "a_fermad_of_another_version_is_named", config: "", steps: a_fermad_of_another_version_is_named },
+    Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
         steps: cmd_click_opens_paths_and_urls,
@@ -720,6 +726,79 @@ fn a_right_click_on_the_message_stays_with_it() -> Vec<Step> {
             press("ctrl+c");
             type_text("printf '\\033[?1000l'\n");
         }),
+    ]
+}
+
+fn a_message_with_a_button_outlasts_others() -> Vec<Step> {
+    // Review round 4: the disk message and its retry were replaced by a later message (a
+    // copy to the clipboard) and then closed by a key; history stayed in memory for good.
+    use std::os::unix::fs::PermissionsExt;
+    fn lock(mode: u32) {
+        let cache = PathBuf::from(std::env::var_os("HOME").unwrap()).join("Library/Caches/Ferma/history");
+        std::fs::create_dir_all(&cache).unwrap();
+        for e in std::fs::read_dir(&cache).unwrap().flatten() {
+            std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let disk_message = || banner().is_some_and(|b| b.contains("can't be written to disk"));
+    vec![
+        until("the prompt", prompt),
+        act("the history folder cannot be written", || lock(0o500)),
+        act("output over the memory budget", || {
+            type_text("head -c 1500000 /dev/urandom | od -vAn -tx1; echo done-1\n")
+        }),
+        Step::Until("the disk message".into(), Box::new(disk_message), Duration::from_secs(40)),
+        act("a program copies to the clipboard, then keys are typed", || {
+            type_text("printf '\\033]52;c;aGk=\\a'\n");
+        }),
+        pause(500),
+        act("keys", || {
+            press("x");
+            press("backspace");
+        }),
+        check("the disk message and its button are still there", move || {
+            disk_message() && banner_button("Try the disk again").is_some()
+        }),
+        act("the folder fixed", || lock(0o700)),
+    ]
+}
+
+fn a_fermad_of_another_version_is_named() -> Vec<Step> {
+    // Review round 4, NFR-REL-7: a fermad that answers with another protocol version was
+    // reported as stopped with its sessions ended; the sessions are alive.
+    fn fake_fermad() {
+        let socket = ferma_client::socket_path();
+        let _ = std::fs::remove_file(&socket);
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                use std::io::{Read, Write};
+                let mut b = [0u8; 64];
+                let _ = s.read(&mut b);
+                let mut out = Vec::new();
+                ferma_proto::Msg::Error {
+                    text: "protocol version 9 is not supported by fermad 9.9.9 (version 99); restart Ferma",
+                }
+                .encode(&mut out);
+                let _ = s.write_all(&out);
+            }
+        });
+    }
+    vec![
+        until("the prompt", prompt),
+        act("fermad replaced by one of another version", || {
+            let socket = ferma_client::socket_path();
+            let _ = Command::new("/usr/bin/pkill").arg("-9").arg("-f").arg(socket.as_os_str()).status();
+            std::thread::sleep(Duration::from_millis(200));
+            fake_fermad();
+        }),
+        Step::Until(
+            "a message that names the version".into(),
+            Box::new(|| banner().is_some_and(|b| b.contains("another version") && b.contains("version 99"))),
+            Duration::from_secs(20),
+        ),
+        check("no Start fermad: one runs already", || banner_button("Start fermad").is_none()),
     ]
 }
 
