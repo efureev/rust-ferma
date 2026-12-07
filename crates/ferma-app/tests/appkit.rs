@@ -94,6 +94,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_press_on_the_message_let_go_over_the_tabs,
     },
     Scenario {
+        name: "a_right_click_on_the_message_stays_with_it",
+        config: "no_such_key = 1\n",
+        steps: a_right_click_on_the_message_stays_with_it,
+    },
+    Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
         steps: cmd_click_opens_paths_and_urls,
@@ -681,6 +686,40 @@ fn a_press_on_the_message_let_go_over_the_tabs() -> Vec<Step> {
             drag(wid(), cell_px(0, r), cell_px(3, r));
         }),
         check("it selects, and the selection is over", || shown().first().is_some_and(|w| w.selected && !w.selecting)),
+    ]
+}
+
+fn a_right_click_on_the_message_stays_with_it() -> Vec<Step> {
+    // Review round 3: a right click on the message went to a program that reads the mouse.
+    fn right_click(x: f32, y: f32) {
+        let none = objc2_app_kit::NSEventModifierFlags::empty();
+        ferma_app::platform::testing::mouse(wid(), x, y, objc2_app_kit::NSEventType::RightMouseDown, 1, none);
+        ferma_app::platform::testing::mouse(wid(), x, y, objc2_app_kit::NSEventType::RightMouseUp, 1, none);
+    }
+    let reports = || screen().iter().filter(|r| r.contains("^[[M")).count();
+    vec![
+        until("the prompt and the message about the settings", || prompt() && banner().is_some()),
+        act("a program that reads the mouse and shows what it gets", || {
+            type_text("printf '\\033[?1000h'; cat -v\n");
+        }),
+        pause(500),
+        act("a right click on the message", || {
+            let rows = shown()[0].screen.len();
+            let (x, y) = cell_px(5, rows - 1);
+            right_click(x, y);
+        }),
+        pause(400),
+        check("the program got nothing", move || reports() == 0),
+        act("a right click on the grid, to show the program would see one", || {
+            let (x, y) = cell_px(5, 2);
+            right_click(x, y);
+            type_text("\n");
+        }),
+        until("the program got that one", move || reports() > 0),
+        act("Ctrl+C, mouse reports off", || {
+            press("ctrl+c");
+            type_text("printf '\\033[?1000l'\n");
+        }),
     ]
 }
 

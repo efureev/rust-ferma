@@ -2097,7 +2097,7 @@ impl App {
             }
         }
         // A new press starts afresh, whatever became of the last one's release.
-        if kind == MouseKind::Down {
+        if matches!(kind, MouseKind::Down | MouseKind::RightDown) {
             self.banner_press = false;
         }
         if y < self.layout.bar_h && !self.selecting {
@@ -2139,13 +2139,15 @@ impl App {
         // The message at the bottom covers the last row: a press there is its own, and so is
         // the release of that press. A drag or release that comes from elsewhere goes on as
         // usual (a selection dragged below the grid ends on this row).
-        if kind == MouseKind::Down
+        if matches!(kind, MouseKind::Down | MouseKind::RightDown)
             && row + 1 == self.layout.rows
             && let Some(b) = &self.banner
         {
             self.banner_press = true;
             let hit = draw::banner_buttons(self.layout.cols, b).find(|(x0, x1, _)| col >= *x0 && col < *x1);
-            if let Some((_, _, act)) = hit {
+            if kind == MouseKind::Down
+                && let Some((_, _, act)) = hit
+            {
                 match act {
                     None => self.banner = None,
                     Some(a) => self.banner_action(a),
@@ -2154,7 +2156,7 @@ impl App {
             }
             return;
         }
-        if self.banner_press && matches!(kind, MouseKind::Drag | MouseKind::Up) {
+        if self.banner_press && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp) {
             self.banner_press = kind == MouseKind::Drag;
             return;
         }
@@ -2474,15 +2476,19 @@ unsafe extern "C" {
     fn CFRelease(cf: *const std::ffi::c_void);
 }
 
-/// The app is intact and signed for its bundle id by a developer Apple knows (Apple itself, the
-/// App Store or a Developer ID): the whole bundle is checked, resources included, since the
-/// command run may be a script inside it. A bundle id in an Info.plist alone is anyone's to
+/// The app is intact and signed for its bundle id by the developer `signature_requirement` names:
+/// the whole bundle is checked — resources and nested bundles included — since the command run
+/// may be a script inside it, or load a framework inside it. A bundle id in an Info.plist alone is anyone's to
 /// write. Takes up to a second for a large IDE: called off the main thread.
 fn signed_as(app: &Path, id: &str) -> bool {
     links::signature_requirement(id).is_some_and(|r| meets(app, &r))
 }
 
-/// The whole app, resources included, is intact and meets a code signing requirement.
+const CHECK_NESTED: u32 = 1 << 3;
+const STRICT: u32 = 1 << 4;
+
+/// The whole app — resources and the bundles nested in it (frameworks, helper apps) included —
+/// is intact and meets a code signing requirement.
 fn meets(app: &Path, requirement: &str) -> bool {
     let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&app.to_string_lossy()));
     let text = NSString::from_str(requirement);
@@ -2492,7 +2498,8 @@ fn meets(app: &Path, requirement: &str) -> bool {
         let (mut code, mut req) = (std::ptr::null(), std::ptr::null());
         let made = SecStaticCodeCreateWithPath(Retained::as_ptr(&url).cast(), 0, &mut code) == 0
             && SecRequirementCreateWithString(Retained::as_ptr(&text).cast(), 0, &mut req) == 0;
-        let valid = made && SecStaticCodeCheckValidity(code, 0, req) == 0;
+        // kSecCSCheckNestedCode | kSecCSStrictValidate: frameworks and helper apps inside count too.
+        let valid = made && SecStaticCodeCheckValidity(code, CHECK_NESTED | STRICT, req) == 0;
         for p in [code, req] {
             if !p.is_null() {
                 CFRelease(p);
@@ -2689,6 +2696,41 @@ mod signature_tests {
         std::fs::copy("/usr/bin/true", fake.join("Contents/MacOS/x")).unwrap();
         assert!(!signed_as(&fake, "com.apple.Preview"));
         std::fs::remove_dir_all(&fake).unwrap();
+    }
+
+    #[test]
+    fn a_changed_bundle_nested_in_a_signed_app_is_not_trusted() {
+        // Review round 3: a changed framework or helper app inside passed the check.
+        let sign = |p: &Path, id: &str| {
+            std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-", "--identifier", id])
+                .arg(p)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        let bundle = |p: &Path, id: &str| {
+            std::fs::create_dir_all(p.join("Contents/MacOS")).unwrap();
+            std::fs::create_dir_all(p.join("Contents/Resources")).unwrap();
+            std::fs::write(
+                p.join("Contents/Info.plist"),
+                format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleExecutable</key><string>x</string></dict></plist>"),
+            )
+            .unwrap();
+            std::fs::copy("/usr/bin/true", p.join("Contents/MacOS/x")).unwrap();
+        };
+        let app = std::env::temp_dir().join(format!("ferma-outer-{}.app", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app);
+        bundle(&app, "dev.ferma.outer");
+        let inner = app.join("Contents/Frameworks/In.app");
+        bundle(&inner, "dev.ferma.inner");
+        std::fs::write(inner.join("Contents/Resources/snapshot.bin"), "v8").unwrap();
+        assert!(sign(&inner, "dev.ferma.inner") && sign(&app, "dev.ferma.outer"), "codesign signs both");
+        let requirement = "identifier \"dev.ferma.outer\"";
+        assert!(meets(&app, requirement), "the intact app meets it");
+        std::fs::write(inner.join("Contents/Resources/snapshot.bin"), "planted").unwrap();
+        assert!(!meets(&app, requirement), "a changed nested bundle does not");
+        std::fs::remove_dir_all(&app).unwrap();
     }
 
     #[test]
