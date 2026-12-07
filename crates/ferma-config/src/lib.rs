@@ -229,6 +229,8 @@ pub struct Config {
     /// FR-AG-2 silence threshold.
     pub idle_after: f64,
     pub notifications: bool,
+    /// FR-VT-12: BEL plays the system sound besides flashing the tab.
+    pub bell_sound: bool,
     /// FR-AG-5: at most one notification per session in this many seconds.
     pub notify_interval: f64,
     /// FR-CFG-5: shortcuts of [keys], later lines over earlier ones.
@@ -288,6 +290,7 @@ impl Default for Config {
             kill_grace: 3.0,
             idle_after: 5.0,
             notifications: true,
+            bell_sound: false,
             notify_interval: 30.0,
             keys: Vec::new(),
         }
@@ -494,6 +497,7 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("session.kill_grace", Num(n)) if (0.1..=60.0).contains(&n) => c.kill_grace = n,
         ("session.idle_after", Num(n)) if (0.5..=3600.0).contains(&n) => c.idle_after = n,
         ("notifications.enabled", Bool(b)) => c.notifications = b,
+        ("bell_sound", Bool(b)) => c.bell_sound = b,
         ("notifications.min_interval", Num(n)) if (0.0..=3600.0).contains(&n) => c.notify_interval = n,
         (k, Str(s)) if k.starts_with("keys.") => {
             let (Some(shortcut), Some(action)) = (Shortcut::parse(&k["keys.".len()..]), KeyAction::parse(&s)) else {
@@ -548,6 +552,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
             }),
         ),
         ("cursor_blink".into(), b(c.cursor_blink)),
+        ("bell_sound".into(), b(c.bell_sound)),
         (
             "option_as_meta".into(),
             s(match c.option_as_meta {

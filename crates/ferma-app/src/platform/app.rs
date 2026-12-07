@@ -103,6 +103,9 @@ pub struct Seen {
     /// Grid columns of the window, and whether text is selected.
     pub cols: usize,
     pub selected: bool,
+    /// Tabs whose mark flashes after a BEL (FR-VT-12), and the frames drawn so far.
+    pub flashing: Vec<u32>,
+    pub frames: u64,
     /// The link underlined under the pointer (FR-IN-11): what it opens, its first and last cell.
     pub link: Option<(String, CellSpan)>,
 }
@@ -159,6 +162,8 @@ pub fn seen() -> Vec<Seen> {
                     frame: (a.layout.width, a.layout.height),
                     cols: a.layout.cols,
                     selected: a.selection.is_some(),
+                    flashing: a.bell_flash.clone(),
+                    frames: a.frames,
                     link: a.hover_link.as_ref().map(|h| (h.target.to_string(), (h.from, h.to))),
                 }
             })
@@ -488,6 +493,13 @@ pub struct App {
     marked: String,
     hits: Vec<TabHit>,
     hover_tab: Option<u32>,
+    /// FR-VT-12: tabs whose mark flashes after a BEL, and the flash run they belong to.
+    bell_flash: Vec<u32>,
+    bell_gen: u64,
+    /// When the bell sound last played: a flood of BEL plays it at most once a second.
+    last_beep: Option<Instant>,
+    /// Frames drawn, for the AppKit tests.
+    frames: u64,
     /// FR-IN-10, FR-IN-11: the link under the pointer while Cmd is held, underlined.
     hover_link: Option<Hover>,
     /// The cell last looked at for a link (absolute row, column); new output forgets it.
@@ -579,6 +591,10 @@ impl App {
             marked: String::new(),
             hits: Vec::new(),
             hover_tab: None,
+            bell_flash: Vec::new(),
+            bell_gen: 0,
+            last_beep: None,
+            frames: 0,
             hover_link: None,
             link_probe: None,
             link_press: false,
@@ -915,6 +931,7 @@ impl App {
             banner: self.banner.as_deref(),
             renaming: self.renaming.as_ref().map(|e| (e.id, e.text.as_str(), e.selected)),
             link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
+            flash: &self.bell_flash,
         };
         draw::draw(&mut self.renderer, &frame, &mut self.hits);
         if self.renderer.take_atlas_reset() {
@@ -925,6 +942,7 @@ impl App {
         let cursor = if layered { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
         drop(guard);
         self.renderer.present(&layer);
+        self.frames += 1;
         self.last_frame = Instant::now();
         if !self.rest_scheduled {
             self.rest_scheduled = true;
@@ -981,7 +999,7 @@ impl App {
                         let _ = self.paste.cancel();
                     }
                 }
-                Note::Bell(session) => self.maybe_notify(session, None),
+                Note::Bell(session) => self.bell(session),
                 Note::Exited { session, code } => self.maybe_notify(session, Some(format!("exited with code {code}"))),
                 Note::StatusChanged { session, status, message } => {
                     if matches!(status, Status::Waiting | Status::TurnDone) {
@@ -1045,6 +1063,41 @@ impl App {
                 open_new_window(0);
             }
         }
+    }
+
+    /// FR-VT-12: a BEL. The tab's place in the bar flashes once when it can be seen (no frame
+    /// for a window nobody sees, or a tab scrolled out of the bar), the sound plays when the
+    /// settings ask for it, and the notification goes out as for any wait (FR-AG-5).
+    fn bell(&mut self, session: u32) {
+        self.maybe_notify(session, None);
+        let now = Instant::now();
+        if self.config.bell_sound && self.last_beep.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+            self.last_beep = Some(now);
+            #[cfg(feature = "appkit-tests")]
+            BEEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            #[cfg(not(feature = "appkit-tests"))]
+            NSBeep();
+        }
+        let seen = self.window_shown && self.visible && self.hits.iter().any(|h| h.id == session);
+        // A flood of BEL flashes once per flash: the next BEL after it ends flashes again.
+        if !seen || self.bell_flash.contains(&session) {
+            return;
+        }
+        self.bell_flash.push(session);
+        self.bell_gen = self.bell_gen.wrapping_add(1);
+        let (wid, generation, id) = (self.wid, self.bell_gen, session);
+        if let Ok(t) = dispatch2::DispatchTime::try_from(BELL_FLASH) {
+            let _ = dispatch2::DispatchQueue::main()
+                .after(t, move || later_window(wid, move |a| a.bell_off(id, generation)));
+        }
+        self.redraw(false);
+    }
+
+    /// The end of a flash: the tab is drawn as before, if anyone can see it.
+    pub fn bell_off(&mut self, session: u32, _generation: u64) {
+        let Some(i) = self.bell_flash.iter().position(|&id| id == session) else { return };
+        self.bell_flash.remove(i);
+        self.redraw(false);
     }
 
     /// FR-AG-5: notify when the session is not in front of the user, at most every N seconds.
@@ -2295,6 +2348,13 @@ fn open_url(uri: &str) {
         open(&[uri]);
     }
 }
+
+/// How long the tab of a BEL stays lit (FR-VT-12).
+const BELL_FLASH: Duration = Duration::from_millis(400);
+
+/// Bell sounds asked for, for the AppKit tests; the sound itself is not played there.
+#[cfg(feature = "appkit-tests")]
+pub static BEEPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Commands that links started, for the AppKit tests; `open` itself is not run there.
 #[cfg(feature = "appkit-tests")]

@@ -16,6 +16,7 @@ option_as_meta = "left"     # "right", "both", "none"
 command = []                # command for new tabs, the login shell by default
 editor = ""                 # opens a path from the output on Cmd+click; the default text editor when empty
 cursor_blink = false        # cursor blinking, only while the window has focus
+bell_sound = false          # BEL plays the alert sound too (the tab flashes either way), once a second at most
 notifications.enabled = true
 notifications.min_interval = 30   # seconds between notifications of one tab
 

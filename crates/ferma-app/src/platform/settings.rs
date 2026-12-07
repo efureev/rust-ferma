@@ -154,6 +154,7 @@ pub struct SettingsWindow {
     cold_total_mb: Retained<NSTextField>,
     notifications: Retained<NSButton>,
     notify_interval: Retained<NSTextField>,
+    bell_sound: Retained<NSButton>,
 }
 
 /// Builds rows of one pane.
@@ -448,6 +449,8 @@ impl SettingsWindow {
         let mut r = panes.next().unwrap();
         let notifications = r.checkbox("Notifications:", "Tell me when an agent waits or finishes");
         let notify_interval = r.field("At most one per tab every:", 56.0, "seconds");
+        let bell_sound = r.checkbox("Bell:", "Play the alert sound");
+        r.note("The tab flashes either way.");
         let notify = r;
 
         for (rows, title) in [appearance, colors, keyboard, shell, history, notify].into_iter().zip(PANES) {
@@ -504,6 +507,7 @@ impl SettingsWindow {
             cold_total_mb,
             notifications,
             notify_interval,
+            bell_sound,
         };
         w.show_values(config);
         w.window.center();
@@ -532,6 +536,7 @@ impl SettingsWindow {
             "font_size" => self.font_size.setStringValue(&s),
             "blink" => set_on(&self.blink, value == "on"),
             "command" => self.command.setStringValue(&s),
+            "bell_sound" => set_on(&self.bell_sound, value == "on"),
             "editor" => self.editor.setStringValue(&s),
             "hot_rows" => self.hot_rows.setStringValue(&s),
             "warm_total_mb" => self.warm_total_mb.setStringValue(&s),
@@ -609,6 +614,7 @@ impl SettingsWindow {
         self.cold_mb.setEnabled(c.history_disk);
         self.cold_total_mb.setEnabled(c.history_disk);
         set_on(&self.notifications, c.notifications);
+        set_on(&self.bell_sound, c.bell_sound);
         self.notify_interval.setEnabled(c.notifications);
     }
 
@@ -629,6 +635,7 @@ impl SettingsWindow {
         c.editor = text_of(&self.editor).trim().to_string();
         c.history_disk = on(&self.disk);
         c.notifications = on(&self.notifications);
+        c.bell_sound = on(&self.bell_sound);
         // A colour the well shows unchanged stays as it was: the file only gets what was chosen.
         let pick = |w: &NSColorWell, base: ferma_render::Rgba, was: Option<[u8; 3]>| {
             let rgb = rgb_of(w);

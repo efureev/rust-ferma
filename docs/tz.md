@@ -128,7 +128,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   padding), the cursor stays within the screen. A new width reflows the primary screen since FR-VT-13.
 - **FR-VT-11 (M).** Cursor shape DECSCUSR. Blinking is off by default; if enabled, the cursor blinks
   only when the window has focus.
-- **FR-VT-12 (M).** BEL sets an attention mark on the tab; no sound by default.
+- **FR-VT-12 (M).** BEL sets an attention mark on the tab and lights the tab for a moment when it can be seen (no
+  frame for a window or a tab nobody sees); the system sound plays with the `bell_sound` setting, at most once a
+  second; no sound by default.
 - **FR-VT-13 (S).** Reflow of soft-wrapped lines when the width changes.
 - **FR-VT-14 (S).** Mouse reports: modes 1000, 1002, 1003, 1006.
 - **FR-VT-15 (S).** Box-drawing and block characters (U+2500–U+259F) are drawn programmatically, without gaps.

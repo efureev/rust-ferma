@@ -59,6 +59,7 @@ fn main() {
         banner: None,
         renaming: None,
         link: None,
+        flash: &[],
     };
     draw(&mut r, &frame, &mut Vec::new());
     let rgba = r.render_to_rgba().unwrap();

@@ -375,7 +375,7 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
 - **Settings window** (FR-CFG-6): Ferma → Settings… (Cmd+,), AppKit controls in six panes: Appearance (theme,
   font, size, cursor blinking), Colors (text, background, cursor, selection, 16 palette colors, back to the theme's),
   Keyboard (Option as Meta), Shell (command of new tabs, editor for paths, closing timeout, idle threshold), History (all budgets and
-  disk), Notifications. The window is created when opened and released when closed.
+  disk), Notifications (and the bell sound). The window is created when opened and released when closed.
 - **Writing.** A changed control: the window reads all controls, checks numbers with the same rules as the
   file (`ferma_config::with_value`; a value out of range beeps and goes back; a comma before exactly three digits,
   "10,240", is not taken), and `ferma_config::save` rewrites only the keys that differ from what the window showed, so an

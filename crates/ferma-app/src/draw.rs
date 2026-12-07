@@ -128,6 +128,8 @@ pub struct Frame<'a> {
     /// FR-IN-10, FR-IN-11: the link under the pointer while Cmd is held, from its first to
     /// its last cell (absolute row, column); it is underlined.
     pub link: Option<CellSpan>,
+    /// FR-VT-12: tabs lit for a moment after a BEL.
+    pub flash: &'a [u32],
 }
 
 /// Cells from the first to the last, each as (absolute row, column).
@@ -176,7 +178,9 @@ fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         }
         let is_active = tab.id == f.active;
         let x0 = l.pad + col as f32 * l.cell_w;
-        if is_active {
+        if f.flash.contains(&tab.id) {
+            r.fill_px(x0, 0.0, w as f32 * l.cell_w, l.bar_h, mix(Rgba::rgb(0xff, 0x9e, 0x3d), t.bar, 0.7));
+        } else if is_active {
             r.fill_px(x0, 0.0, w as f32 * l.cell_w, l.bar_h, t.bar_active);
         } else if tab.attention {
             r.fill_px(x0, 0.0, w as f32 * l.cell_w, l.bar_h, mix(Rgba::rgb(0xff, 0x9e, 0x3d), t.bar, 0.25));

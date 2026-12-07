@@ -67,6 +67,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "the_wheel_scrolls_through_history", config: "", steps: the_wheel_scrolls_through_history },
     Scenario { name: "the_window_rests_and_wakes_up", config: "", steps: the_window_rests_and_wakes_up },
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
+    Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
     Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
@@ -499,6 +500,60 @@ fn a_narrower_window_wraps_lines_anew() -> Vec<Step> {
         act("the wide window again", || app::set_content_size(wid(), WIDE.0, WIDE.1)),
         until("the line on one row again", move || cols() > 90 && rows_of(&l3) == 1),
     ]
+}
+
+fn a_bell_flashes_its_tab() -> Vec<Step> {
+    // FR-VT-12: a BEL lights its tab for a moment and plays the sound the settings ask for,
+    // once a second at most; a window nobody sees draws nothing for it.
+    use std::sync::atomic::Ordering::Relaxed;
+    fn flashing() -> Vec<u32> {
+        app::seen().first().map(|w| w.flashing.clone()).unwrap_or_default()
+    }
+    fn frames() -> u64 {
+        app::seen().first().map_or(0, |w| w.frames)
+    }
+    fn beeps() -> usize {
+        app::BEEPS.load(Relaxed)
+    }
+    thread_local! {
+        static MARK: std::cell::Cell<(u64, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    let mut steps = vec![
+        until("the prompt", prompt),
+        act("a BEL", || type_text("printf '\\a'\n")),
+        until("its tab is lit", || flashing() == vec![active()]),
+        check("and the sound asked for", || beeps() == 1),
+        until("the light goes out", || flashing().is_empty()),
+        pause(1100),
+        act("ten BEL in a row", || {
+            MARK.set((0, beeps()));
+            type_text("for i in 1 2 3 4 5 6 7 8 9 10; do printf '\\a'; done\n");
+        }),
+        until("the tab is lit again", || !flashing().is_empty()),
+        pause(400),
+        check("one sound for all of them", || beeps() == MARK.get().1 + 1),
+        until("the light goes out again", || flashing().is_empty()),
+        act("a BEL in a second, and the window closed", || {
+            type_text("sleep 1; printf '\\a'\n");
+            app::request_close(wid());
+        }),
+        until("no window shown", || shown().is_empty()),
+        act("note the frames", || MARK.set((frames(), beeps()))),
+    ];
+    // Watched all through the second and after: nothing lights up, not even for a moment.
+    for _ in 0..18 {
+        steps.push(pause(100));
+        steps.push(check("nothing lit while nobody sees the window", || flashing().is_empty()));
+    }
+    steps.extend([
+        check("the BEL drew no frame", || frames() == MARK.get().0),
+        check("the sound still played", || beeps() == MARK.get().1 + 1),
+        act("the window back", || {
+            app::with(|a| a.show_window());
+        }),
+        until("shown again", || shown().len() == 1),
+    ]);
+    steps
 }
 
 fn cmd_click_opens_paths_and_urls() -> Vec<Step> {

@@ -16,6 +16,7 @@ option_as_meta = "left"     # "right", "both", "none"
 command = []                # команда новых вкладок, по умолчанию login-шелл
 editor = ""                 # открывает путь из вывода по Cmd+щелчку; пусто — текстовый редактор по умолчанию
 cursor_blink = false        # мигание курсора, только при фокусе окна
+bell_sound = false          # BEL ещё и играет звук (вкладка вспыхивает всегда), не чаще раза в секунду
 notifications.enabled = true
 notifications.min_interval = 30   # секунд между уведомлениями одной вкладки
 
