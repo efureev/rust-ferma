@@ -83,13 +83,17 @@ text on the screen never makes Ferma wait for a server.
 **Lines cut by the edge of the window.** A path or URL that wraps onto the next row is one link, both parts
 underlined. Rows scrolled up into the history are taken one by one.
 
-**What opens.** A file — in the editor of the `editor` setting (below) at its line and column; a folder — shown in
-Finder (opening could start it: an `.app` is a folder); a URL — in the browser for `http`, `https` and `mailto`;
-a `file://` link is shown in Finder.
+**What opens.** A file — in its default app, the one Finder would open it with. When that app is an editor or IDE
+of the table below, the file opens at its line and column through the app's own command; any other app (Preview
+for a picture, say) gets the file with `open -a`. A file without a default app — or with one that would run it
+rather than show it (a terminal, an installer, a launcher, Archive Utility, Automator, Shortcuts), or one that runs
+itself (an executable, `.command`, `.jar`, `.pkg`, `.webloc` and the like) — opens in the editor of the
+`editor` setting (below). A folder is shown in Finder (opening could start it: an `.app` is a folder); a URL opens
+in the browser for `http`, `https` and `mailto`; a `file://` link is shown in Finder.
 
 ### Editor
 
-Cmd+click on a path in the output runs `editor`: a command line in which `{file}`, `{line}` and
+A file without a default app that shows it opens with `editor`: a command line in which `{file}`, `{line}` and
 `{column}` become the absolute path and the place the output gave (1 when it gave none); without `{file}` the path
 goes last. A bare program name is found through the PATH of your login shell, as in a terminal; `~/` at the start is
 the home folder. Without the setting the file opens in the default text editor of macOS, at its start.
@@ -97,6 +101,8 @@ the home folder. Without the setting the file opens in the default text editor o
 The command of an editor goes on PATH when you install its command-line launcher (VS Code: "Shell Command: Install
 'code' command in PATH"; JetBrains: Toolbox → Settings → Tools → Shell scripts). Without it, write the program inside
 the app instead. Apps installed by JetBrains Toolbox live in `~/Applications`: `~/Applications/WebStorm.app/…`.
+
+When one of these apps is the default app of a file, Ferma uses the program inside the app by itself.
 
 | Editor | Command on PATH | Program inside the app |
 |---|---|---|

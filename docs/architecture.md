@@ -360,8 +360,8 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
   in a folder that holds one, a name must be one of the folder's entries exactly. So text on the screen, however it
   spells the path, never makes the window wait for a host; relative paths are not looked for from `/` itself. What is
   found is underlined in the frame; the same cell is not checked again until new output comes. A Cmd+click on a link
-  does not go to the program, even one that reads the mouse: `open` opens a URL, the `editor` command a file, Finder a
-  folder.
+  does not go to the program, even one that reads the mouse: `open` opens a URL, the default app of a file (at its
+  line in a known editor; LaunchServices) or else the `editor` command a file, Finder a folder.
 
 ### 6.6 Notifications and Dock
 

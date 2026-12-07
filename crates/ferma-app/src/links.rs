@@ -344,6 +344,101 @@ fn walk(p: &Path, network: &[(PathBuf, u64)]) -> Result<PathBuf, Stop> {
     Ok(cur)
 }
 
+/// Bundle ids of apps that would run a file rather than show it: terminals, Ferma itself,
+/// installers, launchers, archive and disk image openers, Automator, Shortcuts.
+const RUNNERS: [&str; 16] = [
+    "com.apple.Terminal",
+    "com.googlecode.iterm2",
+    "dev.warp.",
+    "io.alacritty",
+    "net.kovidgoyal.kitty",
+    "com.mitchellh.ghostty",
+    "com.github.wez.wezterm",
+    "co.zeit.hyper",
+    "dev.ferma.",
+    "com.apple.JarLauncher",
+    "com.apple.installer",
+    "com.apple.archiveutility",
+    "com.apple.DiskImageMounter",
+    "com.apple.Automator",
+    "com.apple.shortcuts",
+    "com.apple.systempreferences",
+];
+
+/// Kinds of files that run, install or open something else when opened.
+const RUNNING_KINDS: [&str; 17] = [
+    "app",
+    "command",
+    "tool",
+    "terminal",
+    "workflow",
+    "action",
+    "jar",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "webloc",
+    "inetloc",
+    "url",
+    "fileloc",
+    "mobileconfig",
+    "prefpane",
+    "shortcut",
+];
+
+/// The ways to open `file` in its default app (`app`: its folder, `id`: its bundle id,
+/// `executable`: its program), best first; the caller takes the first whose program exists.
+/// A known editor or IDE gets the line and the column through its own command; any app can be
+/// asked with `open -a`. Empty when the default app would run the file rather than show it, or
+/// when the file is a kind that runs itself (`executable`: any x bit set): then the `editor`
+/// setting opens it.
+pub fn default_app_commands(
+    file: &Path,
+    runs: bool,
+    app: &Path,
+    id: &str,
+    executable: &Path,
+    line: Option<u32>,
+    column: Option<u32>,
+) -> Vec<Vec<String>> {
+    let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if runs
+        || RUNNING_KINDS.contains(&kind.as_str())
+        || RUNNERS.iter().any(|r| id == *r || (r.ends_with('.') && id.starts_with(r)))
+    {
+        return Vec::new();
+    }
+    let f = file.to_string_lossy().into_owned();
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let (l, c) = (line.unwrap_or(1), column.unwrap_or(1));
+    let at = format!("{f}:{l}:{c}");
+    let mut out = Vec::new();
+    if line.is_some() {
+        let tool = |rel: &str| s(&app.join(rel));
+        let known: Option<Vec<String>> = match id {
+            _ if id.starts_with("com.jetbrains.") || id == "com.google.android.studio" => {
+                Some(vec![s(executable), "--line".into(), l.to_string(), "--column".into(), c.to_string(), f.clone()])
+            }
+            "com.microsoft.VSCode" => Some(vec![tool("Contents/Resources/app/bin/code"), "-g".into(), at.clone()]),
+            "com.todesktop.230313mzl4w4u92" => {
+                Some(vec![tool("Contents/Resources/app/bin/cursor"), "-g".into(), at.clone()])
+            }
+            "dev.zed.Zed" => Some(vec![tool("Contents/MacOS/cli"), at.clone()]),
+            "com.sublimetext.4" | "com.sublimetext.3" => {
+                Some(vec![tool("Contents/SharedSupport/bin/subl"), at.clone()])
+            }
+            "com.apple.dt.Xcode" => Some(vec!["/usr/bin/xed".into(), "-l".into(), l.to_string(), f.clone()]),
+            "com.macromates.TextMate" => {
+                Some(vec![tool("Contents/MacOS/mate"), "-l".into(), format!("{l}:{c}"), f.clone()])
+            }
+            _ => None,
+        };
+        out.extend(known);
+    }
+    out.push(vec!["/usr/bin/open".into(), "-a".into(), s(app), f]);
+    out
+}
+
 /// The command that opens `file` at a line and column: the `editor` setting with
 /// {file}, {line} and {column} put in (1 when the output gave none; the file goes last when
 /// the setting has no {file}), or the default text editor of macOS without one.
@@ -662,6 +757,82 @@ mod tests {
             let _ = find(&text, at);
         }
         assert!(started.elapsed() < std::time::Duration::from_millis(200), "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_file_opens_in_its_default_app_at_its_place() {
+        // FR-IN-11: the default app first, a known editor at the line and column.
+        let f = Path::new("/w/src/app.ts");
+        let goland = Path::new("/Applications/GoLand.app");
+        let cmds = default_app_commands(
+            f,
+            false,
+            goland,
+            "com.jetbrains.goland",
+            &goland.join("Contents/MacOS/goland"),
+            Some(3),
+            Some(7),
+        );
+        assert_eq!(
+            cmds[0],
+            ["/Applications/GoLand.app/Contents/MacOS/goland", "--line", "3", "--column", "7", "/w/src/app.ts"]
+        );
+        assert_eq!(cmds[1], ["/usr/bin/open", "-a", "/Applications/GoLand.app", "/w/src/app.ts"]);
+        let code = Path::new("/Applications/Visual Studio Code.app");
+        let cmds = default_app_commands(
+            f,
+            false,
+            code,
+            "com.microsoft.VSCode",
+            &code.join("Contents/MacOS/Electron"),
+            Some(3),
+            None,
+        );
+        assert_eq!(
+            cmds[0],
+            ["/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code", "-g", "/w/src/app.ts:3:1"]
+        );
+        let xcode = Path::new("/Applications/Xcode.app");
+        let cmds =
+            default_app_commands(Path::new("/w/a.c"), false, xcode, "com.apple.dt.Xcode", xcode, Some(9), Some(2));
+        assert_eq!(cmds[0], ["/usr/bin/xed", "-l", "9", "/w/a.c"]);
+        // Any other app, and any app without a line: open -a.
+        let preview = Path::new("/System/Applications/Preview.app");
+        let png = Path::new("/w/shot.png");
+        assert_eq!(
+            default_app_commands(png, false, preview, "com.apple.Preview", preview, None, None),
+            [["/usr/bin/open", "-a", "/System/Applications/Preview.app", "/w/shot.png"]]
+        );
+        assert_eq!(default_app_commands(f, false, goland, "com.jetbrains.goland", goland, None, None).len(), 1);
+    }
+
+    #[test]
+    fn a_default_app_that_would_run_the_file_is_not_used() {
+        // A program can print the path of a file it wrote: opening must show it, not run it.
+        let app = Path::new("/Applications/X.app");
+        for id in [
+            "com.apple.Terminal",
+            "com.googlecode.iterm2",
+            "dev.warp.Warp-Stable",
+            "dev.ferma.Ferma",
+            "com.apple.JarLauncher",
+            "com.apple.installer",
+            "com.apple.archiveutility",
+        ] {
+            assert!(default_app_commands(Path::new("/w/a.rs"), false, app, id, app, Some(1), None).is_empty(), "{id}");
+        }
+        for f in
+            ["/w/run.command", "/w/x.TERMINAL", "/w/a.jar", "/w/i.pkg", "/w/l.webloc", "/w/p.mobileconfig", "/w/n.app"]
+        {
+            assert!(
+                default_app_commands(Path::new(f), false, app, "com.apple.TextEdit", app, None, None).is_empty(),
+                "{f}"
+            );
+        }
+        assert!(
+            default_app_commands(Path::new("/w/build.sh"), true, app, "com.jetbrains.goland", app, Some(1), None)
+                .is_empty()
+        );
     }
 
     #[test]

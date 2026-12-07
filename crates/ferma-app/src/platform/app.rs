@@ -2261,8 +2261,28 @@ fn open_link(target: &Opened, editor: &str) {
         Opened::Url(u) => open_url(u),
         // Opening a folder could start it: an .app is a folder.
         Opened::Folder(p) => run(vec!["/usr/bin/open".into(), "-R".into(), p.to_string_lossy().into_owned()]),
-        Opened::File { path, line, column } => run(links::editor_command(editor, path, *line, *column)),
+        // The default app of the file first; without one that shows files, the editor setting.
+        Opened::File { path, line, column } => {
+            run(default_app(path, *line, *column)
+                .unwrap_or_else(|| links::editor_command(editor, path, *line, *column)))
+        }
     }
+}
+
+/// FR-IN-11: the command that opens a file in its default app (LaunchServices), at its line in
+/// a known editor; None when it has none, or one that would run the file rather than show it.
+fn default_app(path: &Path, line: Option<u32>, column: Option<u32>) -> Option<Vec<String>> {
+    use std::os::unix::fs::PermissionsExt;
+    let runs = std::fs::metadata(path).map_or(true, |m| m.permissions().mode() & 0o111 != 0);
+    let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url)?;
+    let app_path = PathBuf::from(app.path()?.to_string());
+    let bundle = objc2_foundation::NSBundle::bundleWithURL(&app)?;
+    let id = bundle.bundleIdentifier()?.to_string();
+    let exe = bundle.executableURL().and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())).unwrap_or_default();
+    links::default_app_commands(path, runs, &app_path, &id, &exe, line, column)
+        .into_iter()
+        .find(|argv| Path::new(&argv[0]).exists())
 }
 
 /// A URL. A file link is shown in Finder, never opened: the visible text of a link can say

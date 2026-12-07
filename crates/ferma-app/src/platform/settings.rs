@@ -428,7 +428,7 @@ impl SettingsWindow {
         r.note("Empty: your login shell. Applies to new tabs.");
         let editor = r.field("Editor for paths:", 300.0, "");
         editor.setPlaceholderString(Some(&NSString::from_str("Default text editor")));
-        r.note("Cmd+click on a path in the output runs this, with {file}, {line} and {column} put in.");
+        r.note("For files without a default app that shows them; {file}, {line} and {column} are put in.");
         let kill_grace = r.field("Closing a tab waits:", 56.0, "seconds");
         r.note("Time between SIGHUP, SIGTERM and SIGKILL.");
         let idle_after = r.field("A tab is idle after:", 56.0, "seconds");
