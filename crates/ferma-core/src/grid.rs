@@ -717,7 +717,6 @@ mod tests {
         }
         let mut seams = 0;
         for _ in 0..20_000 {
-            let before = g.start;
             match rnd(4) {
                 0 => {
                     g.push_line(Cell::EMPTY, &mut |_, _, _| {});
@@ -730,6 +729,10 @@ mod tests {
                     let top = rnd(rows);
                     let bottom = top + rnd(rows - top);
                     let n = 1 + rnd(bottom + 1 - top);
+                    let base = g.len - g.rows;
+                    if g.pos(base + top) > g.pos(base + bottom) {
+                        seams += 1;
+                    }
                     if op == 1 {
                         g.region_up(top, bottom, n, Cell::EMPTY);
                         model[top..=bottom].rotate_left(n);
@@ -746,9 +749,6 @@ mod tests {
                         model[y] = s;
                     }
                 }
-            }
-            if g.start + g.len > g.cap() && before != g.start {
-                seams += 1;
             }
             let got: Vec<String> = (0..rows).map(|y| text(g.vrow(y))).collect();
             assert_eq!(got, model);
