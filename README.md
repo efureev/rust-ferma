@@ -84,6 +84,7 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | [docs/settings.md](docs/settings.md) | Every setting and shortcut |
 | [docs/testing.md](docs/testing.md) | Test layers and the measurement method for every non-functional requirement |
 | [docs/adr/](docs/adr/) | Accepted architecture decisions |
+| [docs/baseline.md](docs/baseline.md) | Other terminals on the same Mac: vtebench and where the other measurements are |
 | [docs/glossary.md](docs/glossary.md) | Terms |
 | [docs/checklist.md](docs/checklist.md) | Checks before "done", by the area a change touches (in Russian) |
 | [REVIEW.md](REVIEW.md) | What the reviewer looks at (in Russian) |

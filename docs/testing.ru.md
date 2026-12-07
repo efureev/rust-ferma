@@ -265,6 +265,7 @@ Ferma, Alacritty, iTerm2, Терминал, Warp (Ghostty — 2026-12-07). Пр�
 | Тесты AppKit (окна на экране) | `cargo test -p ferma-app --features appkit-tests --test appkit [имя]` |
 | Покрытие | `cargo llvm-cov --workspace --summary-only` (один раз: `rustup component add llvm-tools`, `cargo install cargo-llvm-cov --locked`) |
 | Записать вывод программ | `python3 scripts/record.py [имя…]` |
+| vtebench в каждом терминале ([baseline.ru.md](baseline.ru.md)) | `scripts/bench-terminals/vtebench.py --vtebench <собранный клон> ferma ghostty warp terminal` |
 | Переписать снимки (потом прочитать!) | `FERMA_BLESS=1 cargo test -p ferma-core --test recordings` |
 | Показать экран записи | `cargo run -p ferma-core --example replay -- <файл> [100x30]` |
 | Длинный фаззинг | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |

@@ -82,6 +82,7 @@ Ferma → Settings… (Cmd+,) или `~/.config/ferma/config.toml` руками;
 | [docs/settings.ru.md](docs/settings.ru.md) | Все настройки и сочетания клавиш |
 | [docs/testing.ru.md](docs/testing.ru.md) | Слои тестов и методики замеров для каждого нефункционального требования |
 | [docs/adr/](docs/adr/) | Принятые архитектурные решения |
+| [docs/baseline.ru.md](docs/baseline.ru.md) | Другие терминалы на том же Mac: vtebench и где остальные замеры |
 | [docs/glossary.ru.md](docs/glossary.ru.md) | Термины |
 | [docs/checklist.md](docs/checklist.md) | Проверки перед «готово» в зависимости от затронутой области |
 | [REVIEW.md](REVIEW.md) | На что смотрит рецензент |

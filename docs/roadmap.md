@@ -16,7 +16,7 @@ specification; a new one is added to the specification before the work starts.
 | Memory after 10 GB | 73 MB, history on disk | Alacritty 141 MB | same |
 | Input latency, p50 | 9.7 ms | Alacritty 11.1 ms | same, 2.1 |
 
-Known debts: stage 0 is not done: Ghostty is measured (2.2), vtebench and `docs/baseline.md` are not. Ghostty prints
+Known debts: the thresholds of stage 0 are not refined yet; its measurements are in [baseline.md](baseline.md). Ghostty prints
 1 GB faster (3.4 s against 4.6 s in turns) at 1.6 times Ferma's CPU and 1.4–4.5 times its memory.
 
 Done on 2026-12-07: updating Ferma no longer ends sessions (FR-SES-10); the "redrawing in the Stage Manager strip"
@@ -45,6 +45,7 @@ Ferma becomes the terminal it is developed in.
 | What | Requirement | Done when |
 |---|---|---|
 | History search with Cmd+F, the cold tier included, with highlights | FR-HIS-6 | 1 GB of history searched in under 2 s, the window does not freeze, memory within budget |
+| Scrolling inside a region (DECSTBM) as fast as the rest: vim, less, tmux and full-screen programs scroll part of the screen, and vtebench has Ferma 7–13 times slower than Ghostty there ([baseline.md](baseline.md)) | NFR-PERF-2 | vtebench `scrolling_*_region` no more than 2 times Ghostty on the same setup; the five numbers above without a regression over 5% |
 | OSC 133 prompt marks: jumping between commands, exit code and duration of each | FR-HIS-8 | Cmd+↑/↓ walks the commands; marks cost no memory beyond the history budget |
 
 ## 2. Claude Code and other agents — the main thing
@@ -142,7 +143,7 @@ stretched. Three rules on top of the rules above:
 
 | What | Done when |
 |---|---|
-| Stage 0: vtebench, a summary in `docs/baseline.md` (Ghostty is in testing.md, 2.2); the numbers of section 6 of the specification refined | A table from one machine and one macOS version |
+| Stage 0: the numbers of section 6 of the specification refined from [baseline.md](baseline.md) (iTerm2 and Alacritty in vtebench too) | A table from one machine and one macOS version |
 | Measurements in CI: `criterion` against the `main` baseline, a nightly setup on a Mac | A regression over 5% fails the check (NFR-MAINT-5) |
 | A Homebrew cask and a DMG; the signed and notarized zip is there already (`scripts/bundle.sh`) | `brew install --cask ferma` installs the latest version |
 | Updates: a check for a new version only if the user wants it, no telemetry | One request at start, when turned on |
