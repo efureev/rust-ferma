@@ -155,8 +155,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-IN-10 (M).** Cmd+click on an OSC 8 hyperlink or on a plain URL in the text (http, https, mailto) opens
   it in the browser; a `file://` link is shown in Finder. With Cmd held the link under the pointer is underlined.
 - **FR-IN-11 (S).** Cmd+click on a path in the output (`src/term.rs:120:5`, `app.ts(1,7)`, `File "x.py", line 3`)
-  opens the file in its default app — at that line and column when the app is a known editor or IDE — and, when the
-  file has no default app or one that would run it rather than show it, in the editor of the `editor` setting (the
+  opens the file in its default app when that app is a known editor, IDE or viewer — at that line and column in an
+  editor or IDE — and otherwise (no default app, or one that might run the file rather than show it) in the editor
+  of the `editor` setting (the
   default text editor of macOS without it); a folder is shown in Finder. A relative path is looked for from the folders of the program in
   front and of the shell and from the folders above them. With Cmd held the path is underlined; without Cmd nothing
   is looked for.

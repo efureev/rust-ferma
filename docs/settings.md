@@ -83,12 +83,13 @@ text on the screen never makes Ferma wait for a server.
 **Lines cut by the edge of the window.** A path or URL that wraps onto the next row is one link, both parts
 underlined. Rows scrolled up into the history are taken one by one.
 
-**What opens.** A file — in its default app, the one Finder would open it with. When that app is an editor or IDE
-of the table below, the file opens at its line and column through the app's own command; any other app (Preview
-for a picture, say) gets the file with `open -a`. A file without a default app — or with one that would run it
-rather than show it (a terminal, an installer, a launcher, Archive Utility, Automator, Shortcuts), or one that runs
-itself (an executable, `.command`, `.jar`, `.pkg`, `.webloc` and the like) — opens in the editor of the
-`editor` setting (below). A folder is shown in Finder (opening could start it: an `.app` is a folder); a URL opens
+**What opens.** A file — in its default app, the one Finder would open it with, when that app is known to only show
+files: an editor or IDE of the table below (the file opens at its line and column through the app's own command),
+or a viewer — Preview, TextEdit, QuickTime Player, Console, Pages, Numbers, Keynote, Nova, BBEdit, CotEditor,
+Typora (`open -a`). Any other default app might run the file rather than show it (a terminal runs a `.command`,
+Python Launcher a script, a browser the scripts of a page), and a program can print the path of any file it wrote:
+then, as for a file without a default app or one that runs itself (an executable, `.command`, `.jar`, `.pkg`,
+`.webloc` and the like), the file opens in the editor of the `editor` setting (below). A folder is shown in Finder (opening could start it: an `.app` is a folder); a URL opens
 in the browser for `http`, `https` and `mailto`; a `file://` link is shown in Finder.
 
 ### Editor

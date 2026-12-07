@@ -344,25 +344,25 @@ fn walk(p: &Path, network: &[(PathBuf, u64)]) -> Result<PathBuf, Stop> {
     Ok(cur)
 }
 
-/// Bundle ids of apps that would run a file rather than show it: terminals, Ferma itself,
-/// installers, launchers, archive and disk image openers, Automator, Shortcuts.
-const RUNNERS: [&str; 16] = [
-    "com.apple.Terminal",
-    "com.googlecode.iterm2",
-    "dev.warp.",
-    "io.alacritty",
-    "net.kovidgoyal.kitty",
-    "com.mitchellh.ghostty",
-    "com.github.wez.wezterm",
-    "co.zeit.hyper",
-    "dev.ferma.",
-    "com.apple.JarLauncher",
-    "com.apple.installer",
-    "com.apple.archiveutility",
-    "com.apple.DiskImageMounter",
-    "com.apple.Automator",
-    "com.apple.shortcuts",
-    "com.apple.systempreferences",
+/// Apps that only show a file: the default app opens a file only when it is one of these or
+/// a known editor (`default_app_commands`). Any other app might run it (Python Launcher runs a
+/// script, a terminal a .command, a browser the scripts of a page), and a program can print the
+/// path of any file it wrote.
+const VIEWERS: [&str; 14] = [
+    "com.apple.Preview",
+    "com.apple.TextEdit",
+    "com.apple.QuickTimePlayerX",
+    "com.apple.Console",
+    "com.apple.iWork.Pages",
+    "com.apple.iWork.Numbers",
+    "com.apple.iWork.Keynote",
+    "com.apple.Pages",
+    "com.apple.Numbers",
+    "com.apple.Keynote",
+    "com.panic.Nova",
+    "com.barebones.bbedit",
+    "com.coteditor.CotEditor",
+    "abnerworks.Typora",
 ];
 
 /// Kinds of files that run, install or open something else when opened.
@@ -388,10 +388,10 @@ const RUNNING_KINDS: [&str; 17] = [
 
 /// The ways to open `file` in its default app (`app`: its folder, `id`: its bundle id,
 /// `executable`: its program), best first; the caller takes the first whose program exists.
-/// A known editor or IDE gets the line and the column through its own command; any app can be
-/// asked with `open -a`. Empty when the default app would run the file rather than show it, or
-/// when the file is a kind that runs itself (`executable`: any x bit set): then the `editor`
-/// setting opens it.
+/// A known editor or IDE gets the line and the column through its own command; a known viewer
+/// (`VIEWERS`) is asked with `open -a`. Empty for any other app — it might run the file rather
+/// than show it — and for a file that runs itself (`runs`: any x bit set, or a kind like
+/// .command or .pkg): then the `editor` setting opens it.
 pub fn default_app_commands(
     file: &Path,
     runs: bool,
@@ -402,16 +402,28 @@ pub fn default_app_commands(
     column: Option<u32>,
 ) -> Vec<Vec<String>> {
     let kind = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    if runs
-        || RUNNING_KINDS.contains(&kind.as_str())
-        || RUNNERS.iter().any(|r| id == *r || (r.ends_with('.') && id.starts_with(r)))
-    {
+    if runs || RUNNING_KINDS.contains(&kind.as_str()) {
         return Vec::new();
     }
     let f = file.to_string_lossy().into_owned();
     let s = |p: &Path| p.to_string_lossy().into_owned();
     let (l, c) = (line.unwrap_or(1), column.unwrap_or(1));
     let at = format!("{f}:{l}:{c}");
+    let editor = id.starts_with("com.jetbrains.")
+        || [
+            "com.google.android.studio",
+            "com.microsoft.VSCode",
+            "com.todesktop.230313mzl4w4u92",
+            "dev.zed.Zed",
+            "com.sublimetext.4",
+            "com.sublimetext.3",
+            "com.apple.dt.Xcode",
+            "com.macromates.TextMate",
+        ]
+        .contains(&id);
+    if !editor && !VIEWERS.contains(&id) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     if line.is_some() {
         let tool = |rel: &str| s(&app.join(rel));
