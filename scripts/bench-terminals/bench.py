@@ -5,13 +5,13 @@ more times. Prints idle CPU and memory, the time and CPU time of the output, the
 peak and the memory 10 s after, and a table row; saves everything to
 target/bench/<terminal>/result.json.
 
-    scripts/bench-terminals/bench.py ferma|alacritty|iterm|terminal|warp [--gb 10]
+    scripts/bench-terminals/bench.py ferma|alacritty|ghostty|iterm|terminal|warp [--gb 10]
 
 Counted are the terminal's own processes (not the shell, cat or sleep in the window).
 Memory is the phys_footprint of footprint(1), CPU the processes' CPU time from ps(1).
 
 Needs: the terminal that runs this script allowed in System Settings > Privacy & Security
-> Accessibility (to place and close windows); Alacritty, iTerm2 and Warp not running (they
+> Accessibility (to place and close windows); Alacritty, Ghostty, iTerm2 and Warp not running (they
 are measured from a fresh start); Ferma built with scripts/bundle.sh (or --ferma-app).
 Terminal may run (its other windows then count too), but not as the terminal running this.
 """
@@ -184,6 +184,33 @@ class Alacritty:
         run("kill", self.pid)
 
 
+class Ghostty:
+    title = "Ghostty"
+
+    def __init__(self, a, work, cmd):
+        self.app = Path(a.ghostty_app)
+        self.config = work / "ghostty.conf"
+        # Its own settings only: no blinking, no restored windows, no question on quit.
+        self.config.write_text(
+            "cursor-style-blink = false\nwindow-save-state = never\nconfirm-close-surface = false\n"
+            "quit-after-last-window-closed = true\n"
+        )
+        self.cmd = cmd
+        self.pattern = "Ghostty.app/Contents/MacOS/ghostty"
+        not_running("Ghostty", self.pattern)
+
+    def launch(self):
+        run("open", "-n", self.app, "--args", "--config-default-files=false", f"--config-file={self.config}",
+            "-e", *self.cmd)
+        self.pid = new_process(self.pattern, set())[0]
+
+    def pids(self):
+        return [self.pid]
+
+    def stop(self):
+        run("kill", self.pid)
+
+
 class ITerm:
     title = "iTerm2 (all its processes)"
 
@@ -257,7 +284,7 @@ class Warp:
             shutil.rmtree(self.config.parent, ignore_errors=True)
 
 
-TERMINALS = {"ferma": Ferma, "alacritty": Alacritty, "iterm": ITerm, "terminal": Terminal, "warp": Warp}
+TERMINALS = {"ferma": Ferma, "alacritty": Alacritty, "ghostty": Ghostty, "iterm": ITerm, "terminal": Terminal, "warp": Warp}
 
 
 def measure(pids, marks, timeout):
@@ -303,6 +330,7 @@ def main():
     ap.add_argument("--idle", type=int, default=40, help="seconds of idle before the output (default 40)")
     ap.add_argument("--ferma-app", default=ROOT / "target/Ferma.app")
     ap.add_argument("--alacritty-app", default="/Applications/Alacritty.app")
+    ap.add_argument("--ghostty-app", default="/Applications/Ghostty.app")
     a = ap.parse_args()
     if a.idle < 30:
         ap.error("--idle below 30 s measures the start-up, not idle (idle is counted from 15 s on)")

@@ -22,11 +22,12 @@ is `footprint`, CPU is CPU time. Method and every run: [docs/testing.md](docs/te
 |---|---|---|---|---|---|---|
 | **Ferma** 0.1.3 | **4.9 s** | **4.8 s** | **38 MB** | **161 MB** | **56 MB** | < 0.1% |
 | Alacritty 0.17.0 | 6.8 s | 7.7 s | 84 MB | 295 MB | 135 MB | < 0.1% |
+| Ghostty 1.4.0 | 3.4 s | 7.7 s | 177 MB | 227 MB | 99 MB | 0.33% |
 | iTerm2 3.7.9 | 9.4 s | 19.8 s | 220 MB | 283 MB | 278 MB | 0.86% |
 | Warp 0.2026.12.02 | 18.8 s | 19.3 s | 387 MB | 410 MB | 386 MB | 0.52% |
 | Terminal (macOS 27.2) | 20.0 s | 20.9 s | 68 MB | 1225 MB | 1198 MB | < 0.1% |
 
-10 GB in a row: Ferma 50.2 s (peak 163 MB), Alacritty 68.5 s (300 MB), iTerm2 95.5 s (273 MB), Warp 188.5 s (445 MB),
+10 GB in a row: Ferma 50.2 s (peak 163 MB), Ghostty 34.0 s (223 MB), Alacritty 68.5 s (300 MB), iTerm2 95.5 s (273 MB), Warp 188.5 s (445 MB),
 Terminal 209.8 s (11 GB, it keeps all of the output in memory). Ferma keeps the history too: 8 MB of it in memory, up
 to 1 GB compressed on disk.
 

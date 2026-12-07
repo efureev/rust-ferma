@@ -163,17 +163,18 @@ sleeps 40 s and then `cat`s a 1 GB file (base64 of random bytes, lines of 120 ch
 terminal's own processes, not the `sh`, `cat` and `sleep` in the window; memory is `footprint`, CPU is the
 processes' CPU time from `ps`; one run per terminal.
 
-The setup is `scripts/bench-terminals/bench.py <ferma|alacritty|iterm|terminal|warp> [--gb 10]`: it writes the test file
+The setup is `scripts/bench-terminals/bench.py <ferma|alacritty|ghostty|iterm|terminal|warp> [--gb 10]`: it writes the test file
 (`target/bench/big.txt`, once), starts the terminal with `in-window.sh` in its window, places the window, samples
 memory and CPU every 0.7 s and prints the row of the tables below; the samples go to
 `target/bench/<terminal>/result.json`. The terminal that runs it needs Accessibility (to place and close windows);
-Alacritty, iTerm2 and Warp must not be running, Ferma comes from `scripts/bundle.sh` and gets a `fermad` of its
+Alacritty, Ghostty, iTerm2 and Warp must not be running, Ferma comes from `scripts/bundle.sh` and gets a `fermad` of its
 own. Measured terminals compete with everything else on the Mac: compare versions in turns, in the same hour.
 
 | Terminal | CPU idle (last 25 s) | Memory idle | 1 GB `cat` | CPU time for it | Memory peak | Memory 10 s after |
 |---|---|---|---|---|---|---|
 | Ferma (window + `fermad`) | < 0.1% | 38 MB | 4.9 s | 4.8 s | 161 MB | 56 MB |
 | Alacritty 0.17.0 | < 0.1% | 84 MB | 6.8 s | 7.7 s | 295 MB | 135 MB |
+| Ghostty 1.4.0 | 0.33% | 177 MB | 3.4 s | 7.7 s | 227 MB | 99 MB |
 | iTerm2 3.7.9 (all its processes) | 0.86% | 220 MB | 9.4 s | 19.8 s | 283 MB | 278 MB |
 | Terminal (macOS 27.2) | < 0.1% | 68 MB | 20.0 s | 20.9 s | 1225 MB | 1198 MB |
 | Warp 0.2026.12.02 (window + its terminal server) | 0.52% | 387 MB | 18.8 s | 19.3 s | 410 MB | 386 MB |
@@ -183,6 +184,11 @@ own. Measured terminals compete with everything else on the Mac: compare version
   draws (2.1). The memory columns are from 2026-12-07, after the window's rest (NFR-MEM-5; idle: the mean of the three runs
   without frames during idle, peak and 10 s after: of four; before it 49, 156 and 66 MB in turns, 2.1); `cat` and CPU
   time are from 2026-12-06. The window rests about 10 s after the output, so "10 s after" may catch it or not.
+- Ghostty (2026-12-07, its own settings file with defaults only, plus a non-blinking cursor and no restored
+  windows): medians of three runs measured in turns with Ferma. Runs: `cat` 3.5, 3.4, 3.4 s; CPU 7.9, 7.5, 7.7 s; idle
+  0.70%, 0.33%, < 0.1% and 177, 177, 89 MB; peak 223, 228, 227 MB; 10 s after 92, 190, 99 MB. Ferma in the same turns:
+  4.8, 4.5, 4.6 s; 4.9, 4.7, 4.8 s; 144 (once, an outlier), 39, 39 MB; 166, 164, 164 MB; 61, 58, 57 MB. Ghostty prints
+  fastest of all; it spends 1.6 times Ferma's CPU on it and holds 2–4 times its memory.
 - Idle CPU below 0.1% is below what `ps` can tell (0.01 s per 25 s).
 - Before 2026-12-07 the setup ended idle at the sample nearest to the start of the output and timed each sample
   before `footprint` (half a second) rather than at the CPU reading, so up to a second of output could count as idle.
@@ -209,6 +215,7 @@ Ferma, Alacritty, iTerm2, Terminal, Warp. Idle does not depend on the amount of 
 |---|---|---|---|---|---|
 | Ferma (window + `fermad`) | 50.2 s | 5.0 s | 52.7 s | 163 MB | 73 MB |
 | Alacritty 0.17.0 | 68.5 s | 6.9 s | 80.0 s | 300 MB | 141 MB |
+| Ghostty 1.4.0 (2026-12-07) | 34.0 s | 3.4 s | 75.7 s | 223 MB | 185 MB |
 | iTerm2 3.7.9 (all its processes) | 95.5 s | 9.5 s | 199.9 s | 273 MB | 225 MB |
 | Terminal (macOS 27.2) | 209.8 s | 21.0 s | 219.1 s | 11 GB | 11 GB |
 | Warp 0.2026.12.02 | 188.5 s | 18.8 s | 191.2 s | 445 MB | 410 MB |

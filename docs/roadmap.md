@@ -10,13 +10,14 @@ specification; a new one is added to the specification before the work starts.
 
 | What | Ferma | Best of the others | Source |
 |---|---|---|---|
-| 1 GB `cat` | 4.9 s | Alacritty 6.8 s | [testing.md](testing.md), 2.2 |
+| 1 GB `cat` | 4.9 s | Ghostty 3.4 s | [testing.md](testing.md), 2.2 |
 | CPU time for it | 4.8 s | Alacritty 7.7 s | same |
 | Idle memory | 38 MB | Terminal 68 MB | same |
 | Memory after 10 GB | 73 MB, history on disk | Alacritty 141 MB | same |
 | Input latency, p50 | 9.7 ms | Alacritty 11.1 ms | same, 2.1 |
 
-Known debts: stage 0 (Ghostty, vtebench) is not done.
+Known debts: stage 0 is not done: Ghostty is measured (2.2), vtebench and `docs/baseline.md` are not. Ghostty prints
+1 GB faster (3.4 s against 4.6 s in turns) at 1.6 times Ferma's CPU and 2–4 times its memory.
 
 Done on 2026-12-07: updating Ferma no longer ends sessions (FR-SES-10); the "redrawing in the Stage Manager strip"
 turned out to be a fault of the setup — a window there costs 0.000% CPU and 48–49 MB in 10 runs out of 10
@@ -141,7 +142,7 @@ stretched. Three rules on top of the rules above:
 
 | What | Done when |
 |---|---|
-| Stage 0: Ghostty, vtebench, a summary in `docs/baseline.md`; the numbers of section 6 of the specification refined | A table from one machine and one macOS version |
+| Stage 0: vtebench, a summary in `docs/baseline.md` (Ghostty is in testing.md, 2.2); the numbers of section 6 of the specification refined | A table from one machine and one macOS version |
 | Measurements in CI: `criterion` against the `main` baseline, a nightly setup on a Mac | A regression over 5% fails the check (NFR-MAINT-5) |
 | A Homebrew cask and a DMG; the signed and notarized zip is there already (`scripts/bundle.sh`) | `brew install --cask ferma` installs the latest version |
 | Updates: a check for a new version only if the user wants it, no telemetry | One request at start, when turned on |
