@@ -105,11 +105,38 @@ Ferma should look as tidy as it works: no tricks that cost frames.
 | What | Done when |
 |---|---|
 | A theme gallery: a dozen tuned light and dark themes, import of `.itermcolors` and Alacritty themes | A theme changes without a restart, within a frame; text contrast at least WCAG AA |
-| Text drawn as well as Terminal: checked against snapshots of Terminal and iTerm2 for Monaco, Menlo, SF Mono, JetBrains Mono on Retina and on a 1× display | A picture test: edges have no more mid-tones than Terminal's |
+| Text drawn as well as Terminal: checked against snapshots of Terminal and iTerm2 for Monaco, Menlo, SF Mono, JetBrains Mono on Retina and on a 1× display; if the pictures show it closer, blending in linear light with a correction by text brightness instead of the fixed 1/1.4 curve | A picture test: edges have no more mid-tones than Terminal's |
 | Padding, line height, cursor shape (block, bar, underline) in the settings | Values in `config.toml` and the settings window; zero frames when idle |
 | A tab bar in the macOS 26 style: status icons, command progress from OSC 9;4, blur only where the system has it on | The bar is a Core Animation layer and does not redraw the text |
-| Smooth pixel scrolling with a trackpad | Frames only while the finger moves; 120 Hz on ProMotion |
+| Smooth pixel scrolling with a trackpad: the frame moves by pixels in the vertex shader, with a spare row above and below; momentum and the bounce at the ends come from the phases of the system's events, no physics of our own | Frames only while the finger moves or momentum runs; 120 Hz on ProMotion; a frame within 2 ms of CPU (NFR-PERF-7); a mouse wheel still steps by lines |
 | A quick terminal: a window from the top of the screen on a global shortcut | Shows in under 100 ms; zero frames while hidden |
+
+### Metal and Core Animation
+
+A window feels finished when motion is even and stops, text and colours are exactly as designed, and no frame is
+stretched. Three rules on top of the rules above:
+
+- Motion goes to Core Animation where it can: the render server moves or fades a layer while Ferma's process sleeps
+  and the Metal driver holds no graphics memory (a blinking frame kept ~140 MB, a blinking layer 45 MB,
+  [testing.md](testing.md), 2.1). A Metal frame is drawn only when the content itself changes.
+- One clock per window: a display link that runs only while something moves, at the lowest rate that looks smooth.
+  "Reduce motion", Low Power Mode and a covered window put an animation in its final state at once.
+- Every item is measured with the frame HUD below: CPU and GPU time of a frame, footprint at rest and in motion,
+  wakeups at idle.
+
+| What the user sees | How | Requirement | Done when |
+|---|---|---|---|
+| A frame HUD for development: with `FERMA_DEBUG_HUD=1` a corner shows the CPU and GPU time of a frame, the wait for a drawable, frames per second, atlas fill and footprint; the same numbers in `fermactl stats` | GPU time from `GPUStartTime` and `GPUEndTime` of the command buffer in its completion handler, set only while the HUD is on. The HUD is cells of the same frame and is drawn only with a frame that is drawn anyway | NFR-PERF-7, FR-CLI-5 | GPU times agree with Metal System Trace within 10%; HUD off — no extra wakeup or allocation (NFR-MEM-7); HUD on at idle — zero frames |
+| Everything that moves moves evenly and stops; at rest nothing ticks | One `CADisplayLink` per window (`NSView.displayLink`, macOS 14), paused by default: an animation resumes it, the last one to end pauses it. `preferredFrameRateRange` asks for 120 Hz only while a finger or momentum scrolls, 60 Hz for the rest | NFR-IDLE-1, NFR-IDLE-3, a new NFR | AT-7: 0 wakeups/s of the window; the link pauses within a frame after the last animation (a tick counter in `fermactl stats`); with "Reduce motion" — zero animation frames |
+| Scrolling at 120 Hz on ProMotion without a stutter, and no memory paid for it the rest of the time | `maximumDrawableCount` 3 only while the clock runs at 120 Hz and a frame waited for `nextDrawable`; 2 again when the clock stops; the rest frees the spares as now | NFR-MEM-5, NFR-PERF-7 | Footprint at rest unchanged (≤ 40 MB); while scrolling at 120 Hz `nextDrawable` p99 ≤ 1 ms and no dropped frame in Metal System Trace; after the rest the third drawable is gone |
+| Resizing the window: the text stays crisp and in place, no stretched frame, no jump; new columns appear with the edge | During a live resize only: `presentsWithTransaction`, so the frame and the window size change in one Core Animation transaction; `contentsGravity` top-left, the margin in the background colour. Outside a resize frames are presented as now, so latency does not grow | FR-VT-10, NFR-PERF-8 | A screen recording of 10 drags, looked at frame by frame: no stretched or shifted frame; keylat p50 within 5% |
+| Pinching the trackpad zooms the text smoothly; on release it is crisp at the new size. Cmd+= and Cmd+- zoom the same way | While pinching, Core Animation scales the last frame (the layer's transform) and Ferma draws no Metal frame; on release, one new font size: the atlas is filled once, the program gets one resize | FR-WIN-2, extended | Zero Metal frames during the pinch (HUD); one SIGWINCH per gesture; a crisp frame within 100 ms after release on a full-screen 5K window; with "Reduce motion" the size steps |
+| Underlines as programs ask: double, curly, dotted, dashed (nvim and language servers mark errors with a curly one), in the colour of SGR 58. Today every style is drawn as a single line | One instance per run of cells, as now; the fragment shader draws the shape from the pixel position — an anti-aliased wave, dots and dashes with a period tied to the cell, so a curly line runs on without seams. No textures | FR-VT-3 | A recording with all five styles in `tests/fixtures/`, a picture test at 1× and 2× (`crates/ferma-render/tests/render.rs`); the instance count does not grow; GPU time of a screen of curly lines within 5% of straight ones |
+| Colours as designed: a theme looks the same on the built-in P3 display, on an sRGB monitor, next to Terminal and in a screenshot. A theme may give Display P3 colours for brighter accents | The layer and the emoji atlas get a colour space (sRGB; Display P3 for a theme that asks for it); today they have none, so colours reach the display unmatched. Theme colours are converted once when the theme loads; drawables stay BGRA8 | FR-CFG-2, extended | Ferma and Terminal side by side with the same colour on both displays: `screencapture` gives the same values within 1/255; footprint and frame time within 5% |
+| A blinking cursor fades out and in, as in macOS text fields, instead of switching | A repeating opacity animation on the cursor layer that exists already: the render server runs it, and Ferma no longer wakes for the blink at all. It is removed when the window loses focus; a key starts it again. With "Reduce motion", the plain blink | FR-VT-11, NFR-IDLE-2 | Window wakeups from blinking 0/s (now 2); footprint 45 MB as now; WindowServer CPU and GPU power (`powermetrics`) no more than with today's blink — otherwise the timer stays and only the edges fade |
+| A track at the right edge while scrolling: marks of shell prompts, agent turns and Cmd+F hits, failed commands in red; a click on a mark goes there | A Core Animation layer over the frame; its picture is one pixel wide, stretched by the layer, and made again only when the marks change. It fades with the place marker of section 3. Marks come from `fermad` as positions (OSC 133, hooks, search); several on one pixel row become one | FR-HIS-6, FR-HIS-8, extended | The track costs its pixels and no more (≤ 16 KiB for a full-screen 5K window); zero frames while not scrolling; 100,000 marks are drawn within a frame |
+| Tabs in motion: a dragged tab follows the pointer by pixels, the others step aside; a new tab grows in, a closed one folds; a status icon changes with a short fade | Builds on the tab bar as a layer (the row above): each tab is a sublayer whose picture is drawn once from atlas cells; Core Animation moves them; implicit animations stay off everywhere else | FR-TAB-7, AT-9 | The text frame is not drawn while tabs move (HUD); with 50 tabs (AT-9) a drag keeps the display rate; with "Reduce motion" the tabs jump into place; memory no more than the bar's pixels × 4 B |
+| A translucent window, by choice: the desktop shows through the background with the system blur, text stays opaque and crisp; "Reduce transparency" makes it opaque | `NSVisualEffectView` under a Metal layer that is not opaque; the default background is drawn with alpha, cell backgrounds and text are not. The compositor blurs, not shaders of our own | FR-CFG-2, extended | Off by default, and then the layer stays opaque and nothing changes; on: 0 wakeups of Ferma at idle, footprint within 5%, WindowServer CPU with a video playing behind the window measured in testing.md; text contrast at least WCAG AA over a light and a dark desktop |
 
 ## 5. Release and trust
 
@@ -126,7 +153,7 @@ Ferma should look as tidy as it works: no tricks that cost frames.
 | What | Requirement | Note |
 |---|---|---|
 | Panes within a tab | FR-TAB-11 | Each pane keeps a screen in the client only while seen (invariant 5) |
-| Pictures: the kitty protocol | FR-VT-16 | A memory budget of their own; old pictures go to disk |
+| Pictures: the kitty protocol | FR-VT-16 | A memory budget of their own; old pictures go to disk. In the window, a texture only for a picture on screen: decoded once, volatile at rest like the glyph atlas, one instance in the frame |
 | Tabs and history after a reboot | FR-SES-11 | The cold tier is on disk already; the list of tabs and folders is needed |
 | Exporting history to a file | FR-HIS-7 | Streamed from every tier, never loaded into memory |
 | Linux | — | Once the macOS version is stable; `fermad` and the core carry over, the window is new |
