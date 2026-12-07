@@ -353,10 +353,11 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
 - Links (FR-IN-10, FR-IN-11) are looked for only while Cmd is held: on mouse moves and in `flagsChanged:`. The window
   takes the logical line under the pointer from the mirror (rows joined by soft wraps), `links.rs` finds a URL or a
   path with a place in the file in it, and the path is checked on disk from the folders of the program in front and of
-  the shell (`proc_pidinfo` by the session's pid) and from the folders above them; paths into the automounted
-`/net` and `/Network` are not looked at, so text on the screen never makes the window reach a host. What is found is underlined in the
-  frame; the same cell is not checked again until new output comes. A Cmd+click on a link does not go to the program,
-  even one that reads the mouse: `open` opens a URL, the `editor` command a file, Finder a folder.
+  the shell (`proc_pidinfo` by the session's pid) and from the folders above them. Paths under a folder autofs mounts
+  on first access (`getfsstat`, and `/net`, `/Network`, `/home`, in any case and through `..`) are not looked at,
+  so text on the screen never makes the window reach a host. What is found is underlined in the frame; the same cell
+  is not checked again until new output comes. A Cmd+click on a link does not go to the program, even one that reads
+  the mouse: `open` opens a URL, the `editor` command a file, Finder a folder.
 
 ### 6.6 Notifications and Dock
 

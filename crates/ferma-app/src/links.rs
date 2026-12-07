@@ -215,7 +215,8 @@ const DEPTH: usize = 8;
 /// The file or folder a path from the output names, as an absolute path: an absolute path,
 /// `~/`, or a path relative to one of `bases` or to a folder above it (git's `a/` and `b/`
 /// may be dropped). None when nothing there exists.
-pub fn resolve(path: &str, bases: &[PathBuf], home: Option<&Path>) -> Option<PathBuf> {
+pub fn resolve(path: &str, bases: &[PathBuf], home: Option<&Path>, automounts: &[PathBuf]) -> Option<PathBuf> {
+    let on_this_mac = |p: &Path| on_this_mac(p, automounts);
     let found = if let Some(rest) = path.strip_prefix("~/") {
         on_this_mac(&home?.join(rest)).filter(|p| p.exists())
     } else if Path::new(path).is_absolute() {
@@ -231,10 +232,14 @@ pub fn resolve(path: &str, bases: &[PathBuf], home: Option<&Path>) -> Option<Pat
     std::fs::canonicalize(found).ok()
 }
 
-/// The path with `.` and `..` worked out from its text; None under the folders macOS mounts
-/// from the network on first access: a path a program prints must not make the window reach
-/// out to a host (and wait for it) when the pointer passes over it.
-fn on_this_mac(p: &Path) -> Option<PathBuf> {
+/// Folders macOS may mount on first access even when they are not mounted now.
+const AUTOMOUNTS: [&str; 4] = ["/net", "/Network", "/home", "/private/net"];
+
+/// The path with `.` and `..` worked out from its text; None under a folder that autofs
+/// mounts on first access (`automounts`, and the usual ones): a path a program prints must
+/// not make the window reach out to a host, and wait for it, when the pointer passes over it.
+/// The file system ignores case, and `/System/Volumes/Data` holds the same folders.
+fn on_this_mac(p: &Path, automounts: &[PathBuf]) -> Option<PathBuf> {
     let mut out = PathBuf::new();
     for c in p.components() {
         match c {
@@ -245,8 +250,18 @@ fn on_this_mac(p: &Path) -> Option<PathBuf> {
             c => out.push(c),
         }
     }
-    let network = ["/net", "/Network", "/private/net"].iter().any(|r| out.starts_with(r));
-    (!network).then_some(out)
+    let data = Path::new("/System/Volumes/Data");
+    let fold = |p: &Path| {
+        let p = p.strip_prefix(data).map_or_else(|_| p.to_path_buf(), |rest| Path::new("/").join(rest));
+        p.to_string_lossy().to_lowercase()
+    };
+    let here = fold(&out);
+    let under = |root: &Path| {
+        let root = fold(root);
+        here == root || here.starts_with(&format!("{}/", root.trim_end_matches('/')))
+    };
+    let remote = AUTOMOUNTS.iter().map(Path::new).chain(automounts.iter().map(PathBuf::as_path)).any(under);
+    (!remote).then_some(out)
 }
 
 /// The command that opens `file` at a line and column: the `editor` setting with
@@ -383,17 +398,38 @@ mod tests {
         std::fs::write(dir.join("Cargo.toml"), "").unwrap();
         let real = std::fs::canonicalize(&dir).unwrap();
         let bases = [sub.clone()];
-        assert_eq!(resolve("src/main.rs", &bases, None), Some(real.join("crates/app/src/main.rs")));
-        assert_eq!(resolve("crates/app/src/main.rs", &bases, None), Some(real.join("crates/app/src/main.rs")));
-        assert_eq!(resolve("b/Cargo.toml", &bases, None), Some(real.join("Cargo.toml")));
-        assert_eq!(resolve("~/Cargo.toml", &bases, Some(&dir)), Some(real.join("Cargo.toml")));
-        assert_eq!(resolve("src/nothing.rs", &bases, None), None);
-        // A path that leads to an automounted network folder is not looked at.
-        assert_eq!(on_this_mac(Path::new("/net/example.com/share/a.rs")), None);
-        assert_eq!(on_this_mac(Path::new("/tmp/../Network/Servers/x")), None);
-        assert_eq!(on_this_mac(&sub.join("../../../../../../../../../../net/h/x")), None);
-        assert_eq!(on_this_mac(Path::new("/Volumes/dev/./a/../b.rs")), Some(PathBuf::from("/Volumes/dev/b.rs")));
+        let none: &[PathBuf] = &[];
+        assert_eq!(resolve("src/main.rs", &bases, None, none), Some(real.join("crates/app/src/main.rs")));
+        assert_eq!(resolve("crates/app/src/main.rs", &bases, None, none), Some(real.join("crates/app/src/main.rs")));
+        assert_eq!(resolve("b/Cargo.toml", &bases, None, none), Some(real.join("Cargo.toml")));
+        assert_eq!(resolve("~/Cargo.toml", &bases, Some(&dir), none), Some(real.join("Cargo.toml")));
+        assert_eq!(resolve("src/nothing.rs", &bases, None, none), None);
+        // A folder of the project under an automount point is not looked in either.
+        assert_eq!(resolve("src/main.rs", &bases, None, &[dir.join("crates")]), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn paths_to_folders_mounted_from_the_network_are_not_looked_at() {
+        // Security review: hovering over "/net/<host>/..." made the window reach the host;
+        // the file system ignores case, and ".." and /System/Volumes/Data lead there too.
+        let mounted = [PathBuf::from("/System/Volumes/Data/home"), PathBuf::from("/Network/Servers")];
+        for p in [
+            "/net/example.com/share/a.rs",
+            "/NET/example.com/a.rs",
+            "/tmp/../Network/Servers/x",
+            "/System/Volumes/Data/net/h/x",
+            "/home/someone/a.rs",
+            "/HOME/x",
+            "/tmp/a/../../../../net/h/x",
+        ] {
+            assert_eq!(on_this_mac(Path::new(p), &mounted), None, "{p}");
+        }
+        assert_eq!(
+            on_this_mac(Path::new("/Volumes/dev/./a/../b.rs"), &mounted),
+            Some(PathBuf::from("/Volumes/dev/b.rs"))
+        );
+        assert_eq!(on_this_mac(Path::new("/network-tools/x"), &mounted), Some(PathBuf::from("/network-tools/x")));
     }
 
     #[test]

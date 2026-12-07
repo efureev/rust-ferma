@@ -363,6 +363,27 @@ pub fn terminal_foreground(pid: i32) -> Option<i32> {
     }
 }
 
+/// Folders where autofs mounts on first access (macOS `getfsstat`): looking a name up under
+/// them can reach out to a host on the network and wait for it.
+pub fn automount_points() -> Vec<PathBuf> {
+    // SAFETY: with a null buffer getfsstat only counts the mounts; then it writes at most
+    // the size of the buffer it is given, and the names it fills are NUL-terminated.
+    unsafe {
+        let n = libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT);
+        if n <= 0 {
+            return Vec::new();
+        }
+        let mut buf: Vec<libc::statfs> = vec![std::mem::zeroed(); n as usize + 4];
+        let size = (buf.len() * std::mem::size_of::<libc::statfs>()) as libc::c_int;
+        let n = libc::getfsstat(buf.as_mut_ptr(), size, libc::MNT_NOWAIT);
+        buf.truncate(n.max(0) as usize);
+        buf.iter()
+            .filter(|s| CStr::from_ptr(s.f_fstypename.as_ptr()).to_bytes() == b"autofs")
+            .map(|s| PathBuf::from(OsStr::from_bytes(CStr::from_ptr(s.f_mntonname.as_ptr()).to_bytes())))
+            .collect()
+    }
+}
+
 /// Current directory of a process (macOS `proc_pidinfo`).
 pub fn process_cwd(pid: i32) -> Option<PathBuf> {
     // SAFETY: the struct is plain data; proc_pidinfo writes at most its size.
@@ -553,6 +574,22 @@ pub fn self_footprint() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn automount_points_are_folders_of_the_mounts_listed() {
+        // FR-IN-11: what the window must not look into while the pointer passes over a path.
+        let points = super::automount_points();
+        let listed = String::from_utf8(std::process::Command::new("/sbin/mount").output().unwrap().stdout).unwrap();
+        for p in &points {
+            assert!(p.is_absolute(), "{p:?}");
+            assert!(
+                listed.lines().any(|l| l.contains("(autofs") && l.contains(&*p.to_string_lossy())),
+                "{p:?}\n{listed}"
+            );
+        }
+        let autofs = listed.lines().filter(|l| l.contains("(autofs")).count();
+        assert_eq!(points.len(), autofs, "{points:?}\n{listed}");
+    }
+
     use super::*;
     use std::time::{Duration, Instant};
 
