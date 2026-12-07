@@ -295,6 +295,7 @@ impl Session {
         let row = ferma_core::EvictedRow {
             abs,
             cells,
+            used: cells.len(),
             flags,
             styles: self.term.styles(),
             graphemes: self.term.graphemes(),

@@ -60,6 +60,8 @@ pub fn encode_row(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>
     // part of the line (FR-VT-13): copied, it would be a space before that character.
     let spill = RowFlags::WRAPPED.union(RowFlags::SPILL);
     let cells = if row.flags.contains(spill) { &row.cells[..row.cells.len().saturating_sub(1)] } else { row.cells };
+    // Past `used` every cell is empty: no need to look there.
+    let cells = &cells[..row.used.min(cells.len())];
     // Cells up to the last one that shows something (text, background, link).
     let visible = |c: &ferma_core::Cell| !c.is_empty() || c.style() != StyleId::DEFAULT || c.link() != 0;
     let end = cells.iter().rposition(visible).map_or(0, |i| i + 1);

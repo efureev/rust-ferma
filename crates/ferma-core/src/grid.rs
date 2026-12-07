@@ -68,7 +68,9 @@ pub(crate) struct Spot {
 }
 
 /// Receives rows leaving the grid: absolute row number, cells, flags.
-pub(crate) type Evict<'a> = &'a mut dyn FnMut(u64, &[Cell], RowFlags);
+/// The last argument is how many cells from the start may hold something: those after it
+/// are `Cell::EMPTY`, and a reader may stop there.
+pub(crate) type Evict<'a> = &'a mut dyn FnMut(u64, &[Cell], RowFlags, usize);
 
 /// Hot history of one screen never holds more than this many bytes of cells,
 /// whatever `history.hot_rows` says: rows are fewer when the screen is wide
@@ -88,6 +90,10 @@ pub(crate) struct Grid {
     /// cells: scrolling inside a region (DECSTBM, IL, DL) rotates a few u32 instead of
     /// copying every row of the region, as Alacritty and Ghostty move row pointers.
     slots: Vec<u32>,
+    /// Of each storage slot: the cells from this column on are `Cell::EMPTY` (an upper bound,
+    /// as Alacritty's `occ`). Clearing a row and reading it into history stop there instead of
+    /// going through every column: a short line costs what its text costs.
+    used: Vec<u16>,
     /// Some slot is not at its own position: until a region first scrolls, a row's slot is
     /// its position and the hot path does not read `slots` (output that never sets a region
     /// pays nothing for it).
@@ -121,6 +127,7 @@ impl Grid {
             chunks,
             flags: vec![RowFlags::default(); n * CHUNK_ROWS],
             slots,
+            used: vec![0; n * CHUNK_ROWS],
             permuted: false,
             start: 0,
             len,
@@ -154,12 +161,33 @@ impl Grid {
         &self.chunks[s / CHUNK_ROWS][o..o + self.cols]
     }
 
+    /// The whole row, for any change: all of it counts as used afterwards.
     #[inline]
     pub(crate) fn row_mut(&mut self, logical: usize) -> &mut [Cell] {
+        let cols = self.cols;
+        self.row_mut_upto(logical, cols)
+    }
+
+    /// The whole row, for a change to cells before `end` only.
+    #[inline]
+    pub(crate) fn row_mut_upto(&mut self, logical: usize, end: usize) -> &mut [Cell] {
         let s = self.slot(logical);
         let o = (s % CHUNK_ROWS) * self.cols;
         let cols = self.cols;
+        let u = &mut self.used[s];
+        *u = (*u).max(end.min(cols) as u16);
         &mut self.chunks[s / CHUNK_ROWS][o..o + cols]
+    }
+
+    /// How many cells of a row from the start may hold something.
+    #[inline]
+    pub(crate) fn used(&self, logical: usize) -> usize {
+        let u = self.used[self.slot(logical)] as usize;
+        debug_assert!(
+            self.row(logical)[u..].iter().all(|c| *c == Cell::EMPTY),
+            "a cell past the used part was written"
+        );
+        u
     }
 
     #[inline]
@@ -205,6 +233,12 @@ impl Grid {
     }
 
     #[inline]
+    pub(crate) fn vrow_mut_upto(&mut self, y: usize, end: usize) -> &mut [Cell] {
+        let l = self.len - self.rows + y;
+        self.row_mut_upto(l, end)
+    }
+
+    #[inline]
     pub(crate) fn vflags_mut(&mut self, y: usize) -> &mut RowFlags {
         let l = self.len - self.rows + y;
         self.flags_mut(l)
@@ -228,15 +262,30 @@ impl Grid {
 
     /// Bytes held by cell storage (for budgets and stats).
     pub(crate) fn heap_bytes(&self) -> usize {
-        self.chunks.len() * CHUNK_ROWS * (self.cols * std::mem::size_of::<Cell>() + 1 + std::mem::size_of::<u32>())
+        self.chunks.len() * CHUNK_ROWS * (self.cols * std::mem::size_of::<Cell>() + 1 + 4 + 2)
     }
 
     fn clear_row(&mut self, logical: usize, fill: Cell) {
         // One slot lookup for both: this runs for every line that scrolls.
         let s = self.slot(logical);
-        let (o, cols) = ((s % CHUNK_ROWS) * self.cols, self.cols);
-        self.chunks[s / CHUNK_ROWS][o..o + cols].fill(fill);
-        self.flags[s] = if fill == Cell::EMPTY { RowFlags::default() } else { RowFlags::FILL };
+        let o = (s % CHUNK_ROWS) * self.cols;
+        if fill == Cell::EMPTY {
+            // Past `used` the cells are empty already (checked in debug builds: the fuzzers
+            // run there).
+            let u = self.used[s] as usize;
+            debug_assert!(
+                self.chunks[s / CHUNK_ROWS][o + u..o + self.cols].iter().all(|c| *c == Cell::EMPTY),
+                "a cell past the used part of a row was written"
+            );
+            self.chunks[s / CHUNK_ROWS][o..o + u].fill(fill);
+            self.used[s] = 0;
+            self.flags[s] = RowFlags::default();
+        } else {
+            let cols = self.cols;
+            self.chunks[s / CHUNK_ROWS][o..o + cols].fill(fill);
+            self.used[s] = cols as u16;
+            self.flags[s] = RowFlags::FILL;
+        }
     }
 
     /// Rotates the rows of logical `first..=last` left by `n` (the first `n` rows go to the end)
@@ -277,12 +326,13 @@ impl Grid {
                 self.chunks.push(vec![Cell::EMPTY; CHUNK_ROWS * self.cols].into_boxed_slice());
                 let old = self.slots.len() as u32;
                 self.slots.extend(old..old + CHUNK_ROWS as u32);
+                self.used.resize(self.cap(), 0);
                 self.flags.resize(self.cap(), RowFlags::default());
             }
             self.len += 1;
         } else {
             if self.max_history > 0 {
-                evict(self.first_abs, self.row(0), self.flags(0));
+                evict(self.first_abs, self.row(0), self.flags(0), self.used(0));
             }
             self.start += 1;
             if self.start == self.cap() {
@@ -354,7 +404,7 @@ impl Grid {
             return;
         }
         for i in 0..k {
-            evict(self.first_abs + i as u64, self.row(i), self.flags(i));
+            evict(self.first_abs + i as u64, self.row(i), self.flags(i), self.used(i));
         }
         let len = self.len - k;
         let mut next = Grid::with_len(self.cols, self.rows, self.want_history, len, self.first_abs + k as u64);
@@ -384,7 +434,7 @@ impl Grid {
         let keep_start = len.saturating_sub(rows + keep);
         if keep > 0 {
             for i in 0..keep_start.min(self.len) {
-                evict(self.first_abs + i as u64, self.row(i), self.flags(i));
+                evict(self.first_abs + i as u64, self.row(i), self.flags(i), self.used(i));
             }
         }
         let mut next =
@@ -625,7 +675,7 @@ impl Grid {
         self.rewrap(cols, end, &mut spots2, &mut |cells, flags| {
             if i < keep_start {
                 if keep > 0 {
-                    evict(first_abs + i as u64, cells, flags);
+                    evict(first_abs + i as u64, cells, flags, cells.len());
                 }
             } else if i < top + rows {
                 let dst = i - keep_start;
@@ -678,7 +728,7 @@ mod tests {
         let mut evicted = Vec::new();
         for i in 0..300u32 {
             put(&mut g, 1, &format!("{}", i % 10));
-            g.push_line(Cell::EMPTY, &mut |abs, cells, _| evicted.push((abs, text(cells))));
+            g.push_line(Cell::EMPTY, &mut |abs, cells, _, _| evicted.push((abs, text(cells))));
         }
         assert_eq!(g.history_len(), 100);
         assert_eq!(g.chunks.len(), 2, "102 rows fit in two chunks of 64");
@@ -719,7 +769,7 @@ mod tests {
         for _ in 0..20_000 {
             match rnd(4) {
                 0 => {
-                    g.push_line(Cell::EMPTY, &mut |_, _, _| {});
+                    g.push_line(Cell::EMPTY, &mut |_, _, _, _| {});
                     model.remove(0);
                     let s = label();
                     put(&mut g, rows - 1, &s);
@@ -774,7 +824,7 @@ mod tests {
     fn clear_history_frees_chunks() {
         let mut g = Grid::new(2, 2, 1000);
         for _ in 0..500 {
-            g.push_line(Cell::EMPTY, &mut |_, _, _| {});
+            g.push_line(Cell::EMPTY, &mut |_, _, _, _| {});
         }
         assert!(g.chunks.len() > 1);
         g.clear_history();

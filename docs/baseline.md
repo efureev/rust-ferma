@@ -45,7 +45,8 @@ Ferma's column is the release build of 0.1.3 (dffe20d), as in the other setups. 
 Scrolling inside a region was made 6–10 times faster end to end (11–20 times in the core) on 2026-12-07 (rows move by
 slot number, memory-model.md, 4): with that build all four `scrolling_*_region` benchmarks take 15 ms, ahead of
 Alacritty and Warp, 1.25 times Ghostty; the other benchmarks as in the column (testing.md, 2.1). The column keeps
-0.1.3 until the next release.
+0.1.3 until the next release. Plain scrolling went from 40 to 13 ms the same day (testing.md, 2.1), ahead of Ghostty
+and Alacritty.
 
 What a number covers: the time until the terminal has *read* the output. For Ferma that is `fermad` reading and parsing
 it into the screen and the history; the window draws separately and may skip frames. Warp's number is its terminal

@@ -57,6 +57,8 @@ pub enum Event {
 pub struct EvictedRow<'a> {
     pub abs: u64,
     pub cells: &'a [Cell],
+    /// The cells from this index on are `Cell::EMPTY`: a reader may stop there.
+    pub used: usize,
     pub flags: RowFlags,
     pub styles: &'a StyleTable,
     pub graphemes: &'a GraphemeTable,
@@ -802,7 +804,8 @@ impl State {
             let n = rest.len().min(cols - x);
             let pen = self.cur.pen;
             let base = Cell::blank(pen.id).with_link(pen.link).raw();
-            let row = self.grid_mut().vrow_mut(y);
+            // Up to the cell after the run: the edge of a wide character may be cleared there.
+            let row = self.grid_mut().vrow_mut_upto(y, x + n + 1);
             // What print's clear_wide_overlap does over the run comes down to its edges:
             // a wide character cut at the start loses its head, one cut at the end its tail.
             if row[x].kind() == CellKind::WideTail && x > 0 {
@@ -905,8 +908,8 @@ impl State {
         if top == 0 && bottom == self.rows - 1 {
             let State { primary, alt, styles, graphemes, links, .. } = self;
             let grid = alt.as_mut().unwrap_or(primary);
-            let mut evict = |abs: u64, cells: &[Cell], flags: RowFlags| {
-                sink.evict(EvictedRow { abs, cells, flags, styles, graphemes, links });
+            let mut evict = |abs: u64, cells: &[Cell], flags: RowFlags, used: usize| {
+                sink.evict(EvictedRow { abs, cells, used, flags, styles, graphemes, links });
             };
             for _ in 0..n {
                 grid.push_line(fill, &mut evict);
@@ -1331,8 +1334,8 @@ impl State {
             }
         };
         let State { primary, alt, styles, graphemes, links, .. } = self;
-        let mut evict = |abs: u64, cells: &[Cell], flags: RowFlags| {
-            sink.evict(EvictedRow { abs, cells, flags, styles, graphemes, links });
+        let mut evict = |abs: u64, cells: &[Cell], flags: RowFlags, used: usize| {
+            sink.evict(EvictedRow { abs, cells, used, flags, styles, graphemes, links });
         };
         // FR-VT-13: a new width lays the primary screen and its hot history out again; the
         // alternate screen is cut (its program draws it anew on SIGWINCH).
@@ -1348,7 +1351,7 @@ impl State {
         };
         match alt {
             Some(a) => {
-                let y = a.resize(cols, rows, self.cur.y, &mut |_, _, _| {});
+                let y = a.resize(cols, rows, self.cur.y, &mut |_, _, _, _| {});
                 self.cur.y = y;
                 self.cur.x = self.cur.x.min(cols - 1);
                 self.cur.pending_wrap = false;
@@ -1438,8 +1441,8 @@ impl State {
         if self.tables_crowded() {
             let k = self.primary.history_len().div_ceil(2);
             let State { primary, styles, graphemes, links, .. } = self;
-            primary.drop_oldest(k, &mut |abs, cells, flags| {
-                sink.evict(EvictedRow { abs, cells, flags, styles, graphemes, links });
+            primary.drop_oldest(k, &mut |abs, cells, flags, used| {
+                sink.evict(EvictedRow { abs, cells, used, flags, styles, graphemes, links });
             });
             self.compact_tables();
         }
