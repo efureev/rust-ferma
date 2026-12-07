@@ -2085,8 +2085,8 @@ impl App {
             links::Target::Url(u) => Opened::Url(u),
             links::Target::Path { path, line, column } => {
                 let home = std::env::var_os("HOME").map(PathBuf::from);
-                let automounts: Vec<u64> = ferma_pty::automounts().into_iter().map(|(_, dev)| dev).collect();
-                let p = links::resolve(&path, &session_folders(pid, &cwd), home.as_deref(), &automounts)?;
+                let network = ferma_pty::network_devices();
+                let p = links::resolve(&path, &session_folders(pid, &cwd), home.as_deref(), &network)?;
                 if p.is_dir() { Opened::Folder(p) } else { Opened::File { path: p, line, column } }
             }
         };

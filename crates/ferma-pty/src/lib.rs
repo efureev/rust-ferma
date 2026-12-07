@@ -363,21 +363,12 @@ pub fn terminal_foreground(pid: i32) -> Option<i32> {
     }
 }
 
-/// The file systems autofs mounts on first access (macOS `getfsstat`): their folders and
-/// devices. Looking a name up inside one can reach out to a host on the network and wait for it.
-pub fn automounts() -> Vec<(PathBuf, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    // The mount point itself is answered by the file system above it: a stat of it mounts
-    // nothing and gives the device of the files inside.
-    automount_points()
-        .into_iter()
-        .filter_map(|dir| std::fs::symlink_metadata(&dir).ok().map(|m| (dir, m.dev())))
-        .collect()
-}
-
-fn automount_points() -> Vec<PathBuf> {
+/// Devices of the file systems that are not on this Mac (macOS `getfsstat`, mounts without
+/// `MNT_LOCAL`): network shares and the folders autofs mounts on first access. Looking a name
+/// up on one of them can wait for a host on the network.
+pub fn network_devices() -> Vec<u64> {
     // SAFETY: with a null buffer getfsstat only counts the mounts; then it writes at most
-    // the size of the buffer it is given, and the names it fills are NUL-terminated.
+    // the size of the buffer it is given. fsid_t is a C struct of two ints, read as such.
     unsafe {
         let n = libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT);
         if n <= 0 {
@@ -388,8 +379,10 @@ fn automount_points() -> Vec<PathBuf> {
         let n = libc::getfsstat(buf.as_mut_ptr(), size, libc::MNT_NOWAIT);
         buf.truncate(n.max(0) as usize);
         buf.iter()
-            .filter(|s| CStr::from_ptr(s.f_fstypename.as_ptr()).to_bytes() == b"autofs")
-            .map(|s| PathBuf::from(OsStr::from_bytes(CStr::from_ptr(s.f_mntonname.as_ptr()).to_bytes())))
+            .filter(|s| s.f_flags & libc::MNT_LOCAL as u32 == 0)
+            // The first half of the file system id is the device `stat` gives its files
+            // (`st_dev`, widened as `MetadataExt::dev` widens it).
+            .map(|s| std::mem::transmute::<libc::fsid_t, [i32; 2]>(s.f_fsid)[0] as u64)
             .collect()
     }
 }
@@ -585,16 +578,22 @@ pub fn self_footprint() -> u64 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn automounts_are_the_autofs_mounts_with_their_devices() {
+    fn network_devices_are_those_of_the_mounts_not_on_this_mac() {
         // FR-IN-11: what the window must not look into while the pointer passes over a path.
         use std::os::unix::fs::MetadataExt;
-        let found = super::automounts();
+        let devices = super::network_devices();
         let listed = String::from_utf8(std::process::Command::new("/sbin/mount").output().unwrap().stdout).unwrap();
-        assert_eq!(found.len(), listed.lines().filter(|l| l.contains("(autofs")).count(), "{found:?}\n{listed}");
-        for (dir, dev) in &found {
-            assert!(listed.lines().any(|l| l.contains("(autofs") && l.contains(&*dir.to_string_lossy())), "{dir:?}");
-            // Not the device of the folder the mount point is in.
-            assert_ne!(std::fs::symlink_metadata(dir.parent().unwrap()).unwrap().dev(), *dev, "{dir:?}");
+        // "map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)"
+        let remote: Vec<&str> = listed
+            .lines()
+            .filter(|l| !l.contains(", local") && !l.contains("(local"))
+            .filter_map(|l| l.split(" on ").nth(1)?.rsplit_once(" (").map(|(dir, _)| dir))
+            .collect();
+        assert_eq!(devices.len(), remote.len(), "{devices:?}\n{listed}");
+        for dir in remote {
+            // A test may look at the mount point: its device is in the list.
+            let dev = std::fs::symlink_metadata(dir).unwrap().dev();
+            assert!(devices.contains(&dev), "{dir}: {dev} not in {devices:?}");
         }
     }
 
