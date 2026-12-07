@@ -363,12 +363,13 @@ pub fn terminal_foreground(pid: i32) -> Option<i32> {
     }
 }
 
-/// Devices of the file systems that are not on this Mac (macOS `getfsstat`, mounts without
-/// `MNT_LOCAL`): network shares and the folders autofs mounts on first access. Looking a name
-/// up on one of them can wait for a host on the network.
-pub fn network_devices() -> Vec<u64> {
+/// The file systems that are not on this Mac (macOS `getfsstat`, mounts without `MNT_LOCAL`):
+/// network shares and the folders autofs mounts on first access, each as its mount point and
+/// device. Looking a name up on one of them, its mount point included, can wait for a host.
+pub fn network_mounts() -> Vec<(PathBuf, u64)> {
     // SAFETY: with a null buffer getfsstat only counts the mounts; then it writes at most
-    // the size of the buffer it is given. fsid_t is a C struct of two ints, read as such.
+    // the size of the buffer it is given, and the names it fills are NUL-terminated. fsid_t
+    // is a C struct of two ints, read as such.
     unsafe {
         let n = libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT);
         if n <= 0 {
@@ -380,9 +381,12 @@ pub fn network_devices() -> Vec<u64> {
         buf.truncate(n.max(0) as usize);
         buf.iter()
             .filter(|s| s.f_flags & libc::MNT_LOCAL as u32 == 0)
-            // The first half of the file system id is the device `stat` gives its files
-            // (`st_dev`, widened as `MetadataExt::dev` widens it).
-            .map(|s| std::mem::transmute::<libc::fsid_t, [i32; 2]>(s.f_fsid)[0] as u64)
+            .map(|s| {
+                let dir = PathBuf::from(OsStr::from_bytes(CStr::from_ptr(s.f_mntonname.as_ptr()).to_bytes()));
+                // The first half of the file system id is the device `stat` gives its files
+                // (`st_dev`, widened as `MetadataExt::dev` widens it).
+                (dir, std::mem::transmute::<libc::fsid_t, [i32; 2]>(s.f_fsid)[0] as u64)
+            })
             .collect()
     }
 }
@@ -578,10 +582,11 @@ pub fn self_footprint() -> u64 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn network_devices_are_those_of_the_mounts_not_on_this_mac() {
+    fn network_mounts_are_the_mounts_not_on_this_mac() {
         // FR-IN-11: what the window must not look into while the pointer passes over a path.
         use std::os::unix::fs::MetadataExt;
-        let devices = super::network_devices();
+        let mounts = super::network_mounts();
+        let devices: Vec<u64> = mounts.iter().map(|(_, d)| *d).collect();
         let listed = String::from_utf8(std::process::Command::new("/sbin/mount").output().unwrap().stdout).unwrap();
         // "map auto_home on /System/Volumes/Data/home (autofs, automounted, nobrowse)"
         let remote: Vec<&str> = listed
@@ -594,6 +599,7 @@ mod tests {
             // A test may look at the mount point: its device is in the list.
             let dev = std::fs::symlink_metadata(dir).unwrap().dev();
             assert!(devices.contains(&dev), "{dir}: {dev} not in {devices:?}");
+            assert!(mounts.iter().any(|(m, _)| m == Path::new(dir)), "{dir} not in {mounts:?}");
         }
     }
 

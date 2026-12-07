@@ -356,9 +356,12 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
   the shell (`proc_pidinfo` by the session's pid) and from the folders above them. The path is walked one name at a
   time (`lstat`, symbolic links followed by hand) and the walk stops at the first folder on a file system that is not
   on this Mac (a mount without `MNT_LOCAL` in `getfsstat`: network shares and the folders autofs mounts on first
-  access): text on the screen, however it spells the path, never makes the window wait for a host. What is found is
-  underlined in the frame; the same cell is not checked again until new output comes. A Cmd+click on a link does not
-  go to the program, even one that reads the mouse: `open` opens a URL, the `editor` command a file, Finder a folder.
+  access). A mount point is known by its name before it is looked at, since its own `lstat` already asks the server:
+  in a folder that holds one, a name must be one of the folder's entries exactly. So text on the screen, however it
+  spells the path, never makes the window wait for a host; relative paths are not looked for from `/` itself. What is
+  found is underlined in the frame; the same cell is not checked again until new output comes. A Cmd+click on a link
+  does not go to the program, even one that reads the mouse: `open` opens a URL, the `editor` command a file, Finder a
+  folder.
 
 ### 6.6 Notifications and Dock
 
