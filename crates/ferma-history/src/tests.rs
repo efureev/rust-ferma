@@ -441,3 +441,57 @@ fn clearing_an_empty_history_frees_spare_buffers() {
     h.clear();
     assert_eq!(h.spare_bytes(), 0);
 }
+
+#[test]
+fn a_new_fermad_takes_the_history_over() {
+    // FR-SES-10: cold blocks on disk, warm ones, blocks still on their way to disk and
+    // the block being built all read back after the hand-over, and numbering goes on.
+    let dir = temp_dir("handover");
+    let budgets = Budgets { warm: 4 * PAGE, ..Budgets::default() };
+    let mut h = History::new(7, dir.clone(), budgets, Some(Worker::start(Box::new(|| {}))));
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    let line = |i: u64| format!("\x1b[3{}mline {i:06}\x1b[0m tail\r\n", i % 8);
+    for i in 0..40_000 {
+        t.advance(line(i).as_bytes(), &mut h);
+        if i % 500 == 0 {
+            h.collect();
+        }
+    }
+    settle(&mut h);
+    // Some blocks stuck on their way to disk: the history thread is held.
+    let (held, guard) = held_worker();
+    h.worker = Some(held.clone());
+    for i in 40_000..45_000 {
+        t.advance(line(i).as_bytes(), &mut h);
+    }
+    assert!(!h.moving.is_empty() && !h.cold.is_empty() && !h.warm.is_empty() && !h.building_offsets.is_empty());
+    let (first, end) = h.range();
+    let state = h.hand_over();
+    // As after exec: the old history is never dropped and its thread never finishes.
+    std::mem::forget(h);
+    std::mem::forget(guard);
+    std::mem::forget(held);
+
+    let mut n = History::take_over(7, dir.clone(), budgets, Some(Worker::start(Box::new(|| {}))), &state).unwrap();
+    assert_eq!(n.range(), (first, end));
+    for abs in (first..end).step_by(97).chain([end - 1]) {
+        assert_eq!(text(&mut n, abs), format!("line {abs:06} tail"), "row {abs}");
+    }
+    // It goes on: new rows continue the numbering and reach the disk too.
+    for i in 45_000..60_000 {
+        t.advance(line(i).as_bytes(), &mut n);
+        if i % 500 == 0 {
+            n.collect();
+        }
+    }
+    settle(&mut n);
+    let (first2, end2) = n.range();
+    assert_eq!(first2, first);
+    assert!(end2 > end);
+    for abs in [first, end - 1, end, end2 - 1] {
+        assert_eq!(text(&mut n, abs), format!("line {abs:06} tail"), "row {abs}");
+    }
+    assert!(History::take_over(7, dir.clone(), budgets, None, b"FRMY\x09").is_none());
+    drop(n);
+    let _ = std::fs::remove_dir_all(dir);
+}

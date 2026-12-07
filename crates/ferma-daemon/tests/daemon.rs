@@ -1244,3 +1244,102 @@ fn a_quiet_session_gives_its_spare_history_buffers_back_whatever_its_status() {
     wait_for("spare buffers while the output streams", Duration::from_secs(10), || spare(&mut c) > 0);
     wait_for("spare buffers given back after the silence", Duration::from_secs(10), || spare(&mut c) == 0);
 }
+
+fn copy_rows(v: &mut Conn, session: u32, from: u64, to: u64) -> String {
+    v.send(&Msg::Copy {
+        request: 9,
+        session,
+        span: ferma_proto::Span { from_row: from, from_col: 0, to_row: to, to_col: 59, rect: false },
+    })
+    .unwrap();
+    loop {
+        match v.recv().unwrap() {
+            Msg::Text { request: 9, utf8 } => break utf8.to_string(),
+            Msg::Screen(_) => v.send(&Msg::FrameReady).unwrap(),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn an_upgrade_keeps_every_session_running() {
+    // FR-SES-10: a new fermad takes every session over without stopping it. The same
+    // process, the same programs, the same screen, history down to the disk, input
+    // that still arrives, exit codes after the hand-over and the tabs of the windows.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\nwarm_mb = 1\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &[
+            "sh",
+            "-c",
+            "awk 'BEGIN{srand(1); for(i=0;i<120000;i++) printf \"line %d of the long output %08x\\n\", i, int(rand()*2147483647)}'; echo ready; while read x; do echo got $x; done",
+        ],
+    );
+    let quits = new_session(&mut c, &["sh", "-c", "read x; exit 7"]);
+    // Input still queued in fermad when it hands over: the program reads it only later.
+    let slow = new_session(
+        &mut c,
+        &["sh", "-c", "stty raw -echo; echo armed; sleep 3; head -c 60000 | wc -c | tr -d ' '; sleep 60"],
+    );
+    let mut s = d.conn(ClientKind::Attach);
+    s.send(&Msg::Attach { session: slow, cols: 60, rows: 10 }).unwrap();
+    screen_until(&mut s, &mut Mirror::default(), "armed");
+    drop(s);
+    c.send(&Msg::Input { session: slow, bytes: &[b'x'; 60_000] }).unwrap();
+    let windows = |c: &mut Conn| -> Vec<u32> {
+        loop {
+            if let Msg::WindowState { tabs, .. } = c.recv().unwrap() {
+                return tabs.sessions().map(|s| s.unwrap().id).collect();
+            }
+        }
+    };
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 60, rows: 10 }).unwrap();
+    w.send(&Msg::TabMove { session: quits, index: 0 }).unwrap();
+    let mut tabs = windows(&mut w);
+    while tabs.first() != Some(&quits) {
+        tabs = windows(&mut w);
+    }
+    drop(w);
+
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    let screen = screen_until(&mut v, &mut m, "ready");
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    wait_for("cold segment files", Duration::from_secs(10), || files_under(&cache) > 0);
+    let oldest = copy_rows(&mut v, id, 0, 2);
+    assert!(oldest.starts_with("line 0 of the long output"), "{oldest}");
+    let before = list(&mut c);
+    drop((v, c));
+
+    let fermad = std::path::Path::new(env!("CARGO_BIN_EXE_fermad"));
+    ferma_client::upgrade(&d.socket, fermad).expect("the hand-over");
+
+    let mut c = d.conn(ClientKind::Ctl);
+    let after = list(&mut c);
+    assert_eq!(after.len(), before.len());
+    for (a, b) in before.iter().zip(&after) {
+        assert_eq!((a.id, a.pid), (b.id, b.pid), "the same sessions with the same programs");
+        assert!(alive(b.pid), "session {} runs on", b.id);
+    }
+    assert!(alive(d.pid() as i32), "fermad is the same process: the exec kept it");
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    assert_eq!(screen_until(&mut v, &mut m, "ready"), screen, "the screen as it was");
+    assert_eq!(copy_rows(&mut v, id, 0, 2), oldest, "history from the disk as it was");
+    v.send(&Msg::Input { session: id, bytes: b"after\r" }).unwrap();
+    screen_until(&mut v, &mut m, "got after");
+    c.send(&Msg::Input { session: quits, bytes: b"\r" }).unwrap();
+    wait_for("the exit code after the hand-over", Duration::from_secs(10), || {
+        list(&mut c).iter().any(|r| r.id == quits && r.status == Status::Exited && r.exit_code == 7)
+    });
+    let mut s = d.conn(ClientKind::Attach);
+    s.send(&Msg::Attach { session: slow, cols: 60, rows: 10 }).unwrap();
+    screen_until(&mut s, &mut Mirror::default(), "60000");
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 60, rows: 10 }).unwrap();
+    assert_eq!(windows(&mut w), tabs, "the tabs in their order");
+}
