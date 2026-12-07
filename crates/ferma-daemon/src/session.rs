@@ -79,6 +79,9 @@ pub struct Session {
     /// When the window was last told that the oldest history was dropped (NFR-REL-5): a
     /// slow disk would say it on every pass.
     pub dropped_noticed: Option<Instant>,
+    /// The history did not go to disk and the user has not asked to try again (NFR-REL-5):
+    /// told again to every window that attaches, since none may have been there to hear it.
+    pub disk_notice: Option<(ferma_proto::Notice, String)>,
 }
 
 pub struct NewSession {
@@ -184,6 +187,7 @@ impl Session {
             paste_waiters: Vec::new(),
             last_shown: now,
             dropped_noticed: None,
+            disk_notice: None,
         })
     }
 

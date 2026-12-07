@@ -1669,3 +1669,63 @@ fn a_failed_disk_is_told_to_the_window_and_tried_again() {
     }
     assert!(cold > 0, "history went to disk again after the retry");
 }
+
+#[test]
+fn a_disk_failure_with_no_window_is_told_to_the_next_window() {
+    // NFR-REL-5, review round 5: the failure happened while Ferma was closed (no window), and
+    // the disk stayed off with nobody told. A window that attaches later hears it after its
+    // tab list, until the user asks to try again.
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start_with(&[], "[history]\nwarm_mb = 1\n");
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    std::fs::create_dir_all(&cache).unwrap();
+    let lock = |mode: u32| {
+        for e in std::fs::read_dir(&cache).unwrap().flatten() {
+            std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    lock(0o500);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "head -c 2000000 /dev/urandom | od -vAn -tx1; sleep 60"]);
+    wait_for("the output", Duration::from_secs(30), || counter(&mut c, &format!("session.{id}.output_bytes")) > 5_000_000);
+    std::thread::sleep(Duration::from_millis(500));
+    let window = |d: &Daemon| {
+        let mut w = d.conn(ClientKind::Window);
+        w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+        w.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let (mut state_at, mut notice_at, mut n) = (None, None, 0);
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end && notice_at.is_none() {
+            match w.recv() {
+                Ok(Msg::WindowState { .. }) => {
+                    state_at.get_or_insert(n);
+                }
+                Ok(Msg::SessionEvent { session, event: Event::Notice { kind, .. } })
+                    if session == id && kind == ferma_proto::Notice::HistoryDiskFailed =>
+                {
+                    notice_at = Some(n);
+                }
+                Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("the window lost its connection: {e}"),
+            }
+            n += 1;
+        }
+        (w, state_at, notice_at)
+    };
+    let (w, state_at, notice_at) = window(&d);
+    assert!(notice_at.is_some(), "the window heard the failure");
+    assert!(state_at < notice_at, "after its tab list, so it knows the tab");
+    drop(w);
+    // Asked to try again: the next window hears nothing more.
+    lock(0o700);
+    let mut r = d.conn(ClientKind::Window);
+    r.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    r.send(&Msg::RetryDisk).unwrap();
+    drop(r);
+    std::thread::sleep(Duration::from_millis(300));
+    let (_w, _, notice_at) = window(&d);
+    assert!(notice_at.is_none(), "told again after the retry");
+}

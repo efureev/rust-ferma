@@ -152,6 +152,9 @@ struct Client {
     state_pending: bool,
     /// The tab group this window client shows (FR-WIN-4).
     window: Option<u32>,
+    /// The window attached: after its tab list it hears what the histories of its tabs still
+    /// have to say (NFR-REL-5).
+    notices_pending: bool,
 }
 
 /// The tabs of one window, in order, and the one in front.
@@ -185,6 +188,7 @@ impl Client {
             closing: false,
             state_pending: false,
             window: None,
+            notices_pending: false,
         }
     }
 
@@ -884,6 +888,7 @@ impl Daemon {
                 }
                 if let Some(c) = self.client(slot) {
                     c.show((active != 0).then_some(active));
+                    c.notices_pending = true;
                 }
                 self.window_state_dirty = true;
             }
@@ -948,6 +953,7 @@ impl Daemon {
                 if self.settings.budgets.disk && self.settings.history_root.is_some() {
                     for s in self.sessions.iter_mut().flatten() {
                         s.history.retry_disk();
+                        s.disk_notice = None;
                     }
                 }
             }
@@ -1069,6 +1075,11 @@ impl Daemon {
             };
             let detail = printable(&detail, 512);
             log!("session {id}: {kind:?} {detail}");
+            if kind != ferma_proto::Notice::HistoryDropped
+                && let Some(s) = self.sessions[slot].as_mut()
+            {
+                s.disk_notice = Some((kind, detail.clone()));
+            }
             self.broadcast_event(id, Event::Notice { kind, detail: &detail });
         }
     }
@@ -1230,6 +1241,14 @@ impl Daemon {
             let c = self.clients[slot].as_mut().unwrap();
             c.state_pending = false;
             c.send(&Msg::WindowState { window: id, active, unclaimed, tabs: self.list.as_list() });
+            // NFR-REL-5: a disk failure no window heard (Ferma was closed) is told now.
+            if std::mem::take(&mut c.notices_pending) {
+                for s in self.sessions.iter().flatten().filter(|s| tabs.contains(&s.id)) {
+                    if let Some((kind, detail)) = &s.disk_notice {
+                        c.send(&Msg::SessionEvent { session: s.id, event: Event::Notice { kind: *kind, detail } });
+                    }
+                }
+            }
         }
     }
 
