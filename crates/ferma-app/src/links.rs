@@ -392,7 +392,7 @@ pub fn signature_requirement(id: &str) -> Option<String> {
 /// Kinds of files that run, install or open something else when opened, and projects an IDE
 /// would open as a whole (with their build settings and tasks) rather than show as a file.
 /// `PROJECT_FILES` are such projects known by name.
-const PROJECT_FILES: [&str; 8] = [
+const PROJECT_FILES: [&str; 10] = [
     "Package.swift",
     "pom.xml",
     "build.gradle",
@@ -401,9 +401,11 @@ const PROJECT_FILES: [&str; 8] = [
     "settings.gradle.kts",
     "CMakeLists.txt",
     "Cargo.toml",
+    "build.sbt",
+    "compile_commands.json",
 ];
 
-const RUNNING_KINDS: [&str; 30] = [
+const RUNNING_KINDS: [&str; 32] = [
     "app",
     "command",
     "tool",
@@ -434,6 +436,8 @@ const RUNNING_KINDS: [&str; 30] = [
     "csproj",
     "fsproj",
     "vbproj",
+    "slnx",
+    "slnf",
 ];
 
 /// The ways to open `file` in its default app (`app`: its folder, `id`: its bundle id,
@@ -917,6 +921,18 @@ mod tests {
         let xcode = Path::new("/Applications/Xcode.app");
         let cmds = default_app_commands(Path::new("/w/a.c"), false, xcode, "com.apple.dt.Xcode", xcode, None, None);
         assert_eq!(cmds, [["/usr/bin/xed", "/w/a.c"]]);
+    }
+
+    #[test]
+    fn more_projects_go_to_the_editor() {
+        // Review round 11: newer solution files and projects known by name.
+        let app = Path::new("/Applications/X.app");
+        for f in ["/w/App.slnx", "/w/App.slnf", "/w/build.sbt", "/w/compile_commands.json"] {
+            assert!(
+                default_app_commands(Path::new(f), false, app, "com.jetbrains.rider", app, Some(1), None).is_empty(),
+                "{f}"
+            );
+        }
     }
 
     #[test]

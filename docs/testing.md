@@ -210,7 +210,8 @@ own. Measured terminals compete with everything else on the Mac: compare version
 ### 10 GB (2026-12-06, after the speed-up)
 
 The same setup, but the script `cat`s the same 1 GB file ten times in a row; one run per terminal, in the order
-Ferma, Alacritty, iTerm2, Terminal, Warp. Idle does not depend on the amount of output and is in the table above.
+Ferma, Alacritty, iTerm2, Terminal, Warp (Ghostty on 2026-12-07). Idle does not depend on the amount of output and is
+in the table above.
 
 | Terminal | 10 GB `cat` | Per GB | CPU time for it | Memory peak | Memory 10 s after |
 |---|---|---|---|---|---|
