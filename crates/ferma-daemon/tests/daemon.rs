@@ -1900,3 +1900,47 @@ fn a_retry_from_one_window_is_heard_by_the_others() {
     a.send(&Msg::RetryDisk).unwrap();
     assert!(wait(&mut b, ferma_proto::Notice::HistoryDiskRetried), "B hears that it was answered");
 }
+
+#[test]
+fn a_disk_failure_goes_away_with_its_tab() {
+    // Review round 10: the message about a closed tab stayed, pointing at whatever tab took
+    // its number. The window hears that it is answered.
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start_with(&[], "[history]\nwarm_mb = 1\n");
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    std::fs::create_dir_all(&cache).unwrap();
+    for e in std::fs::read_dir(&cache).unwrap().flatten() {
+        std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let mut l = ListBuf::default();
+    for x in ["sh", "-c", "head -c 2000000 /dev/urandom | od -vAn -tx1; sleep 60"] {
+        l.push_str(x);
+    }
+    w.send(&Msg::New { cwd: "/tmp", name: "", argv: l.as_list(), cols: 40, rows: 10 }).unwrap();
+    let mut id = 0;
+    let wait = |w: &mut Conn, want: ferma_proto::Notice, id: &mut u32| {
+        w.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            match w.recv() {
+                Ok(Msg::Created { session }) => *id = session,
+                Ok(Msg::SessionEvent { session, event: Event::Notice { kind, .. } })
+                    if kind == want && session == *id =>
+                {
+                    return true;
+                }
+                Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("the window lost its connection: {e}"),
+            }
+        }
+        false
+    };
+    assert!(wait(&mut w, ferma_proto::Notice::HistoryDiskFailed, &mut id), "the failure is told");
+    w.send(&Msg::TabClose { session: id, force: true }).unwrap();
+    assert!(wait(&mut w, ferma_proto::Notice::HistoryDiskRetried, &mut id), "and goes with its tab");
+}

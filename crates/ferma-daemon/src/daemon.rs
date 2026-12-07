@@ -1624,6 +1624,18 @@ impl Daemon {
                 c.view = None;
             }
         }
+        // A disk failure goes with its tab (NFR-REL-5): the windows take the message down, and
+        // hear again, after their next tab list, the failures of the tabs that remain.
+        let had = self.slot_of(id).and_then(|s| self.sessions[s].as_mut()).and_then(|s| s.disk_notice.take());
+        if had.is_some() {
+            self.broadcast_event(id, Event::Notice { kind: ferma_proto::Notice::HistoryDiskRetried, detail: "" });
+            if self.sessions.iter().flatten().any(|s| s.disk_notice.is_some()) {
+                for c in self.clients.iter_mut().flatten().filter(|c| c.is_window()) {
+                    c.notices_pending = true;
+                }
+                self.window_state_dirty = true;
+            }
+        }
     }
 
     /// Terminal responses, events, status heuristics and dirty rows after reading.

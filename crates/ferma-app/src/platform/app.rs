@@ -2552,6 +2552,17 @@ fn meets(app: &Path, requirement: &str) -> bool {
     }
 }
 
+/// `xed` can open files: the developer folder (`developer_dir`, else the one xcode-select names)
+/// has it. Off the main thread: xcrun takes a moment.
+fn xed_works(developer_dir: Option<&Path>) -> bool {
+    let mut c = std::process::Command::new("/usr/bin/xcrun");
+    c.args(["--find", "xed"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    if let Some(d) = developer_dir {
+        c.env("DEVELOPER_DIR", d);
+    }
+    c.status().is_ok_and(|s| s.success())
+}
+
 /// FR-IN-11: the command that opens a file in its default app (LaunchServices), at its line in
 /// a known editor; None when it has none, or one that would run the file rather than show it.
 fn default_app(path: &Path, line: Option<u32>, column: Option<u32>) -> Option<Vec<String>> {
@@ -2567,7 +2578,9 @@ fn default_app(path: &Path, line: Option<u32>, column: Option<u32>) -> Option<Ve
     // Xcode opens through the system's own xed, which starts the Xcode of xcode-select, not
     // the app LaunchServices names: nothing of that app runs.
     let system_tool = commands.first().is_some_and(|a| a[0] == "/usr/bin/xed");
-    if commands.is_empty() || (!system_tool && !signed_as(&app_path, &id)) {
+    // xed works only when xcode-select names an Xcode: the Command Line Tools have none, and
+    // the file would silently not open. Then the editor setting opens it.
+    if commands.is_empty() || (system_tool && !xed_works(None)) || (!system_tool && !signed_as(&app_path, &id)) {
         return None;
     }
     commands.into_iter().find(|argv| Path::new(&argv[0]).exists())
@@ -2741,6 +2754,17 @@ mod signature_tests {
         std::fs::copy("/usr/bin/true", fake.join("Contents/MacOS/x")).unwrap();
         assert!(!signed_as(&fake, "com.apple.Preview"));
         std::fs::remove_dir_all(&fake).unwrap();
+    }
+
+    #[test]
+    fn xed_without_xcode_is_not_used() {
+        // Review round 10: with the Command Line Tools selected there is no xed, and a file
+        // whose default app is Xcode silently did not open.
+        let tools = Path::new("/Library/Developer/CommandLineTools");
+        if tools.exists() {
+            assert!(!xed_works(Some(tools)), "the Command Line Tools have no xed");
+        }
+        assert!(!xed_works(Some(Path::new("/nonexistent"))));
     }
 
     #[test]

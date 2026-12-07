@@ -373,7 +373,9 @@ A message without a button closes with any key; one with a button stays until it
 message on another topic waits behind it instead of replacing it (a copy to the clipboard does not push "the disk is
 full" away, and is told after it). fermad keeps a disk failure of a session until the user asks to try again (or the settings turn the disk off) and
 tells it to every window that attaches, or takes the tab from another window, after its tab list: the failure may
-come while no window is open. A failure is told once, not once for every block queued before it. A fermad that answers with another protocol version is named as such — its sessions keep running, Ferma
+come while no window is open. A failure is told once, not once for every block queued before it, and goes away with its tab. A file whose
+default app is Xcode opens through `xed` only when `xcode-select` names an Xcode; with the Command Line Tools it goes
+to the `editor` setting. A fermad that answers with another protocol version is named as such — its sessions keep running, Ferma
 has to be opened again — not reported as stopped. The row under a message is not drawn.
 
 Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this
