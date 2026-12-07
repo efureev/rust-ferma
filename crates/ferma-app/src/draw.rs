@@ -213,6 +213,12 @@ impl Banners {
         };
         if cur.topic == b.topic || cur.topic == Topic::Info {
             self.shown = Some(b);
+        } else if b.topic == Topic::Connection {
+            // Without fermad nothing else can be done: it goes in front, the rest waits.
+            if let Some(cur) = self.shown.replace(b) {
+                self.waiting.retain(|w| w.topic != cur.topic);
+                self.waiting.insert(0, cur);
+            }
         } else if b.topic != Topic::Info {
             self.waiting.retain(|w| w.topic != b.topic);
             self.waiting.push(b);
@@ -654,6 +660,18 @@ mod tests {
         assert_eq!(b.shown().map(|x| x.topic), Some(Topic::History));
         b.close();
         assert_eq!(b.shown().map(|x| x.text.as_str()), Some("copied 5 bytes"));
+    }
+
+    #[test]
+    fn fermad_gone_goes_in_front() {
+        // Review round 7: "fermad has stopped" with its Start button waited behind a message
+        // with a button; without fermad nothing else can be done.
+        let mut b = Banners::default();
+        b.say(Banner::with(Topic::Settings, "bad line", &[BannerAction::OpenSettingsFile]));
+        b.say(Banner::with(Topic::Connection, "fermad gone", &[BannerAction::StartFermad]));
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Connection));
+        b.clear(Topic::Connection);
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Settings), "the other one comes back");
     }
 
     #[test]

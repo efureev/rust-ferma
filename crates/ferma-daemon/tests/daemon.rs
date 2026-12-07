@@ -1800,3 +1800,62 @@ fn a_disk_failure_goes_with_its_tab_and_ends_with_the_retry() {
     e.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     assert!(!notice(&mut e, id), "no failure left to tell");
 }
+
+#[test]
+fn a_retry_ends_a_failure_that_came_after_the_disk_was_turned_off() {
+    // Review round 7: a running tab keeps its disk budget when the settings turn the disk
+    // off; its write can still fail after that. The retry answers it then too, though
+    // there is no disk to try.
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start_with(&[], "[history]\nwarm_mb = 1\n");
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let id = {
+        let mut l = ListBuf::default();
+        for a in ["sh", "-c", "read x; head -c 2000000 /dev/urandom | od -vAn -tx1; sleep 60"] {
+            l.push_str(a);
+        }
+        w.send(&Msg::New { cwd: "/tmp", name: "", argv: l.as_list(), cols: 40, rows: 10 }).unwrap();
+        loop {
+            if let Ok(Msg::Created { session }) = w.recv() {
+                break session;
+            }
+        }
+    };
+    // The disk off in the settings first; the folder then cannot be written; then the output.
+    std::fs::write(d.dir.join("config.toml"), "[history]\nwarm_mb = 1\ndisk = false\n").unwrap();
+    w.send(&Msg::ReloadSettings).unwrap();
+    let cache = d.dir.join("Library/Caches/Ferma/history");
+    std::fs::create_dir_all(&cache).unwrap();
+    for e in std::fs::read_dir(&cache).unwrap().flatten() {
+        std::fs::set_permissions(e.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o500)).unwrap();
+    w.send(&Msg::Input { session: id, bytes: b"\n" }).unwrap();
+    let notice = |w: &mut Conn| {
+        w.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < end {
+            match w.recv() {
+                Ok(Msg::SessionEvent { session, event: Event::Notice { kind, .. } })
+                    if session == id && kind != ferma_proto::Notice::HistoryDropped =>
+                {
+                    return true;
+                }
+                Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => panic!("the window lost its connection: {e}"),
+            }
+        }
+        false
+    };
+    assert!(notice(&mut w), "the write failed after the reload and the window heard it");
+    w.send(&Msg::RetryDisk).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(w);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut next = d.conn(ClientKind::Window);
+    next.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    assert!(!notice(&mut next), "answered by the retry");
+}

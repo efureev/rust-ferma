@@ -653,6 +653,9 @@ impl App {
         if self.closing || self.window_id == 0 {
             return;
         }
+        // What the old fermad said about histories no longer holds: its sessions went with it,
+        // or a new fermad took them over and will tell again what still fails.
+        self.banners.clear(draw::Topic::History);
         self.banners.say(Banner::with(draw::Topic::Connection, "fermad restarted; connecting to it again…", &[]));
         let wid = self.wid;
         let _ = std::thread::Builder::new().name("ferma-reconnect".into()).spawn(move || {
