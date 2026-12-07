@@ -160,7 +160,6 @@ pub fn seen() -> Vec<Seen> {
                         let (ox, oy) = a.layout.grid_origin();
                         let y = oy + (a.layout.rows.saturating_sub(1) as f32 + 0.5) * a.layout.cell_h;
                         draw::banner_buttons(a.layout.cols, b)
-                            .into_iter()
                             .map(|(x0, x1, act)| {
                                 let x = ox + (x0 + x1) as f32 / 2.0 * a.layout.cell_w;
                                 (act.map_or("×", BannerAction::label).to_string(), x, y)
@@ -2097,6 +2096,10 @@ impl App {
                 return;
             }
         }
+        // A new press starts afresh, whatever became of the last one's release.
+        if kind == MouseKind::Down {
+            self.banner_press = false;
+        }
         if y < self.layout.bar_h && !self.selecting {
             if self.clear_link() {
                 self.redraw(false);
@@ -2141,9 +2144,8 @@ impl App {
             && let Some(b) = &self.banner
         {
             self.banner_press = true;
-            if let Some(&(_, _, act)) =
-                draw::banner_buttons(self.layout.cols, b).iter().find(|(x0, x1, _)| col >= *x0 && col < *x1)
-            {
+            let hit = draw::banner_buttons(self.layout.cols, b).find(|(x0, x1, _)| col >= *x0 && col < *x1);
+            if let Some((_, _, act)) = hit {
                 match act {
                     None => self.banner = None,
                     Some(a) => self.banner_action(a),
@@ -2477,11 +2479,13 @@ unsafe extern "C" {
 /// command run may be a script inside it. A bundle id in an Info.plist alone is anyone's to
 /// write. Takes up to a second for a large IDE: called off the main thread.
 fn signed_as(app: &Path, id: &str) -> bool {
-    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
-        return false;
-    }
+    links::signature_requirement(id).is_some_and(|r| meets(app, &r))
+}
+
+/// The whole app, resources included, is intact and meets a code signing requirement.
+fn meets(app: &Path, requirement: &str) -> bool {
     let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&app.to_string_lossy()));
-    let text = NSString::from_str(&format!("identifier \"{id}\" and anchor apple generic"));
+    let text = NSString::from_str(requirement);
     // SAFETY: NSURL and NSString are toll-free bridged to CFURL and CFString and outlive the
     // calls; the code and requirement objects the calls create are released once each.
     unsafe {
@@ -2685,5 +2689,34 @@ mod signature_tests {
         std::fs::copy("/usr/bin/true", fake.join("Contents/MacOS/x")).unwrap();
         assert!(!signed_as(&fake, "com.apple.Preview"));
         std::fs::remove_dir_all(&fake).unwrap();
+    }
+
+    #[test]
+    fn a_signed_app_with_a_changed_resource_is_not_trusted() {
+        // Review: the command run may be a script inside the app, so resources count too.
+        // A small app signed here (ad hoc, so the requirement names only its identifier).
+        let app = std::env::temp_dir().join(format!("ferma-signed-{}.app", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app);
+        std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+        std::fs::create_dir_all(app.join("Contents/Resources/app/bin")).unwrap();
+        std::fs::write(
+            app.join("Contents/Info.plist"),
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.ferma.test</string><key>CFBundleExecutable</key><string>x</string></dict></plist>",
+        )
+        .unwrap();
+        std::fs::copy("/usr/bin/true", app.join("Contents/MacOS/x")).unwrap();
+        std::fs::write(app.join("Contents/Resources/app/bin/code"), "#!/bin/sh\n").unwrap();
+        let signed = std::process::Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-", "--identifier", "dev.ferma.test"])
+            .arg(&app)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(signed, "codesign signs the test app");
+        let requirement = "identifier \"dev.ferma.test\"";
+        assert!(meets(&app, requirement), "the intact app meets it");
+        std::fs::write(app.join("Contents/Resources/app/bin/code"), "#!/bin/sh\necho planted\n").unwrap();
+        assert!(!meets(&app, requirement), "a changed script inside the app does not");
+        std::fs::remove_dir_all(&app).unwrap();
     }
 }

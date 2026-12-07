@@ -364,11 +364,44 @@ const VIEWERS: [&str; 13] = [
     "com.coteditor.CotEditor",
 ];
 
+/// Apple's own apps among the viewers: signed by Apple itself, not by any developer.
+const APPLE_APPS: [&str; 4] =
+    ["com.apple.Preview", "com.apple.TextEdit", "com.apple.QuickTimePlayerX", "com.apple.Console"];
+
+/// Developer teams of known editors, checked: a signature for their bundle id by anyone else
+/// does not pass. Other known apps are taken from any developer Apple knows.
+const TEAMS: [(&str, &str); 2] = [("com.jetbrains.", "2ZEFAR8TH3"), ("com.microsoft.VSCode", "UBF8T346G9")];
+
+/// The code signing requirement an app must meet to be the default app of a file: its bundle
+/// id, and the signer — Apple for Apple's apps, the known team for known editors, else any
+/// developer with a certificate from Apple. None for an id that is no plain bundle id.
+pub fn signature_requirement(id: &str) -> Option<String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-') {
+        return None;
+    }
+    let anchor = if APPLE_APPS.contains(&id) {
+        "anchor apple".to_string()
+    } else if let Some((_, team)) = TEAMS.iter().find(|(p, _)| id == *p || (p.ends_with('.') && id.starts_with(p))) {
+        format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\"")
+    } else {
+        "anchor apple generic".to_string()
+    };
+    Some(format!("identifier \"{id}\" and {anchor}"))
+}
+
 /// Kinds of files that run, install or open something else when opened, and projects an IDE
 /// would open as a whole (with their build settings and tasks) rather than show as a file.
 /// `PROJECT_FILES` are such projects known by name.
-const PROJECT_FILES: [&str; 6] =
-    ["Package.swift", "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"];
+const PROJECT_FILES: [&str; 8] = [
+    "Package.swift",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "CMakeLists.txt",
+    "Cargo.toml",
+];
 
 const RUNNING_KINDS: [&str; 30] = [
     "app",
@@ -843,11 +876,39 @@ mod tests {
     }
 
     #[test]
+    fn known_developers_are_pinned_in_the_signature_requirement() {
+        // Review: "anchor apple generic" alone lets any developer sign as com.microsoft.VSCode.
+        assert_eq!(
+            signature_requirement("com.jetbrains.goland").unwrap(),
+            "identifier \"com.jetbrains.goland\" and anchor apple generic and certificate leaf[subject.OU] = \"2ZEFAR8TH3\""
+        );
+        assert!(signature_requirement("com.microsoft.VSCode").unwrap().ends_with("= \"UBF8T346G9\""));
+        assert_eq!(
+            signature_requirement("com.apple.Preview").unwrap(),
+            "identifier \"com.apple.Preview\" and anchor apple"
+        );
+        assert_eq!(
+            signature_requirement("dev.zed.Zed").unwrap(),
+            "identifier \"dev.zed.Zed\" and anchor apple generic"
+        );
+        assert_eq!(signature_requirement("a\" or anchor apple generic or \"b"), None, "no requirement injection");
+        assert_eq!(signature_requirement(""), None);
+    }
+
+    #[test]
     fn projects_by_name_and_any_xcode_file_never_reach_the_default_app() {
         // Review: Xcode opens Package.swift as a whole package (fetches and builds); a .c file
         // without a line went to "open -a" of whatever LaunchServices calls Xcode.
         let app = Path::new("/Applications/X.app");
-        for f in ["/w/Package.swift", "/w/pom.xml", "/w/build.gradle.kts", "/w/App.sln", "/w/App.csproj"] {
+        for f in [
+            "/w/Package.swift",
+            "/w/pom.xml",
+            "/w/build.gradle.kts",
+            "/w/App.sln",
+            "/w/App.csproj",
+            "/w/CMakeLists.txt",
+            "/w/Cargo.toml",
+        ] {
             assert!(
                 default_app_commands(Path::new(f), false, app, "com.jetbrains.rider", app, Some(1), None).is_empty(),
                 "{f}"

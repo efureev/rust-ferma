@@ -177,20 +177,21 @@ impl Banner {
 /// Where the buttons of a banner are in a row of `cols` cells: first and one-past-last column
 /// of each, right to left from the close button (None) at the end. An action that would leave
 /// the text less than ten cells is left out.
-pub fn banner_buttons(cols: usize, b: &Banner) -> Vec<(usize, usize, Option<BannerAction>)> {
-    // Buttons leave the text this much room at least; the close button always fits.
+pub fn banner_buttons(cols: usize, b: &Banner) -> impl Iterator<Item = (usize, usize, Option<BannerAction>)> + '_ {
+    // Buttons leave the text this much room at least; the close button always fits. Drawn
+    // every frame while a message shows: nothing is allocated.
     const TEXT_ROOM: usize = 10;
-    let mut out = Vec::new();
-    let mut end = cols;
-    for a in std::iter::once(None).chain(b.actions.iter().rev().copied().map(Some)) {
+    let mut end = Some(cols);
+    std::iter::once(None).chain(b.actions.iter().rev().copied().map(Some)).map_while(move |a| {
+        let e = end?;
         let w = a.map_or(1, |a| a.label().chars().count()) + 2;
-        if end < w + 1 + if a.is_some() { TEXT_ROOM } else { 0 } {
-            break;
+        if e < w + 1 + if a.is_some() { TEXT_ROOM } else { 0 } {
+            end = None;
+            return None;
         }
-        out.push((end - w, end, a));
-        end -= w + 1;
-    }
-    out
+        end = Some(e - w - 1);
+        Some((e - w, e, a))
+    })
 }
 
 /// Cells from the first to the last, each as (absolute row, column).
@@ -480,8 +481,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         let (cols, y) = (l.cols, l.rows.saturating_sub(1));
         let white = Rgba::rgb(0xff, 0xff, 0xff);
         r.fill_cells(0, y, cols, Rgba::rgb(0x5a, 0x1e, 0x1e));
-        let buttons = banner_buttons(cols, banner);
-        let room = buttons.last().map_or(cols, |b| b.0.saturating_sub(1));
+        let room = banner_buttons(cols, banner).map(|b| b.0).min().map_or(cols, |x0| x0.saturating_sub(1));
         let (shown, cut) = fit_label(banner.text.chars().count(), room);
         let mut b = [0u8; 4];
         for (i, ch) in banner.text.chars().take(shown).enumerate() {
@@ -490,7 +490,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         if cut && room > 0 {
             r.text(room - 1, y, "…", 0, white);
         }
-        for &(x0, x1, action) in &buttons {
+        for (x0, x1, action) in banner_buttons(cols, banner) {
             r.fill_cells(x0, y, x1 - x0, Rgba::rgb(0x8a, 0x3a, 0x3a));
             let label = action.map_or("×", BannerAction::label);
             for (i, ch) in label.chars().enumerate() {
@@ -568,13 +568,14 @@ mod tests {
     fn banner_buttons_line_up_from_the_right() {
         // Clear messages: the close button last, the actions before it, a cell between.
         let b = Banner::with("x", &[BannerAction::StorageSettings, BannerAction::RetryDisk]);
+        let buttons = |cols| banner_buttons(cols, &b).collect::<Vec<_>>();
         assert_eq!(
-            banner_buttons(80, &b),
+            buttons(80),
             [(77, 80, None), (56, 76, Some(BannerAction::RetryDisk)), (45, 55, Some(BannerAction::StorageSettings))]
         );
         // What does not fit is left out; the close button stays.
-        assert_eq!(banner_buttons(25, &b), [(22, 25, None)]);
-        assert_eq!(banner_buttons(2, &b), []);
+        assert_eq!(buttons(25), [(22, 25, None)]);
+        assert_eq!(buttons(2), []);
     }
 
     #[test]

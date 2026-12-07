@@ -89,6 +89,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_selection_dragged_onto_the_message_ends,
     },
     Scenario {
+        name: "a_press_on_the_message_let_go_over_the_tabs",
+        config: "no_such_key = 1\n",
+        steps: a_press_on_the_message_let_go_over_the_tabs,
+    },
+    Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
         steps: cmd_click_opens_paths_and_urls,
@@ -656,6 +661,26 @@ fn a_selection_dragged_onto_the_message_ends() -> Vec<Step> {
         }),
         check("text selected, and the selection over", || shown().first().is_some_and(|w| w.selected && !w.selecting)),
         check("the message still there", || banner().is_some()),
+    ]
+}
+
+fn a_press_on_the_message_let_go_over_the_tabs() -> Vec<Step> {
+    // Review round 2: a press on the message let go over the tab bar kept the message's hold
+    // on the mouse, and the next drag selected nothing.
+    vec![
+        until("the prompt and the message about the settings", || prompt() && banner().is_some()),
+        act("echo drag-me", || type_text("echo drag-me\n")),
+        until("the output", || row_of("drag-me").is_some()),
+        act("a press on the message's text, let go over the tab bar", || {
+            let rows = shown()[0].screen.len();
+            let (_, tab) = tab_px(0);
+            drag(wid(), cell_px(2, rows - 1), tab);
+        }),
+        act("a drag over the output", || {
+            let r = row_of("drag-me").unwrap();
+            drag(wid(), cell_px(0, r), cell_px(3, r));
+        }),
+        check("it selects, and the selection is over", || shown().first().is_some_and(|w| w.selected && !w.selecting)),
     ]
 }
 
