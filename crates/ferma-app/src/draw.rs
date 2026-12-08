@@ -130,7 +130,75 @@ pub struct Frame<'a> {
     pub link: Option<CellSpan>,
     /// FR-VT-12: tabs lit for a moment after a BEL.
     pub flash: &'a [u32],
+    /// FR-TAB-13: cells kept free at the right end of the bar for the chip's layer.
+    pub chip_cells: usize,
 }
+
+/// FR-TAB-13: the sessions of hidden windows (kept in the background), at the right end
+/// of the tab bar; a click lists them. A Core Animation layer of its own, its picture made
+/// when the counts or the width change: no frame draws it (NFR-IDLE-3).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chip {
+    pub mark: &'static str,
+    pub color: Rgba,
+    pub text: String,
+    /// Where in `text` the part about waiting sessions starts, drawn in their colour.
+    pub waiting_from: Option<usize>,
+}
+
+impl Chip {
+    /// None when nothing goes on in the background. The whole text when it takes at most a
+    /// third of the bar (`avail` cells), else the number alone.
+    pub fn new(background: usize, waiting: usize, working: usize, avail: usize) -> Option<Chip> {
+        if background == 0 {
+            return None;
+        }
+        let (mark, color) = if waiting > 0 {
+            ("◆", WAITING)
+        } else if working > 0 {
+            ("●", WORKING)
+        } else {
+            ("○", IDLE)
+        };
+        let head = format!("{background} in background");
+        let long = if waiting > 0 { format!("{head} · {waiting} waiting") } else { head.clone() };
+        let (text, waiting_from) = if long.chars().count() + 4 <= avail / 3 {
+            let from = (waiting > 0).then(|| head.chars().count() + 1);
+            (long, from)
+        } else {
+            (background.to_string(), None)
+        };
+        Some(Chip { mark, color, text, waiting_from })
+    }
+
+    /// Cells it takes: a space, the mark, a space, the text, a space.
+    pub fn cells(&self) -> usize {
+        self.text.chars().count() + 4
+    }
+
+    /// Its characters in their colours, from the mark on: the text in `text`, the part about
+    /// waiting sessions in their colour.
+    pub fn chars(&self, text: Rgba) -> Vec<(char, Rgba)> {
+        let mark = self.mark.chars().map(|c| (c, self.color));
+        let rest = self
+            .text
+            .chars()
+            .enumerate()
+            .map(|(i, c)| (c, if self.waiting_from.is_some_and(|w| i >= w) { WAITING } else { text }));
+        mark.chain([(' ', text)]).chain(rest).collect()
+    }
+}
+
+/// Where the chip is in the bar, in pixels: its left and right edge.
+pub fn chip_span(l: &Layout, c: &Chip) -> (f32, f32) {
+    let total = ((l.width - 2.0 * l.pad) / l.cell_w).max(0.0) as usize;
+    let x0 = l.pad + total.saturating_sub(c.cells()) as f32 * l.cell_w;
+    (x0, x0 + c.cells().min(total) as f32 * l.cell_w)
+}
+
+const WORKING: Rgba = Rgba::rgb(0x61, 0xaf, 0xef);
+const WAITING: Rgba = Rgba::rgb(0xff, 0x9e, 0x3d);
+const IDLE: Rgba = Rgba::rgb(0x80, 0x80, 0x80);
 
 /// What a message at the bottom of the window offers to do (clear messages).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,8 +343,8 @@ pub type CellSpan = ((u64, usize), (u64, usize));
 
 fn status_mark(t: &Tab) -> (&'static str, Rgba) {
     match t.status {
-        Status::Working => ("●", Rgba::rgb(0x61, 0xaf, 0xef)),
-        Status::Waiting => ("◆", Rgba::rgb(0xff, 0x9e, 0x3d)),
+        Status::Working => ("●", WORKING),
+        Status::Waiting => ("◆", WAITING),
         Status::TurnDone => ("✓", Rgba::rgb(0x98, 0xc3, 0x79)),
         Status::Idle => ("○", Rgba::rgb(0x80, 0x80, 0x80)),
         Status::Exited if t.exit_code == 0 => ("■", Rgba::rgb(0x80, 0x80, 0x80)),
@@ -306,7 +374,10 @@ fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     r.fill_px(0.0, 0.0, l.width, l.bar_h, t.bar);
     let y_pad = ((l.bar_h - l.cell_h) / 2.0).floor();
     r.set_origin(l.pad, y_pad);
-    let avail = ((l.width - 2.0 * l.pad) / l.cell_w) as usize;
+    let total = ((l.width - 2.0 * l.pad) / l.cell_w) as usize;
+    // FR-TAB-13: the chip is a layer of its own over the bar; the frame only leaves it its
+    // place, and the tabs take the rest, one cell away from it.
+    let avail = total - f.chip_cells.min(total);
     let active = f.tabs.iter().position(|x| x.id == f.active).unwrap_or(0);
     let (first, w) = tab_strip(f.tabs.len(), active, avail);
     let mut col = 0;
@@ -604,24 +675,6 @@ pub fn word_at(m: &Mirror, y: usize, x: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn mirror_of(bytes: &[u8], cols: usize, rows: usize) -> Mirror {
-        use ferma_core::{Config as TermConfig, NoScrollback, Terminal};
-        use ferma_proto::{FrameReader, Msg, TableMark, ViewInfo, encode_screen};
-        let mut t = Terminal::new(cols, rows, TermConfig::default());
-        t.advance(bytes, &mut NoScrollback);
-        let mut out = Vec::new();
-        encode_screen(&mut out, 1, &t, 0, ViewInfo::hot(&t, 0), 0..0, true, &mut TableMark::default());
-        let mut reader = FrameReader::default();
-        reader.read_from(&mut &out[..]).unwrap();
-        let (kind, payload) = reader.next_frame().unwrap().unwrap();
-        let Msg::Screen(u) = Msg::decode(kind, payload).unwrap() else { panic!() };
-        let mut m = Mirror::default();
-        m.apply(&u).unwrap();
-        m
-    }
-
     #[test]
     fn the_blinking_cursor_layer_shows_what_the_frame_would() {
         // FR-VT-11, NFR-IDLE-2: the layer's picture and place match draw()'s cursor.

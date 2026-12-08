@@ -7,7 +7,7 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSDragOperation, NSDraggingDestination,
-    NSDraggingInfo, NSEvent, NSResponder, NSTextInputClient, NSView, NSWindowDelegate,
+    NSDraggingInfo, NSEvent, NSMenu, NSResponder, NSTextInputClient, NSView, NSWindowDelegate,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange,
@@ -395,6 +395,12 @@ define_class!(
                 app::reopen();
             }
             true
+        }
+
+        /// FR-AG-9: the Dock menu lists what works or waits, in every window.
+        #[unsafe(method_id(applicationDockMenu:))]
+        fn applicationDockMenu(&self, _app: &NSApplication) -> Option<Retained<NSMenu>> {
+            super::overview::dock_menu()
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]

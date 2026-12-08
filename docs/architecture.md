@@ -395,6 +395,19 @@ has to be opened again — not reported as stopped. The row under a message is n
 Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this
 the application is built as the Ferma.app bundle with an identifier. The Dock badge is `NSApp.dockTile` (FR-AG-6).
 
+What goes on beyond the window in front (`platform::overview`) is counted when tabs, statuses or windows change, never
+on a timer. A shown window with hidden windows beside it gets a chip at the right end of its tab bar (FR-TAB-13): a
+Core Animation layer of its own, like the blinking cursor, whose picture (a pill: round ends clear in the picture, no
+mask) is made only when its text or colours change; the frame only leaves it its place, and its change draws no frame
+unless its width moves the tabs. A click opens an `NSMenu` of those sessions after the mouse event, outside the app's
+borrow (its tracking loop). The Dock menu (`applicationDockMenu:`) and the optional menu bar item (`NSStatusItem`,
+`menu_bar_icon`) list sessions working or waiting in every window (FR-AG-9); their menus are built when they open.
+
+A window draws a frame on a message of fermad only when something it shows changed: its screen, its tab bar (a hash
+of the tabs, their marks and the active one), a link under the pointer, a message. A status or a notification of a
+session in another window draws nothing: with a session of a hidden window going between working and idle every
+second, a shown window drew 11–13 frames in 10 s and now draws none.
+
 ### 6.7 Settings and About
 
 The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and `fermad` each read it.

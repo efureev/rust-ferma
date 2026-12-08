@@ -5,6 +5,7 @@ pub mod about;
 pub mod app;
 mod net;
 pub mod notify;
+pub mod overview;
 pub mod settings;
 pub mod start;
 #[cfg(feature = "appkit-tests")]

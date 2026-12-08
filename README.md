@@ -78,7 +78,9 @@ shell waiting for input is not work.
 
 ## Agents
 
-Session statuses come from the agent's hooks. `fermactl hooks print` prints a hook settings snippet
+Sessions that work or wait for input are listed in the Dock menu (a right click on the icon; also in the menu bar
+with `menu_bar_icon = true`); a window kept in the background is told at the right end of the tab bar of the window
+in front. Session statuses come from the agent's hooks. `fermactl hooks print` prints a hook settings snippet
 (UserPromptSubmit, Notification, Stop, SessionEnd) to add to the agent's settings. Outside Ferma,
 `fermactl status` does nothing and exits with code 0.
 

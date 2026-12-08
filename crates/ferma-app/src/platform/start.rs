@@ -441,6 +441,8 @@ fn debug_hooks(mtm: MainThreadMarker) {
                     "update_check" => super::update::check(),
                     "update_install" => super::update::install(),
                     "update_skip" => super::update::skip(),
+                    // FR-TAB-13: the window in front keeps its work in the background.
+                    "hide" => app::later(|a| a.hide_window()),
                     // Ferma → Quit Ferma, as Cmd+Q (FR-WIN-3).
                     "quit" => {
                         if let Some(mtm) = MainThreadMarker::new() {

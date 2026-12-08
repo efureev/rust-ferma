@@ -321,6 +321,100 @@ impl Renderer {
         (self.fonts.cell_w, self.fonts.cell_h)
     }
 
+    /// A line of text for a Core Animation layer of its own (FR-TAB-13): a `w` x `h` pixel
+    /// pill of `bg` (round ends, clear and smoothed outside) with `chars` one a cell from
+    /// `x0`, each in its colour, centred vertically. Made only when the text changes: the
+    /// frames never draw it, and the compositor needs no mask for its shape.
+    pub fn label_picture(
+        &self,
+        w: usize,
+        h: usize,
+        bg: Rgba,
+        x0: usize,
+        chars: &[(char, Rgba)],
+    ) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
+        use objc2_core_graphics::{
+            CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData,
+            CGColorSpace, CGImageAlphaInfo, CGImageByteOrderInfo,
+        };
+        if w == 0 || h == 0 || w > 4096 || h > 1024 {
+            return None;
+        }
+        let space = CGColorSpace::new_device_rgb()?;
+        let info = CGImageAlphaInfo::PremultipliedFirst.0 | CGImageByteOrderInfo::Order32Little.0;
+        // SAFETY: a null buffer makes the context own its memory; sizes are bounded above.
+        let ctx = unsafe { CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, 0, Some(&space), info) }?;
+        let stride = CGBitmapContextGetBytesPerRow(Some(&ctx));
+        let data = CGBitmapContextGetData(Some(&ctx)).cast::<u8>();
+        if data.is_null() || stride < w * 4 {
+            return None;
+        }
+        // SAFETY: the context owns stride * h bytes and lives until the end of this function.
+        let px = unsafe { std::slice::from_raw_parts_mut(data, stride * h) };
+        let [r, g, b, _] = bg.0;
+        for row in px.chunks_exact_mut(stride) {
+            for p in row[..w * 4].as_chunks_mut::<4>().0 {
+                *p = [b, g, r, 255];
+            }
+        }
+        let cell_w = self.fonts.cell_w;
+        let top = ((h as f32 - self.fonts.cell_h) / 2.0).round() as i32;
+        for (i, (ch, fg)) in chars.iter().enumerate() {
+            let mut buf = [0u8; 4];
+            let Some(ra) = self.fonts.rasterize(ch.encode_utf8(&mut buf), 0) else { continue };
+            let gx = x0 as i32 + (i as f32 * cell_w).round() as i32 + ra.left;
+            let gy = top + self.fonts.baseline.round() as i32 - ra.top;
+            for ry in 0..ra.height {
+                let y = gy + ry as i32;
+                if y < 0 || y >= h as i32 {
+                    continue;
+                }
+                for rx in 0..ra.width {
+                    let x = gx + rx as i32;
+                    if x < 0 || x >= w as i32 {
+                        continue;
+                    }
+                    let s = &ra.bgra[(ry * ra.width + rx) * 4..][..4];
+                    let a = s[3] as u32;
+                    if a == 0 {
+                        continue;
+                    }
+                    let d = &mut px[y as usize * stride + x as usize * 4..][..4];
+                    let src = if ra.colored {
+                        [s[0] as u32, s[1] as u32, s[2] as u32]
+                    } else {
+                        [fg.0[2] as u32 * a / 255, fg.0[1] as u32 * a / 255, fg.0[0] as u32 * a / 255]
+                    };
+                    for k in 0..3 {
+                        d[k] = (src[k] + d[k] as u32 * (255 - a) / 255).min(255) as u8;
+                    }
+                }
+            }
+        }
+        // The round ends: each pixel keeps the share of it inside the pill (premultiplied).
+        let r = h as f32 / 2.0;
+        for y in 0..h {
+            for x in 0..w {
+                let (px_, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                let cx = if px_ < r {
+                    r
+                } else if px_ > w as f32 - r {
+                    w as f32 - r
+                } else {
+                    continue;
+                };
+                let d = ((px_ - cx).powi(2) + (py - r).powi(2)).sqrt();
+                let cover = (r - d + 0.5).clamp(0.0, 1.0);
+                if cover < 1.0 {
+                    for c in &mut px[y * stride + x * 4..][..4] {
+                        *c = (f32::from(*c) * cover).round() as u8;
+                    }
+                }
+            }
+        }
+        CGBitmapContextCreateImage(Some(&ctx))
+    }
+
     /// Bytes of GPU memory held by the atlases.
     pub fn atlas_bytes(&self) -> usize {
         self.mask.width() * self.mask.height() + self.color.width() * self.color.height() * 4

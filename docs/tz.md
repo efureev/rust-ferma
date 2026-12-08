@@ -82,6 +82,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   list or `fermactl focus`.
 - **FR-TAB-11 (S).** Splitting a tab into panes.
 - **FR-TAB-12 (S).** Session overview panel: status, folder, duration, CPU and memory of the process tree.
+- **FR-TAB-13 (S).** Sessions of hidden windows (kept in the background) are told at the right end of the tab bar of a
+  shown window: their number, how many wait for input and the mark of the most urgent. A click lists them; Open Here
+  brings one into this window, Show Background Windows shows the hidden windows. The chip is a layer of its own: a
+  change of it draws no frame.
 
 ### 5.2 Sessions and processes
 
@@ -204,6 +208,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-6 (M).** The Dock icon badge — the number of sessions with status "waiting for input".
 - **FR-AG-7 (M).** Cmd+J jumps to the next session with status "waiting for input", cyclically.
 - **FR-AG-8 (S).** A new session in a separate git worktree with one command.
+- **FR-AG-9 (S).** The Dock menu lists the sessions waiting for input and working, of every window, shown or hidden; a
+  click shows the session. With `menu_bar_icon = true` the same list is in the menu bar, under an item with their
+  number and a dot when one waits; the item is there only while something works or waits.
 
 ### 5.7 fermactl command line
 
