@@ -467,6 +467,104 @@ fn a_hidden_window_bound_again_is_shown_nothing_when_its_active_tab_leaves() {
     assert!(marked, "the tab left in front keeps its marks");
 }
 
+/// The top row of the view once it is `want` (screens keep coming while it moves).
+fn top_until(c: &mut Conn, m: &mut Mirror, want: &str) {
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < end, "the top row never became {want:?}: {:?}", m.row_text(0));
+        if let Msg::Screen(u) = c.recv().unwrap() {
+            m.apply(&u).unwrap();
+            c.send(&Msg::FrameReady).unwrap();
+            if m.row_text(0).trim_end() == want {
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn cmd_up_and_down_walk_the_prompts_in_every_tier() {
+    // FR-HIS-8: a prompt mark every 250 rows of 3000; hot history is 100 rows, so most
+    // prompts are in the warm tier. Cmd+↑ goes up one prompt at a time, Cmd+↓ back, past the
+    // last to live.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "i=0; while [ $i -lt 3000 ]; do [ $((i % 250)) -eq 0 ] && printf '\\033]133;A\\007'; \
+                  echo row$i; i=$((i+1)); done; echo done; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "done");
+    for want in ["row2750", "row2500", "row2250", "row2000"] {
+        v.send(&Msg::PromptJump { session: id, up: true }).unwrap();
+        top_until(&mut v, &mut m, want);
+        assert!(m.row_flags(0).contains(ferma_core::RowFlags::PROMPT), "the mark comes with the row ({want})");
+    }
+    assert!(m.offset > 900, "row2000 is in the warm tier: {}", m.offset);
+    for want in ["row2250", "row2500"] {
+        v.send(&Msg::PromptJump { session: id, up: false }).unwrap();
+        top_until(&mut v, &mut m, want);
+    }
+    for _ in 0..2 {
+        v.send(&Msg::PromptJump { session: id, up: false }).unwrap();
+    }
+    let end = Instant::now() + Duration::from_secs(10);
+    while m.offset != 0 {
+        assert!(Instant::now() < end, "back to live after the last prompt");
+        if let Msg::Screen(u) = v.recv().unwrap() {
+            m.apply(&u).unwrap();
+            v.send(&Msg::FrameReady).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_command_tells_its_exit_code_and_how_long_it_ran() {
+    // FR-HIS-8: what the tooltip of a mark shows.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "printf '\\033]133;A\\007$ x\\n\\033]133;C\\007'; sleep 1; \
+                  printf '\\033]133;D;3\\007\\033]133;A\\007$ y\\n'; echo done; sleep 1; \
+                  printf '\\033]133;C\\007'; echo started; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "done");
+    let failed = ferma_core::RowFlags::PROMPT.union(ferma_core::RowFlags::DONE).union(ferma_core::RowFlags::FAILED);
+    let y = (0..m.rows).find(|&y| m.row_flags(y).contains(failed)).expect("the failed command's prompt row");
+    let waiting = (0..m.rows).find(|&y| m.row_flags(y) == ferma_core::RowFlags::PROMPT);
+    c.send(&Msg::CommandInfo { request: 9, session: id, row: m.abs_row(y) }).unwrap();
+    let (exit, millis) = loop {
+        if let Msg::CommandIs { request: 9, exit, millis } = c.recv().unwrap() {
+            break (exit, millis);
+        }
+    };
+    assert_eq!(exit, 3);
+    assert!((900..3000).contains(&millis), "{millis} ms");
+    let r = waiting.expect("the prompt after it, y not started yet");
+    c.send(&Msg::CommandInfo { request: 10, session: id, row: m.abs_row(r) }).unwrap();
+    let (exit, millis) = loop {
+        if let Msg::CommandIs { request: 10, exit, millis } = c.recv().unwrap() {
+            break (exit, millis);
+        }
+    };
+    assert_eq!((exit, millis), (i32::MIN, u32::MAX), "the next command has not started");
+    // Once y starts: running, with the time so far.
+    screen_until(&mut v, &mut m, "started");
+    let running = ferma_core::RowFlags::PROMPT.union(ferma_core::RowFlags::RUNNING);
+    assert_eq!(m.row_flags(r), running);
+    c.send(&Msg::CommandInfo { request: 11, session: id, row: m.abs_row(r) }).unwrap();
+    let (exit, millis) = loop {
+        if let Msg::CommandIs { request: 11, exit, millis } = c.recv().unwrap() {
+            break (exit, millis);
+        }
+    };
+    assert_eq!(exit, i32::MIN, "no exit code while it runs");
+    assert!(millis < 2000, "how long it has run so far: {millis} ms");
+}
+
 #[test]
 fn closing_a_busy_tab_asks_first() {
     // FR-TAB-3.

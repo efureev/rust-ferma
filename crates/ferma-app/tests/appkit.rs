@@ -182,6 +182,11 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "show_ferma_brings_a_window_back", config: "", steps: show_ferma_brings_a_window_back },
     Scenario {
+        name: "commands_are_marked_and_cmd_up_walks_them",
+        config: "",
+        steps: commands_are_marked_and_cmd_up_walks_them,
+    },
+    Scenario {
         name: "a_session_gone_from_a_menu_touches_no_window",
         config: "",
         steps: a_session_gone_from_a_menu_touches_no_window,
@@ -1292,6 +1297,53 @@ fn a_hidden_window_keeps_its_tabs_told_after_a_reconnect() -> Vec<Step> {
         until("the chip says it works", || chip().is_some_and(|c| c.0 == "● 1 in background")),
     ]);
     steps
+}
+
+fn top_row() -> String {
+    screen().first().cloned().unwrap_or_default()
+}
+
+fn commands_are_marked_and_cmd_up_walks_them() -> Vec<Step> {
+    // FR-HIS-8: two commands with OSC 133 marks, as a shell with integration prints them;
+    // the first failed with code 2, the second still runs. Cmd+↑ shows each prompt on the
+    // top row, Cmd+↓ comes back to the live screen, the mark's tooltip tells the result.
+    use ferma_core::RowFlags;
+    let failed = RowFlags::PROMPT.union(RowFlags::DONE).union(RowFlags::FAILED).raw();
+    vec![
+        until("the shell", prompt),
+        act("two commands", || {
+            type_text(
+                "printf '\\033]133;A\\007one\\n\\033]133;C\\007'; seq 1 60; \
+                 printf '\\033]133;D;2\\007\\033]133;A\\007two\\n\\033]133;C\\007'; seq 101 160\n",
+            )
+        }),
+        until("both ran", || prompt_below("160")),
+        act("Cmd+Up", || press("cmd+up")),
+        until("the running command on top", || top_row() == "two" && shown()[0].offset > 0),
+        check("its mark: running", || shown()[0].marks[0] == RowFlags::PROMPT.union(RowFlags::RUNNING).raw()),
+        act("Cmd+Up", || press("cmd+up")),
+        until("the failed command on top", || top_row() == "one"),
+        check("its mark: failed", move || shown()[0].marks[0] == failed),
+        act("the pointer over the mark", || {
+            let (_, y) = cell_px(0, 0);
+            hover(wid(), shown()[0].grid.0 / 2.0, y);
+        }),
+        until("the tooltip tells the code", || {
+            shown()[0].tip.as_deref().is_some_and(|t| t.starts_with("Exit code 2 · "))
+        }),
+        act("the pointer over the text", || {
+            let (x, y) = cell_px(2, 0);
+            hover(wid(), x, y);
+        }),
+        until("no tooltip there", || shown()[0].tip.is_none()),
+        act("Cmd+Up past the oldest", || press("cmd+up")),
+        pause(300),
+        check("stays on the oldest prompt", || top_row() == "one"),
+        act("Cmd+Down", || press("cmd+down")),
+        until("the next one", || top_row() == "two"),
+        act("Cmd+Down", || press("cmd+down")),
+        until("the live screen again", || shown()[0].offset == 0 && prompt_below("160")),
+    ]
 }
 
 fn show_ferma_brings_a_window_back() -> Vec<Step> {

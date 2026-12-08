@@ -297,6 +297,20 @@ pub fn command_tip(done: bool, failed: bool, exit: i32, millis: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_tip_of_a_mark_says_how_the_command_ended_and_how_long_it_ran() {
+        // FR-HIS-8.
+        use super::command_tip;
+        assert_eq!(command_tip(false, false, i32::MIN, u32::MAX), "Running");
+        assert_eq!(command_tip(false, false, i32::MIN, 61_000), "Running · 1 min 01 s", "the time so far");
+        assert_eq!(command_tip(true, false, 0, 420), "Done · 0.4 s");
+        assert_eq!(command_tip(true, true, 2, 12_345), "Exit code 2 · 12.3 s");
+        assert_eq!(command_tip(true, true, i32::MIN, u32::MAX), "Failed", "a mark from before a hand-over");
+        assert_eq!(command_tip(true, false, i32::MIN, u32::MAX), "Done");
+        assert_eq!(command_tip(true, false, 0, 125_000), "Done · 2 min 05 s");
+        assert_eq!(command_tip(true, false, 0, 3_780_000), "Done · 1 h 03 min");
+    }
+
     use super::*;
     use ferma_proto::{ListBuf, SessionInfo};
 

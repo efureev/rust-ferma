@@ -565,3 +565,55 @@ fn the_worker_is_idle_only_when_its_files_are_written() {
     wait_idle(&worker);
     assert!(!dir.exists(), "the deletion is still to come");
 }
+
+/// Lines with a prompt mark (OSC 133;A) every `every` lines, as a shell with integration
+/// prints them.
+fn feed_prompts(t: &mut Terminal, h: &mut History, from: usize, to: usize, every: usize) {
+    for i in from..to {
+        let mark = if i % every == 0 { "\x1b]133;A\x07" } else { "" };
+        t.advance(format!("{mark}line {i:06}\r\n").as_bytes(), h);
+    }
+}
+
+#[test]
+fn prompt_rows_are_found_in_every_tier_and_forgotten_with_their_rows() {
+    // FR-HIS-8: Cmd+↑ reaches a prompt on disk without reading it; prompts of rows the
+    // budget dropped are gone too.
+    let budgets = Budgets { warm: 64 * 1024, cold: 0, disk: false };
+    let mut h = History::new(11, temp_dir("prompts"), budgets, None);
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    feed_prompts(&mut t, &mut h, 0, 50, 10);
+    assert_eq!(h.prompt_before(25), Some(20));
+    assert_eq!(h.prompt_before(20), Some(10), "strictly before");
+    assert_eq!(h.prompt_after(20), Some(30));
+    assert_eq!(h.prompt_before(0), None);
+    assert_eq!(h.prompt_after(40), None, "row 40 is not in the history yet");
+    feed_prompts(&mut t, &mut h, 50, 200_000, 1000);
+    let (first, _) = h.range();
+    assert!(first > 1000, "the oldest rows went: {first}");
+    let oldest = h.prompt_after(0).unwrap();
+    assert!(oldest >= first && oldest.is_multiple_of(1000), "only prompts still here: {oldest}, first {first}");
+    assert!(h.prompts.len() < 200, "the index forgot the dropped ones: {}", h.prompts.len());
+    h.clear();
+    assert_eq!(h.prompt_before(u64::MAX), None, "a cleared history has no prompts");
+}
+
+#[test]
+fn prompt_rows_go_to_a_new_fermad_and_an_older_state_reads_without_them() {
+    // FR-HIS-8, FR-SES-10.
+    let dir = temp_dir("prompts-handover");
+    let mut h = History::new(12, dir.clone(), Budgets::default(), None);
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    feed_prompts(&mut t, &mut h, 0, 100, 7);
+    let state = h.hand_over();
+    let n = History::take_over(12, dir.clone(), Budgets::default(), None, &state).unwrap();
+    assert_eq!(n.prompt_before(50), Some(49));
+    assert_eq!(n.prompt_after(0), Some(7));
+    // Format 1 is format 2 without the prompts at the end.
+    let count = h.prompts.len();
+    let mut old = state[..state.len() - 4 - 8 * count].to_vec();
+    old[4] = 1;
+    let o = History::take_over(12, dir, Budgets::default(), None, &old).unwrap();
+    assert_eq!(o.range(), n.range(), "the history reads the same");
+    assert_eq!(o.prompt_before(50), None, "without its prompts");
+}

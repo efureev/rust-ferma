@@ -1095,6 +1095,7 @@ mod tests {
             notify_interval: 0.0,
             update_check: false,
             menu_bar_icon: true,
+            shell_integration: false,
             ..Config::default()
         };
         c.colors.foreground = Some([1, 2, 3]);

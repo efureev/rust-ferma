@@ -124,6 +124,11 @@ pub struct Seen {
     /// height) when shown, and which picture it holds (to tell a new one).
     pub chip_layer: Option<(f32, f32, f32, f32)>,
     pub chip_picture: usize,
+    /// FR-HIS-8: how far the view is scrolled back, the marks of commands on each row
+    /// (RowFlags::MARKS bits) and the tooltip of the view.
+    pub offset: usize,
+    pub marks: Vec<u8>,
+    pub tip: Option<String>,
 }
 
 /// Sets the size of the content of window `wid` in points, as dragging its edge does (tests).
@@ -209,6 +214,11 @@ pub fn seen() -> Vec<Seen> {
                         let (x0, x1) = draw::chip_span(&a.layout, c);
                         (format!("{} {}", c.mark, c.text), x0, x1)
                     }),
+                    offset: s.mirror.offset,
+                    marks: (0..s.mirror.rows)
+                        .map(|y| s.mirror.row_flags(y).intersection(ferma_core::RowFlags::MARKS).raw())
+                        .collect(),
+                    tip: a.view.as_ref().and_then(|v| v.toolTip()).map(|t| t.to_string()),
                 }
             })
             .collect()
