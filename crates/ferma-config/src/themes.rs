@@ -820,4 +820,65 @@ red     = '#cb4b16'
         let t = parse_itermcolors(&both, "x").unwrap();
         assert_eq!(t.background, [26, 26, 26], "the dark colours");
     }
+
+    #[test]
+    fn a_name_in_another_letter_case_is_the_same_theme() {
+        // Review, round 2: on a Mac "night owl.toml" and "Night Owl.toml" are one file; the
+        // import kept the old name, and the settings named a theme that was not found.
+        let dir = std::env::temp_dir().join(format!("ferma-themes-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (themes, downloads) = (dir.join("themes"), dir.join("Downloads"));
+        std::fs::create_dir_all(&downloads).unwrap();
+        let old = downloads.join("night owl.toml");
+        std::fs::write(&old, ALACRITTY).unwrap();
+        assert_eq!(import_into(&themes, &old).unwrap(), "night owl");
+        let new = downloads.join("Night Owl.toml");
+        let _ = std::fs::remove_file(&old);
+        std::fs::write(&new, ALACRITTY.replace("#fdf6e3", "#102030")).unwrap();
+        assert_eq!(import_into(&themes, &new).unwrap(), "Night Owl");
+        let t = find_in(&themes, "Night Owl").expect("the name the settings get");
+        assert_eq!(t.background, [0x10, 0x20, 0x30]);
+        assert_eq!(list_in(&themes).len(), BUILTIN.len() + 1, "one theme of that name");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn importing_a_file_of_the_folder_drops_its_other_format() {
+        // Review, round 2: the file already in the folder skipped the removal of the other one.
+        let dir = std::env::temp_dir().join(format!("ferma-themes-inside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let themes = dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("Mine.itermcolors"), full_iterm()).unwrap();
+        let toml = themes.join("Mine.toml");
+        std::fs::write(&toml, ALACRITTY).unwrap();
+        assert_eq!(import_into(&themes, &toml).unwrap(), "Mine");
+        assert!(!themes.join("Mine.itermcolors").exists());
+        assert_eq!(find_in(&themes, "Mine").unwrap().background, [0xfd, 0xf6, 0xe3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dotted_keys_may_start_at_the_top() {
+        // Review, round 2: colors.primary.background = … outside any section.
+        let text = "colors.primary.background = '#102030'\ncolors.primary.foreground = '#f0f0f0'\n\
+                    colors.normal = { black = '#000000', red = '#110000', green = '#001100', yellow = '#111100', \
+                    blue = '#000011', magenta = '#110011', cyan = '#001111', white = '#eeeeee' }\n";
+        let t = parse_alacritty(text, "x").unwrap();
+        assert_eq!((t.background, t.palette[4]), ([0x10, 0x20, 0x30], [0, 0, 0x11]));
+    }
+
+    #[test]
+    fn a_file_that_is_no_theme_is_not_offered() {
+        // Review, round 2: chosen in the list it silently fell back to Ferma Dark.
+        let dir = std::env::temp_dir().join(format!("ferma-themes-junk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let themes = dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::write(themes.join("notes.toml"), "[window]\nopacity = 0.9\n").unwrap();
+        std::fs::write(themes.join("Good.toml"), ALACRITTY).unwrap();
+        let ids: Vec<String> = list_in(&themes).into_iter().map(|e| e.id).collect();
+        assert!(ids.contains(&"Good".to_string()) && !ids.contains(&"notes".to_string()), "{ids:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
