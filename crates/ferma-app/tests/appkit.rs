@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferma_app::platform::testing::{
-    SavedPasteboard, Step, act, answer_modal, check, click, clipboard, cmd_click, cmd_hover, drag, drive, hover,
-    modal_open, modifiers, pause, scroll, set_clipboard, type_text, until,
+    SavedPasteboard, Step, act, answer_modal, answer_modal_button, check, click, clipboard, cmd_click, cmd_hover, drag,
+    drive, hover, modal_open, modifiers, pause, scroll, set_clipboard, type_text, until,
 };
 use ferma_app::platform::{app, start};
 use ferma_app::theme::Theme;
@@ -32,11 +32,7 @@ struct Scenario {
 const SCENARIOS: &[Scenario] = &[
     Scenario { name: "tabs_open_switch_and_close", config: "", steps: tabs_open_switch_and_close },
     Scenario { name: "a_busy_tab_asks_before_it_closes", config: "", steps: a_busy_tab_asks_before_it_closes },
-    Scenario {
-        name: "windows_take_merge_and_give_back_tabs",
-        config: "",
-        steps: windows_take_merge_and_give_back_tabs,
-    },
+    Scenario { name: "windows_take_and_merge_tabs", config: "", steps: windows_take_and_merge_tabs },
     Scenario {
         name: "key_bindings_come_before_the_menu",
         config: "[keys]\n\"cmd+k\" = \"new_tab\"\n\"cmd+t\" = \"none\"\n\n",
@@ -62,7 +58,29 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "paste_reaches_the_program", config: "", steps: paste_reaches_the_program },
     Scenario { name: "tab_bar_click_rename_and_close", config: "", steps: tab_bar_click_rename_and_close },
     Scenario { name: "font_size_keys", config: "font_size = 13\n", steps: font_size_keys },
-    Scenario { name: "the_last_window_hides_and_comes_back", config: "", steps: the_last_window_hides_and_comes_back },
+    Scenario {
+        name: "the_last_window_closed_with_nothing_running_quits",
+        config: "",
+        steps: the_last_window_closed_with_nothing_running_quits,
+    },
+    Scenario {
+        name: "a_window_with_work_asks_and_can_keep_it_running",
+        config: "",
+        steps: a_window_with_work_asks_and_can_keep_it_running,
+    },
+    Scenario { name: "cmd_w_on_the_last_tab_quits", config: "", steps: cmd_w_on_the_last_tab_quits },
+    Scenario { name: "exit_in_the_last_tab_quits", config: "", steps: exit_in_the_last_tab_quits },
+    Scenario { name: "cmd_q_with_nothing_running_quits", config: "", steps: cmd_q_with_nothing_running_quits },
+    Scenario {
+        name: "cmd_q_with_a_job_in_the_background_asks",
+        config: "",
+        steps: cmd_q_with_a_job_in_the_background_asks,
+    },
+    Scenario {
+        name: "the_dock_icon_brings_back_the_window_with_the_work",
+        config: "",
+        steps: the_dock_icon_brings_back_the_window_with_the_work,
+    },
     Scenario { name: "cmd_j_goes_to_waiting_tabs", config: "", steps: cmd_j_goes_to_waiting_tabs },
     Scenario { name: "the_wheel_scrolls_through_history", config: "", steps: the_wheel_scrolls_through_history },
     Scenario { name: "the_window_rests_and_wakes_up", config: "", steps: the_window_rests_and_wakes_up },
@@ -235,8 +253,9 @@ fn a_busy_tab_asks_before_it_closes() -> Vec<Step> {
     ]
 }
 
-fn windows_take_merge_and_give_back_tabs() -> Vec<Step> {
-    // FR-WIN-3, FR-WIN-4: tabs move between windows, no session ends or starts on the way.
+fn windows_take_and_merge_tabs() -> Vec<Step> {
+    // FR-WIN-4: tabs move between windows, no session ends or starts on the way; FR-WIN-3:
+    // a window closed goes with its tabs.
     let total = || shown().iter().map(|w| w.tabs.len()).sum::<usize>();
     vec![
         until("the first window", || shown().len() == 1 && tabs().len() == 1),
@@ -250,8 +269,8 @@ fn windows_take_merge_and_give_back_tabs() -> Vec<Step> {
             let second = shown().iter().map(|w| w.wid).max().unwrap();
             app::request_close(second);
         }),
-        until("its tab is back in the first", move || shown().len() == 1 && tabs().len() == 2),
-        check("both sessions live", move || total() == 2),
+        until("it goes with its tab, the first keeps its own", move || shown().len() == 1 && total() == 1),
+        check("Ferma stays: a session is left", || !app::quitting() && !modal_open()),
     ]
 }
 
@@ -429,16 +448,135 @@ fn font_size_keys() -> Vec<Step> {
     ]
 }
 
-fn the_last_window_hides_and_comes_back() -> Vec<Step> {
-    // FR-WIN-3: closing the last window keeps its tabs; the Dock icon brings it back.
+fn the_last_window_closed_with_nothing_running_quits() -> Vec<Step> {
+    // FR-WIN-3: the close button ends the window's idle shell without a question, and with
+    // no session left Ferma quits.
     vec![
         until("the first tab", || tabs().len() == 1),
         act("close the window", || app::request_close(wid())),
+        until("Ferma quits", app::quitting),
+        check("without a question", || !modal_open()),
+    ]
+}
+
+fn a_window_with_work_asks_and_can_keep_it_running() -> Vec<Step> {
+    // FR-WIN-3: work in the window asks first: Cancel keeps all, Keep in Background hides
+    // the window with the work going on and the Dock icon brings it back, End and Close
+    // ends it, and with no session left Ferma quits.
+    vec![
+        until("the prompt", prompt),
+        act("start sleep", || type_text("sleep 100\n")),
+        pause(800),
+        act("close the window, two clicks", || {
+            app::request_close(wid());
+            app::request_close(wid());
+        }),
+        until("the question", modal_open),
+        act("Cancel", || answer_modal_button(2)),
+        until("the question is gone", || !modal_open()),
+        pause(600),
+        check("one question for two clicks", || !modal_open()),
+        check("the window stays with its tab", || shown().len() == 1 && tabs().len() == 1),
+        act("close the window again", || app::request_close(wid())),
+        until("the question", modal_open),
+        act("Keep in Background", || answer_modal_button(1)),
         until("no window shown, the tab kept", || shown().is_empty() && app::seen()[0].tabs.len() == 1),
+        check("Ferma stays in the Dock", || !app::quitting()),
         act("click the Dock icon", || {
             app::with(|a| a.show_window());
         }),
         until("the window is back with its tab", || shown().len() == 1 && tabs().len() == 1),
+        act("close the window once more", || app::request_close(wid())),
+        until("the question", modal_open),
+        act("End and Close", || answer_modal_button(0)),
+        until("Ferma quits", app::quitting),
+    ]
+}
+
+fn cmd_w_on_the_last_tab_quits() -> Vec<Step> {
+    // FR-TAB-3, FR-WIN-3: the last tab with nothing running closes without a question, and
+    // with no session left Ferma quits instead of keeping an empty window.
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("Cmd+W", || press("cmd+w")),
+        until("Ferma quits", app::quitting),
+        check("without a question", || !modal_open()),
+    ]
+}
+
+fn exit_in_the_last_tab_quits() -> Vec<Step> {
+    // FR-SES-5, FR-WIN-3: exit in the last shell closes its tab, and Ferma quits.
+    vec![until("the prompt", prompt), act("exit", || type_text("exit\n")), until("Ferma quits", app::quitting)]
+}
+
+fn cmd_q_with_nothing_running_quits() -> Vec<Step> {
+    // FR-WIN-3: Cmd+Q with idle shells only ends them all without a question.
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("Cmd+T", || press("cmd+t")),
+        until("two tabs", || tabs().len() == 2),
+        act("Cmd+Q", || press("cmd+q")),
+        until("Ferma quits", app::quitting),
+        check("without a question", || !modal_open()),
+    ]
+}
+
+fn the_dock_icon_brings_back_the_window_with_the_work() -> Vec<Step> {
+    // ADR-0014 (review): Cmd+Q, Keep in Background with an idle window and a window with work:
+    // the idle one goes for good, and the Dock icon shows the one with the work.
+    thread_local! {
+        static WORK: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    vec![
+        until("the first window", || shown().len() == 1 && tabs().len() == 1),
+        act("New Window", || app::open_new_window(0)),
+        until("two windows", || shown().len() == 2 && shown().iter().all(|w| w.tabs.len() == 1)),
+        pause(1100),
+        act("a job in the background in the new window's tab", || {
+            let second = shown().into_iter().max_by_key(|w| w.wid).unwrap();
+            WORK.set(second.tabs[0]);
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            c.send(&ferma_proto::Msg::Input { session: WORK.get(), bytes: b"sleep 100 &\n" }).unwrap();
+        }),
+        pause(800),
+        act("Cmd+Q", || press("cmd+q")),
+        until("the question", modal_open),
+        act("Keep in Background", || answer_modal_button(1)),
+        until("no window shown, one window left with the work", || {
+            shown().is_empty() && app::seen().len() == 1 && app::seen()[0].tabs == vec![WORK.get()]
+        }),
+        check("Ferma stays in the Dock", || !app::quitting()),
+        act("click the Dock icon", app::reopen),
+        until("the window with the work is back", || shown().len() == 1 && tabs() == vec![WORK.get()]),
+    ]
+}
+
+fn cmd_q_with_a_job_in_the_background_asks() -> Vec<Step> {
+    // FR-WIN-3, FR-TAB-3: a job in the background is work: Cmd+Q asks; Keep in Background
+    // ends the idle tab, hides the window and keeps Ferma in the Dock; End and Quit quits.
+    vec![
+        until("the prompt", prompt),
+        act("Cmd+T", || press("cmd+t")),
+        until("two tabs", || tabs().len() == 2),
+        until("the prompt in the new tab", prompt),
+        act("a job in the background", || type_text("sleep 100 &\n")),
+        pause(800),
+        act("Cmd+Q", || press("cmd+q")),
+        until("the question", modal_open),
+        act("Keep in Background", || answer_modal_button(1)),
+        until("the window hides, only the tab with the job left", || {
+            shown().is_empty() && app::seen()[0].tabs.len() == 1
+        }),
+        check("Ferma stays in the Dock", || !app::quitting()),
+        act("click the Dock icon", || {
+            app::with(|a| a.show_window());
+        }),
+        until("the window is back", || shown().len() == 1),
+        act("Cmd+Q again", || press("cmd+q")),
+        until("the question", modal_open),
+        act("End and Quit", || answer_modal_button(0)),
+        until("Ferma quits", app::quitting),
     ]
 }
 
@@ -925,6 +1063,10 @@ fn a_bell_flashes_its_tab() -> Vec<Step> {
             type_text("sleep 1; printf '\\a'\n");
             app::request_close(wid());
         }),
+        // FR-WIN-3: the sleep is work, so the window asks; the BEL comes to a window kept in
+        // the background.
+        until("the question", modal_open),
+        act("Keep in Background", || answer_modal_button(1)),
         until("no window shown", || shown().is_empty()),
         act("note the frames", || MARK.set((frames(), beeps()))),
     ];

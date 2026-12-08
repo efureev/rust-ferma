@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferma_client::Conn;
-use ferma_proto::{ClientKind, Event, ListBuf, Mirror, Msg, Status, VERSION};
+use ferma_proto::{ClientKind, EndHow, Event, ListBuf, Mirror, Msg, Status, VERSION};
 
 struct Daemon {
     child: Child,
@@ -1949,4 +1949,151 @@ fn a_disk_failure_goes_away_with_its_tab() {
     assert!(wait(&mut w, ferma_proto::Notice::HistoryDiskFailed, &mut id), "the failure is told");
     w.send(&Msg::TabClose { session: id, force: true }).unwrap();
     assert!(wait(&mut w, ferma_proto::Notice::HistoryDiskRetried, &mut id), "and goes with its tab");
+}
+
+/// What `End` answers: the work it found, or that it is done.
+fn end_answer(c: &mut Conn) -> Result<(bool, bool), Vec<String>> {
+    loop {
+        match c.recv().unwrap() {
+            Msg::ConfirmEnd { what, .. } => return Err(what.strs().map(|s| s.unwrap().to_string()).collect()),
+            Msg::Ended { all, kept } => return Ok((all, kept)),
+            _ => {}
+        }
+    }
+}
+
+/// Reads up to a `Stats` answer; true when `NoSessions` came on the way.
+fn heard_no_sessions(c: &mut Conn) -> bool {
+    c.send(&Msg::Stats).unwrap();
+    let mut heard = false;
+    loop {
+        match c.recv().unwrap() {
+            Msg::NoSessions => heard = true,
+            Msg::Counters(_) => return heard,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_job_in_the_background_is_work_too() {
+    // FR-TAB-3: `cmd &` ends with its session, so closing the tab asks first.
+    let d = Daemon::start(&[]);
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    w.send(&Msg::Input { session: id, bytes: b"sleep 30 &\r" }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    w.send(&Msg::TabClose { session: id, force: false }).unwrap();
+    loop {
+        match w.recv().unwrap() {
+            Msg::ConfirmClose { what, .. } => {
+                assert_eq!(what, "sleep (in the background)");
+                break;
+            }
+            Msg::SessionEvent { event: Event::Closed, .. } => panic!("closed without asking"),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn closing_a_window_asks_about_work_and_can_keep_it_running() {
+    // FR-WIN-3: the close button ends the tabs of its window; with work it asks first, and
+    // "keep in background" ends only the tabs with nothing running.
+    let d = Daemon::start(&[]);
+    let (mut w, (_, first, _, _)) = attach(&d, 0);
+    w.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    let (_, busy, _, _) = win_state_until(&mut w, |s| s.3.len() == 2);
+    w.send(&Msg::Input { session: busy, bytes: b"sleep 30\r" }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    w.send(&Msg::End { all: false, how: EndHow::Ask }).unwrap();
+    assert_eq!(end_answer(&mut w), Err(vec!["sleep".to_string()]), "nothing ends before the answer");
+    w.send(&Msg::End { all: false, how: EndHow::KeepBusy }).unwrap();
+    assert_eq!(end_answer(&mut w), Ok((false, true)));
+    let (_, _, _, left) = win_state_until(&mut w, |s| s.3.len() == 1);
+    assert_eq!(left, vec![busy], "tab {first} had nothing running and ended");
+    assert!(!heard_no_sessions(&mut w), "the sleep goes on");
+}
+
+#[test]
+fn quitting_ends_everything_or_keeps_the_work() {
+    // FR-WIN-3: Cmd+Q asks about work in any window; "keep in background" ends the rest,
+    // "end" ends all, and the windows hear that no session is left.
+    let d = Daemon::start(&[]);
+    let (mut a, (_, idle, _, _)) = attach(&d, 0);
+    let (mut b, (_, busy, _, _)) = attach(&d, 0);
+    b.send(&Msg::Input { session: busy, bytes: b"sleep 30\r" }).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    a.send(&Msg::End { all: true, how: EndHow::Ask }).unwrap();
+    assert_eq!(end_answer(&mut a), Err(vec!["sleep".to_string()]));
+    a.send(&Msg::End { all: true, how: EndHow::KeepBusy }).unwrap();
+    assert_eq!(end_answer(&mut a), Ok((true, true)));
+    let mut ctl = d.conn(ClientKind::Ctl);
+    wait_for("the idle shell to go", Duration::from_secs(5), || {
+        list(&mut ctl).iter().map(|r| r.id).collect::<Vec<_>>() == vec![busy]
+    });
+    assert!(!heard_no_sessions(&mut b), "tab {idle} ended, the sleep goes on");
+    a.send(&Msg::End { all: true, how: EndHow::Force }).unwrap();
+    let mut heard = false;
+    loop {
+        match a.recv().unwrap() {
+            Msg::NoSessions => heard = true,
+            Msg::Ended { all, kept } => {
+                assert_eq!((all, kept), (true, false));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(heard && heard_no_sessions(&mut b), "every window hears that no session is left");
+}
+
+#[test]
+fn only_the_last_closed_session_tells_the_windows_to_quit() {
+    // FR-WIN-3: a tab closed while another session lives says nothing; the last one does.
+    let d = Daemon::start(&[]);
+    let (mut a, (_, ta, _, _)) = attach(&d, 0);
+    let (mut b, (_, tb, _, _)) = attach(&d, 0);
+    a.send(&Msg::TabClose { session: ta, force: false }).unwrap();
+    win_state_until(&mut a, |s| s.3.is_empty());
+    assert!(!heard_no_sessions(&mut a) && !heard_no_sessions(&mut b), "{tb} still runs");
+    b.send(&Msg::TabClose { session: tb, force: false }).unwrap();
+    assert!(heard_no_sessions(&mut b) && heard_no_sessions(&mut a));
+}
+
+#[test]
+fn a_shutdown_does_not_tell_the_windows_to_quit() {
+    // `fermactl shutdown` ends every session, but the window stays and says fermad stopped
+    // (NFR-REL-7): it may start it again.
+    let d = Daemon::start(&[]);
+    let (mut w, _) = attach(&d, 0);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    ctl.send(&Msg::Shutdown).unwrap();
+    while let Ok(m) = w.recv() {
+        assert!(!matches!(m, Msg::NoSessions), "a shutdown is not the user closing the last tab");
+    }
+}
+
+#[test]
+fn a_prompt_helper_is_not_work() {
+    // FR-TAB-3 (review): powerlevel10k keeps gitstatusd beside the shell under the name
+    // gitstatusd-darwin-arm64; an idle shell with it closes without a question.
+    let d = Daemon::start(&[]);
+    let helper = d.dir.join("gitstatusd-darwin-arm64");
+    std::fs::copy("/bin/sleep", &helper).unwrap();
+    // A copy of a system program runs only signed again (ad hoc).
+    let signed = Command::new("codesign").args(["-f", "-s", "-"]).arg(&helper).stderr(Stdio::null()).status();
+    assert!(signed.unwrap().success());
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    let line = format!("{} 30 &\r", helper.display());
+    w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+    let pattern = helper.display().to_string();
+    wait_for("the helper to run", Duration::from_secs(5), || !pids_of(&pattern).is_empty());
+    w.send(&Msg::TabClose { session: id, force: false }).unwrap();
+    loop {
+        match w.recv().unwrap() {
+            Msg::ConfirmClose { what, .. } => panic!("asked about {what}"),
+            Msg::SessionEvent { event: Event::Closed, .. } => break,
+            _ => {}
+        }
+    }
 }

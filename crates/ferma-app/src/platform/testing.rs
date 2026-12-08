@@ -60,6 +60,8 @@ fn finish(code: i32) -> ! {
 /// Runs the steps after the app starts its run loop; the process exits with 0 when all
 /// of them pass and with 1 at the first that does not.
 pub fn drive(steps: Vec<Step>) {
+    // A quit is what some scenarios wait for; it must not end the test process.
+    app::hold_quit();
     DRIVER.with(|d| *d.borrow_mut() = Some(Driver { steps: steps.into(), since: Instant::now() }));
     let block = block2::RcBlock::new(|_| tick());
     // SAFETY: the block captures nothing, and the timer is added to the main run loop
@@ -130,6 +132,12 @@ fn fail(why: &str) -> ! {
 /// A modal dialog is open (NSAlert of a confirmation).
 pub fn modal_open() -> bool {
     MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).modalWindow().is_some())
+}
+
+/// Answers the open modal dialog with its button number `n`, from 0 (a three-button question).
+pub fn answer_modal_button(n: isize) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    NSApplication::sharedApplication(mtm).stopModalWithCode(NSAlertFirstButtonReturn + n);
 }
 
 /// Answers the open modal dialog with its first button (`true`) or its second.

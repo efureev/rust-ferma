@@ -60,6 +60,12 @@ mod tests {
             Msg::WindowAttach { window: 0, adopt: 7, cols: 80, rows: 24 },
             Msg::TabToWindow { session: 7, window: 2, index: 1 },
             Msg::WindowClose { into: 1 },
+            Msg::End { all: false, how: EndHow::Ask },
+            Msg::End { all: true, how: EndHow::KeepBusy },
+            Msg::End { all: true, how: EndHow::Force },
+            Msg::ConfirmEnd { all: true, what: argv.as_list() },
+            Msg::Ended { all: false, kept: true },
+            Msg::NoSessions,
             Msg::Error { text: "нет такой сессии" },
         ];
         for m in &msgs {
