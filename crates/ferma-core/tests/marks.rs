@@ -172,7 +172,11 @@ fn after_a_cleared_screen_a_result_does_not_reach_an_older_prompt() {
     feed(&mut t, &format!("{A}$ "));
     t.drain_events().for_each(drop);
     feed(&mut t, "\x1b[H\x1b[2J$ ");
-    assert_eq!(t.drain_events().collect::<Vec<_>>(), [Event::PromptsErased(6)], "the prompts on the screen went");
+    assert_eq!(
+        t.drain_events().collect::<Vec<_>>(),
+        [Event::PromptsErased { count: 6, newest: true }],
+        "the prompts on the screen went"
+    );
     feed(&mut t, &format!("false\r\n{C}{}", d(1)));
     let history: Vec<u8> = (0..t.history_len()).map(|i| marks(t.history_row_flags(i))).collect();
     assert!(
@@ -209,4 +213,72 @@ fn a_prompt_after_output_that_fills_its_row_starts_on_the_next_row() {
     let mut t = term_with_history(10, 6, 100);
     feed(&mut t, &format!("{}{A}\r$ x\r\n{C}{}", "0".repeat(10), d(0)));
     assert_eq!(marks(t.row_flags(0)), RowFlags::PROMPT.union(RowFlags::DONE).raw());
+}
+
+#[test]
+fn erasing_older_prompts_below_the_prompt_keeps_its_command_marked() {
+    // Review: zsh drew its prompt at the top (after printf '\e[H') and its ED 0 erased the old
+    // prompts below; those were taken for the newest, and false got no mark.
+    let mut t = term_with_history(20, 8, 100);
+    feed(&mut t, &format!("x\r\n{A}$ true\r\n{C}{}{A}$ echo hi\r\n{C}hi\r\n{}", d(0), d(0)));
+    // The output of printf '\e[H', then the prompt as zsh draws it.
+    feed(&mut t, &format!("\x1b[H{A}$ \x1b[J"));
+    let events: Vec<Event> = t.drain_events().collect();
+    assert!(events.contains(&Event::PromptsErased { count: 2, newest: false }), "{events:?}");
+    feed(&mut t, &format!("false\r\n{C}{}{A}$ ", d(1)));
+    assert_eq!(
+        marks(t.row_flags(0)),
+        RowFlags::PROMPT.union(RowFlags::DONE).union(RowFlags::FAILED).raw(),
+        "false failed"
+    );
+    // The same with ED 1 above a prompt on the last row.
+    let mut t = term_with_history(20, 4, 100);
+    feed(&mut t, &format!("{A}$ a\r\n{C}{}{A}$ b\r\n{C}{}\x1b[4;1H{A}$ \x1b[1J", d(0), d(0)));
+    let events: Vec<Event> = t.drain_events().collect();
+    assert!(events.contains(&Event::PromptsErased { count: 2, newest: false }), "{events:?}");
+    feed(&mut t, &format!("x{C}{}", d(4)));
+    assert_eq!(marks(t.row_flags(3)), RowFlags::PROMPT.union(RowFlags::DONE).union(RowFlags::FAILED).raw());
+}
+
+#[test]
+fn a_restored_terminal_keeps_the_state_of_its_marks() {
+    // Review: after a hand-over C and D reached the old empty prompt again (the cut was lost),
+    // and a prompt waiting for its row lost its mark.
+    let mut t = term_with_history(20, 6, 100);
+    for _ in 0..8 {
+        feed(&mut t, &format!("{A}$ \r\n"));
+    }
+    feed(&mut t, &format!("{A}$ \x1b[H\x1b[2J$ "));
+    let mut r = Terminal::restore(
+        ferma_core::Config { max_history: 100, ..ferma_core::Config::default() },
+        &t.snapshot(),
+        &mut NoScrollback,
+    )
+    .unwrap();
+    feed(&mut r, &format!("false\r\n{C}{}", d(1)));
+    let all = all_marks(&r);
+    assert!(all.iter().all(|&m| m == 0 || m == RowFlags::PROMPT.raw()), "no result anywhere: {all:?}");
+    // A waiting for its row.
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, &format!("{}{A}", "0".repeat(10)));
+    let mut r = Terminal::restore(
+        ferma_core::Config { max_history: 100, ..ferma_core::Config::default() },
+        &t.snapshot(),
+        &mut NoScrollback,
+    )
+    .unwrap();
+    feed(&mut r, "$ x");
+    assert_eq!(marks(r.row_flags(1)), RowFlags::PROMPT.raw(), "the prompt is on its own row");
+    // A snapshot of format 1 (without that state) is still read.
+    let mut old = t.snapshot();
+    old[4] = 1;
+    old.pop();
+    assert!(
+        Terminal::restore(
+            ferma_core::Config { max_history: 100, ..ferma_core::Config::default() },
+            &old,
+            &mut NoScrollback
+        )
+        .is_some()
+    );
 }

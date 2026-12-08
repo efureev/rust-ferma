@@ -698,6 +698,84 @@ fn records_follow_their_prompts_when_the_screen_is_erased() {
 }
 
 #[test]
+fn records_stay_with_their_prompts_when_older_ones_are_erased_or_a_prompt_waits() {
+    // Review: an ED 0 below a prompt drawn at the top took the newest record, the one of the
+    // prompt that stays; and a prompt waiting for its row (output filled the last one) was
+    // not counted, so the oldest record went.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let a = |s: &str| format!("\\033]133;A\\007{s}");
+    let script = format!(
+        "printf 'x\\n{}\\n\\033]133;C\\007\\033]133;D;5\\007{}\\n\\033]133;C\\007\\033]133;D;6\\007'; \
+         printf '\\033[H{}\\033[J\\n\\033]133;C\\007\\033]133;D;7\\007{}\\n\\033]133;C\\0070123456789\\033]133;D;0\\007\\033]133;A\\007'; \
+         sleep 0.5; printf '$ \\n'; echo done; sleep 60",
+        a("$ a"),
+        a("$ b"),
+        a("$ c"),
+        a("$ d"),
+    );
+    let id = new_session(&mut c, &["sh", "-c", &script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 10, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "done");
+    let ask = |c: &mut Conn, request: u32, text: &str, m: &Mirror| {
+        let y = (0..m.rows).find(|&y| m.row_text(y).trim_end() == text).unwrap_or_else(|| panic!("no row {text}"));
+        c.send(&Msg::CommandInfo { request, session: id, row: m.abs_row(y) }).unwrap();
+        loop {
+            if let Msg::CommandIs { request: r, exit, .. } = c.recv().unwrap()
+                && r == request
+            {
+                break exit;
+            }
+        }
+    };
+    assert_eq!(ask(&mut c, 1, "$ c", &m), 7, "c drawn at the top keeps its record");
+    assert_eq!(ask(&mut c, 2, "$ d", &m), 0, "d, whose output filled its row");
+}
+
+#[test]
+fn bash_keeps_prompt_commands_of_any_shape() {
+    // Review: PROMPT_COMMAND was cut at semicolons and joined again: a trailing ; or &, or
+    // if ... fi over lines, became a syntax error at every prompt.
+    let d = Daemon::start(&[]);
+    let rc = d.dir.join("bashrc");
+    std::fs::write(
+        &rc,
+        format!(
+            "PS1='$ '\nPROMPT_COMMAND='history -a; history -c; history -r; '\neval \"$(cat {}/shell/ferma.bash)\"\n\
+             PROMPT_COMMAND+=$'\\nif true; then\\n :\\nfi'\nPROMPT_COMMAND=\"$PROMPT_COMMAND; true &\"\n",
+            env!("CARGO_MANIFEST_DIR"),
+        ),
+    )
+    .unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/bash", "--rcfile", rc.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for (keys, wait) in [(&b":\r"[..], "$ :"), (b"false\r", "$ false"), (b"\r", ""), (b"true\r", "$ true")] {
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        if !wait.is_empty() {
+            screen_until(&mut v, &mut m, wait);
+        }
+    }
+    c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+    let text = screen_until(&mut v, &mut m, "\nend");
+    assert!(!text.contains("syntax error"), "{text}");
+    let marks = |y: usize| m.row_flags(y).intersection(ferma_core::RowFlags::MARKS);
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let rows: Vec<(String, ferma_core::RowFlags)> =
+        (0..m.rows).map(|y| (m.row_text(y), marks(y))).filter(|(t, _)| t.starts_with('$')).collect();
+    let of = |text: &str| rows.iter().filter(|(t, _)| t.trim_end() == text).map(|r| r.1).collect::<Vec<_>>();
+    assert_eq!(of("$ false"), [p.union(done).union(failed)], "{text}\n{rows:?}");
+    assert_eq!(of("$ true"), [p.union(done)], "{rows:?}");
+    assert!(of("$").iter().all(|&f| f == p), "{rows:?}");
+}
+
+#[test]
 fn the_shell_folder_comes_back_for_a_new_tab() {
     // Review: the folder was written once a fermad; a cleaner that removed it left new zsh
     // tabs with a ZDOTDIR that has no .zshenv, and zsh then skips the user's own files.
