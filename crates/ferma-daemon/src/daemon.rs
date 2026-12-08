@@ -911,6 +911,14 @@ impl Daemon {
                     self.attach_window(slot, window, 0);
                     self.last_window = last;
                     self.window_state_dirty = true;
+                } else {
+                    // Its group is gone (this fermad started afresh, the sessions were lost;
+                    // its number may now be another window's): the window hears it has no
+                    // tabs and goes, instead of telling of sessions that are no more.
+                    self.fill_ids(&[]);
+                    if let Some(c) = self.clients[slot].as_mut() {
+                        c.send(&Msg::WindowState { window, active: 0, unclaimed: 0, tabs: self.list.as_list() });
+                    }
                 }
             }
             Msg::TabNew { cols, rows } => {

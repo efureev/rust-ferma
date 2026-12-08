@@ -587,7 +587,8 @@ fn set_badge(apps: &mut Apps) {
     let (mut working, mut waiting) = (0, 0);
     // In hidden windows: sessions, of them waiting, working, done with a turn.
     let mut bg = (0, 0, 0, 0);
-    for a in apps.iter().flatten() {
+    // A window that lost fermad knows nothing true of its tabs: it is not counted.
+    for a in apps.iter().flatten().filter(|a| a.connected) {
         let hidden = a.window.is_some() && !a.window_shown;
         for t in &a.shared.lock().unwrap().tabs {
             let (w, k) = (t.status == Status::Waiting, t.status == Status::Working);
@@ -614,7 +615,7 @@ pub fn background_tabs(wid: usize) -> Vec<super::overview::Item> {
         let Ok(apps) = c.try_borrow() else { return Vec::new() };
         apps.iter()
             .flatten()
-            .filter(|a| a.wid != wid && a.window.is_some() && !a.window_shown)
+            .filter(|a| a.wid != wid && a.connected && a.window.is_some() && !a.window_shown)
             .flat_map(|a| a.items())
             .collect()
     })
@@ -626,6 +627,7 @@ pub fn live_tabs() -> Vec<super::overview::Item> {
         let Ok(apps) = c.try_borrow() else { return Vec::new() };
         apps.iter()
             .flatten()
+            .filter(|a| a.connected)
             .flat_map(|a| a.items())
             .filter(|i| matches!(i.status, Status::Working | Status::Waiting))
             .collect()
@@ -812,6 +814,8 @@ pub struct App {
     bg_counts: (usize, usize, usize, usize),
     /// What the tab bar showed in the last tab list (bar_hash).
     bar_hash: u64,
+    /// A connection to fermad is being sought (`reconnect`).
+    reconnecting: bool,
     chip: Option<draw::Chip>,
     /// FR-VT-12: tabs whose mark flashes after a BEL.
     bell_flash: Vec<u32>,
@@ -922,6 +926,7 @@ impl App {
             hover_tab: None,
             bg_counts: (0, 0, 0, 0),
             bar_hash: 0,
+            reconnecting: false,
             chip: None,
             bell_flash: Vec::new(),
             banner_press: false,
@@ -973,6 +978,7 @@ impl App {
         // or a new fermad took them over and will tell again what still fails.
         self.banners.clear(draw::Topic::History);
         self.banners.say(Banner::with(draw::Topic::Connection, "fermad restarted; connecting to it again…", &[]));
+        self.reconnecting = true;
         let wid = self.wid;
         let _ = std::thread::Builder::new().name("ferma-reconnect".into()).spawn(move || {
             let socket = ferma_client::socket_path();
@@ -1003,6 +1009,7 @@ impl App {
     /// The end of waiting for fermad: connected, or not (with what fermad said if it answered
     /// and refused this window).
     fn reconnected(&mut self, conn: Result<ferma_client::Conn, Option<String>>) {
+        self.reconnecting = false;
         let (conn, refused) = match conn {
             Ok(c) => (Some(c), None),
             Err(r) => (None, r),
@@ -1024,6 +1031,16 @@ impl App {
         self.writer = writer;
         super::net::spawn(conn, std::sync::Arc::clone(&self.shared), self.wid);
         self.connected = true;
+        // fermad is back (started from this window, say): the windows that gave up on it
+        // connect too; a hidden one then hears whether its tabs are still there.
+        later_global(|apps| {
+            for a in apps.iter_mut().flatten() {
+                if !a.connected && !a.reconnecting {
+                    a.reconnect();
+                }
+            }
+            set_badge(apps);
+        });
         self.banners.clear(draw::Topic::Connection);
         self.send(&Msg::Appearance { dark: self.system_dark });
         if self.window_shown {
@@ -1438,6 +1455,8 @@ impl App {
                 Note::Disconnected => {
                     self.connected = false;
                     self.reconnect();
+                    // FR-TAB-13: its tabs are not told of while it has no fermad.
+                    later_global(set_badge);
                 }
                 Note::Focus(session) => self.focus_session(session),
                 Note::PasteTaken(session) => {

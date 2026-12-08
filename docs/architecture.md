@@ -404,7 +404,9 @@ unless its width moves the tabs. A click opens an `NSMenu` of those sessions aft
 borrow (its tracking loop). The Dock menu (`applicationDockMenu:`) and the optional menu bar item (`NSStatusItem`,
 `menu_bar_icon`) list sessions working or waiting in every window (FR-AG-9); their menus are built when they open.
 A hidden window keeps hearing its tabs: after a reconnect it binds its group again with `WindowBind`, and a window
-that hides (`Detach`) stops being the one new sessions of `fermactl new` go to.
+that hides (`Detach`) stops being the one new sessions of `fermactl new` go to. A window without fermad is not
+counted; when one window connects again the others that gave up connect too, and a hidden one whose group the new
+fermad does not have (sessions lost) gets an empty tab list for `WindowBind` and closes.
 
 A window draws a frame on a message of fermad only when something it shows changed: its screen, its tab bar (a hash
 of the tabs, their marks and the active one), a link under the pointer, a message. A status or a notification of a
