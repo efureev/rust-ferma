@@ -116,7 +116,9 @@ fn team(app: &Path) -> Option<String> {
 fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     let ua = format!("Ferma/{VERSION}");
     let out = Command::new("/usr/bin/curl")
-        .args(["-fsSL", "--proto", "=https,http", "--proto-redir", "=https", "-A", &ua])
+        // -q first: no ~/.curlrc of the user; -g: brackets and braces of an address are not
+        // patterns.
+        .args(["-q", "-g", "-fsSL", "--proto", "=https,http", "--proto-redir", "=https", "-A", &ua])
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -180,6 +182,7 @@ fn install(app: &Path, opts: &HashMap<String, String>) -> Result<PathBuf, String
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let _gone = Gone(dir.clone());
+    remove_stale_work(&dir);
     remove_stale_staged(app);
     (|| {
         say(&Report::Progress("download".into()));
@@ -198,7 +201,7 @@ fn install(app: &Path, opts: &HashMap<String, String>) -> Result<PathBuf, String
         if !new.join("Contents/Info.plist").exists() {
             return Err("the download has no Ferma.app".to_string());
         }
-        let requirement = format!("-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+        let requirement = format!("-R={}", ferma_update::requirement(&team));
         let mut verify = vec!["--verify", "--deep", "--strict"];
         // The tests sign ad hoc (a debug build only, test_team).
         if team != "adhoc" {
@@ -235,6 +238,20 @@ struct Gone(PathBuf);
 impl Drop for Gone {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Work folders of installs that were killed (no Drop ran): an hour old or more.
+fn remove_stale_work(own: &Path) {
+    let Some(tmp) = own.parent() else { return };
+    let Ok(entries) = std::fs::read_dir(tmp) else { return };
+    let hour = std::time::Duration::from_secs(3600);
+    for e in entries.flatten() {
+        let old =
+            e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a >= hour);
+        if old && e.path() != own && e.file_name().to_string_lossy().starts_with("ferma-update-") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 

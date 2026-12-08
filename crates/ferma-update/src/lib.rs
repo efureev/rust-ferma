@@ -129,9 +129,29 @@ pub fn sha256_of(file_text: &str) -> Option<String> {
     (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
 }
 
+/// The code requirement a new Ferma must meet: signed with a Developer ID Application
+/// certificate (Apple's intermediate and leaf markers) of `team`, the team of the running one.
+pub fn requirement(team: &str) -> String {
+    format!(
+        "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and \
+         certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = \"{team}\""
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_new_app_must_carry_a_developer_id_of_the_same_team() {
+        // FR-UPD-1: an Apple Development signature of the same team, or a Developer ID of
+        // another, is not enough.
+        let r = requirement("ABCDE12345");
+        assert!(r.starts_with("anchor apple generic and "), "{r}");
+        assert!(r.contains("certificate 1[field.1.2.840.113635.100.6.2.6]"), "Developer ID intermediate: {r}");
+        assert!(r.contains("certificate leaf[field.1.2.840.113635.100.6.1.13]"), "Developer ID Application: {r}");
+        assert!(r.ends_with("certificate leaf[subject.OU] = \"ABCDE12345\""), "{r}");
+    }
 
     const GITHUB: &str = r#"{"url":"x","html_url":"https://github.com/efureev/rust-ferma/releases/tag/v0.1.8",
       "tag_name":"v0.1.8","name":"Ferma 0.1.8","draft":false,"prerelease":false,

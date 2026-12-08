@@ -11,7 +11,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ### Added
 
-- **Updates** (FR-UPD-1): once a day Ferma looks for a new release and offers it at the bottom of the window: Update or
+- **Updates** (FR-UPD-1): at start and then once a day Ferma looks for a new release and offers it at the bottom of the window: Update or
   Skip This Version. Update downloads it, checks the signature and puts it in place; the tabs and their programs go on.
   Skip This Version is quiet until the next one. The check runs in a small program of its own at a low priority and is
   the only network request of Ferma; `updates.check = false` (Settings → Notifications) turns it off.

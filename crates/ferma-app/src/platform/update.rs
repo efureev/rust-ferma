@@ -26,8 +26,8 @@ struct Offer {
     checking: bool,
     /// An install runs: a second Update does nothing, a check leaves the message alone.
     installing: bool,
-    /// The release a notification went out for, once a run.
-    notified: Option<String>,
+    /// × during an install: its next steps stay quiet, its outcome is shown.
+    quiet_steps: bool,
     /// What the message says now, for a window opened later.
     shown: Option<(String, Shown)>,
 }
@@ -55,25 +55,44 @@ fn updater() -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
-/// The skipped version and the time of the last check, in a file of their own: state, not
-/// settings, so the settings file stays as the user wrote it.
+/// The skipped version, the time of the last check and the version a notification went out
+/// for, in a file of their own: state, not settings, so the settings file stays as the user
+/// wrote it.
 fn state_path() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     home.join("Library/Application Support/Ferma/update-state")
 }
 
-fn read_state() -> (Option<String>, u64) {
-    let text = std::fs::read_to_string(state_path()).unwrap_or_default();
-    let get = |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string());
-    (get("skipped=").filter(|s| !s.is_empty()), get("last_check=").and_then(|v| v.parse().ok()).unwrap_or(0))
+#[derive(Default)]
+struct State {
+    skipped: Option<String>,
+    last_check: u64,
+    notified: Option<String>,
 }
 
-fn write_state(skipped: Option<&str>, last_check: u64) {
+fn read_state() -> State {
+    let text = std::fs::read_to_string(state_path()).unwrap_or_default();
+    let get =
+        |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    State {
+        skipped: get("skipped="),
+        last_check: get("last_check=").and_then(|v| v.parse().ok()).unwrap_or(0),
+        notified: get("notified="),
+    }
+}
+
+fn write_state(s: &State) {
     let p = state_path();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = std::fs::write(p, format!("skipped={}\nlast_check={last_check}\n", skipped.unwrap_or("")));
+    let text = format!(
+        "skipped={}\nlast_check={}\nnotified={}\n",
+        s.skipped.as_deref().unwrap_or(""),
+        s.last_check,
+        s.notified.as_deref().unwrap_or("")
+    );
+    let _ = std::fs::write(p, text);
 }
 
 fn now() -> u64 {
@@ -122,6 +141,10 @@ fn take_down() {
 
 /// × on the message: closed in every window, and not shown in windows opened later.
 pub fn dismissed() {
+    OFFER.with(|o| {
+        let mut o = o.borrow_mut();
+        o.quiet_steps = o.installing;
+    });
     take_down();
 }
 
@@ -157,7 +180,7 @@ pub fn check_later(secs: u64) {
 /// Ferma came to the front: a check when the last one is a day old. Not before the first
 /// one: coming to the front at the start would ask at once and again 10 s later.
 pub fn check_if_due() {
-    if STARTED.with(|s| s.get()) && now().saturating_sub(read_state().1) >= DAY {
+    if STARTED.with(|s| s.get()) && now().saturating_sub(read_state().last_check) >= DAY {
         check();
     }
 }
@@ -187,18 +210,20 @@ fn run(args: Vec<String>, background: bool, on: fn(Report)) {
                 return;
             }
         };
-        let mut got = false;
+        // Every run ends on an outcome; a program killed after a step (Activity Monitor, out
+        // of memory) would otherwise leave the window waiting for good.
+        let mut ended = false;
         if let Some(out) = child.stdout.take() {
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                 if let Some(r) = Report::from_line(&line) {
-                    got = true;
+                    ended = !matches!(r, Report::Progress(_));
                     dispatch2::DispatchQueue::main().exec_async(move || on(r));
                 }
             }
         }
         let status = child.wait();
-        if !got {
-            let e = format!("ferma-update ended without a word ({status:?})");
+        if !ended {
+            let e = format!("ferma-update ended without an outcome ({status:?})");
             dispatch2::DispatchQueue::main().exec_async(move || on(Report::Error(e)));
         }
     });
@@ -229,9 +254,11 @@ fn checked(r: Report) {
         o.checking = false;
         o.installing
     });
-    let (skipped, _) = read_state();
+    let mut state = read_state();
     // An error (no network, GitHub down) says nothing and is tried again in a day.
-    write_state(skipped.as_deref(), now());
+    state.last_check = now();
+    write_state(&state);
+    let skipped = state.skipped.clone();
     // An install (going, or failed meanwhile: its message stays until closed) and
     // updates turned off meanwhile leave the message as it is.
     let install_said =
@@ -251,11 +278,12 @@ fn checked(r: Report) {
         }
     };
     let version = release.version.clone();
-    let first = OFFER.with(|o| {
-        let mut o = o.borrow_mut();
-        o.release = Some(release);
-        o.notified.replace(version.clone()) != Some(version.clone())
-    });
+    OFFER.with(|o| o.borrow_mut().release = Some(release));
+    // One notification a version, not one a start: the message in the window stays.
+    let first = state.notified.as_deref() != Some(version.as_str());
+    if first {
+        write_state(&State { notified: Some(version.clone()), ..read_state() });
+    }
     if first && app::with(|a| a.notifications_on()).unwrap_or(false) {
         notify::post(0, "A new Ferma", &format!("Ferma {version} is out: Update is at the bottom of the window."));
     }
@@ -266,7 +294,7 @@ fn checked(r: Report) {
 pub fn skip() {
     let version = OFFER.with(|o| o.borrow_mut().release.take().map(|r| r.version));
     if let Some(v) = version {
-        write_state(Some(&v), read_state().1);
+        write_state(&State { skipped: Some(v), ..read_state() });
     }
     take_down();
 }
@@ -278,6 +306,7 @@ pub fn install() {
     if OFFER.with(|o| std::mem::replace(&mut o.borrow_mut().installing, true)) {
         return;
     }
+    OFFER.with(|o| o.borrow_mut().quiet_steps = false);
     show(format!("Downloading Ferma {}…", r.version), Shown::Progress);
     let args =
         vec!["install".into(), "--version".into(), r.version, "--zip".into(), r.zip, "--sha256".into(), r.sha256];
@@ -293,12 +322,17 @@ fn installing(r: Report) {
                 "verify" => format!("Checking the signature of Ferma {version}…"),
                 _ => format!("Putting Ferma {version} in place…"),
             };
-            show(text, Shown::Progress);
+            if !OFFER.with(|o| o.borrow().quiet_steps) {
+                show(text, Shown::Progress);
+            }
         }
         Report::Ready(staged) => {
             // The swap waits for this app to quit, takes its place and starts the new one,
             // which takes the sessions over from fermad (FR-SES-10).
-            let Some(exe) = updater() else { return };
+            let Some(exe) = updater() else {
+                installing(Report::Error("ferma-update is not next to Ferma".into()));
+                return;
+            };
             let pid = std::process::id().to_string();
             // It waits for the end of its stdin: the system closes this end when the
             // window's process is gone, so the end is kept open for the process's life.
@@ -328,7 +362,10 @@ fn installing(r: Report) {
 pub fn open_page() {
     let page = OFFER.with(|o| o.borrow().release.as_ref().map(|r| r.page.clone()));
     let page = page.filter(|p| p.starts_with("https://")).unwrap_or_else(|| RELEASES.to_string());
-    let _ = Command::new("/usr/bin/open").arg(page).status();
+    // Not waited for on the main thread.
+    if let Ok(mut child) = Command::new("/usr/bin/open").arg(page).spawn() {
+        std::thread::spawn(move || child.wait());
+    }
 }
 
 /// For the AppKit tests: forget the run's state.

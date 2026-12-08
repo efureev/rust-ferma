@@ -120,4 +120,4 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | `ferma` | The AppKit and Metal window: tabs, rendering, input, notifications |
 | `fermad` | The background process: PTYs, screen state, history, statuses |
 | `fermactl` | Command line: session management, statuses from agent hooks |
-| `ferma-update` | Looks for a new release once a day and installs it when you press Update ([ADR-0015](docs/adr/0015-own-updater.md)) |
+| `ferma-update` | Looks for a new release at start and once a day, and installs it when you press Update ([ADR-0015](docs/adr/0015-own-updater.md)) |

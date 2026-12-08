@@ -15,8 +15,8 @@ the GitHub API and the download, `shasum`, `ditto`, `codesign`, `spctl`, `PlistB
 
 - `check`: one request for the latest release; the answer is one line of JSON (`newer`, `current`, `unsigned`,
   `error`).
-- `install`: download the zip and its `.sha256`, check the sum, unpack, check that the app is signed by the team of
-  the running app and accepted by Gatekeeper, that it is `dev.ferma.Ferma` of the offered version; put it next to the
+- `install`: download the zip and its `.sha256`, check the sum, unpack, check that the app is signed with a Developer ID
+  certificate of the team of the running app and accepted by Gatekeeper, that it is `dev.ferma.Ferma` of the offered version; put it next to the
   app as `.Ferma-X.Y.Z.app`. Progress and the result are lines of JSON.
 - `swap`: wait until the window has quit (the end of its stdin, which the window holds: no polling), rename the old
   app aside and the new one in its place (one disk, so a rename), the old one to the Trash (deleted when the Trash
