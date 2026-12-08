@@ -60,9 +60,14 @@ pub enum Event {
     CommandStart,
     /// It ended, with its code when the shell told it (OSC 133;D).
     CommandEnd(Option<i32>),
-    /// The screen was erased with this many prompt rows on it (ED, RIS, DECALN): the newest
-    /// prompts are gone, and the command after them gets no mark (FR-HIS-8).
-    PromptsErased(usize),
+    /// Prompt rows were erased (ED, RIS, DECALN; FR-HIS-8): `count` of them. `newest`: they
+    /// were the newest, the prompt of the command now typed among them, which then gets no
+    /// mark; else they were older ones and the newest prompt stays (a shell drew its prompt
+    /// at the top and erased what was below).
+    PromptsErased {
+        count: usize,
+        newest: bool,
+    },
 }
 
 /// A row leaving hot history, with the tables needed to decode it.
@@ -443,6 +448,12 @@ impl Terminal {
 
     /// The last column was written and the next character wraps first (DEC "last column
     /// flag"); the cursor stays on that column meanwhile.
+    /// OSC 133;A came and its row is not known yet: it is the row of the prompt's first
+    /// character (FR-HIS-8). `fermad` counts this prompt with the rows.
+    pub fn prompt_pending(&self) -> bool {
+        self.st.prompt_at_wrap
+    }
+
     pub fn pending_wrap(&self) -> bool {
         self.st.cur.pending_wrap
     }
@@ -1134,20 +1145,20 @@ impl State {
                 for r in y + 1..rows {
                     self.fill_row(r, 0, cols, fill);
                 }
-                self.forget_prompts(y + 1..rows);
+                self.forget_prompts(y + 1..rows, true);
             }
             1 => {
                 for r in 0..y {
                     self.fill_row(r, 0, cols, fill);
                 }
-                self.forget_prompts(0..y);
+                self.forget_prompts(0..y, true);
                 self.fill_row(y, 0, x + 1, fill);
             }
             2 => {
                 for r in 0..rows {
                     self.fill_row(r, 0, cols, fill);
                 }
-                self.forget_prompts(0..rows);
+                self.forget_prompts(0..rows, false);
             }
             3 if self.alt.is_none() => {
                 self.primary.clear_history();
@@ -1171,16 +1182,20 @@ impl State {
         prompt
     }
 
-    /// Rows `rows` of the screen were erased whole: their prompts are gone (FR-HIS-8). Those
-    /// are the newest, so C and D of the command typed now must not reach an older one.
-    fn forget_prompts(&mut self, rows: std::ops::Range<usize>) {
-        let mut gone = 0;
+    /// Rows `rows` of the screen were erased whole: their prompts are gone (FR-HIS-8). With
+    /// the cursor's row a prompt that stays (`keeps_cursor_row`: ED 0, ED 1), they were older
+    /// ones. Else they were the newest, so C and D of the command typed now must not reach an
+    /// older one.
+    fn forget_prompts(&mut self, rows: std::ops::Range<usize>, keeps_cursor_row: bool) {
+        let mut count = 0;
         for y in rows {
-            gone += usize::from(self.forget_marks(y));
+            count += usize::from(self.forget_marks(y));
         }
-        if gone > 0 {
-            self.marks_cut = true;
-            self.events.push(Event::PromptsErased(gone));
+        if count > 0 {
+            let y = self.cur.y;
+            let newest = !(keeps_cursor_row && self.grid_mut().vflags_mut(y).contains(RowFlags::PROMPT));
+            self.marks_cut |= newest;
+            self.events.push(Event::PromptsErased { count, newest });
         }
     }
 
@@ -1189,7 +1204,7 @@ impl State {
         for y in 0..self.rows {
             self.fill_row(y, 0, self.cols, e);
         }
-        self.forget_prompts(0..self.rows);
+        self.forget_prompts(0..self.rows, false);
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
         self.cur.x = 0;
@@ -1410,11 +1425,11 @@ impl State {
         for y in 0..self.rows {
             self.fill_row(y, 0, self.cols, Cell::EMPTY);
         }
-        self.forget_prompts(0..self.rows);
+        self.forget_prompts(0..self.rows, false);
         if std::mem::take(&mut self.prompt_at_wrap) {
             // Its A came, its row never did.
             self.marks_cut = true;
-            self.events.push(Event::PromptsErased(1));
+            self.events.push(Event::PromptsErased { count: 1, newest: true });
         }
         self.cur = Cursor::default();
         self.last_char = None;

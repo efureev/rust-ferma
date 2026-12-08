@@ -19,8 +19,9 @@ use crate::grid::{Grid, RowFlags};
 use crate::style::{Attrs, Color, ColorKind, Style, StyleId, UnderlineStyle};
 
 const MAGIC: &[u8; 4] = b"FRMS";
-/// Version of the snapshot layout; a newer core reads every older one.
-pub const SNAPSHOT_FORMAT: u8 = 1;
+/// Version of the snapshot layout; a newer core reads every older one. 2: the state of the
+/// command marks (FR-HIS-8) at the end.
+pub const SNAPSHOT_FORMAT: u8 = 2;
 const FORMAT: u8 = SNAPSHOT_FORMAT;
 
 /// SGR that sets exactly `style`, starting from a reset.
@@ -308,6 +309,8 @@ impl Terminal {
         out.push(u8::from(st.join_next));
         // The held back start of a UTF-8 character.
         put_bytes(&mut out, &self.carry[..self.carry_len]);
+        // Format 2: a prompt waiting for its row, and C and D cut off by an erased prompt.
+        out.push(u8::from(st.prompt_at_wrap) | u8::from(st.marks_cut) << 1);
         out
     }
 
@@ -315,7 +318,11 @@ impl Terminal {
     /// history of `config` go to `sink`. None for a snapshot this core cannot read.
     pub fn restore<S: Scrollback>(config: Config, snap: &[u8], sink: &mut S) -> Option<Terminal> {
         let mut r = Reader(snap);
-        if r.take(4)? != MAGIC || r.u8()? != FORMAT {
+        if r.take(4)? != MAGIC {
+            return None;
+        }
+        let format = r.u8()?;
+        if format == 0 || format > FORMAT {
             return None;
         }
         let (cols, rows) = (r.u16()?.max(1), r.u16()?.max(1));
@@ -358,6 +365,7 @@ impl Terminal {
         let last_cell = if r.u8()? == 1 { Some((r.u16()?, r.u16()?)) } else { None };
         let join_next = r.u8()? != 0;
         let carry = r.bytes()?.to_vec();
+        let marks = if format >= 2 { r.u8()? } else { 0 };
 
         // The pen goes last: the pens of the saved cursors were set on the way.
         let pen = {
@@ -383,6 +391,8 @@ impl Terminal {
         st.last_char = last_char;
         st.last_cell = last_cell.filter(|&(x, y)| x < cols && y < rows);
         st.join_next = join_next;
+        st.prompt_at_wrap = marks & 1 != 0;
+        st.marks_cut = marks & 2 != 0;
         st.responses.clear();
         st.events.clear();
         st.dirty_all();

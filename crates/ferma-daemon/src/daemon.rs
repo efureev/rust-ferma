@@ -1783,10 +1783,15 @@ impl Daemon {
                     // ED 3 already cleared the history while it was parsed
                     // (Scrollback::clear_history), before the rows that followed it.
                     CoreEvent::ScrollbackCleared => {}
-                    // FR-HIS-8: the newest prompts were erased with the screen; their records go.
-                    CoreEvent::PromptsErased(n) => {
-                        let keep = s.commands.len().saturating_sub(n);
-                        s.commands.truncate(keep);
+                    // FR-HIS-8: prompts erased with the screen take their records with them.
+                    CoreEvent::PromptsErased { count, newest } => {
+                        let len = s.commands.len();
+                        if newest {
+                            s.commands.truncate(len.saturating_sub(count));
+                        } else if len > 0 {
+                            // Older ones: those before the newest, which stays.
+                            s.commands.drain(len.saturating_sub(1 + count)..len - 1);
+                        }
                     }
                     // FR-HIS-8: what the command after each prompt did, for its mark.
                     CoreEvent::Prompt => {
@@ -1812,7 +1817,7 @@ impl Daemon {
             }
             if prompted {
                 // One record a prompt row the terminal still has: older ones went to history.
-                let n = prompt_rows(&s.term);
+                let n = prompt_rows(&s.term) + usize::from(s.term.prompt_pending());
                 while s.commands.len() > n {
                     s.commands.pop_front();
                 }
