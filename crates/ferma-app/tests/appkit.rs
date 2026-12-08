@@ -34,7 +34,14 @@ check)
 install)
   echo '{"status":"progress","step":"download"}'
   if [ "$mode" = dies ]; then kill -9 $$; fi
-  if [ "$mode" = slow ]; then sleep 1; echo '{"status":"progress","step":"verify"}'; sleep 1; echo '{"status":"error","error":"slow and broken"}'; exit 1; fi
+  if [ "$mode" = slow ]; then
+    # Each next report waits for the scenario: no timing.
+    while [ ! -f "$HOME/go-verify" ]; do sleep 0.05; done
+    echo '{"status":"progress","step":"verify"}'
+    touch "$HOME/verify-sent"
+    while [ ! -f "$HOME/go-end" ]; do sleep 0.05; done
+    echo '{"status":"error","error":"slow and broken"}'; exit 1
+  fi
   if [ "$mode" = broken ]; then echo '{"status":"error","error":"the download does not match its checksum"}'; exit 1; fi
   echo '{"status":"progress","step":"verify"}'
   echo "{\"status\":\"ready\",\"staged\":\"$HOME/.Ferma-$v.app\"}" ;;
@@ -956,8 +963,11 @@ fn closed_during_an_install_stays_closed_until_its_outcome() -> Vec<Step> {
             click(wid(), x, y, 1);
         }),
         until("closed", || banner().is_none()),
-        pause(1300),
+        act("the next step", || std::fs::write(home_file("go-verify"), "").unwrap()),
+        until("it was sent", || home_file("verify-sent").exists()),
+        pause(300),
         check("the next step stays quiet", || banner().is_none()),
+        act("the outcome", || std::fs::write(home_file("go-end"), "").unwrap()),
         until("the outcome is shown", || banner().is_some_and(|b| b.contains("slow and broken"))),
     ]
 }

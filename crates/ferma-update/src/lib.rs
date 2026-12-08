@@ -154,6 +154,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn codesign_checks_the_whole_bundle_against_the_requirement() {
+        assert_eq!(
+            verify_args("ABCDE12345", "/x/Ferma.app"),
+            ["--verify", "--deep", "--strict", &format!("-R={}", requirement("ABCDE12345")), "/x/Ferma.app"]
+        );
+        assert_eq!(verify_args("adhoc", "/x/Ferma.app"), ["--verify", "--deep", "--strict", "/x/Ferma.app"]);
+    }
+
+    #[test]
     fn the_new_app_must_carry_a_developer_id_of_the_same_team() {
         // FR-UPD-1: an Apple Development signature of the same team, or a Developer ID of
         // another, is not enough.
