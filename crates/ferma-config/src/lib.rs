@@ -41,6 +41,18 @@ impl ThemeName {
         }
     }
 
+    /// A theme by its id as the settings file names it, also one whose file is gone (it draws
+    /// as Ferma Dark, and the settings say so); None for an empty name.
+    pub fn parse_id(id: &str) -> Option<ThemeName> {
+        match id {
+            "dark" => Some(ThemeName::Dark),
+            "light" => Some(ThemeName::Light),
+            "system" => Some(ThemeName::System),
+            "" => None,
+            other => Some(ThemeName::Named(other.to_string())),
+        }
+    }
+
     /// A theme by its id; None for a name no theme has.
     pub fn from_id(id: &str) -> Option<ThemeName> {
         match id {
@@ -284,7 +296,7 @@ impl Config {
         let mut c = self.clone();
         if c.theme == ThemeName::System {
             let id = if system_dark { &c.dark_theme } else { &c.light_theme };
-            c.theme = ThemeName::from_id(id).filter(|t| *t != ThemeName::System).unwrap_or(if system_dark {
+            c.theme = ThemeName::parse_id(id).filter(|t| *t != ThemeName::System).unwrap_or(if system_dark {
                 ThemeName::Dark
             } else {
                 ThemeName::Light
@@ -501,6 +513,20 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
             keep(&mut c, &full);
         }
     }
+    // A theme the settings name but no file has stays named (a file may come back, and a
+    // change elsewhere in the settings must not drop it); it draws as Ferma Dark meanwhile.
+    for (key, id) in [
+        ("theme", c.theme.id().to_string()),
+        ("dark_theme", c.dark_theme.clone()),
+        ("light_theme", c.light_theme.clone()),
+    ] {
+        if !matches!(id.as_str(), "dark" | "light" | "system") && themes::find(&id).is_err() {
+            warnings.push(format!(
+                "{key}: no theme \"{id}\" among the built-in ones or in {}; Ferma Dark is drawn instead",
+                themes::themes_dir().display()
+            ));
+        }
+    }
     if !warnings.is_empty() {
         // A misspelt key or section reads as "not set": on a reload it must not shrink
         // the history of open tabs, which a smaller limit for all tabs does at once.
@@ -515,12 +541,12 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
     match (key, v) {
         ("font", Str(s)) if !s.is_empty() => c.font = s,
         ("font_size", Num(n)) if (6.0..=72.0).contains(&n) => c.font_size = n as f32,
-        ("theme", Str(s)) => match ThemeName::from_id(&s) {
+        ("theme", Str(s)) => match ThemeName::parse_id(&s) {
             Some(t) => c.theme = t,
             None => return false,
         },
         ("dark_theme" | "light_theme", Str(s)) => {
-            if !matches!(ThemeName::from_id(&s), Some(t) if t != ThemeName::System) {
+            if !matches!(ThemeName::parse_id(&s), Some(t) if t != ThemeName::System) {
                 return false;
             }
             if key == "dark_theme" {

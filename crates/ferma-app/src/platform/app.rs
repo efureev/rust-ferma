@@ -1989,6 +1989,13 @@ impl App {
         match ferma_config::themes::import(Path::new(path)) {
             Ok(id) => {
                 let mut c = self.config.clone();
+                // A theme named in another letter case was replaced by this file: the
+                // appearance pair keeps pointing at it.
+                for name in [&mut c.dark_theme, &mut c.light_theme] {
+                    if name.to_lowercase() == id.to_lowercase() {
+                        *name = id.clone();
+                    }
+                }
                 c.theme = ferma_config::ThemeName::Named(id);
                 let same = c == self.config;
                 self.save_settings(c);
