@@ -138,6 +138,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_failed_swap_is_told_at_the_next_start,
     },
     Scenario {
+        name: "a_check_during_an_install_does_not_stop_later_ones",
+        config: "",
+        steps: a_check_during_an_install_does_not_stop_later_ones,
+    },
+    Scenario {
         name: "no_check_when_updates_are_off",
         config: "updates.check = false\n",
         steps: no_check_when_updates_are_off,
@@ -861,6 +866,37 @@ fn update_works_while_a_check_runs() -> Vec<Step> {
         }),
         until("the install ran", || updater_calls().contains("install --version 9.9.9")),
         until("its outcome is shown", || banner().is_some_and(|b| b.contains("could not be installed"))),
+        pause(2500),
+        check("the check that ends later leaves it", || banner().is_some_and(|b| b.contains("could not be installed"))),
+    ]
+}
+
+fn a_check_during_an_install_does_not_stop_later_ones() -> Vec<Step> {
+    // FR-UPD-1: coming to the front during a download asks for a check; it waits for the
+    // install, and checks go on after it.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a release that will not install, a check", || {
+            std::fs::write(home_file("updater-mode"), "broken").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        act("Update, and a check during it", || {
+            update::install();
+            update::check();
+        }),
+        until("why it failed", || banner().is_some_and(|b| b.contains("could not be installed"))),
+        act("×", || {
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("closed", || banner().is_none()),
+        act("a check", || {
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            update::check();
+        }),
+        until("offered again", || buttons().contains(&"Update".to_string())),
     ]
 }
 
@@ -879,6 +915,15 @@ fn a_new_window_shows_the_offer() -> Vec<Step> {
             let s = shown();
             s.len() == 2 && s.iter().all(|w| w.banner.as_deref().is_some_and(|b| b.contains("Ferma 9.9.9 is out")))
         }),
+        act("× in one window", || {
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("closed in both", || shown().iter().all(|w| w.banner.is_none())),
+        act("another New Window", || app::open_new_window(0)),
+        until("three windows", || shown().len() == 3),
+        pause(300),
+        check("the new one has no message", || shown().iter().all(|w| w.banner.is_none())),
     ]
 }
 
@@ -896,6 +941,11 @@ fn a_failed_swap_is_told_at_the_next_start() -> Vec<Step> {
         until("told", || banner().is_some_and(|b| b.contains("Ferma 9.9.9 could not be put in place: cannot put"))),
         check("with the release page", || buttons() == ["Release Page"]),
         check("told once", || !home_file("Library/Application Support/Ferma/update-failed").exists()),
+        act("a newer release, a check", || {
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            update::check();
+        }),
+        until("the offer takes its place", || buttons().contains(&"Update".to_string())),
     ]
 }
 

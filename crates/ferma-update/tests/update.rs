@@ -258,6 +258,13 @@ fn install_downloads_only_over_https() {
         &[("FERMA_UPDATE_TEAM", "adhoc")],
     );
     assert!(matches!(r.last(), Some(Report::Error(e)) if e.contains("not an address")), "{r:?}");
+    // A login in the address: the host is example.invalid, over http.
+    let zip = "http://localhost:@example.invalid/Ferma.zip";
+    let r = update(
+        &["install", "--version", "0.1.9", "--zip", zip, "--sha256", sum, "--app", &installed],
+        &[("FERMA_UPDATE_TEAM", "adhoc")],
+    );
+    assert!(matches!(r.last(), Some(Report::Error(e)) if e.contains("not an address")), "{r:?}");
 }
 
 #[test]
