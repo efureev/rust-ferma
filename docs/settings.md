@@ -61,15 +61,19 @@ such as mc, otherwise than a terminal with the colours of xterm. For those progr
 **Your own themes.** Settings → Appearance → Import Theme… takes an iTerm2 colour preset (`.itermcolors`) or an
 Alacritty theme (`.toml`) and makes it the theme in force. The file is copied into `~/.config/ferma/themes/` (next to the
 settings file) and is named after it: `theme = "Night Owl"` for `Night Owl.toml`. A file put there by hand joins the list
-too. A name a built-in theme already has (letter case aside), "system" or "Match System" gets " (imported)"; a file
-with such a name put there by hand is not listed. Importing a theme of a name already there (letter case aside) replaces
-it, also in the other format, and applies at once; a file there that does not read as a theme is not listed. A theme the settings name that no file has (it went, no longer
-reads, or the name is misspelt) keeps its name: the window warns, draws Ferma Dark, and Settings shows it as
-"(not found)" until another theme is chosen or the file is back; the same for `dark_theme` and `light_theme`: an edited theme file takes effect when imported again. Ferma reads from such a file
-the 16 colours, text, background, cursor and selection; a bright colour left out is the normal one, a missing cursor is
-the text colour. Display P3 colours of an `.itermcolors` file are converted to sRGB, other colour spaces taken as
-sRGB; a preset with only "(Dark)" and "(Light)" colours gives its dark ones. Alacritty tables may be written as
-`[colors.primary]`, `primary.background =` or `primary = { … }`.
+too; a file there that does not read as a theme is not listed. A name a built-in theme already has (letter case aside),
+"system" or "Match System" gets " (imported)", and a file with such a name put there by hand is not listed. Importing a
+theme of a name already there (letter case aside) replaces it, also in the other format, and applies at once; an edited
+theme file takes effect when imported again.
+
+A theme the settings name that no file has (it went, no longer reads, or the name is misspelt) keeps its name: the
+window warns, draws Ferma Dark, and Settings shows it as "(not found)" until another theme is chosen or the file is back.
+The same goes for `dark_theme` and `light_theme`.
+
+Ferma reads from a theme file the 16 colours, text, background, cursor and selection; a bright colour left out is the
+normal one, a missing cursor is the text colour. Display P3 colours of an `.itermcolors` file are converted to sRGB,
+other colour spaces taken as sRGB; a preset with only "(Dark)" and "(Light)" colours gives its dark ones. Alacritty
+tables may be written as `[colors.primary]`, `primary.background =` or `primary = { … }`.
 
 **Colours over a theme.** `[colors]` sets single colours over any theme: `background`, `foreground`, `cursor`,
 `selection`, `color0` … `color15` (Settings → Colors; Use Theme Colors brings the theme's back).

@@ -513,8 +513,15 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
             keep(&mut c, &full);
         }
     }
-    // A theme the settings name but no file has stays named (a file may come back, and a
-    // change elsewhere in the settings must not drop it); it draws as Ferma Dark meanwhile.
+    if !warnings.is_empty() {
+        // A misspelt key or section reads as "not set": on a reload it must not shrink
+        // the history of open tabs, which a smaller limit for all tabs does at once.
+        c.warm_total_bytes = c.warm_total_bytes.max(previous.warm_total_bytes);
+        c.cold_total_bytes = c.cold_total_bytes.max(previous.cold_total_bytes);
+    }
+    // A theme the settings name but no file has stays named (a file may come back, and a change
+    // elsewhere in the settings must not drop it); it draws as Ferma Dark meanwhile. Checked after
+    // the budgets: it is no misspelt key, and its warning must not keep larger history limits.
     for (key, id) in [
         ("theme", c.theme.id().to_string()),
         ("dark_theme", c.dark_theme.clone()),
@@ -526,12 +533,6 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
                 themes::themes_dir().display()
             ));
         }
-    }
-    if !warnings.is_empty() {
-        // A misspelt key or section reads as "not set": on a reload it must not shrink
-        // the history of open tabs, which a smaller limit for all tabs does at once.
-        c.warm_total_bytes = c.warm_total_bytes.max(previous.warm_total_bytes);
-        c.cold_total_bytes = c.cold_total_bytes.max(previous.cold_total_bytes);
     }
     (c, warnings)
 }

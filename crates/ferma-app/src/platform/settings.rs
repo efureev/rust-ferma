@@ -649,7 +649,8 @@ impl SettingsWindow {
             None => ThemeName::System,
             // The theme in force stays as it is, also one whose file is gone.
             Some(e) if e.id == current.theme.id() => current.theme.clone(),
-            Some(e) => ThemeName::from_id(&e.id).unwrap_or(ThemeName::Dark),
+            // A theme whose file went while the window was open keeps its name too (ThemeName::parse_id).
+            Some(e) => ThemeName::parse_id(&e.id).unwrap_or(ThemeName::Dark),
         };
         if let Some(f) = usize::try_from(self.font.indexOfSelectedItem()).ok().and_then(|i| self.fonts.get(i)) {
             c.font = f.clone();
