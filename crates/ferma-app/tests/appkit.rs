@@ -1100,11 +1100,14 @@ fn background_sessions_show_in_a_chip_and_open_here() -> Vec<Step> {
         pause(1000),
         act("as it is before the second BEL", || {
             FRAMES.set(shown()[0].frames);
-            CHIP.with(|c| *c.borrow_mut() = chip().map(|c| c.0));
+            CHIP.with(|c| *c.borrow_mut() = chip().map(|c| format!("{}", c.2 - c.1)));
         }),
         pause(2000),
+        // The chip may change its mark meanwhile (working, then idle): its width, and so the
+        // tabs, stay; a frame would mean the BEL drew one.
         check("the second BEL drew no frame here", || {
-            shown()[0].frames == FRAMES.get() && CHIP.with(|c| c.borrow().clone()) == chip().map(|c| c.0)
+            shown()[0].frames == FRAMES.get()
+                && CHIP.with(|c| c.borrow().clone()) == chip().map(|c| format!("{}", c.2 - c.1))
         }),
         act("and it works again", || {
             let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
