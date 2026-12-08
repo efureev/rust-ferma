@@ -273,7 +273,6 @@ impl Grid {
         if l == 0 { None } else { Some(self.flags_mut(l - 1)) }
     }
 
-    #[inline]
     /// The command typed after the nearest prompt at or above screen row `y` started
     /// (`end` None, OSC 133;C: RUNNING) or ended (`Some(failed)`, OSC 133;D: DONE, and
     /// FAILED when it failed). Hot history rows are looked at too; a prompt already gone to
@@ -295,6 +294,7 @@ impl Grid {
         l.checked_sub(top)
     }
 
+    #[inline]
     pub(crate) fn vflags(&self, y: usize) -> RowFlags {
         self.flags(self.len - self.rows + y)
     }
@@ -540,6 +540,7 @@ impl Grid {
         // The spots of the current line as cell indices; whether each was placed.
         let mut at: Vec<Option<(usize, bool)>> = vec![None; spots.len()];
         let mut found = vec![false; spots.len()];
+        let mut row_marks: Vec<(usize, RowFlags)> = Vec::new();
         let mut start = 0;
         while start <= end {
             let mut stop = start;
@@ -547,17 +548,23 @@ impl Grid {
                 stop += 1;
             }
             let mut len = 0;
+            // The marks of a command (FR-HIS-8) go with the first cell of their row: a prompt
+            // that started on a row continuing a wrapped line ends up where its text does.
+            row_marks.clear();
             for r in start..=stop {
                 for (i, s) in old.iter().enumerate() {
                     if s.row == r {
                         at[i] = Some((len + s.x, s.pending));
                     }
                 }
+                let m = self.flags(r).intersection(RowFlags::MARKS);
+                if m != RowFlags::default() {
+                    row_marks.push((len, m));
+                }
                 len += self.line_cells(r, r == stop).0.len();
             }
             let fill = self.line_cells(stop, true).1;
-            // The marks of a command (FR-HIS-8) stay on the first row of the line.
-            let mut marks = self.flags(start).intersection(RowFlags::MARKS);
+            let (mut marks, mut next_mark) = (RowFlags::default(), 0usize);
             // Lay the cells out; `line_row` counts the rows of this line made so far.
             let (mut x, mut line_row, mut k) = (0usize, 0usize, 0usize);
             let mut skip_tail = false;
@@ -589,6 +596,12 @@ impl Grid {
                         }
                         _ => {}
                     }
+                    while let Some(&(at_cell, m)) = row_marks.get(next_mark)
+                        && at_cell <= index
+                    {
+                        marks = marks.union(m);
+                        next_mark += 1;
+                    }
                     for (i, a) in at.iter().enumerate() {
                         if let Some((cell, pending)) = *a
                             && cell == index
@@ -610,6 +623,10 @@ impl Grid {
                     row[x] = c;
                     x += 1;
                 }
+            }
+            // Marks of rows without cells of their own: on the row after the text.
+            for &(_, m) in &row_marks[next_mark..] {
+                marks = marks.union(m);
             }
             // Text up to the very end of a row leaves its fill a row of its own.
             let fill_row = fill.is_some() && x == cols && len > 0;

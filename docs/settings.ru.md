@@ -197,7 +197,8 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 команда идёт, зелёная, если она завершилась успешно, красная, если с ошибкой, а указатель на ней показывает код выхода
 и сколько команда шла.
 
-zsh новой вкладки получает метки сам и как обычно читает ваши `.zshenv`, `.zprofile`, `.zshrc` и `.zlogin`.
+zsh новой вкладки получает метки сам и как обычно читает ваши `.zshenv`, `.zprofile`, `.zshrc` и `.zlogin`
+(собственный старт Ferma для zsh лежит в `~/Library/Application Support/Ferma/shell-<версия>`).
 `shell_integration = false` (Settings → Shell) это выключает. Для bash, для fish или для шелла на другой машине (ssh),
 где `fermactl` есть в PATH, добавьте одну строку в его файл запуска:
 

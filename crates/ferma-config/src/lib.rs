@@ -278,7 +278,8 @@ pub struct Config {
     pub update_check: bool,
     /// FR-AG-9: working and waiting sessions also in the menu bar.
     pub menu_bar_icon: bool,
-    /// FR-HIS-8: zsh and fish of new tabs mark their prompts and commands (OSC 133).
+    /// FR-HIS-8: zsh of new tabs marks its prompts and commands (OSC 133); bash and fish add
+    /// the marks by hand.
     pub shell_integration: bool,
     /// FR-VT-12: BEL plays the system sound besides flashing the tab.
     pub bell_sound: bool,

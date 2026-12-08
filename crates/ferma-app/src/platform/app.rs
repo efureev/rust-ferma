@@ -857,7 +857,10 @@ pub struct App {
     copy_request: Option<u32>,
     /// FR-HIS-8: the prompt row under the pointer in the left padding, and the question
     /// about its command still unanswered.
+    /// FR-HIS-8: the mark under the pointer (its absolute row) and the view it was asked in:
+    /// the tab and how far back the view was.
     tip_row: Option<u64>,
+    tip_view: (u32, usize),
     tip_request: Option<u32>,
     requests: u32,
     sent_size: Option<(u32, u16, u16)>,
@@ -965,6 +968,7 @@ impl App {
             next_request: 1,
             copy_request: None,
             tip_row: None,
+            tip_view: (0, 0),
             tip_request: None,
             requests: 0,
             sent_size: None,
@@ -1405,12 +1409,16 @@ impl App {
 
     /// News from the network thread. Returns tab close confirmations to ask about.
     pub fn on_network(&mut self) -> Vec<Ask> {
-        let (notes, tabs_changed, screen) = {
+        let (notes, tabs_changed, screen, view) = {
             let mut s = self.shared.lock().unwrap();
             let notes = std::mem::take(&mut s.notes);
             let tabs = std::mem::take(&mut s.tabs_changed);
-            (notes, tabs, s.screen_pending)
+            (notes, tabs, s.screen_pending, (s.active, s.mirror.offset))
         };
+        // Another tab or a scrolled view: the row under the pointer is another one.
+        if self.tip_row.is_some() && view != self.tip_view {
+            self.clear_tip();
+        }
         // Notes that change nothing on this window's screen: a status or a notification of
         // a session (another window's too), a paste taken, a text not asked for here; a BEL
         // (`bell` draws its own flash, and another window's BEL changes nothing here); a
@@ -3180,7 +3188,6 @@ impl App {
         self.scroll_by(lines);
     }
 
-    /// Moves the view into the history by `lines` (positive is back in time).
     /// Cmd+↑ / Cmd+↓ (FR-HIS-8).
     pub fn prompt_jump(&mut self, up: bool) {
         let session = self.active();
@@ -3197,20 +3204,28 @@ impl App {
             row.filter(|&r| x < ox && r < s.mirror.rows && draw::has_mark(s.mirror.row_flags(r)))
                 .map(|r| s.mirror.abs_row(r))
         };
-        if abs == self.tip_row {
+        let view = {
+            let s = self.shared.lock().unwrap();
+            (s.active, s.mirror.offset)
+        };
+        if abs == self.tip_row && view == self.tip_view {
             return;
         }
-        self.tip_row = abs;
-        if let Some(v) = &self.view {
-            v.setToolTip(None);
-        }
+        self.clear_tip();
         if let Some(row) = abs {
+            self.tip_row = abs;
+            self.tip_view = view;
             self.requests = self.requests.wrapping_add(1);
             self.tip_request = Some(self.requests);
-            let session = self.active();
-            self.send(&Msg::CommandInfo { request: self.requests, session, row });
-        } else {
-            self.tip_request = None;
+            self.send(&Msg::CommandInfo { request: self.requests, session: view.0, row });
+        }
+    }
+
+    fn clear_tip(&mut self) {
+        self.tip_row = None;
+        self.tip_request = None;
+        if let Some(v) = &self.view {
+            v.setToolTip(None);
         }
     }
 
@@ -3218,7 +3233,12 @@ impl App {
         let Some(abs) = self.tip_row else { return };
         let flags = {
             let s = self.shared.lock().unwrap();
-            s.mirror.view_row(abs).map(|y| s.mirror.row_flags(y))
+            // Asked in another view (the answer crossed a tab switch): not this row's.
+            if (s.active, s.mirror.offset) != self.tip_view {
+                None
+            } else {
+                s.mirror.view_row(abs).map(|y| s.mirror.row_flags(y))
+            }
         };
         let Some(flags) = flags else { return };
         let done = flags.contains(ferma_core::RowFlags::DONE);
@@ -3229,6 +3249,7 @@ impl App {
         }
     }
 
+    /// Moves the view into the history by `lines` (positive is back in time).
     fn scroll_by(&mut self, lines: i64) {
         let (offset, history, active) = {
             let s = self.shared.lock().unwrap();

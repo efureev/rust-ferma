@@ -142,7 +142,8 @@ When the hot history exceeds the limit, the oldest row is encoded into compact f
 (`ferma-history/src/row.rs`):
 
 - record length (varint) and row flags — one byte (with the command marks); a prompt row's absolute number also goes
-  into the history's index of prompts, 8 bytes each, counted in `warm_bytes` and forgotten with their rows;
+  into the history's index of prompts, 8 bytes each, counted in `warm_bytes`, at most 1/64 of the warm budget and
+  forgotten with their rows;
 - the row itself as terminal output: UTF-8 text without trailing spaces, and where the style or
   link changes, minimal SGR and OSC 8.
 

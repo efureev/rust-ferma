@@ -916,11 +916,16 @@ impl Daemon {
             }
             // FR-HIS-8: Cmd+↑ / Cmd+↓.
             Msg::PromptJump { session, up } => {
-                let offset = self.client(slot).filter(|c| c.view == Some(session)).map(|c| c.offset);
-                if let (Some(offset), Some(s)) = (offset, self.session(session)) {
-                    let next = prompt_jump(s, offset, up).min(s.rows_above());
+                let view = self.client(slot).filter(|c| c.view == Some(session)).map(|c| (c.offset, c.bottom));
+                if let (Some((offset, seen)), Some(s)) = (view, self.session(session)) {
+                    // The offset counts from the bottom of the last frame sent; rows that came
+                    // since (frames held back by credit) move the view's top that far up.
+                    let bottom = s.term.first_abs_row() + s.term.history_len() as u64;
+                    let offset = if offset > 0 { offset + bottom.saturating_sub(seen) as usize } else { 0 };
+                    let next = prompt_jump(s, offset.min(s.rows_above()), up).min(s.rows_above());
                     if let Some(c) = self.client(slot) {
                         c.offset = next;
+                        c.bottom = bottom;
                         c.need_full = true;
                     }
                 }
@@ -1393,11 +1398,7 @@ impl Daemon {
             budgets: self.session_budgets(),
             worker: Some(self.worker.clone()),
             config: self.term_config(),
-            integration: if self.settings.shell_integration {
-                crate::shell::dir().map(std::path::Path::to_path_buf)
-            } else {
-                None
-            },
+            integration: if self.settings.shell_integration { crate::shell::dir() } else { None },
         })?;
         // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
         s.default_shell = use_default;

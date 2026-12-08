@@ -5,27 +5,32 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 pub const ZSHENV: &str = include_str!("../shell/zsh/.zshenv");
 pub const ZSH: &str = include_str!("../shell/ferma.zsh");
 
-/// The scripts on disk for this fermad, written once: a folder of the user's own (0700) in
-/// the per-user temporary folder, named by version so an older fermad's files never apply.
-pub fn dir() -> Option<&'static Path> {
-    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
-    DIR.get_or_init(|| write_all(&std::env::temp_dir().join(format!("ferma-shell-{}", env!("CARGO_PKG_VERSION")))).ok())
-        .as_deref()
+/// The scripts on disk for this fermad: a folder of the user's own (0700) in Application
+/// Support, named by version so an older fermad's files never apply. Checked and written
+/// again for every new session: a ZDOTDIR without its .zshenv would make zsh skip the user's
+/// own files, so a folder something removed (a cleaner, the user) must not be handed out.
+/// Not the temporary folder: macOS deletes files there that are a few days old.
+pub fn dir() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME").filter(|h| !h.is_empty())?);
+    let owner = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&home).ok()?);
+    let root = home.join("Library/Application Support/Ferma").join(format!("shell-{}", env!("CARGO_PKG_VERSION")));
+    write_all(&root, owner).ok()
 }
 
-fn write_all(root: &Path) -> std::io::Result<PathBuf> {
+/// Writes the scripts under `root` unless they are there already; `root` must belong to
+/// `owner`, the owner of the home folder.
+fn write_all(root: &Path, owner: u32) -> std::io::Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let mut b = std::fs::DirBuilder::new();
     b.recursive(true).mode(0o700);
     b.create(root.join("zsh"))?;
     // Ours and only ours: a folder someone else made there is not used.
     let meta = std::fs::symlink_metadata(root)?;
-    if !meta.is_dir() || std::os::unix::fs::MetadataExt::uid(&meta) != own_uid() {
+    if !meta.is_dir() || std::os::unix::fs::MetadataExt::uid(&meta) != owner {
         return Err(std::io::Error::other("the shell integration folder is not ours"));
     }
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
@@ -36,12 +41,6 @@ fn write_all(root: &Path) -> std::io::Result<PathBuf> {
         }
     }
     Ok(root.to_path_buf())
-}
-
-/// This user's id: the owner of the per-user temporary folder of macOS (`TMPDIR`, 0700),
-/// without a system call that would need `unsafe` here (CLAUDE.md, invariant 7).
-fn own_uid() -> u32 {
-    std::fs::metadata(std::env::temp_dir()).map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap_or(u32::MAX)
 }
 
 /// Variables that make the default shell `shell_name` load the marks: zsh only; another
@@ -70,6 +69,10 @@ mod tests {
         d
     }
 
+    fn uid() -> u32 {
+        std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(std::env::temp_dir()).unwrap())
+    }
+
     /// An interactive zsh started as Ferma starts it, with `home` as HOME; what it prints.
     fn zsh(home: &Path, integration: &Path, zdotdir: Option<&OsStr>, script: &str) -> String {
         let mut c = std::process::Command::new("/bin/zsh");
@@ -85,7 +88,7 @@ mod tests {
     fn zsh_reads_the_users_own_files_and_gets_the_marks() {
         // FR-HIS-8: the integration hands over at once; nothing of the user's start changes.
         let home = temp("home");
-        let integration = write_all(&temp("dir").join("x")).unwrap();
+        let integration = write_all(&temp("dir").join("x"), uid()).unwrap();
         std::fs::write(home.join(".zshenv"), "echo env-ran\n").unwrap();
         std::fs::write(home.join(".zshrc"), "echo rc-ran\n").unwrap();
         let out =
@@ -99,7 +102,7 @@ mod tests {
     fn a_zdotdir_of_the_user_is_kept() {
         // Set in ~/.zshenv, as most people do, or given to the shell: .zshrc comes from there.
         let home = temp("home2");
-        let integration = write_all(&temp("dir2").join("x")).unwrap();
+        let integration = write_all(&temp("dir2").join("x"), uid()).unwrap();
         let cfg = home.join("cfg");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(home.join(".zshenv"), "ZDOTDIR=$HOME/cfg\n").unwrap();
@@ -120,7 +123,7 @@ mod tests {
         // Review: a `return` in the script, run by an eval in ~/.zshrc while Ferma had loaded the
         // marks already, ended the user's .zshrc there. The same for bash.
         let home = temp("home3");
-        let integration = write_all(&temp("dir3").join("x")).unwrap();
+        let integration = write_all(&temp("dir3").join("x"), uid()).unwrap();
         std::fs::write(
             home.join(".zshrc"),
             format!("eval \"$(cat {}/ferma.zsh)\"\necho rc-went-on\n", integration.display()),

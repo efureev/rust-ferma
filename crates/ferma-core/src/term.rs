@@ -453,8 +453,6 @@ impl Terminal {
         self.st.grid().vflags(y)
     }
 
-    /// Drops the hot history of the primary screen whatever screen is shown
-    /// (Cmd+K, FR-IN-9). ED 3 from a program on the alternate screen keeps it.
     /// Sets the marks of a command (FR-HIS-8) on screen row `y`: a view of deep history
     /// built from stored rows gets them back this way.
     pub fn set_row_marks(&mut self, y: usize, marks: RowFlags) {
@@ -466,6 +464,8 @@ impl Terminal {
         }
     }
 
+    /// Drops the hot history of the primary screen whatever screen is shown
+    /// (Cmd+K, FR-IN-9). ED 3 from a program on the alternate screen keeps it.
     pub fn clear_history(&mut self) {
         self.st.primary.clear_history();
     }
@@ -1082,21 +1082,27 @@ impl State {
     fn erase_display(&mut self, mode: u16, sink: &mut dyn Scrollback) {
         let (x, y, cols, rows, fill) = (self.cur.x, self.cur.y, self.cols, self.rows, self.cur.pen.erase);
         match mode {
+            // A row erased whole loses its command marks (FR-HIS-8): what is printed there
+            // next is another command. The cursor's row keeps them unless all is erased: a
+            // shell redraws its prompt with ED 0.
             0 => {
                 self.fill_row(y, x, cols, fill);
                 for r in y + 1..rows {
                     self.fill_row(r, 0, cols, fill);
+                    self.forget_marks(r);
                 }
             }
             1 => {
                 for r in 0..y {
                     self.fill_row(r, 0, cols, fill);
+                    self.forget_marks(r);
                 }
                 self.fill_row(y, 0, x + 1, fill);
             }
             2 => {
                 for r in 0..rows {
                     self.fill_row(r, 0, cols, fill);
+                    self.forget_marks(r);
                 }
             }
             3 if self.alt.is_none() => {
@@ -1109,10 +1115,20 @@ impl State {
         self.cur.pending_wrap = false;
     }
 
+    /// Screen row `y` is no longer the row of a command (FR-HIS-8).
+    fn forget_marks(&mut self, y: usize) {
+        let f = self.grid_mut().vflags_mut(y);
+        if f.intersection(RowFlags::MARKS) != RowFlags::default() {
+            f.set(RowFlags::MARKS, false);
+            self.mark_dirty(y);
+        }
+    }
+
     fn screen_alignment(&mut self) {
         let e = Cell::new('E', StyleId::DEFAULT);
         for y in 0..self.rows {
             self.fill_row(y, 0, self.cols, e);
+            self.forget_marks(y);
         }
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
@@ -1333,6 +1349,7 @@ impl State {
         self.kitty = [KittyStack::default(); 2];
         for y in 0..self.rows {
             self.fill_row(y, 0, self.cols, Cell::EMPTY);
+            self.forget_marks(y);
         }
         self.cur = Cursor::default();
         self.last_char = None;

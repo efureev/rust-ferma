@@ -196,7 +196,8 @@ previous and next prompt, in the whole history; a bar in the left padding beside
 command runs, green when it ended well, red when it failed, and the pointer on it shows the exit code and how long the
 command ran.
 
-zsh of a new tab gets the marks by itself and reads your own `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` as always.
+zsh of a new tab gets the marks by itself and reads your own `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` as always
+(Ferma's own start for zsh is in `~/Library/Application Support/Ferma/shell-<version>`).
 `shell_integration = false` (Settings → Shell) turns that off. For bash, for fish, or for a shell on another machine
 (ssh) with `fermactl` on its PATH, add one line to its startup file:
 

@@ -637,6 +637,10 @@ impl History {
         };
         let mut h = History::new(owner, dir, budgets, worker);
         h.prompts = prompts;
+        let keep = h.max_prompts();
+        if h.prompts.len() > keep {
+            h.prompts.drain(..h.prompts.len() - keep);
+        }
         if let Some(w) = &h.worker {
             w.set_live(owner, Some(generation));
         }
@@ -679,6 +683,14 @@ impl History {
     /// Rows available here: `first..end` in absolute numbers.
     pub fn range(&self) -> (u64, u64) {
         (self.first, self.end)
+    }
+
+    /// The most prompt rows the index keeps (FR-HIS-8): 8 bytes each, at most 1/64 of the warm
+    /// budget (16 Ki prompts for 8 MB), at least 1024. The oldest go first: their rows stay,
+    /// Cmd+↑ just does not reach them. Rows with a mark and nothing else are almost free once
+    /// compressed, so without this the index would grow with output.
+    fn max_prompts(&self) -> usize {
+        (self.budgets.warm / 64 / std::mem::size_of::<u64>()).max(1024)
     }
 
     /// Bytes of memory held: warm blocks, blocks on their way to disk, the block
@@ -1060,7 +1072,7 @@ impl Scrollback for History {
         // FR-HIS-8: a prompt row is remembered; those whose rows are gone are forgotten
         // here, as rows come (a quiet history keeps what it has).
         if r.flags.contains(RowFlags::PROMPT) {
-            while self.prompts.front().is_some_and(|&p| p < self.first) {
+            while self.prompts.front().is_some_and(|&p| p < self.first) || self.prompts.len() >= self.max_prompts() {
                 self.prompts.pop_front();
             }
             self.prompts.push_back(r.abs);

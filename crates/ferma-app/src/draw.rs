@@ -445,13 +445,13 @@ fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     }
 }
 
-/// FR-HIS-8: a thin mark in the left padding beside each prompt row of a command: green
-/// when it ended well, red when it failed, grey while it runs.
 /// A command mark is drawn beside this row (FR-HIS-8): its command runs or has ended.
 pub fn has_mark(flags: RowFlags) -> bool {
     flags.contains(RowFlags::PROMPT) && (flags.contains(RowFlags::DONE) || flags.contains(RowFlags::RUNNING))
 }
 
+/// FR-HIS-8: a thin mark in the left padding beside each prompt row of a command: green
+/// when it ended well, red when it failed, grey while it runs.
 fn draw_marks(r: &mut Renderer, f: &Frame<'_>) {
     let l = f.layout;
     let m = f.mirror;
