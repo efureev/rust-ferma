@@ -2,7 +2,7 @@
 
 [Русский](0013-tab-group-per-window.ru.md) · **English**
 
-Status: accepted, 2026-12-06. Refines ADR-0004.
+Status: accepted, 2026-12-06. Refines ADR-0004. Closing a window and the last window changed in [ADR-0014](0014-closing-ends-sessions.md).
 
 ## Context
 FR-WIN-4 asks for several windows and for moving a tab between them. ADR-0004 kept one tab list in `fermad` and one

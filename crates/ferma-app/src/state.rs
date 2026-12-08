@@ -41,6 +41,18 @@ pub enum Note {
         session: u32,
         what: String,
     },
+    /// The window's close button or Cmd+Q found work (FR-WIN-3): ask what to do.
+    ConfirmEnd {
+        all: bool,
+        what: Vec<String>,
+    },
+    /// fermad ended what the window asked; `kept`: work went on in the background.
+    Ended {
+        all: bool,
+        kept: bool,
+    },
+    /// No session is left: the app quits.
+    NoSessions,
     Focus(u32),
     /// fermad passed the last paste piece to the program (FR-IN-6).
     PasteTaken(u32),
@@ -131,6 +143,12 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         }
         Msg::Text { request, utf8 } => s.notes.push(Note::Text { request, text: utf8.into() }),
         Msg::ConfirmClose { session, what } => s.notes.push(Note::Confirm { session, what: what.into() }),
+        Msg::ConfirmEnd { all, what } => {
+            let what = what.strs().filter_map(Result::ok).map(str::to_string).collect();
+            s.notes.push(Note::ConfirmEnd { all, what });
+        }
+        Msg::Ended { all, kept } => s.notes.push(Note::Ended { all, kept }),
+        Msg::NoSessions => s.notes.push(Note::NoSessions),
         Msg::Error { text } => s.notes.push(Note::Error(text.into())),
         Msg::PasteTaken { session } => s.notes.push(Note::PasteTaken(session)),
         _ => {}
@@ -236,7 +254,7 @@ pub struct WindowInfo {
 }
 
 /// The window that takes the tabs when window `wid` closes: another shown one that
-/// fermad has named. None: `wid` is the last window and only hides (FR-WIN-3).
+/// fermad has named. None: `wid` is the last window shown and hides (FR-WIN-3).
 pub fn close_target(windows: &[WindowInfo], wid: usize) -> Option<(usize, u32)> {
     windows.iter().find(|w| w.wid != wid && w.shown && w.window_id != 0).map(|w| (w.wid, w.window_id))
 }

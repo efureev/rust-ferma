@@ -6,8 +6,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDelegate, NSDragOperation, NSDraggingDestination, NSDraggingInfo, NSEvent, NSResponder,
-    NSTextInputClient, NSView, NSWindowDelegate,
+    NSApplication, NSApplicationDelegate, NSApplicationTerminateReply, NSDragOperation, NSDraggingDestination,
+    NSDraggingInfo, NSEvent, NSResponder, NSTextInputClient, NSView, NSWindowDelegate,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSAttributedStringKey, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRange,
@@ -344,8 +344,7 @@ define_class!(
 
         #[unsafe(method(windowShouldClose:))]
         fn windowShouldClose(&self, _sender: &objc2_app_kit::NSWindow) -> bool {
-            // FR-WIN-3, FR-WIN-4: another window takes the tabs; the last one hides,
-            // and the app and the sessions stay.
+            // FR-WIN-3: fermad ends the window's tabs, or the window asks first when one has work.
             app::request_close(*self.ivars());
             false
         }
@@ -378,10 +377,22 @@ define_class!(
             false
         }
 
+        /// Cmd+Q and the Dock's Quit ask fermad first (FR-WIN-3): with nothing running every
+        /// session ends and the app quits; with work the window asks. A logout, restart or
+        /// shut down is never held up.
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn applicationShouldTerminate(&self, _app: &NSApplication) -> NSApplicationTerminateReply {
+            if (app::quitting() || system_quit() || !app::ask_quit()) && app::may_terminate() {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
+            }
+        }
+
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn applicationShouldHandleReopen_hasVisibleWindows(&self, _app: &NSApplication, visible: bool) -> bool {
             if !visible {
-                app::later(|a| a.show_window());
+                app::reopen();
             }
             true
         }
@@ -427,4 +438,22 @@ impl AppDelegate {
         // SAFETY: NSObject's initializer.
         unsafe { msg_send![super(this), init] }
     }
+}
+
+/// The quit comes from a logout, restart or shut down: its Apple event names a reason
+/// (`kAEQuitReason`), which Cmd+Q and the Dock's Quit do not.
+fn system_quit() -> bool {
+    const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
+    let Some(event) = objc2_foundation::NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
+        return false;
+    };
+    // SAFETY: both selectors take a FourCharCode (AEKeyword, u32) and return a descriptor
+    // or nil; the binding for them needs a framework crate this app does not use otherwise.
+    let (attribute, param): (Option<Retained<NSObject>>, Option<Retained<NSObject>>) = unsafe {
+        (
+            msg_send![&*event, attributeDescriptorForKeyword: QUIT_REASON],
+            msg_send![&*event, paramDescriptorForKeyword: QUIT_REASON],
+        )
+    };
+    attribute.is_some() || param.is_some()
 }

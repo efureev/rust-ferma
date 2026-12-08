@@ -53,6 +53,29 @@ The app icon is drawn by `scripts/icon.py` (Python with Pillow) into `assets/ico
 the glass and the clear and tinted looks; with the Command Line Tools only it takes the flat one. Building needs no
 Python.
 
+## Closing and quitting
+
+Work is what closing would cut short: a program in the foreground (a build, `less`, an agent), a job of the shell in
+the background or stopped (`npm run dev &`, Ctrl+Z), a tab with a command of its own (`fermactl new -- claude`). A
+shell waiting for input is not work.
+
+| Action | No work | Work |
+|---|---|---|
+| Cmd+W or ✕ on a tab | The tab closes | A question: Close / Cancel |
+| The window's close button | The window closes with its tabs | A question: End and Close / Keep in Background / Cancel |
+| Cmd+Q or Quit in the Dock | Ferma quits | A question: End and Quit / Keep in Background / Cancel |
+| `exit` or Ctrl+D in the shell | The tab closes | — |
+
+- When the last session is closed, in any of these ways or with `fermactl kill`, Ferma quits and `fermad` goes on its own: no empty window and
+  no shell is left in the background.
+- Keep in Background: the windows hide, the work goes on in `fermad`, tabs with nothing running close. Ferma stays in
+  the Dock with agent notifications and the icon badge. A click on the icon or Cmd+N brings the window back with these
+  tabs.
+- The close button, with other windows open, closes only its window with its tabs.
+- A logout, restart or shut down asks nothing.
+- If Ferma crashes, the sessions go on in `fermad` and come back at the next start.
+- What runs in the background: `fermactl list`; to view a session from another terminal: `fermactl attach N`.
+
 ## Agents
 
 Session statuses come from the agent's hooks. `fermactl hooks print` prints a hook settings snippet

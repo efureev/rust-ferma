@@ -5,13 +5,35 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
     Window = 1,
     Ctl = 2,
     Attach = 3,
+}
+
+/// What `End` does with sessions that have work (docs/architecture.md, 5.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndHow {
+    /// Ends them unless one has work; then answers `ConfirmEnd` and ends nothing.
+    Ask = 0,
+    /// Ends every session in scope.
+    Force = 1,
+    /// Ends the sessions without work; those with work go on in the background.
+    KeepBusy = 2,
+}
+
+impl EndHow {
+    pub fn from_u8(v: u8) -> Result<EndHow> {
+        Ok(match v {
+            0 => EndHow::Ask,
+            1 => EndHow::Force,
+            2 => EndHow::KeepBusy,
+            _ => return Err(ProtoError::BadValue),
+        })
+    }
 }
 
 /// Agent status of a session (FR-AG-1).
@@ -450,6 +472,12 @@ pub enum Msg<'a> {
     WindowClose {
         into: u32,
     },
+    /// The user ends sessions (FR-WIN-3): `all` every session (Cmd+Q), otherwise the tabs
+    /// of this window (its close button).
+    End {
+        all: bool,
+        how: EndHow,
+    },
     Shutdown,
     /// Hand every session over to the fermad at `path` (FR-SES-10). Accepted before
     /// `Hello` and kept as it is in every version: a client of any protocol version can
@@ -508,6 +536,18 @@ pub enum Msg<'a> {
     PasteTaken {
         session: u32,
     },
+    /// `End` with `EndHow::Ask` found work and ended nothing: what runs, one string a session.
+    ConfirmEnd {
+        all: bool,
+        what: List<'a>,
+    },
+    /// `End` is done; `kept`: sessions with work went on in the background.
+    Ended {
+        all: bool,
+        kept: bool,
+    },
+    /// No session is left (the user closed the last one): the window app quits (FR-WIN-3).
+    NoSessions,
 }
 
 mod ty {
@@ -541,6 +581,7 @@ mod ty {
     /// Never renumbered (see `Msg::Upgrade`).
     pub const UPGRADE: u16 = 28;
     pub const RETRY_DISK: u16 = 29;
+    pub const END: u16 = 30;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -553,6 +594,9 @@ mod ty {
     pub const WINDOW_STATE: u16 = 109;
     pub const CONFIRM_CLOSE: u16 = 110;
     pub const PASTE_TAKEN: u16 = 111;
+    pub const CONFIRM_END: u16 = 112;
+    pub const ENDED: u16 = 113;
+    pub const NO_SESSIONS: u16 = 114;
 }
 
 pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
@@ -591,6 +635,7 @@ impl<'a> Msg<'a> {
             Msg::Appearance { .. } => APPEARANCE,
             Msg::TabToWindow { .. } => TAB_TO_WINDOW,
             Msg::WindowClose { .. } => WINDOW_CLOSE,
+            Msg::End { .. } => END,
             Msg::Welcome { .. } => WELCOME,
             Msg::Error { .. } => ERROR,
             Msg::Done => DONE,
@@ -603,6 +648,9 @@ impl<'a> Msg<'a> {
             Msg::WindowState { .. } => WINDOW_STATE,
             Msg::ConfirmClose { .. } => CONFIRM_CLOSE,
             Msg::PasteTaken { .. } => PASTE_TAKEN,
+            Msg::ConfirmEnd { .. } => CONFIRM_END,
+            Msg::Ended { .. } => ENDED,
+            Msg::NoSessions => NO_SESSIONS,
         };
         let start = begin_frame(out, t);
         match *self {
@@ -617,7 +665,8 @@ impl<'a> Msg<'a> {
             | Msg::Done
             | Msg::Shutdown
             | Msg::ReloadSettings
-            | Msg::RetryDisk => {}
+            | Msg::RetryDisk
+            | Msg::NoSessions => {}
             Msg::New { cwd, name, argv, cols, rows } => {
                 put_str(out, cwd);
                 put_str(out, name);
@@ -679,6 +728,18 @@ impl<'a> Msg<'a> {
                 put_u32(out, index);
             }
             Msg::WindowClose { into } => put_u32(out, into),
+            Msg::End { all, how } => {
+                put_u8(out, all as u8);
+                put_u8(out, how as u8);
+            }
+            Msg::ConfirmEnd { all, what } => {
+                put_u8(out, all as u8);
+                what.encode(out);
+            }
+            Msg::Ended { all, kept } => {
+                put_u8(out, all as u8);
+                put_u8(out, kept as u8);
+            }
             Msg::TabClose { session, force } => {
                 put_u32(out, session);
                 put_u8(out, force as u8);
@@ -747,6 +808,10 @@ impl<'a> Msg<'a> {
             SHUTDOWN => Msg::Shutdown,
             RELOAD_SETTINGS => Msg::ReloadSettings,
             RETRY_DISK => Msg::RetryDisk,
+            NO_SESSIONS => Msg::NoSessions,
+            END => Msg::End { all: d.bool()?, how: EndHow::from_u8(d.u8()?)? },
+            CONFIRM_END => Msg::ConfirmEnd { all: d.bool()?, what: List::decode(d)? },
+            ENDED => Msg::Ended { all: d.bool()?, kept: d.bool()? },
             APPEARANCE => Msg::Appearance { dark: d.u8()? != 0 },
             NEW => Msg::New { cwd: d.str()?, name: d.str()?, argv: List::decode(d)?, cols: d.u16()?, rows: d.u16()? },
             KILL => Msg::Kill { session: d.u32()? },

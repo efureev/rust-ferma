@@ -216,6 +216,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `WindowAttach { window, adopt, cols, rows }` | Show a window: a new one around tab `adopt`, else a window no client shows yet, else a new one (section 5.4) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
 | `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |
+| `End { all, how }` | End the tabs of this window (close button) or every session (Cmd+Q): `Ask` only when none has work, `Force` all, `KeepBusy` all but those with work (FR-WIN-3) |
 | `Input { session, bytes }` | Keyboard input |
 | `Paste { session, bytes }` | Paste chunk of up to 64 KiB; the next one — after `PasteTaken` (FR-IN-6) |
 | `Resize { session, cols, rows }` | View size |
@@ -237,6 +238,8 @@ is sent instead, so that the receiver does not drop the connection.
 | `Text { request, utf8 }` | Reply to `Copy` |
 | `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |
 | `ConfirmClose { session, what }` | Closing the tab requires confirmation: something is running in it |
+| `ConfirmEnd { all, what }`, `Ended { all, kept }` | Answers to `End`: where work runs (nothing ended), or done (`kept`: work went on in the background) |
+| `NoSessions` | The user closed the last session: the window quits the application (FR-WIN-3) |
 | `Sessions`, `Counters`, `Created`, `Done`, `Error` | Replies to commands |
 
 Rows are transmitted in the `ferma-core` cell format (8 bytes) with styles bound to the session. Grapheme clusters
@@ -265,8 +268,15 @@ neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
 - **Moving.** `TabToWindow` takes a tab out of its group (the group shows its next tab) and puts it into another at an
   index, in front. `WindowAttach { adopt }` makes a new group around a tab: "Move Tab to New Window" and a tab let go
   outside every window.
-- **Closing a window ends no session.** `WindowClose { into }` appends the tabs to group `into` and drops the group;
-  the last window only hides (FR-WIN-3). "Merge All Windows" closes every other window into the front one.
+- **Closing and quitting** (FR-WIN-3). The close button sends `End { all: false }`, Cmd+Q and the Dock's Quit
+  `End { all: true }` (`applicationShouldTerminate` cancels the quit and waits for the answer; a logout, whose Apple
+  event names a `kAEQuitReason`, goes through at once). `fermad` looks for work (`Session::busy_with`: a foreground
+  program, other processes of the session except prompt helpers such as `gitstatusd`, a tab's own command) and
+  answers `ConfirmEnd` with the list, or ends the sessions and answers `Ended`. A window left without tabs closes for
+  good when another one is shown, and hides otherwise. When `close_session` leaves no live session, `fermad` sends
+  `NoSessions` to every window and the application quits; `fermad` goes on its own once the sessions are gone and no
+  client is left (FR-SES-7). `Shutdown` sets `quit` first and sends no `NoSessions`: the window stays and says
+  `fermad` stopped. `WindowClose { into }` ("Merge All Windows", moving tabs) appends the tabs to group `into`.
 - **Which window.** `fermactl new` adds the tab to the window used last; `Focus` (`fermactl focus`, a notification click)
   is sent only to the window that has the tab, and a tab in a group no window shows moves into a shown window first.
 

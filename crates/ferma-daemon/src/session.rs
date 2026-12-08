@@ -128,6 +128,10 @@ fn environment(id: u32, socket: &std::path::Path) -> Vec<(OsString, OsString)> {
     env
 }
 
+/// Processes a shell prompt keeps beside the shell while it waits for input, by the start of
+/// their name (powerlevel10k runs `gitstatusd-darwin-arm64`).
+const PROMPT_HELPERS: &[&str] = &["gitstatusd"];
+
 impl Session {
     pub fn spawn(n: NewSession) -> std::io::Result<Session> {
         let shell = ferma_pty::user_shell();
@@ -210,7 +214,20 @@ impl Session {
             let first = self.command.split_whitespace().next().unwrap_or(&self.command);
             return Some(first.rsplit('/').next().unwrap_or(first).to_string());
         }
-        self.foreground_name()
+        self.foreground_name().or_else(|| self.background_job())
+    }
+
+    /// Name of a process of the session besides the shell: a job in the background or
+    /// stopped (`npm run dev &`, Ctrl+Z), which ends with the session (FR-TAB-3).
+    fn background_job(&self) -> Option<String> {
+        let shell = self.pty.pid();
+        ferma_pty::session_members(shell)
+            .into_iter()
+            .filter(|&(pid, _)| pid != shell)
+            .filter_map(|(pid, _)| ferma_pty::process_name(pid))
+            // A prompt's own helper (powerlevel10k) lives as long as the shell: it is not work.
+            .find(|name| !PROMPT_HELPERS.iter().any(|h| name.starts_with(h)))
+            .map(|name| format!("{name} (in the background)"))
     }
 
     /// Name of the foreground process when it is not the session's own process.

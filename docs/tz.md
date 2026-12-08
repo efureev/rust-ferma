@@ -54,8 +54,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-WIN-1 (M).** One application window. macOS full-screen mode. Correct density on Retina and when
   moving the window between monitors with different density.
 - **FR-WIN-2 (M).** Font size: Cmd+= and Cmd+- change it, Cmd+0 resets it.
-- **FR-WIN-3 (M).** Closing the last window leaves the application in the Dock (notifications and the icon badge
-  keep working), Cmd+Q quits only the window client; sessions keep running in `fermad`.
+- **FR-WIN-3 (M).** Closing and quitting end sessions, and work never ends without a question. The window's close
+  button ends its tabs, Cmd+Q every session. Work (FR-TAB-3) in them asks first: end it, keep it in the background (the
+  windows hide, the work goes on in `fermad`, tabs with nothing running close, the application stays in the Dock with
+  notifications and the icon badge), or cancel. When the last session is closed (a tab, a window, `exit`, Cmd+Q) the
+  application quits and `fermad` follows (FR-SES-7). A logout, restart or shut down asks nothing.
 - **FR-WIN-4 (S).** Multiple windows, moving a tab between windows.
 - **FR-WIN-5 (S).** Ferma → About Ferma: the standard macOS panel with the version, the build and a link to the site.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
@@ -63,7 +66,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from
   the current folder of the foreground process) with the default command.
 - **FR-TAB-3 (M).** Cmd+W or the button closes the tab and terminates its session (FR-SES-4). If anything other
-  than a shell waiting for input is running in the session, confirmation is asked first.
+  than a shell waiting for input is running in the session (work: a program, a job of the shell in the background or
+  stopped, a tab with a command of its own), confirmation is asked first.
 - **FR-TAB-4 (M).** Switching: Cmd+1…Cmd+8 — by number, Cmd+9 — the last one, Cmd+Shift+[ and Cmd+Shift+] —
   the adjacent one, mouse click.
 - **FR-TAB-5 (M).** Tab title: name set by the user; otherwise title from the program (OSC 0/2);
@@ -93,7 +97,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-SES-5 (M).** The session process has exited. If it is the default shell and the code is 0 (the user typed `exit`
   or pressed Ctrl+D), the tab closes. If it is a custom command (`claude`, `fermactl new -- …`) or the code is not 0,
   the tab stays with the mark "finished, code N" and the finish time. The behavior is configurable.
-- **FR-SES-6 (M).** Sessions keep running with the window closed and after the client crashes.
+- **FR-SES-6 (M).** Sessions keep running with the window closed when the user keeps them in the background
+  (FR-WIN-3), and after the client crashes.
 - **FR-SES-7 (M).** `fermad` is started by the client or `fermactl` on first access and exits on its own
   when there are neither sessions nor connected clients left.
 - **FR-SES-8 (S).** Resource accounting for the session's process tree: CPU, memory, number of processes.

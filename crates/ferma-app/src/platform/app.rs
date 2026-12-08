@@ -28,7 +28,7 @@ use crate::theme::Theme;
 use ferma_client::Writer;
 use ferma_config::{Config, OptionAsMeta};
 use ferma_core::Modes;
-use ferma_proto::{Msg, Span, Status};
+use ferma_proto::{EndHow, Msg, Span, Status};
 use ferma_render::Renderer;
 
 use super::net::{Note, SharedRef};
@@ -267,12 +267,83 @@ fn run_deferred() {
 
 /// Called on the main thread when the network thread of window `wid` has news.
 pub fn wake(wid: usize) {
-    let confirms = with_window(wid, |a| a.on_network()).unwrap_or_default();
-    for (session, what) in confirms {
-        if confirm_close(&what) {
-            with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
+    let asks = with_window(wid, |a| a.on_network()).unwrap_or_default();
+    for ask in asks {
+        match ask {
+            Ask::Tab { session, what } => {
+                if confirm_close(&what) {
+                    with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
+                }
+            }
+            Ask::End { all, what } => {
+                let how = match confirm_end(all, &what) {
+                    EndChoice::End => EndHow::Force,
+                    EndChoice::Keep => EndHow::KeepBusy,
+                    EndChoice::Cancel => {
+                        with_window(wid, |a| a.end_pending = false);
+                        continue;
+                    }
+                };
+                with_window(wid, |a| a.send(&Msg::End { all, how }));
+            }
         }
     }
+}
+
+/// A question the window asks once the borrow of the window list is over: the modal
+/// dialog runs the run loop, and other windows may need the list meanwhile.
+pub enum Ask {
+    Tab { session: u32, what: String },
+    End { all: bool, what: Vec<String> },
+}
+
+/// The user asked to quit, or fermad has no session left: the next `terminate:` goes through.
+static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The AppKit tests watch a quit instead of having it end their process.
+static HOLD_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn quitting() -> bool {
+    QUITTING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// For the AppKit tests: a quit is recorded (`quitting`) and the process goes on.
+pub fn hold_quit() {
+    HOLD_QUIT.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The app would terminate now: true when it may. In the AppKit tests the quit is only
+/// recorded, so a scenario never passes by the process ending with 0.
+pub fn may_terminate() -> bool {
+    QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
+    !HOLD_QUIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Quits the app; fermad follows on its own when no session and no client are left
+/// (FR-WIN-3, FR-SES-7).
+pub fn quit_app() {
+    if QUITTING.swap(true, std::sync::atomic::Ordering::Relaxed) || HOLD_QUIT.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return;
+    }
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).terminate(None);
+    }
+}
+
+/// Cmd+Q, the Dock's Quit (FR-WIN-3): fermad is asked to end every session and says
+/// whether one has work. False when no window reaches fermad: then the app just quits.
+pub fn ask_quit() -> bool {
+    APPS.with(|c| {
+        let Ok(mut apps) = c.try_borrow_mut() else { return false };
+        // Cmd+Q again while the first is asked or answered: one question at a time.
+        if apps.iter().flatten().any(|a| a.end_pending) {
+            return true;
+        }
+        let Some(a) = apps.iter_mut().flatten().find(|a| a.connected) else { return false };
+        a.send(&Msg::End { all: true, how: EndHow::Ask });
+        a.end_pending = true;
+        true
+    })
 }
 
 /// Opens another window with its own connection to fermad (FR-WIN-4); `adopt`
@@ -282,12 +353,14 @@ pub fn open_new_window(adopt: u32) {
     timing::mark("window_request");
     dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else { return };
-        // The last window closed only hides and keeps its tabs: Cmd+N brings it back
+        // A window kept in the background hides with its tabs: Cmd+N brings it back
         // instead of starting another shell next to tabs nobody sees.
         if adopt == 0 {
             let shown = APPS.with(|c| {
                 let Ok(mut b) = c.try_borrow_mut() else { return false };
-                b.iter_mut().flatten().find(|a| a.window.is_some() && !a.window_shown).map(App::show_window).is_some()
+                let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
+                let i = b.iter_mut().flatten().filter(hidden).position(|a| a.tab_count() > 0).unwrap_or(0);
+                b.iter_mut().flatten().filter(hidden).nth(i).map(App::show_window).is_some()
             });
             if shown {
                 return;
@@ -327,20 +400,49 @@ pub fn open_new_window(adopt: u32) {
     });
 }
 
-/// The red button, or the last tab of a window closed: with another window shown this
-/// window goes and its tabs move into that one (no session ends); the last window only
-/// hides, as before (FR-WIN-3).
+/// The red button (FR-WIN-3): fermad ends the window's tabs, or says which have work and
+/// the window asks; once its tabs are gone the window closes (`close_now`). A window that
+/// lost fermad closes at once.
 pub fn request_close(wid: usize) {
     // Out of windowShouldClose: the window is closed and released after AppKit is done with it.
-    dispatch2::DispatchQueue::main().exec_async(move || later_global(move |apps| close_now(apps, wid)));
+    dispatch2::DispatchQueue::main().exec_async(move || {
+        let asked = with_window(wid, |a| {
+            // A second click while the first is asked or answered: one question at a time.
+            a.end_pending
+                || a.connected && {
+                    a.send(&Msg::End { all: false, how: EndHow::Ask });
+                    a.end_pending = true;
+                    true
+                }
+        });
+        if asked != Some(true) {
+            later_global(move |apps| close_now(apps, wid));
+        }
+    });
 }
 
+/// The Dock icon with no window shown: a hidden window with tabs comes back first.
+pub fn reopen() {
+    later_global(|apps| {
+        let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
+        let i = apps.iter_mut().flatten().filter(hidden).position(|a| a.tab_count() > 0).unwrap_or(0);
+        if let Some(a) = apps.iter_mut().flatten().filter(hidden).nth(i) {
+            a.show_window();
+        }
+    });
+}
+
+/// A window without tabs: with another window shown it goes for good; the last one hides
+/// and the app stays for the sessions left in the background (FR-WIN-3).
 fn close_now(apps: &mut Apps, wid: usize) {
-    // Only a window fermad has named can take the tabs.
+    // Only a window fermad has named can take the tabs. A window without tabs gives nothing
+    // away: it goes for good next to any other window, also a hidden one (ADR-0014), so the
+    // Dock icon never brings back an empty window instead of the one with the work.
+    let empty = apps.get(wid).and_then(Option::as_ref).is_some_and(|a| a.tab_count() == 0);
     let windows: Vec<WindowInfo> = apps
         .iter()
         .flatten()
-        .map(|a| WindowInfo { wid: a.wid, shown: a.window_shown, window_id: a.window_id })
+        .map(|a| WindowInfo { wid: a.wid, shown: a.window_shown || empty, window_id: a.window_id })
         .collect();
     let into = state::close_target(&windows, wid);
     let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
@@ -415,6 +517,40 @@ fn set_badge(apps: &Apps) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let waiting = apps.iter().flatten().map(App::waiting_count).sum();
     notify::set_badge(mtm, waiting);
+}
+
+enum EndChoice {
+    End,
+    Keep,
+    Cancel,
+}
+
+/// The window's close button (`all` false) or Cmd+Q found work: end it, leave it running
+/// in the background, or do nothing (FR-WIN-3). Esc is Cancel.
+fn confirm_end(all: bool, what: &[String]) -> EndChoice {
+    let Some(mtm) = MainThreadMarker::new() else { return EndChoice::Cancel };
+    // Asked from the Dock's Quit, Ferma may be behind other apps.
+    NSApplication::sharedApplication(mtm).activate();
+    let alert = NSAlert::new(mtm);
+    let (title, end, whose) = if all {
+        ("Quit Ferma?", "End and Quit", "the windows hide")
+    } else {
+        ("Close this window?", "End and Close", "the window hides")
+    };
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(&format!(
+        "Still running: {}.\n\n“{end}” stops them. “Keep in Background”: {whose}, they go on, and Ferma stays in \
+         the Dock. Both close the tabs with nothing running.",
+        what.join(", ")
+    )));
+    alert.addButtonWithTitle(&NSString::from_str(end));
+    alert.addButtonWithTitle(&NSString::from_str("Keep in Background"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    match alert.runModal() {
+        r if r == NSAlertFirstButtonReturn => EndChoice::End,
+        r if r == NSAlertFirstButtonReturn + 1 => EndChoice::Keep,
+        _ => EndChoice::Cancel,
+    }
 }
 
 fn confirm_close(what: &str) -> bool {
@@ -561,6 +697,8 @@ pub struct App {
     cascade_from: Option<NSPoint>,
     /// FERMA_DEBUG_TIMING: the marks still owed by the next frames (NFR-PERF-8).
     timing: Timing,
+    /// An `End` of this window or of all is asked or answered (FR-WIN-3).
+    end_pending: bool,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
@@ -649,6 +787,7 @@ impl App {
             restore: wid == 0,
             cascade_from: None,
             timing: Timing::default(),
+            end_pending: false,
         }
     }
 
@@ -1025,7 +1164,7 @@ impl App {
     }
 
     /// News from the network thread. Returns tab close confirmations to ask about.
-    pub fn on_network(&mut self) -> Vec<(u32, String)> {
+    pub fn on_network(&mut self) -> Vec<Ask> {
         let (notes, tabs_changed, screen) = {
             let mut s = self.shared.lock().unwrap();
             let notes = std::mem::take(&mut s.notes);
@@ -1054,7 +1193,31 @@ impl App {
                         ));
                     }
                 }
-                Note::Confirm { session, what } => confirms.push((session, what)),
+                Note::Confirm { session, what } => confirms.push(Ask::Tab { session, what }),
+                Note::ConfirmEnd { all, what } => confirms.push(Ask::End { all, what }),
+                Note::NoSessions => quit_app(),
+                Note::Ended { all, kept } => {
+                    self.end_pending = false;
+                    match (all, kept) {
+                        (true, false) => quit_app(),
+                        // Cmd+Q, Keep in Background: every window hides, the app stays in the Dock;
+                        // windows left without tabs close (`tabs_changed`).
+                        (true, true) => later_all(|a| {
+                            if a.window_shown {
+                                a.hide_window();
+                            }
+                        }),
+                        (false, true) => self.hide_window(),
+                        // The tabs are gone: the next tab list closes the window (`tabs_changed`);
+                        // a window that had none closes now.
+                        (false, false) => {
+                            if self.tab_count() == 0 {
+                                let wid = self.wid;
+                                later_global(move |apps| close_now(apps, wid));
+                            }
+                        }
+                    }
+                }
                 Note::Error(e) => self.banners.say(Banner::text(e)),
                 Note::Notice { session, kind, detail } => self.history_notice(session, kind, &detail),
                 Note::Disconnected => {
@@ -1124,10 +1287,12 @@ impl App {
         let _ = waiting;
         later_global(|apps| set_badge(apps));
         self.window_id = self.shared.lock().unwrap().window;
-        if empty && self.window_shown {
-            // The last tab closed: the window goes; the last window only hides and the
-            // app stays (FR-WIN-3).
-            request_close(self.wid);
+        if empty && self.window.is_some() {
+            // The last tab closed: the window goes; the last window hides, and the app
+            // quits when fermad says no session is left (FR-WIN-3). Also a hidden window:
+            // Keep in Background hides it before its tabs end (ADR-0014).
+            let wid = self.wid;
+            later_global(move |apps| close_now(apps, wid));
         }
         // The windows fermad keeps from the last run open again (FR-WIN-4, FR-TAB-9).
         if std::mem::take(&mut self.restore) {

@@ -14,7 +14,7 @@ use signal_hook_mio::v1_0::Signals;
 use ferma_core::{Event as CoreEvent, Modes, NoScrollback, Terminal};
 use ferma_history::{Budgets, Worker};
 use ferma_proto::{
-    ClientKind, Event, FrameReader, ListBuf, Msg, Span, Status, TableMark, VERSION, ViewInfo, encode_screen,
+    ClientKind, EndHow, Event, FrameReader, ListBuf, Msg, Span, Status, TableMark, VERSION, ViewInfo, encode_screen,
 };
 
 use crate::session::{NewSession, Session, Source};
@@ -947,6 +947,7 @@ impl Daemon {
                 }
             }
             Msg::WindowClose { into } => self.close_window(slot, into),
+            Msg::End { all, how } => self.end(slot, all, how),
             Msg::ReloadSettings => self.reload_settings(),
             // NFR-REL-5: the user freed space or fixed the folder; disk history allowed by
             // the settings is tried again.
@@ -1363,7 +1364,46 @@ impl Daemon {
             }
         }
         self.more.retain(|&m| m != slot);
+        // The user closed the last session (a tab, a window, exit, Cmd+Q): the window app
+        // quits, and fermad follows once the sessions are gone and no client is left
+        // (FR-WIN-3, FR-SES-7). Not when fermad itself stops (a shutdown sets `quit` first).
+        if !self.quit && self.sessions.iter().flatten().all(|s| s.kill.is_some()) {
+            for c in self.clients.iter_mut().flatten().filter(|c| c.is_window()) {
+                c.send(&Msg::NoSessions);
+            }
+        }
         true
+    }
+
+    /// `End` (FR-WIN-3): the sessions of this window, or all of them, end; with
+    /// `EndHow::Ask` and work in one of them nothing ends and the window asks.
+    fn end(&mut self, slot: usize, all: bool, how: EndHow) {
+        let ids: Vec<u32> = if all {
+            self.sessions.iter().flatten().filter(|s| s.kill.is_none()).map(|s| s.id).collect()
+        } else {
+            self.client_window(slot).map(|w| self.windows[w].tabs.clone()).unwrap_or_default()
+        };
+        let mut busy = Vec::new();
+        for &id in &ids {
+            if let Some(what) = self.session(id).and_then(|s| s.busy_with()) {
+                busy.push((id, what));
+            }
+        }
+        if how == EndHow::Ask && !busy.is_empty() {
+            let mut what = ListBuf::default();
+            for (_, w) in &busy {
+                what.push_str(w);
+            }
+            self.reply(slot, &Msg::ConfirmEnd { all, what: what.as_list() });
+            return;
+        }
+        let keep = how == EndHow::KeepBusy;
+        for id in ids {
+            if !(keep && busy.iter().any(|b| b.0 == id)) {
+                self.close_session(id);
+            }
+        }
+        self.reply(slot, &Msg::Ended { all, kept: keep && !busy.is_empty() });
     }
 
     fn remove_tab(&mut self, id: u32) {

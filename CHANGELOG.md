@@ -9,6 +9,14 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- **Closing and quitting work as on a Mac** (FR-WIN-3). Cmd+Q quits Ferma and the window's close button closes the
+  window with its tabs; when they would cut work short (a program, a job in the background, an agent) Ferma asks: end
+  it, keep it running in the background, or cancel. Closing the last session quits Ferma, so no empty window or idle
+  shell is left behind. All cases are in [README.md](README.md#closing-and-quitting).
+- **A job in the background counts as work** (FR-TAB-3): closing a tab with `npm run dev &` asks first.
+
 ## [0.1.5] — 2026-12-08
 
 ### Changed

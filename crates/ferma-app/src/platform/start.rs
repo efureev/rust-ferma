@@ -429,6 +429,12 @@ fn debug_hooks(mtm: MainThreadMarker) {
                     "move_tab" => app::later(|a| a.move_tab_to_new_window()),
                     "new_tab" => app::later(|a| a.new_tab()),
                     "settings" => app::later(|a| a.show_settings(None)),
+                    // Ferma → Quit Ferma, as Cmd+Q (FR-WIN-3).
+                    "quit" => {
+                        if let Some(mtm) = MainThreadMarker::new() {
+                            NSApplication::sharedApplication(mtm).terminate(None);
+                        }
+                    }
                     // The window as if clicked: focused, so the cursor blinks (measurements).
                     "key" => app::later(|a| a.make_key()),
                     other => eprintln!("ferma: FERMA_DEBUG_ACTIONS: no action {other}"),

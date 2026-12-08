@@ -20,3 +20,4 @@ is not deleted: its status is changed and a link to the new one is added.
 | [0011](0011-appkit-without-winit.md) | Window on AppKit via objc2, without winit |
 | [0012](0012-settings-window-over-the-file.md) | Settings window over the settings file |
 | [0013](0013-tab-group-per-window.md) | A tab group per window, a connection per window |
+| [0014](0014-closing-ends-sessions.md) | Closing and quitting end sessions; work stays when the user chooses |

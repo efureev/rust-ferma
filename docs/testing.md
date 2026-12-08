@@ -79,7 +79,7 @@ a PTY, left with Ctrl+].
 - AppKit tests (`crates/ferma-app/tests/appkit.rs`) run the real window app against a temporary `fermad` and
   drive it through the calls the menu, the keyboard, the mouse and the settings window use: tabs, the close
   confirmation, windows, `[keys]`, settings, theme, cursor blinking, typing, selection and copy, paste, the tab bar,
-  font size, the hidden last window, Cmd+J, the wheel. Each scenario runs in a process of its own with its own
+  font size, closing and quitting (Cmd+W, `exit`, the close button and Cmd+Q with and without work, Keep in Background), Cmd+J, the wheel. Each scenario runs in a process of its own with its own
   `fermad` and settings file. Windows open on the screen of the Mac, so these tests run by hand and not in CI:
   `cargo test -p ferma-app --features appkit-tests --test appkit [name]`. Text reaches the window the way the input
   system hands it over (`insertText`): the input system reads made-up key presses of letters by the keyboard layout

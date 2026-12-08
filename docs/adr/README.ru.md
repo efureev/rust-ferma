@@ -20,3 +20,4 @@
 | [0011](0011-appkit-without-winit.ru.md) | Окно на AppKit через objc2, без winit |
 | [0012](0012-settings-window-over-the-file.ru.md) | Окно настроек поверх файла настроек |
 | [0013](0013-tab-group-per-window.ru.md) | Группа вкладок на окно, подключение на окно |
+| [0014](0014-closing-ends-sessions.ru.md) | Закрытие и выход завершают сессии, работа остаётся по выбору |

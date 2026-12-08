@@ -57,3 +57,7 @@ and renumbering the cells.
 
 **Window.** An application window with a tab bar and the view of the active session. The app may have several; each
 shows its own tab group kept in `fermad` (FR-WIN-4).
+
+**Work (in a session).** What closing the session would cut short: a program in the foreground, a job of the shell
+in the background or stopped, a tab with a command of its own. A shell waiting for input is not work. Ferma asks
+before it cuts work short (FR-TAB-3, FR-WIN-3).

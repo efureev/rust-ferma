@@ -5,7 +5,7 @@ pub mod msg;
 pub mod screen;
 pub mod wire;
 
-pub use msg::{ClientKind, Event, List, ListBuf, Msg, Notice, SessionInfo, Span, Status, VERSION};
+pub use msg::{ClientKind, EndHow, Event, List, ListBuf, Msg, Notice, SessionInfo, Span, Status, VERSION};
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};
 
