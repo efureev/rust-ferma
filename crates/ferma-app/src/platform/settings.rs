@@ -560,9 +560,15 @@ impl SettingsWindow {
     }
 
     /// The theme list again: the gallery, the files of the `themes` folder (one may have
-    /// come since), then "Match System".
-    fn fill_themes(&mut self) {
-        let themes = ferma_config::themes::list();
+    /// come since), then "Match System". A theme in force that the list lacks (its file went
+    /// or no longer reads) stays in it, so a change elsewhere in the window keeps it.
+    fn fill_themes(&mut self, current: &ThemeName) {
+        let mut themes = ferma_config::themes::list();
+        if let ThemeName::Named(id) = current
+            && !themes.iter().any(|t| t.id == *id)
+        {
+            themes.push(ThemeEntry { id: id.clone(), name: format!("{id} (not found)") });
+        }
         if themes == self.themes {
             return;
         }
@@ -578,7 +584,7 @@ impl SettingsWindow {
     pub fn show_values(&mut self, c: &Config) {
         let values: std::collections::HashMap<String, Option<String>> = ferma_config::entries(c).into_iter().collect();
         let number = |key: &str| values.get(key).cloned().flatten().unwrap_or_default();
-        self.fill_themes();
+        self.fill_themes(&c.theme);
         let at = match &c.theme {
             ThemeName::System => self.themes.len(),
             t => self.themes.iter().position(|e| e.id == t.id()).unwrap_or(0),
@@ -641,6 +647,8 @@ impl SettingsWindow {
         let at = usize::try_from(self.theme.indexOfSelectedItem()).unwrap_or(0);
         c.theme = match self.themes.get(at) {
             None => ThemeName::System,
+            // The theme in force stays as it is, also one whose file is gone.
+            Some(e) if e.id == current.theme.id() => current.theme.clone(),
             Some(e) => ThemeName::from_id(&e.id).unwrap_or(ThemeName::Dark),
         };
         if let Some(f) = usize::try_from(self.font.indexOfSelectedItem()).ok().and_then(|i| self.fonts.get(i)) {

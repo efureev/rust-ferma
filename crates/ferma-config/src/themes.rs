@@ -328,10 +328,26 @@ fn import_into(dir: &Path, p: &Path) -> Result<String, String> {
             let _ = std::fs::remove_file(&old);
         }
     }
+    // The file system finds a name in another letter case or Unicode form too (APFS): the
+    // other format goes by what it resolves to.
+    for other in ["itermcolors", "toml"] {
+        let old = dir.join(format!("{id}.{other}"));
+        if other != ext && old.exists() && !same(p, &old) {
+            let _ = std::fs::remove_file(&old);
+        }
+    }
     if !same(p, &to) {
         std::fs::copy(p, &to).map_err(|e| format!("{}: {e}", to.display()))?;
     }
-    Ok(id)
+    // The name the file has on disk: a copy onto a file APFS takes for the same keeps that
+    // file's name ("night owl" for "Night Owl", é in another Unicode form).
+    let on_disk = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .find(|e| same(e, &to))
+        .map_or(id, |e| file_id(&e));
+    Ok(on_disk)
 }
 
 /// The contrast of two colours as WCAG 2 defines it: 1 to 21.
