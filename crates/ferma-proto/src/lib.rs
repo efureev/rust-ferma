@@ -58,6 +58,7 @@ mod tests {
             Msg::SessionEvent { session: 1, event: Event::Exited(-1) },
             Msg::WindowState { window: 2, active: 3, unclaimed: 1, tabs: sessions.as_list() },
             Msg::WindowAttach { window: 0, adopt: 7, cols: 80, rows: 24 },
+            Msg::WindowBind { window: 3 },
             Msg::TabToWindow { session: 7, window: 2, index: 1 },
             Msg::WindowClose { into: 1 },
             Msg::End { all: false, how: EndHow::Ask },

@@ -303,6 +303,67 @@ fn window_tabs_are_kept_by_the_daemon() {
     assert_eq!(active3, two[0]);
 }
 
+/// The window id and tabs of the next window state on `c`.
+fn window_state(c: &mut Conn) -> (u32, Vec<u32>) {
+    loop {
+        if let Msg::WindowState { window, tabs, .. } = c.recv().unwrap() {
+            return (window, tabs.sessions().map(|s| s.unwrap().id).collect());
+        }
+    }
+}
+
+#[test]
+fn a_hidden_window_is_no_place_for_new_sessions() {
+    // FR-TAB-13: the window used last hides (Keep in Background): a session from fermactl
+    // goes to the window that shows something.
+    let d = Daemon::start(&[]);
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wa, _) = window_state(&mut a);
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wb, _) = window_state(&mut b);
+    assert_ne!(wa, wb);
+    b.send(&Msg::Detach).unwrap();
+    let mut ctl = d.conn(ClientKind::Ctl);
+    let s = new_session(&mut ctl, &["/bin/sh"]);
+    wait_for("the session in the shown window", Duration::from_secs(5), || window_state(&mut a).1.contains(&s));
+}
+
+#[test]
+fn a_window_bound_again_hears_its_tabs_and_shows_nothing() {
+    // FR-TAB-13: after a reconnect a hidden window binds its group without a screen: it
+    // is told its tabs, gets no screen, and new sessions still go to the shown window.
+    let d = Daemon::start(&[]);
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wa, _) = window_state(&mut a);
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wb, tabs_b) = window_state(&mut b);
+    b.send(&Msg::Detach).unwrap();
+    drop(b);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    wait_for("the hidden window's connection to go", Duration::from_secs(5), || {
+        counter(&mut ctl, "daemon.clients") == 2
+    });
+    let mut b2 = d.conn(ClientKind::Window);
+    b2.send(&Msg::WindowBind { window: wb }).unwrap();
+    assert_eq!(window_state(&mut b2), (wb, tabs_b.clone()), "its own group, its own tabs");
+    let s = new_session(&mut ctl, &["/bin/sh"]);
+    wait_for("the new session in the shown window", Duration::from_secs(5), || window_state(&mut a).1.contains(&s));
+    // Its tab at work: the hidden window hears it, and no screen comes.
+    ctl.send(&Msg::Input { session: tabs_b[0], bytes: b"echo hi\n" }).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(2);
+    b2.set_read_timeout(Some(Duration::from_millis(200))).ok();
+    while std::time::Instant::now() < end {
+        if let Ok(Msg::Screen(_)) = b2.recv() {
+            panic!("a bound window gets no screen");
+        }
+    }
+    let _ = wa;
+}
+
 #[test]
 fn closing_a_busy_tab_asks_first() {
     // FR-TAB-3.
