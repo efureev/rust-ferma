@@ -20,7 +20,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 - Start fermad pressed in two windows at once no longer connects one of them twice (with a second shell).
 - After fermad crashed, a window kept in the background no longer tells of its lost sessions: the chip and the Dock
-  menu leave it out, and once fermad is started again (Start fermad) it hears its tabs are gone and closes.
+  menu leave it out once the windows give up on it (about 10 s), and once fermad is started again (Start fermad) it hears its tabs are gone and closes.
 - A session started with `fermactl new` no longer goes into a window kept in the background when that window was the
   last one used: it goes to a window that shows something.
 
