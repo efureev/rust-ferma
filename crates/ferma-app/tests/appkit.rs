@@ -85,6 +85,16 @@ const SCENARIOS: &[Scenario] = &[
         steps: importing_a_missing_theme_takes_the_warning_down,
     },
     Scenario {
+        name: "a_theme_file_put_back_or_edited_applies",
+        config: "theme = \"Gone\"\n",
+        steps: a_theme_file_put_back_or_edited_applies,
+    },
+    Scenario {
+        name: "an_import_wins_over_an_edit_of_the_file_made_meanwhile",
+        config: "",
+        steps: an_import_wins_over_an_edit_of_the_file_made_meanwhile,
+    },
+    Scenario {
         name: "the_cursor_blinks_as_a_layer",
         config: "cursor_blink = true\n",
         steps: the_cursor_blinks_as_a_layer,
@@ -581,6 +591,65 @@ fn importing_a_missing_theme_takes_the_warning_down() -> Vec<Step> {
         }),
         until("its colours", || shown().first().is_some_and(|w| w.background == [0x20, 0x30, 0x40, 255])),
         until("no warning", || banner().is_none()),
+    ]
+}
+
+fn theme_text(bg: &str) -> String {
+    format!(
+        "[colors.primary]\nbackground = '{bg}'\nforeground = '#f0f0f0'\n[colors.normal]\nblack = '#000000'\n\
+         red = '#aa0000'\ngreen = '#00aa00'\nyellow = '#aaaa00'\nblue = '#0000aa'\nmagenta = '#aa00aa'\n\
+         cyan = '#00aaaa'\nwhite = '#aaaaaa'\n"
+    )
+}
+
+fn a_theme_file_put_back_or_edited_applies() -> Vec<Step> {
+    // Review, round 7: a theme file put back by hand, or edited, applies when Ferma comes to
+    // the front, as the settings file does.
+    let file = config_file().parent().unwrap().join("themes/Gone.toml");
+    let edit = file.clone();
+    let bg = || shown().first().map(|w| w.background);
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        until("the warning", || banner().is_some_and(|b| b.contains("no theme"))),
+        act("Gone.toml put back, Ferma to the front", move || {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, theme_text("#203040")).unwrap();
+            app::later_all(|a| a.check_settings_file());
+        }),
+        until("its colours", move || bg() == Some([0x20, 0x30, 0x40, 255])),
+        until("no warning", || banner().is_none()),
+        act("Gone.toml edited, Ferma to the front", move || {
+            std::fs::write(&edit, theme_text("#405060")).unwrap();
+            app::later_all(|a| a.check_settings_file());
+        }),
+        until("the edited colours", move || bg() == Some([0x40, 0x50, 0x60, 255])),
+    ]
+}
+
+fn an_import_wins_over_an_edit_of_the_file_made_meanwhile() -> Vec<Step> {
+    // Review, round 7: the theme in force set to another one in the file by hand, then the
+    // theme in force imported again: the import is what applies and what the file says.
+    let dir = config_file().parent().unwrap().to_path_buf();
+    let src = dir.join("Downloads/Foo.toml");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(&src, theme_text("#102030")).unwrap();
+    let (p1, p2) = (src.display().to_string(), src.display().to_string());
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("open Settings and import Foo", move || {
+            app::with(|a| a.show_settings(None));
+            app::later_settings(move |a| a.settings_theme_imported(&p1));
+        }),
+        until("Foo in force", || config_text().contains("theme = \"Foo\"")),
+        act("theme = nord written by hand", || {
+            std::fs::write(config_file(), config_text().replace("theme = \"Foo\"", "theme = \"nord\"")).unwrap();
+        }),
+        act("Foo imported again", move || {
+            let p = p2.clone();
+            app::later_settings(move |a| a.settings_theme_imported(&p));
+        }),
+        until("the file says Foo", || config_text().contains("theme = \"Foo\"")),
+        until("Foo's colours", || shown().first().is_some_and(|w| w.background == [0x10, 0x20, 0x30, 255])),
     ]
 }
 
