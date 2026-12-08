@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use ferma_update::Report;
 
@@ -148,30 +148,136 @@ fn install_refuses_a_wrong_checksum_and_a_foreign_signature() {
     assert!(!dir.join("Applications/.Ferma-0.1.9.app").exists(), "nothing staged");
 }
 
+fn staged_next_to(apps: &Path, dir: &Path, version: &str) -> PathBuf {
+    let staged = fake_app(&dir.join(format!("staged-{version}")), version);
+    let at = apps.join(format!(".Ferma-{version}.app"));
+    std::fs::rename(&staged, &at).unwrap();
+    at
+}
+
+fn swap(dir: &Path, app: &Path, staged: &Path) -> std::process::Child {
+    Command::new(env!("CARGO_BIN_EXE_ferma-update"))
+        .args(["swap", "--staged"])
+        .arg(staged)
+        .args(["--wait-pid", "1", "--app"])
+        .arg(app)
+        .arg("--no-launch")
+        .env("HOME", dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+fn version_of(app: &Path) -> String {
+    let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
+    ["0.1.7", "0.1.9"].into_iter().find(|v| plist.contains(v)).unwrap_or("none").to_string()
+}
+
 #[test]
 fn swap_puts_the_new_app_in_place_and_the_old_one_in_the_trash() {
-    // FR-UPD-1: after the window is gone, by renames on one disk.
+    // FR-UPD-1: only once the window is gone (the end of stdin), by renames on one disk.
     let dir = tmp("swap");
     let apps = dir.join("Applications");
     let app = fake_app(&apps, "0.1.7");
-    let staged = fake_app(&dir.join("staged"), "0.1.9");
-    let staged_at = apps.join(".Ferma-0.1.9.app");
-    std::fs::rename(&staged, &staged_at).unwrap();
+    let staged = staged_next_to(&apps, &dir, "0.1.9");
     std::fs::create_dir_all(dir.join(".Trash")).unwrap();
-    let mut gone = Command::new("/bin/sleep").arg("0.3").spawn().unwrap();
-    let pid = gone.id().to_string();
-    let (staged_s, app_s) = (staged_at.display().to_string(), app.display().to_string());
-    let out = Command::new(env!("CARGO_BIN_EXE_ferma-update"))
-        .args(["swap", "--staged", &staged_s, "--wait-pid", &pid, "--app", &app_s, "--no-launch"])
-        .env("HOME", &dir)
-        .output()
-        .unwrap();
-    let _ = gone.wait();
+    let mut child = swap(&dir, &app, &staged);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert_eq!(version_of(&app), "0.1.7", "nothing moves while the window is there");
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let plist = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
-    assert!(plist.contains("0.1.9"), "the new app is in place");
-    assert!(!staged_at.exists());
+    assert_eq!(version_of(&app), "0.1.9", "the new app is in place");
+    assert!(!staged.exists());
     let trash: Vec<_> = std::fs::read_dir(dir.join(".Trash")).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(trash.len(), 1, "{trash:?}");
     assert!(trash[0].to_string_lossy().starts_with("Ferma 0.1.7"));
+}
+
+#[test]
+fn a_failed_swap_keeps_the_old_app_and_leaves_a_note_for_the_next_start() {
+    // FR-UPD-1: the window is gone when the swap fails; the next start says why.
+    let dir = tmp("swap-fails");
+    let apps = dir.join("Applications");
+    let app = fake_app(&apps, "0.1.7");
+    let staged = apps.join(".Ferma-0.1.9.app");
+    let mut child = swap(&dir, &app, &staged);
+    drop(child.stdin.take());
+    assert!(!child.wait().unwrap().success());
+    assert_eq!(version_of(&app), "0.1.7", "the old app is back in place");
+    let note = std::fs::read_to_string(dir.join("Library/Application Support/Ferma/update-failed")).unwrap();
+    assert!(note.starts_with("0.1.9\n") && note.contains("cannot put"), "{note}");
+}
+
+#[test]
+fn install_stages_the_checked_app_and_clears_what_an_earlier_one_left() {
+    // FR-UPD-1: the checks pass, the app is put next to the old one; a staged app of an
+    // install that never came to the swap goes, an app moved aside by a swap stays.
+    let dir = tmp("install-ok");
+    let apps = dir.join("Applications");
+    let installed = fake_app(&apps, "0.1.7");
+    let stale = staged_next_to(&apps, &dir, "0.1.8");
+    let aside = apps.join(".Ferma-old-1.app");
+    std::fs::create_dir_all(&aside).unwrap();
+    let new_dir = dir.join("new");
+    fake_app(&new_dir, "0.1.9");
+    let zip = zip_of(&new_dir);
+    let sum = sha(&zip, &dir);
+    let base = serve(vec![
+        ("/Ferma-0.1.9.zip".into(), zip),
+        ("/Ferma-0.1.9.zip.sha256".into(), format!("{sum}  Ferma-0.1.9.zip\n").into_bytes()),
+    ]);
+    let installed_s = installed.display().to_string();
+    let install = |version: &str| {
+        let (zip_url, sum_url) = (format!("{base}/Ferma-0.1.9.zip"), format!("{base}/Ferma-0.1.9.zip.sha256"));
+        update(
+            &["install", "--version", version, "--zip", &zip_url, "--sha256", &sum_url, "--app", &installed_s],
+            &[("FERMA_UPDATE_TEAM", "adhoc")],
+        )
+    };
+    let wrong = install("0.1.10");
+    assert!(matches!(wrong.last(), Some(Report::Error(e)) if e.contains("not Ferma 0.1.10")), "{wrong:?}");
+    assert!(!apps.join(".Ferma-0.1.10.app").exists());
+    let ok = install("0.1.9");
+    let staged = apps.join(".Ferma-0.1.9.app");
+    assert_eq!(ok.last(), Some(&Report::Ready(staged.display().to_string())), "{ok:?}");
+    assert_eq!(version_of(&staged), "0.1.9");
+    assert!(!stale.exists(), "the stale staged app goes");
+    assert!(aside.exists(), "an app moved aside stays");
+}
+
+#[test]
+fn install_downloads_only_over_https() {
+    let dir = tmp("install-http");
+    let installed = fake_app(&dir, "0.1.7").display().to_string();
+    let (zip, sum) = ("http://example.com/Ferma.zip", "https://example.com/s");
+    let r = update(
+        &["install", "--version", "0.1.9", "--zip", zip, "--sha256", sum, "--app", &installed],
+        &[("FERMA_UPDATE_TEAM", "adhoc")],
+    );
+    assert!(matches!(r.last(), Some(Report::Error(e)) if e.contains("not an address")), "{r:?}");
+}
+
+#[test]
+fn a_window_gone_during_the_download_leaves_nothing_behind() {
+    // FR-UPD-1: Ferma closed in the middle: the reports go nowhere, the download is cleaned up.
+    let dir = tmp("install-closed");
+    let installed = fake_app(&dir.join("Applications"), "0.1.7").display().to_string();
+    let base = serve(vec![]);
+    let (zip, sum) = (format!("{base}/Ferma-0.1.9.zip"), format!("{base}/Ferma-0.1.9.zip.sha256"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ferma-update"))
+        .args(["install", "--version", "0.1.9", "--zip", &zip, "--sha256", &sum, "--app", &installed])
+        .env("FERMA_UPDATE_TEAM", "adhoc")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let work = std::env::temp_dir().join(format!("ferma-update-{}", child.id()));
+    drop(child.stdout.take());
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stderr.contains("panicked"), "{stderr}");
+    assert!(!work.exists(), "{} is left", work.display());
 }

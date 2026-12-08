@@ -25,6 +25,7 @@ mode=$(cat "$HOME/updater-mode" 2>/dev/null)
 v=$(cat "$HOME/updater-version" 2>/dev/null || echo 9.9.9)
 case "$1" in
 check)
+  [ -f "$HOME/updater-slow" ] && sleep 2
   if [ "$mode" = newer ] || [ "$mode" = broken ]; then
     echo "{\"status\":\"newer\",\"version\":\"$v\",\"page\":\"https://example.com/p\",\"zip\":\"https://example.com/z\",\"sha256\":\"https://example.com/s\"}"
   else
@@ -129,6 +130,13 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_failed_update_says_why_and_gives_the_release_page,
     },
     Scenario { name: "updates_turn_off_in_settings", config: "", steps: updates_turn_off_in_settings },
+    Scenario { name: "update_works_while_a_check_runs", config: "", steps: update_works_while_a_check_runs },
+    Scenario { name: "a_new_window_shows_the_offer", config: "", steps: a_new_window_shows_the_offer },
+    Scenario {
+        name: "a_failed_swap_is_told_at_the_next_start",
+        config: "",
+        steps: a_failed_swap_is_told_at_the_next_start,
+    },
     Scenario {
         name: "no_check_when_updates_are_off",
         config: "updates.check = false\n",
@@ -741,6 +749,11 @@ fn a_new_release_is_offered_and_can_be_skipped() -> Vec<Step> {
             update::check();
         }),
         until("the later one is offered", || banner().is_some_and(|b| b.contains("Ferma 9.9.10 is out"))),
+        act("the release is taken back, a check", || {
+            std::fs::write(home_file("updater-mode"), "current").unwrap();
+            update::check();
+        }),
+        until("the offer goes", || banner().is_none()),
     ]
 }
 
@@ -760,8 +773,8 @@ fn update_quits_for_the_swap_and_keeps_the_sessions() -> Vec<Step> {
     };
     vec![
         until("the prompt", prompt),
-        act("a job in the background, a newer release", || {
-            type_text("sleep 100 &\n");
+        act("an idle shell, a newer release", || {
+            // Nothing runs: an End sent on the way out would end the session without asking.
             std::fs::write(home_file("updater-mode"), "newer").unwrap();
             update::check();
         }),
@@ -803,20 +816,86 @@ fn a_failed_update_says_why_and_gives_the_release_page() -> Vec<Step> {
 }
 
 fn updates_turn_off_in_settings() -> Vec<Step> {
-    // FR-UPD-1, FR-CFG-6: the Updates box of Notifications writes updates.check, and then no
-    // check runs.
+    // FR-UPD-1, FR-CFG-6: the Updates box of Notifications writes updates.check; the offer
+    // goes and no check runs after it (the one 10 s after the start may run before).
     use ferma_app::platform::update;
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (c1, c2) = (calls.clone(), calls.clone());
     vec![
         until("the first tab", || tabs().len() == 1),
+        act("a newer release, a check", || {
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
         act("open Settings", || {
             app::with(|a| a.show_settings(None));
         }),
         until("the settings window", || shown().first().is_some_and(|w| w.settings_open)),
         act("Updates off", || app::later_settings(|a| a.settings_debug_set("update_check", "off"))),
         until("written to the file", || !ferma_config::load().0.update_check),
-        act("a check", update::check),
+        until("the offer goes", || banner().is_none()),
+        act("a check", move || {
+            c1.set(updater_calls().lines().count());
+            update::check();
+        }),
         pause(800),
-        check("ferma-update not run", || updater_calls().is_empty()),
+        check("ferma-update not run", move || updater_calls().lines().count() == c2.get()),
+    ]
+}
+
+fn update_works_while_a_check_runs() -> Vec<Step> {
+    // FR-UPD-1: Update pressed while a check runs (coming to the front once a day) installs.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a newer release, a check", || {
+            std::fs::write(home_file("updater-mode"), "broken").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        act("a slow check, Update during it", || {
+            std::fs::write(home_file("updater-slow"), "").unwrap();
+            update::check();
+            update::install();
+        }),
+        until("the install ran", || updater_calls().contains("install --version 9.9.9")),
+        until("its outcome is shown", || banner().is_some_and(|b| b.contains("could not be installed"))),
+    ]
+}
+
+fn a_new_window_shows_the_offer() -> Vec<Step> {
+    // FR-UPD-1: the offer is at the bottom of every window, one opened later too.
+    use ferma_app::platform::update;
+    vec![
+        until("the first window", || shown().len() == 1 && tabs().len() == 1),
+        act("a newer release, a check", || {
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        act("New Window", || app::open_new_window(0)),
+        until("both windows offer it", || {
+            let s = shown();
+            s.len() == 2 && s.iter().all(|w| w.banner.as_deref().is_some_and(|b| b.contains("Ferma 9.9.9 is out")))
+        }),
+    ]
+}
+
+fn a_failed_swap_is_told_at_the_next_start() -> Vec<Step> {
+    // FR-UPD-1: ferma-update swap failed after the window quit; the next start says so.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("the note of a failed swap, the start reads it", || {
+            let dir = home_file("Library/Application Support/Ferma");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("update-failed"), "9.9.9\ncannot put it in place: denied\n").unwrap();
+            update::launched();
+        }),
+        until("told", || banner().is_some_and(|b| b.contains("Ferma 9.9.9 could not be put in place: cannot put"))),
+        check("with the release page", || buttons() == ["Release Page"]),
+        check("told once", || !home_file("Library/Application Support/Ferma/update-failed").exists()),
     ]
 }
 
