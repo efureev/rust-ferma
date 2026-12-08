@@ -991,8 +991,12 @@ mod tests {
     #[test]
     fn wrong_values_keep_defaults() {
         let (c, w) = parse("font_size = \"big\"\ntheme = \"pink\"\nbroken line\n");
-        assert_eq!(c, Config::default());
+        // A theme no file has keeps its name (ADR-0014 review, round 4: choosing Ferma Dark
+        // must then write it) and draws as the default; the warning says so.
+        assert_eq!(c, Config { theme: ThemeName::Named("pink".into()), ..Config::default() });
+        assert_eq!(c.theme_colors(), Config::default().theme_colors());
         assert_eq!(w.len(), 3);
+        assert!(w.iter().any(|w| w.contains("no theme \"pink\"")), "{w:?}");
     }
     #[test]
     fn the_window_rewrites_only_what_changed() {
@@ -1287,7 +1291,9 @@ mod tests {
         assert_eq!(c.terminal_colors(), [[0xe5; 3], [0; 3], [0xe5; 3]]);
         let (c, w) = parse("theme = \"no such theme\"\n");
         assert_eq!(w.len(), 1);
-        assert_eq!(c.theme, ThemeName::Dark);
+        assert!(w[0].contains("no theme \"no such theme\""), "{w:?}");
+        assert_eq!(c.theme, ThemeName::Named("no such theme".into()), "the name stays");
+        assert_eq!(c.theme_colors().background, [0x1e; 3], "and draws as Ferma Dark");
         let written: Vec<_> =
             entries(&parse("theme = \"nord\"\n").0).into_iter().filter(|(k, _)| k == "theme").collect();
         assert_eq!(written, [("theme".to_string(), Some("\"nord\"".to_string()))]);
@@ -1313,5 +1319,17 @@ mod tests {
         let t = c.theme_colors();
         assert_eq!((t.palette[4], t.background), ([0x12, 0x34, 0x56], [0, 0, 0]));
         assert_eq!(t.palette[1], [0xbf, 0x61, 0x6a], "the rest is Nord's");
+    }
+
+    #[test]
+    fn a_missing_theme_stays_named_over_a_reload() {
+        // Review, round 4: the name of a theme whose file went turned into "dark" on the next
+        // reload, and then choosing Ferma Dark wrote nothing.
+        let (first, _) = parse("theme = \"Gone\"\nfont_size = 13\n");
+        let (again, w) = parse_over("theme = \"Gone\"\nfont_size = 15\n", &first);
+        assert_eq!(again.theme, ThemeName::Named("Gone".into()));
+        assert_eq!(w.len(), 1, "{w:?}");
+        let chosen = Config { theme: ThemeName::Dark, ..again.clone() };
+        assert_ne!(chosen, again, "choosing Ferma Dark is a change to write");
     }
 }

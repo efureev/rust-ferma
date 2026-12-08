@@ -65,6 +65,16 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_theme_whose_file_broke_stays_the_theme,
     },
     Scenario {
+        name: "a_missing_theme_gives_way_to_a_chosen_one",
+        config: "theme = \"Gone\"\n",
+        steps: a_missing_theme_gives_way_to_a_chosen_one,
+    },
+    Scenario {
+        name: "a_reimport_in_another_case_keeps_the_appearance_pair",
+        config: "dark_theme = \"night owl\"\n",
+        steps: a_reimport_in_another_case_keeps_the_appearance_pair,
+    },
+    Scenario {
         name: "the_cursor_blinks_as_a_layer",
         config: "cursor_blink = true\n",
         steps: the_cursor_blinks_as_a_layer,
@@ -458,6 +468,50 @@ fn a_theme_whose_file_broke_stays_the_theme() -> Vec<Step> {
         act("font size 15", || app::later_settings(|a| a.settings_debug_set("font_size", "15"))),
         until("the size is written", || config_text().contains("font_size = 15")),
         check("the theme stays", || config_text().contains("theme = \"Gone\"")),
+    ]
+}
+
+fn a_missing_theme_gives_way_to_a_chosen_one() -> Vec<Step> {
+    // Review, round 4: theme = "Gone" without a file draws Ferma Dark, shows "(not found)" in
+    // Settings, and choosing Ferma Dark there writes it.
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        check("Ferma Dark is drawn", || shown().first().is_some_and(|w| w.background == [0x1e, 0x1e, 0x1e, 255])),
+        act("open Settings", || {
+            app::with(|a| a.show_settings(None));
+        }),
+        until("the settings window", || shown().first().is_some_and(|w| w.settings_open)),
+        act("Theme: Ferma Dark", || app::later_settings(|a| a.settings_debug_set("theme", "Ferma Dark"))),
+        until("the file says dark", || config_text().contains("theme = \"dark\"")),
+    ]
+}
+
+fn a_reimport_in_another_case_keeps_the_appearance_pair() -> Vec<Step> {
+    // Review, round 4: "Night Owl.toml" replaces "night owl.toml"; dark_theme, which named the
+    // old file, names the new one.
+    let dir = config_file().parent().unwrap().to_path_buf();
+    let theme = "[colors.primary]\nbackground = '#011627'\nforeground = '#d6deeb'\n[colors.normal]\n\
+                 black = '#011627'\nred = '#ef5350'\ngreen = '#22da6e'\nyellow = '#addb67'\nblue = '#82aaff'\n\
+                 magenta = '#c792ea'\ncyan = '#21c7a8'\nwhite = '#ffffff'\n";
+    let (lower, upper) = (dir.join("a/night owl.toml"), dir.join("b/Night Owl.toml"));
+    for p in [&lower, &upper] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, theme).unwrap();
+    }
+    let (lower, upper) = (lower.display().to_string(), upper.display().to_string());
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("open Settings and import night owl", move || {
+            app::with(|a| a.show_settings(None));
+            let p = lower.clone();
+            app::later_settings(move |a| a.settings_theme_imported(&p));
+        }),
+        until("night owl in force", || config_text().contains("theme = \"night owl\"")),
+        act("import Night Owl", move || {
+            let p = upper.clone();
+            app::later_settings(move |a| a.settings_theme_imported(&p));
+        }),
+        until("the pair follows", || config_text().contains("dark_theme = \"Night Owl\"")),
     ]
 }
 
