@@ -845,6 +845,11 @@ pub struct App {
     scroll_accum: f64,
     next_request: u32,
     copy_request: Option<u32>,
+    /// FR-HIS-8: the prompt row under the pointer in the left padding, and the question
+    /// about its command still unanswered.
+    tip_row: Option<u64>,
+    tip_request: Option<u32>,
+    requests: u32,
     sent_size: Option<(u32, u16, u16)>,
     banners: Banners,
     last_notified: HashMap<u32, Instant>,
@@ -949,6 +954,9 @@ impl App {
             scroll_accum: 0.0,
             next_request: 1,
             copy_request: None,
+            tip_row: None,
+            tip_request: None,
+            requests: 0,
             sent_size: None,
             banners: {
                 let mut b = Banners::default();
@@ -1404,6 +1412,7 @@ impl App {
             | Note::Notification { .. }
             | Note::PasteTaken(_)
             | Note::Text { .. }
+            | Note::CommandIs { .. }
             | Note::Bell(_)
             | Note::Closed(_) => true,
             Note::Notice { session, kind, .. } => {
@@ -1423,6 +1432,11 @@ impl App {
                     set_clipboard(&text);
                 }
                 Note::Text { .. } => {}
+                Note::CommandIs { request, exit, millis } if Some(request) == self.tip_request => {
+                    self.tip_request = None;
+                    self.show_command_tip(exit, millis);
+                }
+                Note::CommandIs { .. } => {}
                 Note::Clipboard { session, data } => {
                     // OSC 52 write (FR-VT-7): allowed with a notice, and only from the
                     // tab in front of the user; background tabs cannot replace it.
@@ -1822,6 +1836,9 @@ impl App {
                 119 => self.scroll_by(i64::MIN / 2),
                 116 => self.scroll_by(page),
                 121 => self.scroll_by(-page),
+                // FR-HIS-8: to the prompt above or below (fermad knows where they are).
+                126 => self.prompt_jump(true),
+                125 => self.prompt_jump(false),
                 _ => {}
             }
             return KeyOutcome::Handled;
@@ -2846,6 +2863,7 @@ impl App {
             y
         };
         if kind == MouseKind::Move {
+            self.hover_mark(x, y);
             let mut changed = self.hover_tab.take().is_some();
             // FR-IN-11: with Cmd held the link under the pointer is underlined; without Cmd
             // nothing is looked for.
@@ -3153,6 +3171,54 @@ impl App {
     }
 
     /// Moves the view into the history by `lines` (positive is back in time).
+    /// Cmd+↑ / Cmd+↓ (FR-HIS-8).
+    pub fn prompt_jump(&mut self, up: bool) {
+        let session = self.active();
+        self.send(&Msg::PromptJump { session, up });
+    }
+
+    /// The pointer over the left padding beside a command's mark (FR-HIS-8): fermad is asked
+    /// once a row what it knows of the command; elsewhere the tooltip goes.
+    fn hover_mark(&mut self, x: f32, y: f32) {
+        let (ox, oy) = self.layout.grid_origin();
+        let row = (y >= oy).then(|| ((y - oy) / self.layout.cell_h) as usize);
+        let abs = {
+            let s = self.shared.lock().unwrap();
+            row.filter(|&r| x < ox && r < s.mirror.rows && draw::has_mark(s.mirror.row_flags(r)))
+                .map(|r| s.mirror.abs_row(r))
+        };
+        if abs == self.tip_row {
+            return;
+        }
+        self.tip_row = abs;
+        if let Some(v) = &self.view {
+            v.setToolTip(None);
+        }
+        if let Some(row) = abs {
+            self.requests = self.requests.wrapping_add(1);
+            self.tip_request = Some(self.requests);
+            let session = self.active();
+            self.send(&Msg::CommandInfo { request: self.requests, session, row });
+        } else {
+            self.tip_request = None;
+        }
+    }
+
+    fn show_command_tip(&mut self, exit: i32, millis: u32) {
+        let Some(abs) = self.tip_row else { return };
+        let flags = {
+            let s = self.shared.lock().unwrap();
+            s.mirror.view_row(abs).map(|y| s.mirror.row_flags(y))
+        };
+        let Some(flags) = flags else { return };
+        let done = flags.contains(ferma_core::RowFlags::DONE);
+        let failed = flags.contains(ferma_core::RowFlags::FAILED);
+        let text = state::command_tip(done, failed, exit, millis);
+        if let Some(v) = &self.view {
+            v.setToolTip(Some(&NSString::from_str(&text)));
+        }
+    }
+
     fn scroll_by(&mut self, lines: i64) {
         let (offset, history, active) = {
             let s = self.shared.lock().unwrap();

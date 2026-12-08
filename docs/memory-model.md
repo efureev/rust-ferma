@@ -79,7 +79,9 @@ over it is cheap and rare, and copying rows between pages does not require re-en
   run, any other change to the whole width); debug builds check the promise on every clear, so the fuzzers do.
 - The **row header** is one byte of flags: soft wrap; *padding* (a wide character that did not fit left a blank in
   the last column); *fill* (the row was erased or scrolled in with a background colour, BCE: the blanks after its
-  text reach the end of the row). They serve copying and reflow.
+  text reach the end of the row). They serve copying and reflow. Four more bits are the command marks of OSC 133
+  (FR-HIS-8, ADR-0016): *prompt*, *running*, *done*, *failed*; they stay with the first row of their line through reflow and go
+  with the row into every tier.
 - **Reflow** (FR-VT-13). A new width lays the primary screen and its hot history out again: rows joined by soft
   wrap become one line and are cut at the new width; padding is skipped while the next row still starts with its
   wide character, and a fill reaches the end of the line's last row at any width without making rows of its own.
@@ -139,7 +141,8 @@ simplicity and the same or lower memory use:
 When the hot history exceeds the limit, the oldest row is encoded into compact form
 (`ferma-history/src/row.rs`):
 
-- record length (varint) and row flags — one byte;
+- record length (varint) and row flags — one byte (with the command marks); a prompt row's absolute number also goes
+  into the history's index of prompts, 8 bytes each, counted in `warm_bytes` and forgotten with their rows;
 - the row itself as terminal output: UTF-8 text without trailing spaces, and where the style or
   link changes, minimal SGR and OSC 8.
 

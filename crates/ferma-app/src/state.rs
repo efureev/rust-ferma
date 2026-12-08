@@ -58,6 +58,12 @@ pub enum Note {
     PasteTaken(u32),
     /// The session is gone (its tab was closed).
     Closed(u32),
+    /// What fermad knows of a command (FR-HIS-8): for the tooltip of its mark.
+    CommandIs {
+        request: u32,
+        exit: i32,
+        millis: u32,
+    },
     /// fermad has something to tell about a session's history (NFR-REL-5).
     Notice {
         session: u32,
@@ -142,6 +148,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
             }
         }
         Msg::Text { request, utf8 } => s.notes.push(Note::Text { request, text: utf8.into() }),
+        Msg::CommandIs { request, exit, millis } => s.notes.push(Note::CommandIs { request, exit, millis }),
         Msg::ConfirmClose { session, what } => s.notes.push(Note::Confirm { session, what: what.into() }),
         Msg::ConfirmEnd { all, what } => {
             let what = what.strs().filter_map(Result::ok).map(str::to_string).collect();
@@ -262,6 +269,30 @@ pub fn close_target(windows: &[WindowInfo], wid: usize) -> Option<(usize, u32)> 
 /// Smaller limits for all tabs delete history of open tabs at once (FR-HIS-3): ask first.
 pub fn smaller_history(old: &Config, new: &Config) -> bool {
     new.warm_total_bytes < old.warm_total_bytes || new.cold_total_bytes < old.cold_total_bytes
+}
+
+/// The tooltip of a command's mark (FR-HIS-8): how it ended and how long it ran. `done`
+/// and `failed` are the marks of its prompt row; `exit` and `millis` what fermad knows
+/// (`i32::MIN`, `u32::MAX`: not known).
+pub fn command_tip(done: bool, failed: bool, exit: i32, millis: u32) -> String {
+    let how = match (done, exit) {
+        (false, _) => "Running".to_string(),
+        (true, i32::MIN) if failed => "Failed".to_string(),
+        (true, i32::MIN) | (true, 0) => "Done".to_string(),
+        (true, code) => format!("Exit code {code}"),
+    };
+    if millis == u32::MAX {
+        return how;
+    }
+    let s = f64::from(millis) / 1000.0;
+    let took = if s < 60.0 {
+        format!("{s:.1} s")
+    } else if s < 3600.0 {
+        format!("{} min {:02} s", millis / 60_000, millis / 1000 % 60)
+    } else {
+        format!("{} h {:02} min", millis / 3_600_000, millis / 60_000 % 60)
+    };
+    format!("{how} · {took}")
 }
 
 #[cfg(test)]

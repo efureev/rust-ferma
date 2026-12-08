@@ -3,6 +3,7 @@
 
 mod daemon;
 mod session;
+mod shell;
 
 use std::fs::{File, OpenOptions};
 use std::io;

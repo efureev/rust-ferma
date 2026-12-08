@@ -26,6 +26,9 @@ const USAGE: &str = "usage: fermactl <command>
   attach ID                             show a session here; Ctrl+] detaches
   stats [--json]                        memory, output, frames, wakeups
   hooks print                           Claude Code hook settings for statuses
+  shell-integration zsh|bash|fish       the command marks of a shell (Cmd+↑/↓), for
+                                        eval in its startup file; zsh of Ferma's
+                                        own tabs gets them by itself
   upgrade                               hand every session to the fermad next to
                                         fermactl, without stopping them
   shutdown                              stop fermad and every session
@@ -332,6 +335,22 @@ fn run(args: &[String]) -> io::Result<()> {
             println!("{HOOKS}");
             Ok(())
         }
+        // FR-HIS-8: for bash, ssh hosts with fermactl, or shell_integration = false.
+        "shell-integration" => match rest.first().map(String::as_str) {
+            Some("zsh") => {
+                print!("{}", include_str!("../../ferma-daemon/shell/ferma.zsh"));
+                Ok(())
+            }
+            Some("bash") => {
+                print!("{}", include_str!("../../ferma-daemon/shell/ferma.bash"));
+                Ok(())
+            }
+            Some("fish") => {
+                print!("{}", include_str!("../../ferma-daemon/shell/ferma.fish"));
+                Ok(())
+            }
+            _ => Err(io::Error::other("fermactl shell-integration zsh|bash|fish")),
+        },
         "upgrade" => {
             // FR-SES-10: the fermad installed next to this fermactl takes over.
             let daemon = ferma_client::daemon_path();

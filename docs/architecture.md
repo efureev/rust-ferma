@@ -230,6 +230,8 @@ is sent instead, so that the receiver does not drop the connection.
 | `RetryDisk` | After a disk failure the user asks to write history to disk again (NFR-REL-5) |
 | `Appearance { dark }` | The system appearance, for `theme = "system"` (section 6.7) |
 | `Upgrade { path }` | Hand every session over to the `fermad` at `path`; accepted before `Hello` (section 4.8) |
+| `PromptJump { session, up }` | Cmd+↑/↓: the view goes to the previous or next prompt row of any tier; past the last one it follows the output (FR-HIS-8, ADR-0016; protocol 13) |
+| `CommandInfo { request, session, row }` | The exit code and duration of the command after the prompt at absolute row `row`, for the tooltip of its mark |
 | `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Other, including `fermactl` commands |
 
 | fermad → client | Purpose |
@@ -243,9 +245,11 @@ is sent instead, so that the receiver does not drop the connection.
 | `ConfirmClose { session, what }` | Closing the tab requires confirmation: something is running in it |
 | `ConfirmEnd { all, what }`, `Ended { all, kept }` | Answers to `End`: where work runs (nothing ended), or done (`kept`: work went on in the background) |
 | `NoSessions` | The user closed the last session: the window quits the application (FR-WIN-3) |
+| `CommandIs { request, exit, millis }` | Reply to `CommandInfo`; a running command has `i32::MIN` and the time so far; `u32::MAX` when unknown (not started, or its prompt left hot history) |
 | `Sessions`, `Counters`, `Created`, `Done`, `Error` | Replies to commands |
 
-Rows are transmitted in the `ferma-core` cell format (8 bytes) with styles bound to the session. Grapheme clusters
+Rows are transmitted in the `ferma-core` cell format (8 bytes) with styles bound to the session, each with its flag
+byte; rows of history carry only its command marks (FR-HIS-8). Grapheme clusters
 and links go as separate tables in the same message.
 
 ### 5.3 Credit-based frames
@@ -368,6 +372,9 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
   the program leaves paste mode. A paste goes to the tab where it started.
 - Selection is stored in absolute row numbers. The text for Cmd+C is assembled by `fermad` (`Copy`), because the
   selection may extend into history that the client does not have.
+- Command marks (FR-HIS-8, ADR-0016): a bar in the left padding beside each prompt row whose command runs or has
+  ended, from its flags in the mirror; Cmd+↑/↓ send `PromptJump`. The pointer resting on a mark asks `CommandInfo` once for that row, and the
+  answer becomes the view's tooltip; nothing is asked while the pointer is elsewhere.
 - Links (FR-IN-10, FR-IN-11) are looked for only while Cmd is held: on mouse moves and in `flagsChanged:`. The window
   takes the logical line under the pointer from the mirror (rows joined by soft wraps), `links.rs` finds a URL or a
   path with a place in the file in it, and the path is checked on disk from the folders of the program in front and of

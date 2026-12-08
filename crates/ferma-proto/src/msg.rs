@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 12;
+pub const VERSION: u16 = 13;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -453,6 +453,18 @@ pub enum Msg<'a> {
     WindowBind {
         window: u32,
     },
+    /// Cmd+↑ / Cmd+↓ (FR-HIS-8): the view of `session` moves to the prompt above (`up`) or
+    /// below its top row; below the last one it goes back to the live screen.
+    PromptJump {
+        session: u32,
+        up: bool,
+    },
+    /// What is known of the command typed after the prompt on absolute row `row`.
+    CommandInfo {
+        request: u32,
+        session: u32,
+        row: u64,
+    },
     TabNew {
         cols: u16,
         rows: u16,
@@ -525,6 +537,13 @@ pub enum Msg<'a> {
         request: u32,
         utf8: &'a str,
     },
+    /// The answer to `CommandInfo`: the exit code and how long it ran, in milliseconds;
+    /// `i32::MIN` and `u32::MAX` when not known (still running, no shell integration).
+    CommandIs {
+        request: u32,
+        exit: i32,
+        millis: u32,
+    },
     /// Tabs of this window in order and the active one; `unclaimed` windows with
     /// tabs that no client shows (to open on start, FR-WIN-4).
     WindowState {
@@ -589,6 +608,8 @@ mod ty {
     pub const RETRY_DISK: u16 = 29;
     pub const END: u16 = 30;
     pub const WINDOW_BIND: u16 = 31;
+    pub const PROMPT_JUMP: u16 = 32;
+    pub const COMMAND_INFO: u16 = 33;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -604,6 +625,7 @@ mod ty {
     pub const CONFIRM_END: u16 = 112;
     pub const ENDED: u16 = 113;
     pub const NO_SESSIONS: u16 = 114;
+    pub const COMMAND_IS: u16 = 115;
 }
 
 pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
@@ -632,6 +654,8 @@ impl<'a> Msg<'a> {
             Msg::ClearHistory { .. } => CLEAR_HISTORY,
             Msg::WindowAttach { .. } => WINDOW_ATTACH,
             Msg::WindowBind { .. } => WINDOW_BIND,
+            Msg::PromptJump { .. } => PROMPT_JUMP,
+            Msg::CommandInfo { .. } => COMMAND_INFO,
             Msg::TabNew { .. } => TAB_NEW,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
@@ -653,6 +677,7 @@ impl<'a> Msg<'a> {
             Msg::Screen(_) => SCREEN,
             Msg::SessionEvent { .. } => SESSION_EVENT,
             Msg::Text { .. } => TEXT,
+            Msg::CommandIs { .. } => COMMAND_IS,
             Msg::WindowState { .. } => WINDOW_STATE,
             Msg::ConfirmClose { .. } => CONFIRM_CLOSE,
             Msg::PasteTaken { .. } => PASTE_TAKEN,
@@ -727,6 +752,15 @@ impl<'a> Msg<'a> {
                 put_u16(out, cols);
                 put_u16(out, rows);
             }
+            Msg::PromptJump { session, up } => {
+                put_u32(out, session);
+                put_u8(out, up as u8);
+            }
+            Msg::CommandInfo { request, session, row } => {
+                put_u32(out, request);
+                put_u32(out, session);
+                put_u64(out, row);
+            }
             Msg::TabNew { cols, rows } => {
                 put_u16(out, cols);
                 put_u16(out, rows);
@@ -773,6 +807,11 @@ impl<'a> Msg<'a> {
             Msg::Text { request, utf8 } => {
                 put_u32(out, request);
                 put_str(out, utf8);
+            }
+            Msg::CommandIs { request, exit, millis } => {
+                put_u32(out, request);
+                put_u32(out, exit as u32);
+                put_u32(out, millis);
             }
             Msg::WindowState { window, active, unclaimed, tabs } => {
                 put_u32(out, window);
@@ -828,6 +867,8 @@ impl<'a> Msg<'a> {
             CLEAR_HISTORY => Msg::ClearHistory { session: d.u32()? },
             TAB_ACTIVATE => Msg::TabActivate { session: d.u32()? },
             WINDOW_BIND => Msg::WindowBind { window: d.u32()? },
+            PROMPT_JUMP => Msg::PromptJump { session: d.u32()?, up: d.u8()? != 0 },
+            COMMAND_INFO => Msg::CommandInfo { request: d.u32()?, session: d.u32()?, row: d.u64()? },
             CREATED => Msg::Created { session: d.u32()? },
             RENAME => Msg::Rename { session: d.u32()?, name: d.str()? },
             SET_STATUS => Msg::SetStatus { session: d.u32()?, status: Status::from_u8(d.u8()?)?, message: d.str()? },
@@ -861,6 +902,7 @@ impl<'a> Msg<'a> {
             SCREEN => Msg::Screen(ScreenUpdate::decode(d)?),
             SESSION_EVENT => Msg::SessionEvent { session: d.u32()?, event: Event::decode(d)? },
             TEXT => Msg::Text { request: d.u32()?, utf8: d.str()? },
+            COMMAND_IS => Msg::CommandIs { request: d.u32()?, exit: d.u32()? as i32, millis: d.u32()? },
             WINDOW_STATE => {
                 Msg::WindowState { window: d.u32()?, active: d.u32()?, unclaimed: d.u16()?, tabs: List::decode(d)? }
             }

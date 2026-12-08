@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 
-use ferma_core::{EvictedRow, Scrollback};
+use ferma_core::{EvictedRow, RowFlags, Scrollback};
 
 /// Raw bytes collected before a block is compressed.
 pub const BLOCK_BYTES: usize = 64 * 1024;
@@ -47,7 +47,7 @@ const CACHE_BLOCKS: usize = 4;
 const MAX_COLD_BLOCKS: usize = 64 * 1024;
 /// State handed to a new fermad (FR-SES-10).
 const STATE_MAGIC: &[u8; 4] = b"FRMY";
-pub const STATE_FORMAT: u8 = 1;
+pub const STATE_FORMAT: u8 = 2;
 /// Text shown for rows whose block is lost (NFR-REL-6).
 pub const LOST_ROW: &str = "\x1b[2m[part of the history is unavailable]\x1b[0m";
 
@@ -487,6 +487,9 @@ pub struct History {
     first_segment: u32,
     /// First absolute row still available; everything older is gone.
     first: u64,
+    /// Rows here where a shell prompt starts (FR-HIS-8), in order: Cmd+↑ reaches a command
+    /// on disk without reading it. Eight bytes a command; those older than `first` go.
+    prompts: VecDeque<u64>,
     /// One past the last row stored here.
     end: u64,
     cache: VecDeque<Cached>,
@@ -527,6 +530,7 @@ impl History {
             first_segment: 0,
             first: 0,
             end: 0,
+            prompts: VecDeque::new(),
             cache: VecDeque::new(),
             on_disk: false,
             warning: None,
@@ -575,6 +579,11 @@ impl History {
         }
         out.extend_from_slice(&(self.building.len() as u32).to_le_bytes());
         out.extend_from_slice(&self.building);
+        // Format 2: the prompt rows (FR-HIS-8).
+        out.extend_from_slice(&(self.prompts.len() as u32).to_le_bytes());
+        for p in &self.prompts {
+            out.extend_from_slice(&p.to_le_bytes());
+        }
         out
     }
 
@@ -588,7 +597,12 @@ impl History {
         state: &[u8],
     ) -> Option<History> {
         let mut r = StateReader(state);
-        if r.take(4)? != STATE_MAGIC || r.u8()? != STATE_FORMAT {
+        if r.take(4)? != STATE_MAGIC {
+            return None;
+        }
+        // Format 1 (fermad before FR-HIS-8) has no prompt rows: the history reads the same.
+        let format = r.u8()?;
+        if format != 1 && format != STATE_FORMAT {
             return None;
         }
         let generation = r.u32()?;
@@ -616,7 +630,13 @@ impl History {
         let offsets = (0..r.u32()?).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
         let n = r.u32()? as usize;
         let building = r.take(n)?.to_vec();
+        let prompts = if format >= 2 {
+            (0..r.u32()?).map(|_| r.u64()).collect::<Option<VecDeque<u64>>>()?
+        } else {
+            VecDeque::new()
+        };
         let mut h = History::new(owner, dir, budgets, worker);
+        h.prompts = prompts;
         if let Some(w) = &h.worker {
             w.set_live(owner, Some(generation));
         }
@@ -639,6 +659,18 @@ impl History {
         Some(h)
     }
 
+    /// The nearest prompt row here before `abs` (FR-HIS-8).
+    pub fn prompt_before(&self, abs: u64) -> Option<u64> {
+        let i = self.prompts.partition_point(|&p| p < abs);
+        i.checked_sub(1).map(|i| self.prompts[i]).filter(|&p| p >= self.first)
+    }
+
+    /// The nearest prompt row here after `abs`.
+    pub fn prompt_after(&self, abs: u64) -> Option<u64> {
+        let i = self.prompts.partition_point(|&p| p <= abs);
+        self.prompts.get(i).copied().filter(|&p| p >= self.first)
+    }
+
     /// The folder of this session's segment files.
     pub fn dir(&self) -> &Path {
         &self.dir
@@ -650,13 +682,14 @@ impl History {
     }
 
     /// Bytes of memory held: warm blocks, blocks on their way to disk, the block
-    /// being built and the cold index.
+    /// being built, the cold index and the index of prompts (FR-HIS-8).
     pub fn warm_bytes(&self) -> usize {
         self.warm_bytes
             + self.building.capacity()
             + self.building_offsets.capacity() * 4
             + self.moving.iter().map(Warm::size).sum::<usize>()
             + self.cold.len() * std::mem::size_of::<Cold>()
+            + self.prompts.capacity() * std::mem::size_of::<u64>()
     }
 
     /// Blocks handed to the history thread and not written yet.
@@ -925,6 +958,7 @@ impl History {
         self.cold.clear();
         self.cold_bytes = 0;
         self.cache.clear();
+        self.prompts = VecDeque::new();
         self.first = self.end;
         if self.on_disk
             && let Some(w) = &self.worker
@@ -1023,6 +1057,14 @@ impl Scrollback for History {
             self.building_first = r.abs;
         }
         self.building_offsets.push(self.building.len() as u32);
+        // FR-HIS-8: a prompt row is remembered; those whose rows are gone are forgotten
+        // here, as rows come (a quiet history keeps what it has).
+        if r.flags.contains(RowFlags::PROMPT) {
+            while self.prompts.front().is_some_and(|&p| p < self.first) {
+                self.prompts.pop_front();
+            }
+            self.prompts.push_back(r.abs);
+        }
         let mut scratch = std::mem::take(&mut self.scratch);
         row::encode_row(&r, &mut self.building, &mut scratch);
         self.scratch = scratch;

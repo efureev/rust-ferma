@@ -36,7 +36,9 @@ and the window is on the screen sooner than an empty AppKit window, Alacritty an
 (FR-WIN-3, ADR-0014). A gallery of twelve themes, Classic with the colours of xterm among them (mc looks as it was made
 to), and import of `.itermcolors` and Alacritty themes; a theme changes without a restart, text keeps WCAG AA contrast
 (FR-CFG-2, [settings.md](settings.md#themes)). Updates: a check once a day in a program of its own, Update or Skip This
-Version, the sessions go on through the update (FR-UPD-1, ADR-0015).
+Version, the sessions go on through the update (FR-UPD-1, ADR-0015). Command marks of OSC 133: Cmd+↑/↓ walks the
+commands in every tier, each with its result, exit code and duration; zsh gets them by itself; 8 bytes a prompt, inside
+the history budget, and the same 813–864 MB/s of history as before (FR-HIS-8, ADR-0016).
 
 ## Rules for every item
 
@@ -56,7 +58,6 @@ Ferma becomes the terminal it is developed in.
 | What | Requirement | Done when |
 |---|---|---|
 | History search with Cmd+F, the cold tier included, with highlights | FR-HIS-6 | 1 GB of history searched in under 2 s, the window does not freeze, memory within budget |
-| OSC 133 prompt marks: jumping between commands, exit code and duration of each | FR-HIS-8 | Cmd+↑/↓ walks the commands; marks cost no memory beyond the history budget |
 
 ## 2. Claude Code and other agents — the main thing
 

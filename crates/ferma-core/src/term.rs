@@ -48,9 +48,18 @@ pub enum Event {
     Title(String),
     Bell,
     WorkingDirectory(String),
-    Notification { title: String, body: String },
+    Notification {
+        title: String,
+        body: String,
+    },
     ClipboardWrite(Vec<u8>),
     ScrollbackCleared,
+    /// A new prompt row (OSC 133;A, FR-HIS-8): the command typed after it starts here.
+    Prompt,
+    /// A typed command starts running (OSC 133;C).
+    CommandStart,
+    /// It ended, with its code when the shell told it (OSC 133;D).
+    CommandEnd(Option<i32>),
 }
 
 /// A row leaving hot history, with the tables needed to decode it.
@@ -446,6 +455,17 @@ impl Terminal {
 
     /// Drops the hot history of the primary screen whatever screen is shown
     /// (Cmd+K, FR-IN-9). ED 3 from a program on the alternate screen keeps it.
+    /// Sets the marks of a command (FR-HIS-8) on screen row `y`: a view of deep history
+    /// built from stored rows gets them back this way.
+    pub fn set_row_marks(&mut self, y: usize, marks: RowFlags) {
+        if y < self.rows() {
+            let f = self.st.primary.vflags_mut(y);
+            f.set(RowFlags::MARKS, false);
+            f.set(marks.intersection(RowFlags::MARKS), true);
+            self.st.mark_dirty(y);
+        }
+    }
+
     pub fn clear_history(&mut self) {
         self.st.primary.clear_history();
     }
@@ -1747,6 +1767,40 @@ impl State {
                     self.events.push(Event::Notification { title, body });
                 }
             }
+            // FR-HIS-8: shell integration marks a prompt (A), the start of the command's
+            // output (C) and its end with the exit code (D); B (end of prompt) is not needed.
+            b"133" => match params.get(1).and_then(|p| p.first()) {
+                Some(b'A') => {
+                    let y = self.cur.y;
+                    let f = self.grid_mut().vflags_mut(y);
+                    // A prompt drawn again on its row (a redraw) is the same prompt.
+                    let new = !f.contains(RowFlags::PROMPT) || f.contains(RowFlags::DONE);
+                    f.set(RowFlags::MARKS, false);
+                    f.set(RowFlags::PROMPT, true);
+                    // The row's cells may not change: its mark must reach the window anyway.
+                    self.mark_dirty(y);
+                    if new {
+                        self.events.push(Event::Prompt);
+                    }
+                }
+                Some(b'C') => {
+                    let y = self.cur.y;
+                    if let Some(row) = self.grid_mut().mark_command(y, None) {
+                        self.mark_dirty(row);
+                    }
+                    self.events.push(Event::CommandStart);
+                }
+                Some(b'D') => {
+                    let code =
+                        params.get(2).and_then(|p| std::str::from_utf8(p).ok()).and_then(|s| s.parse::<i32>().ok());
+                    let y = self.cur.y;
+                    if let Some(row) = self.grid_mut().mark_command(y, Some(code.is_some_and(|c| c != 0))) {
+                        self.mark_dirty(row);
+                    }
+                    self.events.push(Event::CommandEnd(code));
+                }
+                _ => {}
+            },
             b"52" => {
                 // Reading the clipboard is never allowed (NFR-SEC-3).
                 if let Some(data) = params.get(2).filter(|d| **d != b"?")

@@ -21,6 +21,17 @@ impl RowFlags {
     /// The row was erased or scrolled in with a background colour (BCE): the blanks after
     /// its text are a fill to the end of the row at any width, not text (FR-VT-13).
     pub const FILL: RowFlags = RowFlags(4);
+    /// A shell prompt starts on this row (OSC 133;A, FR-HIS-8).
+    pub const PROMPT: RowFlags = RowFlags(8);
+    /// On a prompt row: the command typed after it ended (OSC 133;D).
+    pub const DONE: RowFlags = RowFlags(16);
+    /// On a prompt row: that command ended with a non-zero code.
+    pub const FAILED: RowFlags = RowFlags(32);
+    /// On a prompt row: a command typed after it started (OSC 133;C) and has not ended.
+    pub const RUNNING: RowFlags = RowFlags(64);
+    /// The marks of a command: they belong to the first row of a line and go with it
+    /// through a reflow, the history tiers and a hand-over.
+    pub const MARKS: RowFlags = RowFlags(8 | 16 | 32 | 64);
 
     #[inline]
     pub const fn raw(self) -> u8 {
@@ -41,6 +52,13 @@ impl RowFlags {
     #[must_use]
     pub const fn union(self, other: RowFlags) -> RowFlags {
         RowFlags(self.0 | other.0)
+    }
+
+    /// Only the bits also in `other`.
+    #[inline]
+    #[must_use]
+    pub const fn intersection(self, other: RowFlags) -> RowFlags {
+        RowFlags(self.0 & other.0)
     }
 
     #[inline]
@@ -256,6 +274,27 @@ impl Grid {
     }
 
     #[inline]
+    /// The command typed after the nearest prompt at or above screen row `y` started
+    /// (`end` None, OSC 133;C: RUNNING) or ended (`Some(failed)`, OSC 133;D: DONE, and
+    /// FAILED when it failed). Hot history rows are looked at too; a prompt already gone to
+    /// the warm tier keeps what it had. The screen row marked, when it is on the screen: it
+    /// changed and must be sent again.
+    pub(crate) fn mark_command(&mut self, y: usize, end: Option<bool>) -> Option<usize> {
+        let top = self.len - self.rows;
+        let from = top + y.min(self.rows.saturating_sub(1));
+        let l = (0..=from).rev().find(|&l| self.flags(l).contains(RowFlags::PROMPT))?;
+        let f = self.flags_mut(l);
+        if f.contains(RowFlags::DONE) || (end.is_none() && f.contains(RowFlags::RUNNING)) {
+            return None;
+        }
+        f.set(RowFlags::RUNNING, end.is_none());
+        if let Some(failed) = end {
+            f.set(RowFlags::DONE, true);
+            f.set(RowFlags::FAILED, failed);
+        }
+        l.checked_sub(top)
+    }
+
     pub(crate) fn vflags(&self, y: usize) -> RowFlags {
         self.flags(self.len - self.rows + y)
     }
@@ -517,6 +556,8 @@ impl Grid {
                 len += self.line_cells(r, r == stop).0.len();
             }
             let fill = self.line_cells(stop, true).1;
+            // The marks of a command (FR-HIS-8) stay on the first row of the line.
+            let mut marks = self.flags(start).intersection(RowFlags::MARKS);
             // Lay the cells out; `line_row` counts the rows of this line made so far.
             let (mut x, mut line_row, mut k) = (0usize, 0usize, 0usize);
             let mut skip_tail = false;
@@ -536,12 +577,13 @@ impl Grid {
                         CellKind::Wide if x + 1 == cols => {
                             // Padding as print makes it: a blank in the style of its left neighbour.
                             row[x] = Cell::blank(row[x - 1].style());
-                            flush(&mut row, RowFlags::WRAPPED.union(RowFlags::SPILL), &mut made);
+                            let f = RowFlags::WRAPPED.union(RowFlags::SPILL).union(std::mem::take(&mut marks));
+                            flush(&mut row, f, &mut made);
                             x = 0;
                             line_row += 1;
                         }
                         _ if x == cols => {
-                            flush(&mut row, RowFlags::WRAPPED, &mut made);
+                            flush(&mut row, RowFlags::WRAPPED.union(std::mem::take(&mut marks)), &mut made);
                             x = 0;
                             line_row += 1;
                         }
@@ -601,14 +643,14 @@ impl Grid {
                 if let Some(f) = fill {
                     row[x.min(cols)..].fill(f);
                 }
-                flush(&mut row, RowFlags::WRAPPED, &mut made);
+                flush(&mut row, RowFlags::WRAPPED.union(std::mem::take(&mut marks)), &mut made);
                 x = 0;
                 line_row += 1;
             }
-            let mut flags = RowFlags::default();
+            let mut flags = marks;
             if let Some(f) = fill {
                 row[x.min(cols)..].fill(f);
-                flags = RowFlags::FILL;
+                flags = flags.union(RowFlags::FILL);
             }
             flush(&mut row, flags, &mut made);
             start = stop + 1;

@@ -165,6 +165,7 @@ pub struct SettingsWindow {
     bell_sound: Retained<NSButton>,
     update_check: Retained<NSButton>,
     menu_bar_icon: Retained<NSButton>,
+    shell_integration: Retained<NSButton>,
 }
 
 /// Builds rows of one pane.
@@ -436,6 +437,8 @@ impl SettingsWindow {
         r.note("Time between SIGHUP, SIGTERM and SIGKILL.");
         let idle_after = r.field("A tab is idle after:", 56.0, "seconds");
         r.note("Silence after which a tab without agent hooks counts as idle.");
+        let shell_integration = r.checkbox("Shell integration:", "Mark commands for Cmd+↑ and Cmd+↓ (zsh)");
+        r.note("Applies to new tabs. bash and fish: fermactl shell-integration bash.");
         let shell = r;
 
         let mut r = panes.next().unwrap();
@@ -515,6 +518,7 @@ impl SettingsWindow {
             bell_sound,
             update_check,
             menu_bar_icon,
+            shell_integration,
         };
         w.show_values(config);
         w.window.center();
@@ -546,6 +550,7 @@ impl SettingsWindow {
             "bell_sound" => set_on(&self.bell_sound, value == "on"),
             "update_check" => set_on(&self.update_check, value == "on"),
             "menu_bar_icon" => set_on(&self.menu_bar_icon, value == "on"),
+            "shell_integration" => set_on(&self.shell_integration, value == "on"),
             "editor" => self.editor.setStringValue(&s),
             "hot_rows" => self.hot_rows.setStringValue(&s),
             "warm_total_mb" => self.warm_total_mb.setStringValue(&s),
@@ -648,6 +653,7 @@ impl SettingsWindow {
         set_on(&self.bell_sound, c.bell_sound);
         set_on(&self.update_check, c.update_check);
         set_on(&self.menu_bar_icon, c.menu_bar_icon);
+        set_on(&self.shell_integration, c.shell_integration);
         self.notify_interval.setEnabled(c.notifications);
     }
 
@@ -674,6 +680,7 @@ impl SettingsWindow {
         c.bell_sound = on(&self.bell_sound);
         c.update_check = on(&self.update_check);
         c.menu_bar_icon = on(&self.menu_bar_icon);
+        c.shell_integration = on(&self.shell_integration);
         // A colour the well shows unchanged stays as it was: the file only gets what was chosen.
         let pick = |w: &NSColorWell, base: ferma_render::Rgba, was: Option<[u8; 3]>| {
             let rgb = rgb_of(w);

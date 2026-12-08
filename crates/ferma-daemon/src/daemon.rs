@@ -63,6 +63,8 @@ pub struct Settings {
     /// Exit when nothing is connected and no session runs (FR-SES-7).
     pub exit_when_unused: bool,
     pub default_command: Vec<String>,
+    /// FR-HIS-8: the default shell of new sessions marks its prompts (ADR-0016).
+    pub shell_integration: bool,
     /// Text, background and cursor colours of the theme, reported for OSC 10/11/12 (FR-VT-6).
     pub colors: [[u8; 3]; 3],
     /// Set on the command line: a settings reload leaves them as they are.
@@ -93,6 +95,7 @@ impl Settings {
         self.warm_total = c.warm_total_bytes;
         self.cold_total = c.cold_total_bytes;
         self.default_command = c.command.clone();
+        self.shell_integration = c.shell_integration;
         self.colors = c.resolved(self.system_dark).terminal_colors();
         self.config = c.clone();
     }
@@ -111,6 +114,7 @@ impl Default for Settings {
             history_root: ferma_history::default_root(),
             exit_when_unused: true,
             default_command: Vec::new(),
+            shell_integration: true,
             colors: {
                 let c = ferma_core::Config::default();
                 [c.foreground, c.background, c.cursor]
@@ -910,6 +914,28 @@ impl Daemon {
                 }
                 self.window_state_dirty = true;
             }
+            // FR-HIS-8: Cmd+↑ / Cmd+↓.
+            Msg::PromptJump { session, up } => {
+                let offset = self.client(slot).filter(|c| c.view == Some(session)).map(|c| c.offset);
+                if let (Some(offset), Some(s)) = (offset, self.session(session)) {
+                    let next = prompt_jump(s, offset, up).min(s.rows_above());
+                    if let Some(c) = self.client(slot) {
+                        c.offset = next;
+                        c.need_full = true;
+                    }
+                }
+            }
+            Msg::CommandInfo { request, session, row } => {
+                let info = self.session(session).and_then(|s| command_info(s, row)).unwrap_or_default();
+                let exit = info.exit.unwrap_or(i32::MIN);
+                // A command still running: how long it has run so far.
+                let so_far = info
+                    .started
+                    .filter(|_| info.exit.is_none())
+                    .map(|t| u32::try_from(t.elapsed().as_millis()).unwrap_or(u32::MAX - 1));
+                let millis = info.millis.or(so_far).unwrap_or(u32::MAX);
+                self.reply(slot, &Msg::CommandIs { request, exit, millis });
+            }
             // FR-TAB-13: a hidden window after a reconnect: bound again, nothing else.
             Msg::WindowBind { window } => {
                 if self.win(window).is_some_and(|w| self.windows[w].client.is_none()) {
@@ -1367,6 +1393,11 @@ impl Daemon {
             budgets: self.session_budgets(),
             worker: Some(self.worker.clone()),
             config: self.term_config(),
+            integration: if self.settings.shell_integration {
+                crate::shell::dir().map(std::path::Path::to_path_buf)
+            } else {
+                None
+            },
         })?;
         // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
         s.default_shell = use_default;
@@ -1740,6 +1771,7 @@ impl Daemon {
             // Events of one pass are merged: a flood of BEL or titles costs one
             // event per read, not one per byte.
             let (mut title, mut cwd, mut bell, mut note, mut clip) = (None, None, false, None, None);
+            let mut prompted = false;
             for e in s.term.drain_events() {
                 match e {
                     CoreEvent::Title(t) => title = Some(t),
@@ -1750,6 +1782,33 @@ impl Daemon {
                     // ED 3 already cleared the history while it was parsed
                     // (Scrollback::clear_history), before the rows that followed it.
                     CoreEvent::ScrollbackCleared => {}
+                    // FR-HIS-8: what the command after each prompt did, for its mark.
+                    CoreEvent::Prompt => {
+                        s.commands.push_back(crate::session::CommandRec::default());
+                        prompted = true;
+                    }
+                    CoreEvent::CommandStart => {
+                        if let Some(c) = s.commands.back_mut() {
+                            c.started = Some(now);
+                        }
+                    }
+                    CoreEvent::CommandEnd(code) => {
+                        if let Some(c) = s.commands.back_mut()
+                            && c.exit.is_none()
+                        {
+                            c.exit = Some(code.unwrap_or(0));
+                            c.millis = c
+                                .started
+                                .map(|t| u32::try_from(now.duration_since(t).as_millis()).unwrap_or(u32::MAX - 1));
+                        }
+                    }
+                }
+            }
+            if prompted {
+                // One record a prompt row the terminal still has: older ones went to history.
+                let n = prompt_rows(&s.term);
+                while s.commands.len() > n {
+                    s.commands.pop_front();
                 }
             }
             let echo = now.duration_since(s.last_input) < ECHO_WINDOW;
@@ -2037,12 +2096,14 @@ fn history_view(s: &mut Session, offset: usize) -> Terminal {
     t.advance(b"\x1b[?7l\x1b[?25l", &mut NoScrollback);
     let (mut scratch, mut buf) = (Vec::new(), Vec::new());
     for y in 0..rows {
-        let bytes = s.encoded_row(top + y as u64, &mut scratch);
+        let (marks, bytes) = s.encoded_row_marked(top + y as u64, &mut scratch);
         buf.clear();
         let _ = write!(buf, "\x1b[{};1H\x1b[0m", y + 1);
         buf.extend_from_slice(&bytes);
         buf.extend_from_slice(b"\x1b[0m\x1b]8;;\x1b\\");
         t.advance(&buf, &mut NoScrollback);
+        // FR-HIS-8: the marks of commands on rows from the warm and cold tiers.
+        t.set_row_marks(y, marks);
     }
     t.drain_events().for_each(drop);
     t.clear_responses();
@@ -2169,4 +2230,61 @@ pub fn copy_text(s: &mut Session, span: Span) -> String {
         row += 1;
     }
     out
+}
+
+/// Prompt rows of the terminal: hot history and screen (FR-HIS-8).
+fn prompt_rows(t: &ferma_core::Terminal) -> usize {
+    let hot = (0..t.history_len()).filter(|&i| t.history_row_flags(i).contains(ferma_core::RowFlags::PROMPT)).count();
+    hot + (0..t.rows()).filter(|&y| t.row_flags(y).contains(ferma_core::RowFlags::PROMPT)).count()
+}
+
+/// Whether absolute row `abs` of the terminal (hot history or screen) starts a prompt.
+fn prompt_at(t: &ferma_core::Terminal, abs: u64) -> bool {
+    let first = t.first_abs_row();
+    let Some(i) = abs.checked_sub(first).map(|i| i as usize) else { return false };
+    let hot = t.history_len();
+    let f = if i < hot {
+        t.history_row_flags(i)
+    } else if i - hot < t.rows() {
+        t.row_flags(i - hot)
+    } else {
+        return false;
+    };
+    f.contains(ferma_core::RowFlags::PROMPT)
+}
+
+/// The view offset (rows above the live screen) that puts the prompt above (`up`) or below
+/// the top row of a view at `offset` at its top (FR-HIS-8): the terminal's rows first, the
+/// history's index for older ones. Below the last prompt the view goes live (0); above the
+/// first it stays.
+fn prompt_jump(s: &crate::session::Session, offset: usize, up: bool) -> usize {
+    let t = &s.term;
+    let first_hot = t.first_abs_row();
+    let live_top = first_hot + t.history_len() as u64;
+    let top = live_top.saturating_sub(offset as u64);
+    let target = if up {
+        (first_hot..top).rev().find(|&a| prompt_at(t, a)).or_else(|| s.history.prompt_before(top.min(first_hot)))
+    } else {
+        let end = live_top + t.rows() as u64;
+        let older = if top + 1 < first_hot { s.history.prompt_after(top) } else { None };
+        older.or_else(|| ((top + 1).max(first_hot)..end).find(|&a| prompt_at(t, a)))
+    };
+    match target {
+        Some(p) if p < live_top => (live_top - p) as usize,
+        Some(_) => 0,
+        None if up => offset,
+        None => 0,
+    }
+}
+
+/// The record of the command typed after the prompt on absolute row `row`: prompts of
+/// the terminal and records are counted from the newest (FR-HIS-8).
+fn command_info(s: &crate::session::Session, row: u64) -> Option<crate::session::CommandRec> {
+    let t = &s.term;
+    if !prompt_at(t, row) {
+        return None;
+    }
+    let end = t.first_abs_row() + (t.history_len() + t.rows()) as u64;
+    let newer = (row + 1..end).filter(|&a| prompt_at(t, a)).count();
+    s.commands.len().checked_sub(1 + newer).and_then(|i| s.commands.get(i).copied())
 }

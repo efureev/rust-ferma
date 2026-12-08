@@ -422,6 +422,7 @@ impl Daemon {
                 last_shown: now,
                 dropped_noticed: None,
                 disk_notice: None,
+                commands: std::collections::VecDeque::new(),
             };
             self.install_taken(s, fd);
             taken.push((id, fd));
@@ -478,6 +479,7 @@ impl Daemon {
             last_shown: now,
             dropped_noticed: None,
             disk_notice: None,
+            commands: std::collections::VecDeque::new(),
         };
         self.install_taken(s, fd);
         log!("session {id} taken over without its state");

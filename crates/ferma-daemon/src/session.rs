@@ -31,7 +31,18 @@ pub enum Source {
     Heuristic,
 }
 
+/// A command typed after a prompt (FR-HIS-8): when it started, how it ended.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CommandRec {
+    pub started: Option<Instant>,
+    pub exit: Option<i32>,
+    pub millis: Option<u32>,
+}
+
 pub struct Session {
+    /// One record a prompt row in the terminal (hot history and screen), oldest first: the
+    /// last one is the command typed after the lowest prompt.
+    pub commands: VecDeque<CommandRec>,
     pub id: u32,
     pub pty: Pty,
     pub term: Terminal,
@@ -96,6 +107,8 @@ pub struct NewSession {
     pub budgets: Budgets,
     pub worker: Option<Worker>,
     pub config: Config,
+    /// The scripts of shell integration, when it is on (FR-HIS-8).
+    pub integration: Option<std::path::PathBuf>,
 }
 
 /// Environment variables passed through from the daemon; the login shell builds the rest (FR-SES-3).
@@ -147,6 +160,14 @@ impl Session {
         };
         let command = if default_shell {
             spec.arg0 = Some(format!("-{shell_name}").into());
+            // FR-HIS-8: zsh loads the marks by itself, then the user's files.
+            if let Some(dir) = &n.integration {
+                let zdotdir = spec.env.iter().find(|(k, _)| k == "ZDOTDIR").map(|(_, v)| v.clone());
+                for (k, v) in crate::shell::environment(&shell_name, dir, zdotdir.as_deref()) {
+                    spec.env.retain(|(key, _)| *key != k);
+                    spec.env.push((k, v));
+                }
+            }
             shell.to_string_lossy().into_owned()
         } else {
             // Through the login shell, so that PATH and the rest of the user's
@@ -192,6 +213,7 @@ impl Session {
             last_shown: now,
             dropped_noticed: None,
             disk_notice: None,
+            commands: VecDeque::new(),
         })
     }
 
@@ -295,7 +317,30 @@ impl Session {
     }
 
     /// Encoded row `abs` from any tier, as terminal output.
-    pub fn encoded_row(&mut self, abs: u64, scratch: &mut Vec<u8>) -> Vec<u8> {
+    /// The row's bytes with the marks of a command on it (FR-HIS-8), read together.
+    pub fn encoded_row_marked(&mut self, abs: u64, scratch: &mut Vec<u8>) -> (ferma_core::RowFlags, Vec<u8>) {
+        let marks = |f: ferma_core::RowFlags| f.intersection(ferma_core::RowFlags::MARKS);
+        let first_hot = self.term.first_abs_row();
+        if abs < first_hot {
+            return self
+                .history
+                .row(abs)
+                .map(|(f, b)| (marks(ferma_core::RowFlags::from_raw(f)), b))
+                .unwrap_or_default();
+        }
+        let i = (abs - first_hot) as usize;
+        let hot = self.term.history_len();
+        let row_marks = if i < hot {
+            marks(self.term.history_row_flags(i))
+        } else if i - hot < self.term.rows() {
+            marks(self.term.row_flags(i - hot))
+        } else {
+            ferma_core::RowFlags::default()
+        };
+        (row_marks, self.encoded_row_plain(abs, scratch))
+    }
+
+    fn encoded_row_plain(&mut self, abs: u64, scratch: &mut Vec<u8>) -> Vec<u8> {
         let first_hot = self.term.first_abs_row();
         if abs < first_hot {
             return self.history.row(abs).map(|(_, b)| b).unwrap_or_default();

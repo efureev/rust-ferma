@@ -23,6 +23,7 @@ notifications.enabled = true
 notifications.min_interval = 30   # секунд между уведомлениями одной вкладки
 updates.check = true        # раз в сутки искать новую Ferma и предлагать её; без Update ничего не ставится
 menu_bar_icon = false       # сессии, которые работают и ждут, ещё и в строке меню (в меню Dock они есть всегда)
+shell_integration = true    # zsh новых вкладок отмечает свои команды для Cmd+↑/↓ (см. «Метки команд»)
 
 [history]
 hot_rows = 2000             # строк над экраном в памяти; ячеек не больше 16 МиБ
@@ -188,6 +189,23 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 ```
 
 Редакторы в терминале (vim, Neovim, Helix) требуют терминала и пока не могут быть `editor`.
+
+## Метки команд
+
+Шелл, который печатает метки OSC 133, позволяет Ferma различать его команды (FR-HIS-8, ADR-0016): Cmd+↑ и Cmd+↓
+переходят к предыдущему и следующему промпту по всей истории; полоска в левом поле у каждого промпта серая, пока
+команда идёт, зелёная, если она завершилась успешно, красная, если с ошибкой, а указатель на ней показывает код выхода
+и сколько команда шла.
+
+zsh новой вкладки получает метки сам и как обычно читает ваши `.zshenv`, `.zprofile`, `.zshrc` и `.zlogin`.
+`shell_integration = false` (Settings → Shell) это выключает. Для bash, для fish или для шелла на другой машине (ssh),
+где `fermactl` есть в PATH, добавьте одну строку в его файл запуска:
+
+```sh
+eval "$(fermactl shell-integration bash)"     # ~/.bashrc
+eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, если shell_integration = false
+fermactl shell-integration fish | source      # ~/.config/fish/config.fish
+```
 
 ## Сочетания клавиш
 

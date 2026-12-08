@@ -278,6 +278,8 @@ pub struct Config {
     pub update_check: bool,
     /// FR-AG-9: working and waiting sessions also in the menu bar.
     pub menu_bar_icon: bool,
+    /// FR-HIS-8: zsh and fish of new tabs mark their prompts and commands (OSC 133).
+    pub shell_integration: bool,
     /// FR-VT-12: BEL plays the system sound besides flashing the tab.
     pub bell_sound: bool,
     /// FR-AG-5: at most one notification per session in this many seconds.
@@ -360,6 +362,7 @@ impl Default for Config {
             notifications: true,
             update_check: true,
             menu_bar_icon: false,
+            shell_integration: true,
             bell_sound: false,
             notify_interval: 30.0,
             keys: Vec::new(),
@@ -590,6 +593,7 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("notifications.enabled", Bool(b)) => c.notifications = b,
         ("updates.check", Bool(b)) => c.update_check = b,
         ("menu_bar_icon", Bool(b)) => c.menu_bar_icon = b,
+        ("shell_integration", Bool(b)) => c.shell_integration = b,
         ("bell_sound", Bool(b)) => c.bell_sound = b,
         ("notifications.min_interval", Num(n)) if (0.0..=3600.0).contains(&n) => c.notify_interval = n,
         (k, Str(s)) if k.starts_with("keys.") => {
@@ -663,6 +667,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ("notifications.enabled".into(), b(c.notifications)),
         ("updates.check".into(), b(c.update_check)),
         ("menu_bar_icon".into(), b(c.menu_bar_icon)),
+        ("shell_integration".into(), b(c.shell_integration)),
         ("notifications.min_interval".into(), n(c.notify_interval)),
     ];
     let named = [

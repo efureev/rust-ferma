@@ -46,7 +46,8 @@ pub fn view_row(term: &Terminal, offset: usize, y: usize) -> (&[Cell], RowFlags)
     let offset = offset.min(h);
     let logical = h - offset + y;
     if logical < h {
-        (term.history_row(logical), RowFlags::default())
+        // History rows carry only the marks of commands (FR-HIS-8): the window draws them.
+        (term.history_row(logical), term.history_row_flags(logical).intersection(RowFlags::MARKS))
     } else {
         (term.row(logical - h), term.row_flags(logical - h))
     }

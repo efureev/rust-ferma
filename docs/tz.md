@@ -187,7 +187,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-HIS-5 (M).** History files are deleted together with the session.
 - **FR-HIS-6 (S).** History search (Cmd+F), including the cold tier, with match highlighting.
 - **FR-HIS-7 (S).** Export of session history to a text file.
-- **FR-HIS-8 (S).** Jumping between prompts using OSC 133 marks.
+- **FR-HIS-8 (S).** Jumping between prompts using OSC 133 marks: Cmd+↑/↓ go to the previous and next prompt in
+  every tier; each command shows whether it ran, ended well or failed, and its exit code and duration on hover. zsh gets
+  the marks by itself, bash and fish by one line (`fermactl shell-integration`); refined in ADR-0016.
 
 ### 5.6 Agent statuses and notifications
 

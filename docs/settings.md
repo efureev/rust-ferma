@@ -23,6 +23,7 @@ notifications.enabled = true
 notifications.min_interval = 30   # seconds between notifications of one tab
 updates.check = true        # look for a new Ferma once a day and offer it; nothing is installed without Update
 menu_bar_icon = false       # working and waiting sessions also in the menu bar (the Dock menu lists them always)
+shell_integration = true    # zsh of new tabs marks its commands for Cmd+↑/↓ (see Shell integration)
 
 [history]
 hot_rows = 2000             # rows above the screen kept in memory; cells capped at 16 MiB
@@ -187,6 +188,23 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 ```
 
 Terminal editors (vim, Neovim, Helix) need a terminal to run in and cannot be the `editor` yet.
+
+## Shell integration
+
+A shell that prints OSC 133 marks lets Ferma tell its commands apart (FR-HIS-8, ADR-0016): Cmd+↑ and Cmd+↓ go to the
+previous and next prompt, in the whole history; a bar in the left padding beside each prompt is grey while the
+command runs, green when it ended well, red when it failed, and the pointer on it shows the exit code and how long the
+command ran.
+
+zsh of a new tab gets the marks by itself and reads your own `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` as always.
+`shell_integration = false` (Settings → Shell) turns that off. For bash, for fish, or for a shell on another machine
+(ssh) with `fermactl` on its PATH, add one line to its startup file:
+
+```sh
+eval "$(fermactl shell-integration bash)"     # ~/.bashrc
+eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, when shell_integration = false
+fermactl shell-integration fish | source      # ~/.config/fish/config.fish
+```
 
 ## Shortcuts
 

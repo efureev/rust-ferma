@@ -13,6 +13,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 - **What goes on in the background** (FR-TAB-13): a window kept in the background is told at the right end of the tab
   bar — "◆ 2 in background · 1 waiting"; a click lists its sessions, Open Here brings one into this window.
+- **Command marks** (FR-HIS-8): Cmd+↑ and Cmd+↓ go to the previous and next command in the whole history; a bar
+  beside each prompt is grey while the command runs, green when it ended well, red when it failed, and the pointer on it
+  shows the exit code and how long it ran. zsh gets the marks by itself; bash and fish by one line,
+  `fermactl shell-integration bash` (docs/settings.md, "Shell integration"). Off: `shell_integration = false`
+  (Settings → Shell).
 - **The Dock menu lists working and waiting sessions** of every window (FR-AG-9); a click shows the session. The same
   list can be in the menu bar: `menu_bar_icon = true` (Settings → Notifications).
 

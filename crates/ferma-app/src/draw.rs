@@ -2,7 +2,7 @@
 //! selection, cursor and IME text. No AppKit here, so frames can be rendered
 //! offscreen in tests and examples.
 
-use ferma_core::{Attrs, CellKind, CursorShape, UnderlineStyle};
+use ferma_core::{Attrs, CellKind, CursorShape, RowFlags, UnderlineStyle};
 use ferma_proto::{Mirror, Status};
 use ferma_render::{BOLD, ITALIC, Renderer, Rgba};
 
@@ -445,6 +445,39 @@ fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     }
 }
 
+/// FR-HIS-8: a thin mark in the left padding beside each prompt row of a command: green
+/// when it ended well, red when it failed, grey while it runs.
+/// A command mark is drawn beside this row (FR-HIS-8): its command runs or has ended.
+pub fn has_mark(flags: RowFlags) -> bool {
+    flags.contains(RowFlags::PROMPT) && (flags.contains(RowFlags::DONE) || flags.contains(RowFlags::RUNNING))
+}
+
+fn draw_marks(r: &mut Renderer, f: &Frame<'_>) {
+    let l = f.layout;
+    let m = f.mirror;
+    let (ox, oy) = l.grid_origin();
+    let w = (ox * 0.4).round().max(2.0);
+    let x = ((ox - w) / 2.0).round();
+    let covered = f.banner.map(|_| l.rows.saturating_sub(1));
+    for y in 0..m.rows.min(l.rows) {
+        let flags = m.row_flags(y);
+        // A prompt still waiting for a command has no mark: there is nothing to tell yet.
+        let color = if !flags.contains(RowFlags::PROMPT) || covered == Some(y) {
+            continue;
+        } else if flags.contains(RowFlags::FAILED) {
+            Rgba::rgb(0xe0, 0x6c, 0x75)
+        } else if flags.contains(RowFlags::DONE) {
+            DONE
+        } else if flags.contains(RowFlags::RUNNING) {
+            IDLE
+        } else {
+            continue;
+        };
+        let top = oy + y as f32 * l.cell_h;
+        r.fill_px(x, (top + l.cell_h * 0.15).round(), w, (l.cell_h * 0.7).round(), color);
+    }
+}
+
 /// Draws a whole frame; `hits` gets where the tabs are (reused between frames).
 /// How many characters of a tab label `len` long go into `room` cells, and whether
 /// "…" ends it: a label that does not fit gives its last cell to "…" alone.
@@ -507,6 +540,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     r.begin(l.width, l.height, t.background);
     hits.clear();
     draw_tabs(r, f, hits);
+    draw_marks(r, f);
     let (ox, oy) = l.grid_origin();
     r.set_origin(ox, oy);
     let mut text = String::new();
