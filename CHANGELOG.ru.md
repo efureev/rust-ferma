@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.7] — 2026-12-08
+
 ### Добавлено
 
 - **Галерея тем** (FR-CFG-2): двенадцать тем в Settings → Appearance — Ferma Dark и Light, **Classic** (цвета xterm: mc,
@@ -106,7 +108,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.7
 [0.1.6]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.6
 [0.1.5]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.5
 [0.1.4]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.4
