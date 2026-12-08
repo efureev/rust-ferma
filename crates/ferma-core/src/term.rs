@@ -60,6 +60,9 @@ pub enum Event {
     CommandStart,
     /// It ended, with its code when the shell told it (OSC 133;D).
     CommandEnd(Option<i32>),
+    /// The screen was erased with this many prompt rows on it (ED, RIS, DECALN): the newest
+    /// prompts are gone, and the command after them gets no mark (FR-HIS-8).
+    PromptsErased(usize),
 }
 
 /// A row leaving hot history, with the tables needed to decode it.
@@ -638,6 +641,12 @@ struct State {
     events: Vec<Event>,
     kitty: [KittyStack; 2],
     last_char: Option<char>,
+    /// FR-HIS-8: OSC 133;A came while a line waited to wrap; the prompt starts on the row
+    /// its first character goes to.
+    prompt_at_wrap: bool,
+    /// FR-HIS-8: the prompt of the command now typed was erased (ED, RIS): its C and D mark
+    /// nothing, rather than an older prompt above, until the next A.
+    marks_cut: bool,
     /// Cell the last printable went to, for combining marks.
     last_cell: Option<(usize, usize)>,
     /// The previous codepoint was ZWJ: the next one joins the same cluster.
@@ -686,6 +695,8 @@ impl State {
             events: Vec::new(),
             kitty: [KittyStack::default(); 2],
             last_char: None,
+            prompt_at_wrap: false,
+            marks_cut: false,
             last_cell: None,
             join_next: false,
             compaction_cooldown: 0,
@@ -741,6 +752,9 @@ impl State {
 
     #[inline]
     fn print(&mut self, c: char, sink: &mut dyn Scrollback) {
+        if self.prompt_at_wrap && !(self.cur.pending_wrap && self.modes.contains(Modes::AUTOWRAP)) {
+            self.place_prompt(true);
+        }
         let c = self.charsets.map(c);
         let width = if (c as u32) < 0x7f {
             1
@@ -811,6 +825,9 @@ impl State {
     /// Prints a run of printable ASCII (0x20..=0x7E) exactly as `print` would one by one,
     /// a row segment at a time in the common case: ASCII charset, autowrap on, no insert.
     fn print_ascii(&mut self, run: &[u8], sink: &mut dyn Scrollback) {
+        if self.prompt_at_wrap && !self.cur.pending_wrap {
+            self.place_prompt(true);
+        }
         let plain = self.charsets.g[self.charsets.gl] == Charset::Ascii
             && self.modes.contains(Modes::AUTOWRAP)
             && !self.modes.contains(Modes::INSERT);
@@ -901,6 +918,33 @@ impl State {
         flags.set(RowFlags::FILL, false);
         self.cur.x = 0;
         self.linefeed(sink);
+        self.place_prompt(true);
+    }
+
+    /// The prompt row of OSC 133;A is the cursor's row (FR-HIS-8). `event`: tell a new one.
+    fn mark_prompt(&mut self, event: bool) {
+        let y = self.cur.y;
+        let f = self.grid_mut().vflags_mut(y);
+        // A prompt drawn again on its row (a redraw) is the same prompt.
+        let new = !f.contains(RowFlags::PROMPT) || f.contains(RowFlags::DONE);
+        f.set(RowFlags::MARKS, false);
+        f.set(RowFlags::PROMPT, true);
+        // The row's cells may not change: its mark must reach the window anyway.
+        self.mark_dirty(y);
+        if new && event {
+            self.events.push(Event::Prompt);
+        }
+    }
+
+    /// A prompt waiting for its row (`prompt_at_wrap`) gets the cursor's row: its first
+    /// character goes there (`after_wrap`: the line has just wrapped), or the cursor left
+    /// the end of the row before any did. Told already when its A came.
+    #[inline]
+    fn place_prompt(&mut self, after_wrap: bool) {
+        if self.prompt_at_wrap && (after_wrap || !self.cur.pending_wrap) {
+            self.prompt_at_wrap = false;
+            self.mark_prompt(false);
+        }
     }
 
     fn repeat(&mut self, n: usize, sink: &mut dyn Scrollback) {
@@ -1089,21 +1133,21 @@ impl State {
                 self.fill_row(y, x, cols, fill);
                 for r in y + 1..rows {
                     self.fill_row(r, 0, cols, fill);
-                    self.forget_marks(r);
                 }
+                self.forget_prompts(y + 1..rows);
             }
             1 => {
                 for r in 0..y {
                     self.fill_row(r, 0, cols, fill);
-                    self.forget_marks(r);
                 }
+                self.forget_prompts(0..y);
                 self.fill_row(y, 0, x + 1, fill);
             }
             2 => {
                 for r in 0..rows {
                     self.fill_row(r, 0, cols, fill);
-                    self.forget_marks(r);
                 }
+                self.forget_prompts(0..rows);
             }
             3 if self.alt.is_none() => {
                 self.primary.clear_history();
@@ -1115,12 +1159,28 @@ impl State {
         self.cur.pending_wrap = false;
     }
 
-    /// Screen row `y` is no longer the row of a command (FR-HIS-8).
-    fn forget_marks(&mut self, y: usize) {
+    /// Screen row `y` is no longer the row of a command (FR-HIS-8). True when it was a
+    /// prompt's.
+    fn forget_marks(&mut self, y: usize) -> bool {
         let f = self.grid_mut().vflags_mut(y);
+        let prompt = f.contains(RowFlags::PROMPT);
         if f.intersection(RowFlags::MARKS) != RowFlags::default() {
             f.set(RowFlags::MARKS, false);
             self.mark_dirty(y);
+        }
+        prompt
+    }
+
+    /// Rows `rows` of the screen were erased whole: their prompts are gone (FR-HIS-8). Those
+    /// are the newest, so C and D of the command typed now must not reach an older one.
+    fn forget_prompts(&mut self, rows: std::ops::Range<usize>) {
+        let mut gone = 0;
+        for y in rows {
+            gone += usize::from(self.forget_marks(y));
+        }
+        if gone > 0 {
+            self.marks_cut = true;
+            self.events.push(Event::PromptsErased(gone));
         }
     }
 
@@ -1128,8 +1188,8 @@ impl State {
         let e = Cell::new('E', StyleId::DEFAULT);
         for y in 0..self.rows {
             self.fill_row(y, 0, self.cols, e);
-            self.forget_marks(y);
         }
+        self.forget_prompts(0..self.rows);
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
         self.cur.x = 0;
@@ -1349,7 +1409,12 @@ impl State {
         self.kitty = [KittyStack::default(); 2];
         for y in 0..self.rows {
             self.fill_row(y, 0, self.cols, Cell::EMPTY);
-            self.forget_marks(y);
+        }
+        self.forget_prompts(0..self.rows);
+        if std::mem::take(&mut self.prompt_at_wrap) {
+            // Its A came, its row never did.
+            self.marks_cut = true;
+            self.events.push(Event::PromptsErased(1));
         }
         self.cur = Cursor::default();
         self.last_char = None;
@@ -1788,33 +1853,41 @@ impl State {
             // output (C) and its end with the exit code (D); B (end of prompt) is not needed.
             b"133" => match params.get(1).and_then(|p| p.first()) {
                 Some(b'A') => {
-                    let y = self.cur.y;
-                    let f = self.grid_mut().vflags_mut(y);
-                    // A prompt drawn again on its row (a redraw) is the same prompt.
-                    let new = !f.contains(RowFlags::PROMPT) || f.contains(RowFlags::DONE);
-                    f.set(RowFlags::MARKS, false);
-                    f.set(RowFlags::PROMPT, true);
-                    // The row's cells may not change: its mark must reach the window anyway.
-                    self.mark_dirty(y);
-                    if new {
-                        self.events.push(Event::Prompt);
+                    self.place_prompt(false);
+                    self.marks_cut = false;
+                    if self.cur.pending_wrap && self.modes.contains(Modes::AUTOWRAP) {
+                        // Output filled its last row: the prompt starts on the next one. An A
+                        // again before any character is the same prompt.
+                        if !self.prompt_at_wrap {
+                            self.prompt_at_wrap = true;
+                            self.events.push(Event::Prompt);
+                        }
+                    } else {
+                        self.mark_prompt(true);
                     }
                 }
                 Some(b'C') => {
-                    let y = self.cur.y;
-                    if let Some(row) = self.grid_mut().mark_command(y, None) {
-                        self.mark_dirty(row);
+                    // A prompt that printed nothing yet: it is here.
+                    self.place_prompt(true);
+                    if !self.marks_cut {
+                        let y = self.cur.y;
+                        if let Some(row) = self.grid_mut().mark_command(y, None) {
+                            self.mark_dirty(row);
+                        }
+                        self.events.push(Event::CommandStart);
                     }
-                    self.events.push(Event::CommandStart);
                 }
                 Some(b'D') => {
-                    let code =
-                        params.get(2).and_then(|p| std::str::from_utf8(p).ok()).and_then(|s| s.parse::<i32>().ok());
-                    let y = self.cur.y;
-                    if let Some(row) = self.grid_mut().mark_command(y, Some(code.is_some_and(|c| c != 0))) {
-                        self.mark_dirty(row);
+                    self.place_prompt(true);
+                    if !self.marks_cut {
+                        let code =
+                            params.get(2).and_then(|p| std::str::from_utf8(p).ok()).and_then(|s| s.parse::<i32>().ok());
+                        let y = self.cur.y;
+                        if let Some(row) = self.grid_mut().mark_command(y, Some(code.is_some_and(|c| c != 0))) {
+                            self.mark_dirty(row);
+                        }
+                        self.events.push(Event::CommandEnd(code));
                     }
-                    self.events.push(Event::CommandEnd(code));
                 }
                 _ => {}
             },

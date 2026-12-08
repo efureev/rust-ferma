@@ -17,7 +17,9 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   wrapped line stays on its line. C and D land on the nearest prompt row above the cursor that has no result yet, on
   the screen or in hot history; a prompt already in the warm tier keeps what it had. A row erased whole (ED, RIS,
   DECALN) loses its marks: what is printed there next is another command. The cursor's row keeps them under ED 0 and
-  ED 1, with which shells redraw a prompt.
+  ED 1, with which shells redraw a prompt. Once prompts were erased so, C and D mark nothing until the next A: the
+  prompt of that command is gone, and an older one must not get its result; `fermad` drops the records of the
+  erased prompts. An A that comes while a full row waits to wrap marks the row the prompt's first character goes to.
 - **Finding a prompt.** The history keeps the absolute numbers of its prompt rows in order: 8 bytes a prompt,
   counted in `warm_bytes`, at most 1/64 of the warm budget (16 Ki prompts for 8 MB), the oldest dropped first.
   Rows with a mark and nothing else compress to almost nothing, so without the limit the index would grow with
@@ -26,7 +28,7 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   window shows now, rows that came after its last frame included.
 - **Exit code and duration.** `fermad` notes them (for a running command, how long it has run so far) for prompts
   still on the screen or in hot history; the window asks for them (`CommandInfo`) only when the pointer rests on a
-  mark, once a row, and drops the tooltip when the tab or the view changes. They are not handed over.
+  mark, once a row, and drops the tooltip when another row comes under the pointer (output, scrolling, another tab). They are not handed over.
 - **Getting the marks.** zsh, the shell of macOS, gets them by itself: a session's default shell starts with
   `ZDOTDIR` at Ferma's folder `~/Library/Application Support/Ferma/shell-<version>` (0700, the owner of the home
   folder only), whose `.zshenv` puts the user's `ZDOTDIR` back at once and reads their `.zshenv`; zsh then reads
@@ -34,7 +36,9 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   new session: a `ZDOTDIR` without its `.zshenv` would make zsh skip the user's files. It is not in the temporary
   folder, whose files macOS deletes after three days. Hooks go through `add-zsh-hook`. bash and fish get the marks
   by hand (`fermactl shell-integration bash|fish`); bash takes the hooks of bash-preexec when it is loaded, else a
-  DEBUG trap of its own, and with someone else's DEBUG trap marks prompts only. `shell_integration = false` turns
+  DEBUG trap of its own and two prompt commands at the ends of `PROMPT_COMMAND`, put back at the ends at a prompt
+  when something was added after them; the code of the command reaches the other prompt commands as it was. With a
+  DEBUG trap of another program bash marks prompts only. `shell_integration = false` turns
   the automatic way off. The scripts have no `return` at the top: in an `eval` it would end the user's file.
 - **Keys.** Cmd+↑ and Cmd+↓ go to the previous and next prompt (`PromptJump`); past the last one the view follows
   the output again. The mark is a bar in the left padding: grey while the command runs, green when it ended well, red

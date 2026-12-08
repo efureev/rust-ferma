@@ -1783,6 +1783,11 @@ impl Daemon {
                     // ED 3 already cleared the history while it was parsed
                     // (Scrollback::clear_history), before the rows that followed it.
                     CoreEvent::ScrollbackCleared => {}
+                    // FR-HIS-8: the newest prompts were erased with the screen; their records go.
+                    CoreEvent::PromptsErased(n) => {
+                        let keep = s.commands.len().saturating_sub(n);
+                        s.commands.truncate(keep);
+                    }
                     // FR-HIS-8: what the command after each prompt did, for its mark.
                     CoreEvent::Prompt => {
                         s.commands.push_back(crate::session::CommandRec::default());

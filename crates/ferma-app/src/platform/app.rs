@@ -857,10 +857,11 @@ pub struct App {
     copy_request: Option<u32>,
     /// FR-HIS-8: the prompt row under the pointer in the left padding, and the question
     /// about its command still unanswered.
-    /// FR-HIS-8: the mark under the pointer (its absolute row) and the view it was asked in:
-    /// the tab and how far back the view was.
+    /// FR-HIS-8: the mark under the pointer: its tab and absolute row, and where the
+    /// pointer was (output and scrolling move other rows under it).
     tip_row: Option<u64>,
-    tip_view: (u32, usize),
+    tip_tab: u32,
+    tip_at: (f32, f32),
     tip_request: Option<u32>,
     requests: u32,
     sent_size: Option<(u32, u16, u16)>,
@@ -968,7 +969,8 @@ impl App {
             next_request: 1,
             copy_request: None,
             tip_row: None,
-            tip_view: (0, 0),
+            tip_tab: 0,
+            tip_at: (0.0, 0.0),
             tip_request: None,
             requests: 0,
             sent_size: None,
@@ -1409,15 +1411,16 @@ impl App {
 
     /// News from the network thread. Returns tab close confirmations to ask about.
     pub fn on_network(&mut self) -> Vec<Ask> {
-        let (notes, tabs_changed, screen, view) = {
+        let (notes, tabs_changed, screen) = {
             let mut s = self.shared.lock().unwrap();
             let notes = std::mem::take(&mut s.notes);
             let tabs = std::mem::take(&mut s.tabs_changed);
-            (notes, tabs, s.screen_pending, (s.active, s.mirror.offset))
+            (notes, tabs, s.screen_pending)
         };
-        // Another tab or a scrolled view: the row under the pointer is another one.
-        if self.tip_row.is_some() && view != self.tip_view {
-            self.clear_tip();
+        // Output, scrolling or another tab may have put another row under the pointer.
+        if self.tip_row.is_some() {
+            let (x, y) = self.tip_at;
+            self.hover_mark(x, y);
         }
         // Notes that change nothing on this window's screen: a status or a notification of
         // a session (another window's too), a paste taken, a text not asked for here; a BEL
@@ -3199,25 +3202,24 @@ impl App {
     fn hover_mark(&mut self, x: f32, y: f32) {
         let (ox, oy) = self.layout.grid_origin();
         let row = (y >= oy).then(|| ((y - oy) / self.layout.cell_h) as usize);
-        let abs = {
+        let (abs, tab) = {
             let s = self.shared.lock().unwrap();
-            row.filter(|&r| x < ox && r < s.mirror.rows && draw::has_mark(s.mirror.row_flags(r)))
-                .map(|r| s.mirror.abs_row(r))
+            let abs = row
+                .filter(|&r| x < ox && r < s.mirror.rows && draw::has_mark(s.mirror.row_flags(r)))
+                .map(|r| s.mirror.abs_row(r));
+            (abs, s.active)
         };
-        let view = {
-            let s = self.shared.lock().unwrap();
-            (s.active, s.mirror.offset)
-        };
-        if abs == self.tip_row && view == self.tip_view {
+        self.tip_at = (x, y);
+        if abs == self.tip_row && (abs.is_none() || tab == self.tip_tab) {
             return;
         }
         self.clear_tip();
         if let Some(row) = abs {
             self.tip_row = abs;
-            self.tip_view = view;
+            self.tip_tab = tab;
             self.requests = self.requests.wrapping_add(1);
             self.tip_request = Some(self.requests);
-            self.send(&Msg::CommandInfo { request: self.requests, session: view.0, row });
+            self.send(&Msg::CommandInfo { request: self.requests, session: tab, row });
         }
     }
 
@@ -3233,12 +3235,8 @@ impl App {
         let Some(abs) = self.tip_row else { return };
         let flags = {
             let s = self.shared.lock().unwrap();
-            // Asked in another view (the answer crossed a tab switch): not this row's.
-            if (s.active, s.mirror.offset) != self.tip_view {
-                None
-            } else {
-                s.mirror.view_row(abs).map(|y| s.mirror.row_flags(y))
-            }
+            // Asked in another tab (the answer crossed a switch): not this row's.
+            if s.active != self.tip_tab { None } else { s.mirror.view_row(abs).map(|y| s.mirror.row_flags(y)) }
         };
         let Some(flags) = flags else { return };
         let done = flags.contains(ferma_core::RowFlags::DONE);

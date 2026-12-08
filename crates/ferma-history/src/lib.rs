@@ -640,6 +640,8 @@ impl History {
         let keep = h.max_prompts();
         if h.prompts.len() > keep {
             h.prompts.drain(..h.prompts.len() - keep);
+            // What an older fermad kept beyond the limit is not held on to.
+            h.prompts.shrink_to_fit();
         }
         if let Some(w) = &h.worker {
             w.set_live(owner, Some(generation));
