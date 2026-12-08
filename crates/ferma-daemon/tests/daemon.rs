@@ -423,6 +423,51 @@ fn a_hidden_window_is_shown_nothing_when_its_active_tab_leaves() {
 }
 
 #[test]
+fn a_hidden_window_bound_again_is_shown_nothing_when_its_active_tab_leaves() {
+    // FR-TAB-13: the same after a reconnect: a window bound again with WindowBind is hidden
+    // too, and the tab left in front of it is neither shown to it nor marked seen.
+    let d = Daemon::start(&[]);
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wa, _) = window_state(&mut a);
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wb, first) = window_state(&mut b);
+    b.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    let tabs = loop {
+        let (_, t) = window_state(&mut b);
+        if t.len() == 2 {
+            break t;
+        }
+    };
+    let (stays, leaves) = (first[0], tabs[1]);
+    b.send(&Msg::Detach).unwrap();
+    drop(b);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    wait_for("the hidden window's connection to go", Duration::from_secs(5), || {
+        counter(&mut ctl, "daemon.clients") == 2
+    });
+    let mut b2 = d.conn(ClientKind::Window);
+    b2.send(&Msg::WindowBind { window: wb }).unwrap();
+    let _ = window_state(&mut b2);
+    b2.send(&Msg::TabToWindow { session: leaves, window: wa, index: 1 }).unwrap();
+    ctl.send(&Msg::Input { session: stays, bytes: b"sleep 1; echo out; printf '\\a'\n" }).unwrap();
+    let end = std::time::Instant::now() + Duration::from_secs(4);
+    let mut marked = false;
+    b2.set_read_timeout(Some(Duration::from_millis(200))).ok();
+    while std::time::Instant::now() < end && !marked {
+        match b2.recv() {
+            Ok(Msg::Screen(u)) if u.session == stays => panic!("a window bound again, hidden, gets no screen"),
+            Ok(Msg::WindowState { tabs, .. }) => {
+                marked = tabs.sessions().flatten().any(|s| s.id == stays && s.activity && s.attention);
+            }
+            _ => {}
+        }
+    }
+    assert!(marked, "the tab left in front keeps its marks");
+}
+
+#[test]
 fn closing_a_busy_tab_asks_first() {
     // FR-TAB-3.
     let d = Daemon::start(&[]);
