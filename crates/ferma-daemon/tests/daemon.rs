@@ -827,6 +827,57 @@ fn bash_marks_with_prompt_commands_added_in_every_way() {
     }
 }
 
+/// A stand-in of bash-preexec as far as it matters here: its DEBUG trap set at the first
+/// prompt (a trap set in a sourced file goes when the file ends, in bash 3.2), its two prompt
+/// commands put back at the ends of PROMPT_COMMAND at every prompt.
+const BASH_PREEXEC: &str = "bash_preexec_imported=defined\nprecmd_functions=()\npreexec_functions=()\n__bp_set() { return \"$1\"; }\n__bp_precmd_invoke_cmd() {\n  local s=$? f\n  # As bash-preexec: the trap is set at the first prompt (one set in a sourced file goes\n  # when the file ends, in bash 3.2).\n  if [[ -z \"${__bp_installed-}\" ]]; then\n    __bp_installed=1\n    trap '__bp_preexec_invoke_exec' DEBUG\n  fi\n  for f in \"${precmd_functions[@]}\"; do __bp_set $s; \"$f\"; done\n  __bp_ready=1\n  local nl=$'\\n'\n  local rest=\"${PROMPT_COMMAND-}$nl\" line out=\"\"\n  while [[ -n \"$rest\" ]]; do\n    line=\"${rest%%\"$nl\"*}\"; rest=\"${rest#*\"$nl\"}\"\n    case \"$line\" in \"\"|__bp_precmd_invoke_cmd|__bp_interactive_mode) continue ;; esac\n    out=\"$out$line$nl\"\n  done\n  PROMPT_COMMAND=\"__bp_precmd_invoke_cmd$nl${out}__bp_interactive_mode\"\n}\n__bp_interactive_mode() { :; }\n__bp_preexec_invoke_exec() {\n  [[ -n \"${__bp_ready-}\" ]] || return 0\n  [[ \"$BASH_COMMAND\" == __bp_* || \"${FUNCNAME[1]-}\" == __bp_* ]] && return 0\n  __bp_ready=\n  local f\n  for f in \"${preexec_functions[@]}\"; do \"$f\"; done\n  return 0\n}\nPROMPT_COMMAND=$'__bp_precmd_invoke_cmd\\n'\"${PROMPT_COMMAND-}\"$'\\n__bp_interactive_mode'\ndeclare -ft __bp_precmd_invoke_cmd\n";
+
+#[test]
+fn bash_marks_with_set_u_names_like_ours_and_bash_preexec_loaded_after() {
+    // Review: `$1` under set -u broke the prompt for good; a function of the user whose name
+    // holds _ferma_end was renamed; bash-preexec loaded after the eval and our script put
+    // their lines in order in turn at every prompt, PROMPT_COMMAND grew, and no command was
+    // marked.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    for rc in [
+        "PS1='$ '\neval \"$(cat SCRIPT)\"\ny() { :; }\nPROMPT_COMMAND=\"$PROMPT_COMMAND;y\"\nset -u\n".to_string(),
+        "PS1='$ '\nmy_ferma_end_hook() { :; }\nPROMPT_COMMAND=my_ferma_end_hook\neval \"$(cat SCRIPT)\"\ny() { :; }\n\
+         PROMPT_COMMAND=\"$PROMPT_COMMAND;y\"\n"
+            .to_string(),
+        format!("PS1='$ '\neval \"$(cat SCRIPT)\"\n{BASH_PREEXEC}"),
+    ] {
+        let (text, rows) = bash_rows(&rc);
+        assert!(!text.contains("unbound") && !text.contains("not found"), "{rc}\n{text}");
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rc}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{rc}\n{rows:?}");
+        assert!(of("$").iter().all(|&f| f == p), "{rc}\n{rows:?}");
+    }
+    // PROMPT_COMMAND keeps its length from prompt to prompt with bash-preexec loaded after.
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    std::fs::write(&path, format!("PS1='$ '\neval \"$(cat {script})\"\n{BASH_PREEXEC}")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/bash", "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    let mut lengths = Vec::new();
+    for round in 0..2 {
+        for _ in 0..4 {
+            c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+        }
+        c.send(&Msg::Input { session: id, bytes: format!("echo L{round}=${{#PROMPT_COMMAND}}\r").as_bytes() }).unwrap();
+        let text = screen_until(&mut v, &mut m, &format!("\nL{round}="));
+        let n = text.split(&format!("\nL{round}=")).nth(1).unwrap().lines().next().unwrap().trim().to_string();
+        lengths.push(n);
+    }
+    assert_eq!(lengths[0], lengths[1], "PROMPT_COMMAND does not grow");
+}
+
 #[test]
 fn the_shell_folder_comes_back_for_a_new_tab() {
     // Review: the folder was written once a fermad; a cleaner that removed it left new zsh

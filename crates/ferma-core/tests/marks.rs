@@ -305,3 +305,39 @@ fn a_program_that_clears_from_the_top_erases_the_newest_prompts() {
         assert_eq!(marks(t.row_flags(2)), RowFlags::PROMPT.raw(), "the new prompt");
     }
 }
+
+#[test]
+fn the_prompt_being_drawn_is_known_after_a_resize_and_a_restore() {
+    // Review: its absolute row changed with a reflow (or was lost with a hand-over), and an
+    // ED 0 below it then counted the older prompts it erased as the newest.
+    let out = "x".repeat(30);
+    let setup = |t: &mut Terminal| {
+        for i in 0..4 {
+            feed(t, &format!("{A}$ c{i}\r\n{C}{out}\r\n{}", d(0)));
+        }
+        feed(t, &format!("\x1b[H{A}$ "));
+    };
+    let mut t = term_with_history(20, 8, 100);
+    setup(&mut t);
+    t.resize(40, 8, &mut NoScrollback);
+    t.drain_events().for_each(drop);
+    feed(&mut t, "\r\x1b[J");
+    let events: Vec<Event> = t.drain_events().collect();
+    assert!(events.iter().all(|e| !matches!(e, Event::PromptsErased { newest: true, .. })), "{events:?}");
+    feed(&mut t, &format!("$ ls\r\n{C}{}", d(2)));
+    assert_eq!(
+        marks(t.row_flags(0)),
+        RowFlags::PROMPT.union(RowFlags::DONE).union(RowFlags::FAILED).raw(),
+        "ls marked"
+    );
+    // A hand-over while the prompt is drawn.
+    let mut t = term_with_history(20, 8, 100);
+    setup(&mut t);
+    let config = ferma_core::Config { max_history: 100, ..ferma_core::Config::default() };
+    let mut r = Terminal::restore(config, &t.snapshot(), &mut NoScrollback).unwrap();
+    feed(&mut r, "\r\x1b[J");
+    let events: Vec<Event> = r.drain_events().collect();
+    assert!(events.iter().all(|e| !matches!(e, Event::PromptsErased { newest: true, .. })), "{events:?}");
+    feed(&mut r, &format!("$ ls\r\n{C}{}", d(2)));
+    assert_eq!(marks(r.row_flags(0)), RowFlags::PROMPT.union(RowFlags::DONE).union(RowFlags::FAILED).raw());
+}
