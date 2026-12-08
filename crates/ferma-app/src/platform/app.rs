@@ -954,6 +954,8 @@ impl App {
         }
         self.show_window();
         timing::mark(if self.wid == 0 { "window_shown" } else { "new_window_shown" });
+        // FR-UPD-1: an offer or an install made before this window opened shows here too.
+        super::update::greet(self);
     }
 
     pub fn show_window(&mut self) {
@@ -2115,6 +2117,7 @@ impl App {
         }
         self.theme = Theme::from_config(&c.resolved(self.system_dark));
         self.config = c;
+        super::update::settings_applied(self.config.update_check);
         if warnings.is_empty() {
             self.banners.clear(draw::Topic::Settings);
         } else {

@@ -18,13 +18,17 @@ the GitHub API and the download, `shasum`, `ditto`, `codesign`, `spctl`, `PlistB
 - `install`: download the zip and its `.sha256`, check the sum, unpack, check that the app is signed by the team of
   the running app and accepted by Gatekeeper, that it is `dev.ferma.Ferma` of the offered version; put it next to the
   app as `.Ferma-X.Y.Z.app`. Progress and the result are lines of JSON.
-- `swap`: wait until the window has quit, rename the old app aside and the new one in its place (one disk, so a
-  rename), the old one to the Trash, start the new app.
+- `swap`: wait until the window has quit (the end of its stdin, which the window holds: no polling), rename the old
+  app aside and the new one in its place (one disk, so a rename), the old one to the Trash (deleted when the Trash
+  will not take it), start the new app. A failure is noted and told at the next start of Ferma.
+
+Downloads go over https only (http only to this machine, for the check of a whole update). The variables that point
+the program elsewhere for tests and skip Gatekeeper work in a debug build only.
 
 The window starts `check` through `taskpolicy -b` on a thread of its own 10 s after the start and, when it comes to
 the front, once a day; no timer. It offers the release in a message with Update and Skip This Version; the skipped
 version and the time of the last check are kept in `~/Library/Application Support/Ferma/update-state`, not in the
-settings. Update runs `install`, then starts `swap` with its pid and quits without ending sessions; the new window
+settings. Update runs `install`, then starts `swap` and quits without ending sessions; the new window
 takes them over from `fermad` (FR-SES-10).
 
 ## Consequences

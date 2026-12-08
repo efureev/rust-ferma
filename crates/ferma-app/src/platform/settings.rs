@@ -451,8 +451,8 @@ impl SettingsWindow {
         let notifications = r.checkbox("Notifications:", "Tell me when an agent waits or finishes");
         let notify_interval = r.field("At most one per tab every:", 56.0, "seconds");
         let bell_sound = r.checkbox("Bell:", "Play the alert sound");
-        let update_check = r.checkbox("Updates:", "Look for a new Ferma once a day");
         r.note("The tab flashes either way.");
+        let update_check = r.checkbox("Updates:", "Look for a new Ferma once a day");
         let notify = r;
 
         for (rows, title) in [appearance, colors, keyboard, shell, history, notify].into_iter().zip(PANES) {

@@ -447,13 +447,18 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
   and Skip This Version, and one notification a run when notifications are on. The skipped version and the time of
   the last check are in `~/Library/Application Support/Ferma/update-state`.
 - **Update.** `install` downloads and checks (sum, team of the signature, Gatekeeper, bundle id, version) and puts the
-  app next to the old one as `.Ferma-X.Y.Z.app`; its steps show in the message. On `ready` the window starts
-  `swap --staged … --wait-pid <its pid>` and quits as after a crash: no `End`, the sessions stay in `fermad`.
-  `swap` renames the apps, moves the old one to the Trash and starts the new one, which takes the sessions over
-  (4.8). An error leaves the old app and shows the message with Release Page.
+  app next to the old one as `.Ferma-X.Y.Z.app` (one left by an install that never came to the swap goes); its steps
+  show in the message, at the normal priority: the user asked for it. A check meanwhile leaves it alone. On `ready`
+  the window starts `swap --staged … --wait-pid <its pid>` with a pipe for stdin whose end it keeps, and quits as
+  after a crash: no `End`, the sessions stay in `fermad`. `swap` waits for the end of that pipe (the system closes
+  it with the process), renames the apps, moves the old one to the Trash and starts the new one, which takes the
+  sessions over (4.8). An error of `install` leaves the old app and shows the message with Release Page; one of
+  `swap` writes `update-failed` next to `update-state`, which the next start shows.
+- **Windows.** What the message says is kept: a window opened later shows it too. A check that finds nothing newer
+  and `updates.check = false` take the offer down.
 - **Tests.** `FERMA_UPDATER` names another program, `FERMA_UPDATE_API` another release address,
-  `FERMA_UPDATE_TEAM` the expected team (and skips Gatekeeper), `FERMA_UPDATE_NO_LAUNCH` leaves the new app not
-  started.
+  `FERMA_UPDATE_NO_LAUNCH` leaves the new app not started; `FERMA_UPDATE_TEAM` (the expected team, `adhoc` for an ad
+  hoc signature; skips Gatekeeper) works in a debug build only. Downloads go over https, or http to this machine.
 
 ## 7. Output pipeline
 

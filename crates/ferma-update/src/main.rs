@@ -83,8 +83,12 @@ fn main() {
     std::process::exit(code);
 }
 
+/// One report on stdout. The window may be gone (closed during a download): the work goes
+/// on to its end and cleans up instead of dying on the closed pipe.
 fn say(r: &Report) {
-    println!("{}", r.to_line());
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{}", r.to_line()).and_then(|()| out.flush());
 }
 
 /// Ferma.app around this program: Contents/MacOS/ferma-update.
@@ -94,9 +98,15 @@ fn own_app() -> Option<PathBuf> {
     (app.extension().is_some_and(|e| e == "app")).then_some(app)
 }
 
-/// The Developer ID team of `app`; FERMA_UPDATE_TEAM stands in for tests.
+/// FERMA_UPDATE_TEAM, the team the tests expect; "adhoc" takes an ad hoc signature. Only in
+/// a debug build: it skips Gatekeeper, and a release never does.
+fn test_team() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("FERMA_UPDATE_TEAM").ok() } else { None }
+}
+
+/// The Developer ID team of `app`.
 fn team(app: &Path) -> Option<String> {
-    if let Ok(t) = std::env::var("FERMA_UPDATE_TEAM") {
+    if let Some(t) = test_team() {
         return Some(t);
     }
     let out = Command::new("/usr/bin/codesign").args(["-dv", "--verbose=2"]).arg(app).output().ok()?;
@@ -106,7 +116,7 @@ fn team(app: &Path) -> Option<String> {
 fn curl(args: &[&str]) -> Result<Vec<u8>, String> {
     let ua = format!("Ferma/{VERSION}");
     let out = Command::new("/usr/bin/curl")
-        .args(["-fsSL", "--proto", "=https,http", "-A", &ua])
+        .args(["-fsSL", "--proto", "=https,http", "--proto-redir", "=https", "-A", &ua])
         .args(args)
         .stdin(Stdio::null())
         .output()
@@ -156,12 +166,22 @@ fn plist(app: &Path, key: &str) -> Option<String> {
 fn install(app: &Path, opts: &HashMap<String, String>) -> Result<PathBuf, String> {
     let get = |k: &str| opts.get(k).filter(|v| !v.is_empty()).cloned().ok_or_else(|| format!("--{k} is missing"));
     let (version, zip_url, sha_url) = (get("version")?, get("zip")?, get("sha256")?);
+    for url in [&zip_url, &sha_url] {
+        if !allowed_url(url) {
+            return Err(format!("not an address to download from: {url}"));
+        }
+    }
+    if ferma_update::parse_version(&version).is_none() {
+        return Err(format!("not a version: {version}"));
+    }
     let team =
         team(app).ok_or("this Ferma is not signed with a Developer ID, so it is not updated from the releases")?;
     let dir = std::env::temp_dir().join(format!("ferma-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let result = (|| {
+    let _gone = Gone(dir.clone());
+    remove_stale_staged(app);
+    (|| {
         say(&Report::Progress("download".into()));
         let zip = dir.join("Ferma.zip");
         curl(&["--max-time", "900", "-o", &zip.to_string_lossy(), &zip_url])?;
@@ -178,13 +198,17 @@ fn install(app: &Path, opts: &HashMap<String, String>) -> Result<PathBuf, String
         if !new.join("Contents/Info.plist").exists() {
             return Err("the download has no Ferma.app".to_string());
         }
-        let requirement = format!("=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
-        run(
-            "/usr/bin/codesign",
-            &["--verify", "--deep", "--strict", &format!("-R{requirement}"), &new.to_string_lossy()],
-        )
-        .map_err(|e| format!("the new Ferma is not signed by the same developer ({e})"))?;
-        if std::env::var_os("FERMA_UPDATE_TEAM").is_none() {
+        let requirement = format!("-R=anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+        let mut verify = vec!["--verify", "--deep", "--strict"];
+        // The tests sign ad hoc (a debug build only, test_team).
+        if team != "adhoc" {
+            verify.push(&requirement);
+        }
+        let path = new.to_string_lossy();
+        verify.push(&path);
+        run("/usr/bin/codesign", &verify)
+            .map_err(|e| format!("the new Ferma is not signed by the same developer ({e})"))?;
+        if test_team().is_none() {
             run("/usr/sbin/spctl", &["--assess", "--type", "execute", &new.to_string_lossy()])
                 .map_err(|e| format!("Apple has not notarized the new Ferma ({e})"))?;
         }
@@ -197,20 +221,62 @@ fn install(app: &Path, opts: &HashMap<String, String>) -> Result<PathBuf, String
         say(&Report::Progress("stage".into()));
         let staged = app.with_file_name(format!(".Ferma-{version}.app"));
         let _ = std::fs::remove_dir_all(&staged);
-        run("/usr/bin/ditto", &[&new.to_string_lossy(), &staged.to_string_lossy()])
-            .map_err(|e| format!("cannot write next to {} ({e})", app.display()))?;
+        if let Err(e) = run("/usr/bin/ditto", &[&new.to_string_lossy(), &staged.to_string_lossy()]) {
+            let _ = std::fs::remove_dir_all(&staged);
+            return Err(format!("cannot write next to {} ({e})", app.display()));
+        }
         Ok(staged)
-    })();
-    let _ = std::fs::remove_dir_all(&dir);
-    result
+    })()
 }
 
-/// The process is still there: not gone and not a zombie (one that ended but whose parent
-/// has not collected it yet has quit for what matters here).
-fn alive(pid: &str) -> bool {
-    let out = Command::new("/bin/ps").args(["-o", "stat=", "-p", pid]).stderr(Stdio::null()).output();
-    let stat = out.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-    !stat.is_empty() && !stat.starts_with('Z')
+/// Removes a folder when dropped: the download goes whatever way the install ends.
+struct Gone(PathBuf);
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// https, or http to this machine (the check of a whole update in the verify skill).
+fn allowed_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+}
+
+/// Staged apps of an install that never came to the swap (Ferma closed in the middle, a
+/// full disk): `.Ferma-X.Y.Z.app` next to the app, never the app moved aside by a swap.
+fn remove_stale_staged(app: &Path) {
+    let Some(dir) = app.parent() else { return };
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let version = name.strip_prefix(".Ferma-").and_then(|n| n.strip_suffix(".app"));
+        if version.is_some_and(|v| ferma_update::parse_version(v).is_some()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Waits until the window has quit: it holds the other end of stdin, which the system
+/// closes when the process is gone. No polling.
+fn window_gone(within: std::time::Duration) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut sink = [0u8; 64];
+        let mut stdin = std::io::stdin();
+        while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(within).is_ok()
+}
+
+/// A swap that failed after the window quit: the next start of Ferma says it.
+fn note_failure(version: &str, why: &str) {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let dir = home.join("Library/Application Support/Ferma");
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("update-failed"), format!("{version}\n{why}\n"));
 }
 
 fn now() -> u64 {
@@ -223,13 +289,25 @@ fn now() -> u64 {
 fn swap(app: &Path, opts: &HashMap<String, String>, no_launch: bool) -> Result<(), String> {
     let staged = PathBuf::from(opts.get("staged").ok_or("--staged is missing")?);
     let pid = opts.get("wait-pid").ok_or("--wait-pid is missing")?.clone();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while alive(&pid) {
-        if std::time::Instant::now() > end {
-            return Err(format!("Ferma ({pid}) did not quit in 60 s; the update waits in {}", staged.display()));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
+    let new_version = staged
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix(".Ferma-")?.strip_suffix(".app"))
+        .unwrap_or("")
+        .to_string();
+    if !window_gone(std::time::Duration::from_secs(60)) {
+        // The window did not quit: it is still there to try again; nothing is left behind.
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(format!("Ferma ({pid}) did not quit in 60 s"));
     }
+    let r = put_in_place(app, &staged, no_launch);
+    if let Err(e) = &r {
+        note_failure(&new_version, e);
+    }
+    r
+}
+
+fn put_in_place(app: &Path, staged: &Path, no_launch: bool) -> Result<(), String> {
     let launch = |p: &Path| {
         if !no_launch {
             let _ = Command::new("/usr/bin/open").arg(p).status();
@@ -241,8 +319,9 @@ fn swap(app: &Path, opts: &HashMap<String, String>, no_launch: bool) -> Result<(
         launch(app);
         return Err(format!("cannot move {} aside: {e}", app.display()));
     }
-    if let Err(e) = std::fs::rename(&staged, app) {
+    if let Err(e) = std::fs::rename(staged, app) {
         let _ = std::fs::rename(&old, app);
+        let _ = std::fs::remove_dir_all(staged);
         launch(app);
         return Err(format!("cannot put {} in place: {e}", staged.display()));
     }

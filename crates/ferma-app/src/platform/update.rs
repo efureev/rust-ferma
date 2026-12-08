@@ -16,13 +16,27 @@ use super::{app, notify};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DAY: u64 = 24 * 60 * 60;
 
+/// Releases, for Release Page when the release itself is not known (a failed swap).
+const RELEASES: &str = "https://github.com/efureev/rust-ferma/releases";
+
 #[derive(Default)]
 struct Offer {
     release: Option<Release>,
-    /// A check or an install runs: no second one meanwhile.
-    busy: bool,
+    /// A check runs: no second one meanwhile. Update still works.
+    checking: bool,
+    /// An install runs: a second Update does nothing, a check leaves the message alone.
+    installing: bool,
     /// The release a notification went out for, once a run.
     notified: Option<String>,
+    /// What the message says now, for a window opened later.
+    shown: Option<(String, Shown)>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shown {
+    Offer,
+    Progress,
+    Failed,
 }
 
 thread_local! {
@@ -68,6 +82,61 @@ fn enabled() -> bool {
     app::with(|a| a.update_check()).unwrap_or(false) && updater().is_some()
 }
 
+/// At the start: a swap that failed after the last quit is told, and the first check comes
+/// 10 s later.
+pub fn start() {
+    launched();
+    check_later(10);
+}
+
+/// A swap that failed after the window quit left a note (`ferma-update swap`): told once.
+pub fn launched() {
+    let path = state_path().with_file_name("update-failed");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    let _ = std::fs::remove_file(&path);
+    let mut lines = text.lines();
+    let (version, why) = (lines.next().unwrap_or(""), lines.next().unwrap_or("unknown"));
+    show(format!("Ferma {version} could not be put in place: {why}."), Shown::Failed);
+}
+
+/// The message in every window, and in windows opened later (`greet`).
+fn show(text: String, kind: Shown) {
+    OFFER.with(|o| o.borrow_mut().shown = Some((text.clone(), kind)));
+    app::later_all(move |a| put(a, &text, kind));
+}
+
+fn put(a: &mut app::App, text: &str, kind: Shown) {
+    match kind {
+        Shown::Offer => a.say_update(text, true),
+        Shown::Progress => a.say_update(text, false),
+        Shown::Failed => a.say_update_failed(text),
+    }
+}
+
+fn take_down() {
+    OFFER.with(|o| o.borrow_mut().shown = None);
+    app::later_all(|a| a.take_update_down());
+}
+
+/// A new window shows what the others do.
+pub fn greet(a: &mut app::App) {
+    if let Some((text, kind)) = OFFER.with(|o| o.borrow().shown.clone()) {
+        put(a, &text, kind);
+    }
+}
+
+/// The settings were applied: with updates off the offer goes (an install goes on).
+pub fn settings_applied(on: bool) {
+    let offered = OFFER.with(|o| {
+        let o = o.borrow();
+        !on && !o.installing && o.shown.as_ref().is_some_and(|(_, k)| *k == Shown::Offer)
+    });
+    if offered {
+        OFFER.with(|o| o.borrow_mut().release = None);
+        take_down();
+    }
+}
+
 /// The first check, `secs` after the start; checks on coming to the front wait for it.
 pub fn check_later(secs: u64) {
     if let Ok(t) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(secs)) {
@@ -86,19 +155,23 @@ pub fn check_if_due() {
     }
 }
 
-/// Runs `ferma-update` with `args` at background priority off the main thread; every report
-/// goes to `on` on the main thread.
-fn run(args: Vec<String>, on: fn(Report)) {
-    let Some(exe) = updater() else { return };
+/// Runs `ferma-update` with `args` off the main thread, at background priority when
+/// `background` (a check; a download the user asked for goes at the normal one); every
+/// report goes to `on` on the main thread.
+fn run(args: Vec<String>, background: bool, on: fn(Report)) {
+    let Some(exe) = updater() else {
+        on(Report::Error("ferma-update is not next to Ferma".into()));
+        return;
+    };
     let _ = std::thread::Builder::new().name("ferma-update".into()).spawn(move || {
-        let child = Command::new("/usr/sbin/taskpolicy")
-            .arg("-b")
-            .arg(&exe)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
+        let mut cmd = if background {
+            let mut c = Command::new("/usr/sbin/taskpolicy");
+            c.arg("-b").arg(&exe);
+            c
+        } else {
+            Command::new(&exe)
+        };
+        let child = cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
@@ -126,21 +199,44 @@ fn run(args: Vec<String>, on: fn(Report)) {
 
 /// Asks `ferma-update` whether a newer release is out.
 pub fn check() {
-    if !enabled() || OFFER.with(|o| std::mem::replace(&mut o.borrow_mut().busy, true)) {
+    if !enabled() {
         return;
     }
-    run(vec!["check".into(), "--current".into(), VERSION.into()], checked);
+    let busy = OFFER.with(|o| {
+        let mut o = o.borrow_mut();
+        let busy = o.checking || o.installing;
+        o.checking = true;
+        busy
+    });
+    if busy {
+        return;
+    }
+    run(vec!["check".into(), "--current".into(), VERSION.into()], true, checked);
 }
 
 fn checked(r: Report) {
-    OFFER.with(|o| o.borrow_mut().busy = false);
+    let installing = OFFER.with(|o| {
+        let mut o = o.borrow_mut();
+        o.checking = false;
+        o.installing
+    });
     let (skipped, _) = read_state();
     // An error (no network, GitHub down) says nothing and is tried again in a day.
     write_state(skipped.as_deref(), now());
-    let Report::Newer(release) = r else { return };
-    if !should_offer(&release.version, VERSION, skipped.as_deref()) {
+    if installing {
         return;
     }
+    let release = match r {
+        Report::Newer(release) if should_offer(&release.version, VERSION, skipped.as_deref()) => release,
+        Report::Error(_) => return,
+        // Nothing newer any more (a release taken back), or the one offered was skipped.
+        _ => {
+            if OFFER.with(|o| o.borrow_mut().release.take().is_some()) {
+                take_down();
+            }
+            return;
+        }
+    };
     let version = release.version.clone();
     let first = OFFER.with(|o| {
         let mut o = o.borrow_mut();
@@ -150,7 +246,7 @@ fn checked(r: Report) {
     if first && app::with(|a| a.notifications_on()).unwrap_or(false) {
         notify::post(0, "A new Ferma", &format!("Ferma {version} is out: Update is at the bottom of the window."));
     }
-    app::later_all(move |a| a.say_update(&format!("Ferma {version} is out; this is {VERSION}."), true));
+    show(format!("Ferma {version} is out; this is {VERSION}."), Shown::Offer);
 }
 
 /// Skip This Version: nothing more about it, a later one is offered again.
@@ -159,21 +255,20 @@ pub fn skip() {
     if let Some(v) = version {
         write_state(Some(&v), read_state().1);
     }
-    app::later_all(|a| a.take_update_down());
+    take_down();
 }
 
 /// Update: `ferma-update install`, then the swap once this app has quit.
 pub fn install() {
     let Some(r) = OFFER.with(|o| o.borrow().release.clone()) else { return };
-    if OFFER.with(|o| std::mem::replace(&mut o.borrow_mut().busy, true)) {
+    // A check may run meanwhile: Update goes on anyway; a second Update does nothing.
+    if OFFER.with(|o| std::mem::replace(&mut o.borrow_mut().installing, true)) {
         return;
     }
-    let v = r.version.clone();
-    app::later_all(move |a| a.say_update(&format!("Downloading Ferma {v}…"), false));
-    run(
-        vec!["install".into(), "--version".into(), r.version, "--zip".into(), r.zip, "--sha256".into(), r.sha256],
-        installing,
-    );
+    show(format!("Downloading Ferma {}…", r.version), Shown::Progress);
+    let args =
+        vec!["install".into(), "--version".into(), r.version, "--zip".into(), r.zip, "--sha256".into(), r.sha256];
+    run(args, false, installing);
 }
 
 fn installing(r: Report) {
@@ -185,28 +280,32 @@ fn installing(r: Report) {
                 "verify" => format!("Checking the signature of Ferma {version}…"),
                 _ => format!("Putting Ferma {version} in place…"),
             };
-            app::later_all(move |a| a.say_update(&text, false));
+            show(text, Shown::Progress);
         }
         Report::Ready(staged) => {
             // The swap waits for this app to quit, takes its place and starts the new one,
             // which takes the sessions over from fermad (FR-SES-10).
             let Some(exe) = updater() else { return };
             let pid = std::process::id().to_string();
+            // It waits for the end of its stdin: the system closes this end when the
+            // window's process is gone, so the end is kept open for the process's life.
             let spawned = Command::new(exe)
                 .args(["swap", "--staged", &staged, "--wait-pid", &pid])
-                .stdin(Stdio::null())
+                .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .spawn();
             match spawned {
-                Ok(_) => app::quit_for_update(),
+                Ok(child) => {
+                    std::mem::forget(child);
+                    app::quit_for_update();
+                }
                 Err(e) => installing(Report::Error(format!("cannot start the swap: {e}"))),
             }
         }
         Report::Error(e) => {
-            OFFER.with(|o| o.borrow_mut().busy = false);
-            let text = format!("Ferma {version} could not be installed: {e}.");
-            app::later_all(move |a| a.say_update_failed(&text));
+            OFFER.with(|o| o.borrow_mut().installing = false);
+            show(format!("Ferma {version} could not be installed: {e}."), Shown::Failed);
         }
         _ => {}
     }
@@ -215,9 +314,8 @@ fn installing(r: Report) {
 /// Release Page: the update by hand.
 pub fn open_page() {
     let page = OFFER.with(|o| o.borrow().release.as_ref().map(|r| r.page.clone()));
-    if let Some(p) = page.filter(|p| p.starts_with("https://")) {
-        let _ = Command::new("/usr/bin/open").arg(p).status();
-    }
+    let page = page.filter(|p| p.starts_with("https://")).unwrap_or_else(|| RELEASES.to_string());
+    let _ = Command::new("/usr/bin/open").arg(page).status();
 }
 
 /// For the AppKit tests: forget the run's state.

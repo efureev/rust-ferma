@@ -241,7 +241,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   Update or Skip This Version. Nothing is installed without Update. Skip This Version says nothing more of that
   version; a later one is offered again. Update downloads the release, checks its checksum, its signature (the same
   developer, notarized), its bundle and its version, and once Ferma has quit puts it in place of the app and starts it;
-  the sessions go on (FR-SES-10). A failed install says why and offers the release page. `updates.check = false`
+  the sessions go on (FR-SES-10). A failed install says why and offers the release page; a replacement that failed
+  after Ferma quit is told at its next start. `updates.check = false`
   turns the check off; a build without a Developer ID checks nothing.
 
 ## 6. Non-functional requirements

@@ -93,7 +93,9 @@ if [ -n "${NOTARY_PROFILE:-}" ]; then
   xcrun stapler staple "$app"
   rm -f "$zip"
   ditto -c -k --keepParent "$app" "$zip"
+  # ferma-update of the installed Ferma takes a release only with this file (FR-UPD-1).
+  (cd target && shasum -a 256 "$(basename "$zip")" >"$(basename "$zip").sha256")
   spctl --assess --type execute "$app"
-  echo "$zip: notarized"
+  echo "$zip and $zip.sha256: notarized"
 fi
 echo "$app ($version, build $build, $commit)"

@@ -371,7 +371,7 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     super::timing::mark("menu");
     app::with(|a| a.open_window());
     // FR-UPD-1: well after the window is up, off the main thread and at a low priority.
-    super::update::check_later(10);
+    super::update::start();
     (mtm, app)
 }
 
