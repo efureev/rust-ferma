@@ -138,6 +138,17 @@ pub fn requirement(team: &str) -> String {
     )
 }
 
+/// The arguments of `codesign` that check a new Ferma at `path`: the whole bundle, strictly,
+/// against `requirement(team)`. "adhoc" (tests, a debug build only) asks no requirement.
+pub fn verify_args(team: &str, path: &str) -> Vec<String> {
+    let mut args = vec!["--verify".to_string(), "--deep".into(), "--strict".into()];
+    if team != "adhoc" {
+        args.push(format!("-R={}", requirement(team)));
+    }
+    args.push(path.to_string());
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

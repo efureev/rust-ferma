@@ -201,14 +201,9 @@ fn install(app: &Path, opts: &HashMap<String, String>) -> Result<PathBuf, String
         if !new.join("Contents/Info.plist").exists() {
             return Err("the download has no Ferma.app".to_string());
         }
-        let requirement = format!("-R={}", ferma_update::requirement(&team));
-        let mut verify = vec!["--verify", "--deep", "--strict"];
-        // The tests sign ad hoc (a debug build only, test_team).
-        if team != "adhoc" {
-            verify.push(&requirement);
-        }
-        let path = new.to_string_lossy();
-        verify.push(&path);
+        // "adhoc" comes only from test_team (a debug build): a team id has ten letters and digits.
+        let verify = ferma_update::verify_args(&team, &new.to_string_lossy());
+        let verify: Vec<&str> = verify.iter().map(String::as_str).collect();
         run("/usr/bin/codesign", &verify)
             .map_err(|e| format!("the new Ferma is not signed by the same developer ({e})"))?;
         if test_team().is_none() {
