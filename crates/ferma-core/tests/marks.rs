@@ -282,3 +282,26 @@ fn a_restored_terminal_keeps_the_state_of_its_marks() {
         .is_some()
     );
 }
+
+#[test]
+fn a_program_that_clears_from_the_top_erases_the_newest_prompts() {
+    // Review: python printed \e[H\e[J with an old prompt on the top row; the prompts it
+    // erased were taken for older ones, and the result of python went on the prompt of clear.
+    for top in [format!("{A}$ clear\r\n{C}{}", d(0)), format!("{A}$ \r\n")] {
+        let mut t = term_with_history(20, 8, 100);
+        feed(&mut t, &top);
+        feed(&mut t, &format!("{A}$ true\r\n{C}{}{A}$ python3 s.py\r\n{C}", d(0)));
+        let before = marks(t.row_flags(0));
+        t.drain_events().for_each(drop);
+        feed(&mut t, &format!("\x1b[H\x1b[Jout1\r\nout2\r\n{}{A}$ ", d(1)));
+        let events: Vec<Event> = t.drain_events().collect();
+        assert!(events.contains(&Event::PromptsErased { count: 2, newest: true }), "{events:?}");
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::CommandEnd(_))),
+            "the result of python went nowhere: {events:?}"
+        );
+        assert_eq!(marks(t.row_flags(0)), before, "the top prompt keeps what it had");
+        assert_eq!(marks(t.row_flags(1)), 0, "out1 is output");
+        assert_eq!(marks(t.row_flags(2)), RowFlags::PROMPT.raw(), "the new prompt");
+    }
+}

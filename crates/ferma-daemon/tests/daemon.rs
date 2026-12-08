@@ -775,6 +775,58 @@ fn bash_keeps_prompt_commands_of_any_shape() {
     assert!(of("$").iter().all(|&f| f == p), "{rows:?}");
 }
 
+/// Marks of the rows of a bash started with `rc` after `:` (it settles PROMPT_COMMAND),
+/// `false`, an empty line and `true`: text and marks of every prompt row.
+fn bash_rows(rc: &str) -> (String, Vec<(String, ferma_core::RowFlags)>) {
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    std::fs::write(&path, rc.replace("SCRIPT", &format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR")))).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/bash", "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for (keys, wait) in [(&b":\r"[..], "$ :"), (b"false\r", "$ false"), (b"\r", ""), (b"true\r", "$ true")] {
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        if !wait.is_empty() {
+            screen_until(&mut v, &mut m, wait);
+        }
+    }
+    c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+    let text = screen_until(&mut v, &mut m, "\nend");
+    let rows = (0..m.rows)
+        .map(|y| (m.row_text(y).trim_end().to_string(), m.row_flags(y).intersection(ferma_core::RowFlags::MARKS)))
+        .filter(|(t, _)| t.starts_with('$') || t.starts_with("S$"))
+        .collect();
+    (text, rows)
+}
+
+#[test]
+fn bash_marks_with_prompt_commands_added_in_every_way() {
+    // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
+    // ran our prompt command twice; a precmd function of bash-preexec added later (starship)
+    // set PS1 after ours and took A out of it.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let bp = "bash_preexec_imported=defined\nprecmd_functions=()\npreexec_functions=()\n\
+              __bp_precmd_invoke_cmd() { local s=$?; local f; for f in \"${precmd_functions[@]}\"; do (exit $s); \"$f\"; done; __bp_ready=1; }\n\
+              __bp_preexec_invoke_exec() { [[ -n $__bp_ready ]] || return 0; [[ \"$BASH_COMMAND\" == __bp_* ]] && return 0; \
+              __bp_ready=; local f; for f in \"${preexec_functions[@]}\"; do \"$f\"; done; return 0; }\n\
+              trap __bp_preexec_invoke_exec DEBUG\nPROMPT_COMMAND=__bp_precmd_invoke_cmd\n";
+    for rc in [
+        "PS1='$ '\nPROMPT_COMMAND=\neval \"$(cat SCRIPT)\"\ny() { :; }\nPROMPT_COMMAND=\"y${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"\n".to_string(),
+        "PS1='$ '\neval \"$(cat SCRIPT)\"\ny() { :; }\nPROMPT_COMMAND=\"$PROMPT_COMMAND ; y\"\n".to_string(),
+        format!("PS1='$ '\n{bp}eval \"$(cat SCRIPT)\"\nstarship_precmd() {{ PS1='S$ '; }}\nprecmd_functions+=(starship_precmd)\n"),
+    ] {
+        let (text, rows) = bash_rows(&rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r.trim_start_matches('S') == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rc}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{rc}\n{rows:?}");
+        assert!(of("$").iter().all(|&f| f == p), "{rc}\n{rows:?}");
+    }
+}
+
 #[test]
 fn the_shell_folder_comes_back_for_a_new_tab() {
     // Review: the folder was written once a fermad; a cleaner that removed it left new zsh

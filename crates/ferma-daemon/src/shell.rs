@@ -147,7 +147,7 @@ mod tests {
             .unwrap();
         let out = String::from_utf8_lossy(&out.stdout);
         assert!(out.contains("bashrc-went-on"), "{out}");
-        assert_eq!(out.matches("_ferma_prompt").count(), 1, "hooked once: {out}");
+        assert_eq!(out.matches("_ferma_end").count(), 1, "hooked once: {out}");
     }
 
     #[test]
