@@ -128,3 +128,91 @@ pub fn sha256_of(file_text: &str) -> Option<String> {
     let h = file_text.split_whitespace().next()?.to_lowercase();
     (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const GITHUB: &str = r#"{"url":"x","html_url":"https://github.com/efureev/rust-ferma/releases/tag/v0.1.8",
+      "tag_name":"v0.1.8","name":"Ferma 0.1.8","draft":false,"prerelease":false,
+      "body":"Notes with \"quotes\", \\ and \u00e9 and \ud83d\ude00",
+      "assets":[{"name":"Ferma-0.1.8.zip","size":3,"browser_download_url":"https://x/Ferma-0.1.8.zip"},
+                {"name":"Ferma-0.1.8.zip.sha256","browser_download_url":"https://x/Ferma-0.1.8.zip.sha256"}]}"#;
+
+    #[test]
+    fn versions_compare_by_number() {
+        assert_eq!(parse_version("v0.1.8"), Some((0, 1, 8)));
+        assert_eq!(parse_version("0.10.0"), Some((0, 10, 0)));
+        for bad in ["", "0.1", "0.1.8.1", "v0.1.x", "1.2.3-beta"] {
+            assert_eq!(parse_version(bad), None, "{bad}");
+        }
+        assert!(is_newer("0.1.10", "0.1.9"), "not by text");
+        assert!(!is_newer("0.1.7", "0.1.7") && !is_newer("0.1.6", "0.1.7") && !is_newer("junk", "0.1.7"));
+    }
+
+    #[test]
+    fn a_skipped_version_is_not_offered_and_the_next_one_is() {
+        // FR-UPD-1: "Skip This Version" quiets that version only.
+        assert!(should_offer("0.1.8", "0.1.7", None));
+        assert!(!should_offer("0.1.8", "0.1.7", Some("0.1.8")));
+        assert!(!should_offer("0.1.8", "0.1.7", Some("v0.1.8")));
+        assert!(should_offer("0.1.9", "0.1.7", Some("0.1.8")));
+        assert!(!should_offer("0.1.7", "0.1.7", None));
+    }
+
+    #[test]
+    fn a_release_reads_from_the_github_answer() {
+        let r = release_from_github(GITHUB).unwrap();
+        assert_eq!(r.version, "0.1.8");
+        assert_eq!(r.zip, "https://x/Ferma-0.1.8.zip");
+        assert_eq!(r.sha256, "https://x/Ferma-0.1.8.zip.sha256");
+        assert!(r.page.ends_with("/tag/v0.1.8"));
+        let draft = GITHUB.replace("\"draft\":false", "\"draft\":true");
+        assert!(release_from_github(&draft).is_err());
+        let pre = GITHUB.replace("\"prerelease\":false", "\"prerelease\":true");
+        assert!(release_from_github(&pre).is_err());
+        let no_sum = GITHUB.replace("Ferma-0.1.8.zip.sha256\",", "other\",");
+        assert!(release_from_github(&no_sum).unwrap_err().contains("sha256"));
+        assert!(release_from_github("{\"message\":\"API rate limit exceeded\"}").is_err());
+        assert!(release_from_github("<html>").is_err());
+    }
+
+    #[test]
+    fn reports_go_through_a_line_and_back() {
+        let r = release_from_github(GITHUB).unwrap();
+        for rep in [
+            Report::Newer(r),
+            Report::Current("0.1.7".into()),
+            Report::Unsigned,
+            Report::Progress("download".into()),
+            Report::Ready("/Applications/.Ferma-0.1.8.app".into()),
+            Report::Error("cannot \"write\"\nhere \\ é".into()),
+        ] {
+            let line = rep.to_line();
+            assert!(!line.contains('\n'), "{line}");
+            assert_eq!(Report::from_line(&line), Some(rep), "{line}");
+        }
+        assert_eq!(Report::from_line("{\"status\":\"what\"}"), None);
+        assert_eq!(Report::from_line("not json"), None);
+    }
+
+    #[test]
+    fn json_reads_escapes_and_refuses_junk() {
+        let j = json::parse(r#"{"a":"\u00e9\ud83d\ude00\n","b":[1,-2.5e3,true,null]}"#).unwrap();
+        assert_eq!(j.get("a").and_then(json::Json::str), Some("é😀\n"));
+        for bad in ["", "{", "[1,]", "{\"a\" 1}", "\"x", "tru", "{}x", &"[".repeat(100)] {
+            assert!(json::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn team_and_checksum_lines_read() {
+        let dv = "Executable=/x\nIdentifier=dev.ferma.Ferma\nTeamIdentifier=69GR28DB9M\nSealed Resources=none\n";
+        assert_eq!(team_of(dv).as_deref(), Some("69GR28DB9M"));
+        assert_eq!(team_of("TeamIdentifier=not set\n"), None);
+        assert_eq!(team_of("Signature=adhoc\n"), None);
+        let h = "66CF2D9A3DF3A08D23830CE8EC985CCC04F2DB6381220C10BEB61608F1D4BA87  Ferma-0.1.5.zip\n";
+        assert_eq!(sha256_of(h).unwrap(), h[..64].to_lowercase());
+        assert_eq!(sha256_of("abc  x"), None);
+    }
+}

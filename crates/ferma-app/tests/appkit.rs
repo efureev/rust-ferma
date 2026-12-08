@@ -19,6 +19,25 @@ use ferma_app::platform::testing::{
 use ferma_app::platform::{app, start};
 use ferma_app::theme::Theme;
 
+const FAKE_UPDATER: &str = r#"#!/bin/sh
+echo "$@" >> "$HOME/updater-calls"
+mode=$(cat "$HOME/updater-mode" 2>/dev/null)
+v=$(cat "$HOME/updater-version" 2>/dev/null || echo 9.9.9)
+case "$1" in
+check)
+  if [ "$mode" = newer ] || [ "$mode" = broken ]; then
+    echo "{\"status\":\"newer\",\"version\":\"$v\",\"page\":\"https://example.com/p\",\"zip\":\"https://example.com/z\",\"sha256\":\"https://example.com/s\"}"
+  else
+    echo '{"status":"current","version":"0.0.1"}'
+  fi ;;
+install)
+  echo '{"status":"progress","step":"download"}'
+  if [ "$mode" = broken ]; then echo '{"status":"error","error":"the download does not match its checksum"}'; exit 1; fi
+  echo '{"status":"progress","step":"verify"}'
+  echo "{\"status\":\"ready\",\"staged\":\"$HOME/.Ferma-$v.app\"}" ;;
+esac
+"#;
+
 /// Settings of every scenario: a plain shell starts fast and prints nothing of the user.
 const BASE: &str = "command = [\"/bin/sh\"]\n\n[session]\nkill_grace = 0.2\n";
 
@@ -93,6 +112,27 @@ const SCENARIOS: &[Scenario] = &[
         name: "an_import_wins_over_an_edit_of_the_file_made_meanwhile",
         config: "",
         steps: an_import_wins_over_an_edit_of_the_file_made_meanwhile,
+    },
+    Scenario {
+        name: "a_new_release_is_offered_and_can_be_skipped",
+        config: "",
+        steps: a_new_release_is_offered_and_can_be_skipped,
+    },
+    Scenario {
+        name: "update_quits_for_the_swap_and_keeps_the_sessions",
+        config: "",
+        steps: update_quits_for_the_swap_and_keeps_the_sessions,
+    },
+    Scenario {
+        name: "a_failed_update_says_why_and_gives_the_release_page",
+        config: "",
+        steps: a_failed_update_says_why_and_gives_the_release_page,
+    },
+    Scenario { name: "updates_turn_off_in_settings", config: "", steps: updates_turn_off_in_settings },
+    Scenario {
+        name: "no_check_when_updates_are_off",
+        config: "updates.check = false\n",
+        steps: no_check_when_updates_are_off,
     },
     Scenario {
         name: "the_cursor_blinks_as_a_layer",
@@ -650,6 +690,144 @@ fn an_import_wins_over_an_edit_of_the_file_made_meanwhile() -> Vec<Step> {
         }),
         until("the file says Foo", || config_text().contains("theme = \"Foo\"")),
         until("Foo's colours", || shown().first().is_some_and(|w| w.background == [0x10, 0x20, 0x30, 255])),
+    ]
+}
+
+fn home_file(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(name)
+}
+
+fn updater_calls() -> String {
+    std::fs::read_to_string(home_file("updater-calls")).unwrap_or_default()
+}
+
+/// The buttons of the message in front, in order, without its close box.
+fn buttons() -> Vec<String> {
+    let mut b: Vec<String> = shown()
+        .first()
+        .map(|w| w.banner_buttons.iter().map(|b| b.0.clone()).filter(|l| l != "×").collect())
+        .unwrap_or_default();
+    b.sort();
+    b
+}
+
+fn a_new_release_is_offered_and_can_be_skipped() -> Vec<Step> {
+    // FR-UPD-1: a newer release is offered with Update and Skip This Version; skipped, it is
+    // not offered again, and a later one is.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a newer release, a check", || {
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            update::check();
+        }),
+        until("the offer", || banner().is_some_and(|b| b.contains("Ferma 9.9.9 is out"))),
+        check("with Update and Skip This Version", || buttons() == ["Skip This Version", "Update"]),
+        act("Skip This Version", update::skip),
+        until("the offer goes", || banner().is_none()),
+        check("the skipped version is kept", || {
+            std::fs::read_to_string(home_file("Library/Application Support/Ferma/update-state"))
+                .is_ok_and(|s| s.contains("skipped=9.9.9"))
+        }),
+        act("another check", || {
+            update::reset();
+            update::check();
+        }),
+        until("it ran", || updater_calls().matches("check").count() >= 2),
+        pause(500),
+        check("the skipped version is not offered", || banner().is_none()),
+        act("a later release, a check", || {
+            std::fs::write(home_file("updater-version"), "9.9.10").unwrap();
+            update::check();
+        }),
+        until("the later one is offered", || banner().is_some_and(|b| b.contains("Ferma 9.9.10 is out"))),
+    ]
+}
+
+fn update_quits_for_the_swap_and_keeps_the_sessions() -> Vec<Step> {
+    // FR-UPD-1: Update installs, starts the swap with this app's pid and quits without a
+    // question and without ending a session; the new Ferma takes them over (FR-SES-10).
+    use ferma_app::platform::update;
+    let sessions = || {
+        let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+        c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+        c.send(&ferma_proto::Msg::List).unwrap();
+        loop {
+            if let ferma_proto::Msg::Sessions(l) = c.recv().unwrap() {
+                return l.sessions().count();
+            }
+        }
+    };
+    vec![
+        until("the prompt", prompt),
+        act("a job in the background, a newer release", || {
+            type_text("sleep 100 &\n");
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        act("Update", update::install),
+        until("Ferma quits for the swap", app::quitting),
+        check("no question", || !modal_open()),
+        check("the swap waits for this app", || {
+            let calls = updater_calls();
+            calls.contains("install --version 9.9.9")
+                && calls.contains(&format!(
+                    "swap --staged {} --wait-pid {}",
+                    home_file(".Ferma-9.9.9.app").display(),
+                    std::process::id()
+                ))
+        }),
+        pause(500),
+        check("the session lives on", move || sessions() == 1),
+    ]
+}
+
+fn a_failed_update_says_why_and_gives_the_release_page() -> Vec<Step> {
+    // FR-UPD-1: an install that fails says why and offers the release page; Ferma stays.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a release that will not install", || {
+            std::fs::write(home_file("updater-mode"), "broken").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        act("Update", update::install),
+        until("why it failed", || {
+            banner().is_some_and(|b| b.contains("could not be installed") && b.contains("checksum"))
+        }),
+        check("the release page offered", || buttons() == ["Release Page"]),
+        check("Ferma stays", || !app::quitting()),
+    ]
+}
+
+fn updates_turn_off_in_settings() -> Vec<Step> {
+    // FR-UPD-1, FR-CFG-6: the Updates box of Notifications writes updates.check, and then no
+    // check runs.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("open Settings", || {
+            app::with(|a| a.show_settings(None));
+        }),
+        until("the settings window", || shown().first().is_some_and(|w| w.settings_open)),
+        act("Updates off", || app::later_settings(|a| a.settings_debug_set("update_check", "off"))),
+        until("written to the file", || !ferma_config::load().0.update_check),
+        act("a check", update::check),
+        pause(800),
+        check("ferma-update not run", || updater_calls().is_empty()),
+    ]
+}
+
+fn no_check_when_updates_are_off() -> Vec<Step> {
+    // FR-UPD-1: updates.check = false asks nothing of the network.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a check", update::check),
+        pause(800),
+        check("ferma-update not run", || updater_calls().is_empty()),
     ]
 }
 
@@ -1599,7 +1777,13 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
     let config = dir.join("config.toml");
     std::fs::write(&config, format!("{}{BASE}", s.config)).unwrap();
     let socket = dir.join("fermad.sock");
+    // FR-UPD-1: ferma-update stands in as a script that answers as $HOME/updater-mode says
+    // (newer, broken; anything else: no newer release) and notes every call.
+    let updater = dir.join("ferma-update");
+    std::fs::write(&updater, FAKE_UPDATER).unwrap();
+    std::fs::set_permissions(&updater, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
+        .env("FERMA_UPDATER", &updater)
         .env("FERMA_APPKIT_SCENARIO", s.name)
         .env("FERMA_SOCKET", &socket)
         .env("FERMA_CONFIG", &config)
