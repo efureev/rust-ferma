@@ -75,6 +75,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_reimport_in_another_case_keeps_the_appearance_pair,
     },
     Scenario {
+        name: "a_theme_deleted_while_settings_are_open_keeps_its_name",
+        config: "",
+        steps: a_theme_deleted_while_settings_are_open_keeps_its_name,
+    },
+    Scenario {
         name: "the_cursor_blinks_as_a_layer",
         config: "cursor_blink = true\n",
         steps: the_cursor_blinks_as_a_layer,
@@ -512,6 +517,38 @@ fn a_reimport_in_another_case_keeps_the_appearance_pair() -> Vec<Step> {
             app::later_settings(move |a| a.settings_theme_imported(&p));
         }),
         until("the pair follows", || config_text().contains("dark_theme = \"Night Owl\"")),
+    ]
+}
+
+fn a_theme_deleted_while_settings_are_open_keeps_its_name() -> Vec<Step> {
+    // Review, round 5: a theme still in the list whose file went was written as "dark".
+    let dir = config_file().parent().unwrap().to_path_buf();
+    let src = dir.join("Downloads/Night Owl.toml");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(
+        &src,
+        "[colors.primary]\nbackground = '#011627'\nforeground = '#d6deeb'\n[colors.normal]\nblack = '#011627'\n\
+         red = '#ef5350'\ngreen = '#22da6e'\nyellow = '#addb67'\nblue = '#82aaff'\nmagenta = '#c792ea'\n\
+         cyan = '#21c7a8'\nwhite = '#ffffff'\n",
+    )
+    .unwrap();
+    let path = src.display().to_string();
+    let installed = dir.join("themes/Night Owl.toml");
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("open Settings and import Night Owl", move || {
+            app::with(|a| a.show_settings(None));
+            let p = path.clone();
+            app::later_settings(move |a| a.settings_theme_imported(&p));
+        }),
+        until("Night Owl in force", || config_text().contains("theme = \"Night Owl\"")),
+        act("Theme: Ferma Dark", || app::later_settings(|a| a.settings_debug_set("theme", "Ferma Dark"))),
+        until("dark in force", || config_text().contains("theme = \"dark\"")),
+        act("its file deleted, then Night Owl picked from the open list", move || {
+            std::fs::remove_file(&installed).unwrap();
+            app::later_settings(|a| a.settings_debug_set("theme", "Night Owl"));
+        }),
+        until("the file names Night Owl", || config_text().contains("theme = \"Night Owl\"")),
     ]
 }
 

@@ -1333,4 +1333,17 @@ mod tests {
         let chosen = Config { theme: ThemeName::Dark, ..again.clone() };
         assert_ne!(chosen, again, "choosing Ferma Dark is a change to write");
     }
+
+    #[test]
+    fn a_missing_theme_does_not_hold_the_history_limits() {
+        // Review, round 5: its warning kept larger history limits than the file sets, as a
+        // misspelt key does.
+        let text = "dark_theme = \"Gone\"\n[history]\nwarm_total_mb = 16\ncold_total_mb = 100\n";
+        let (c, w) = parse(text);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!((c.warm_total_bytes, c.cold_total_bytes), (16 << 20, 100 << 20));
+        let lower = text.replace("16", "8");
+        let (again, _) = parse_over(&lower, &c);
+        assert_eq!(again.warm_total_bytes, 8 << 20, "a smaller limit applies on reload too");
+    }
 }
