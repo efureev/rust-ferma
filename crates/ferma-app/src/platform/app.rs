@@ -1975,15 +1975,6 @@ impl App {
         panel.beginSheetModalForWindow_completionHandler(w.window(), &done);
     }
 
-    /// The theme read again, as it is now (its file may have changed), and drawn.
-    pub fn refresh_theme(&mut self) {
-        self.theme = Theme::from_config(&self.config.resolved(self.system_dark));
-        if let Some(w) = &mut self.settings {
-            w.show_values(&self.config);
-        }
-        self.redraw(false);
-    }
-
     /// A theme file picked in the sheet (or given by FERMA_DEBUG_ACTIONS `import_theme <path>`).
     pub fn settings_theme_imported(&mut self, path: &str) {
         match ferma_config::themes::import(Path::new(path)) {
@@ -1992,7 +1983,7 @@ impl App {
                 // A theme named in another letter case was replaced by this file: the
                 // appearance pair keeps pointing at it.
                 for name in [&mut c.dark_theme, &mut c.light_theme] {
-                    if name.to_lowercase() == id.to_lowercase() {
+                    if name.to_lowercase() == id.to_lowercase() || ferma_config::themes::same_file_name(name, &id) {
                         *name = id.clone();
                     }
                 }
@@ -2000,10 +1991,11 @@ impl App {
                 let same = c == self.config;
                 self.save_settings(c);
                 if same {
-                    // The theme in force imported again (an updated file): the settings did
-                    // not change, the colours did. Every window and fermad (OSC 10/11/12) read it.
+                    // The theme in force imported again (an updated file, or one that was gone):
+                    // the settings did not change, the colours and the warnings did. Every window
+                    // reads them again, and fermad (OSC 10/11/12).
                     self.send(&Msg::ReloadSettings);
-                    later_all(|a| a.refresh_theme());
+                    later_all(|a| a.reload_settings());
                 }
             }
             Err(e) => {

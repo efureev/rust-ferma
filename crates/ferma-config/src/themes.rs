@@ -350,6 +350,19 @@ fn import_into(dir: &Path, p: &Path) -> Result<String, String> {
     Ok(on_disk)
 }
 
+/// Whether two theme names lead to one file in the `themes` folder: the file system of a Mac
+/// takes "Café" in either Unicode form, and letter case aside, for one name.
+pub fn same_file_name(a: &str, b: &str) -> bool {
+    same_file_name_in(&themes_dir(), a, b)
+}
+
+fn same_file_name_in(dir: &Path, a: &str, b: &str) -> bool {
+    ["itermcolors", "toml"].iter().any(|ext| {
+        let (x, y) = (dir.join(format!("{a}.{ext}")), dir.join(format!("{b}.{ext}")));
+        matches!((x.canonicalize(), y.canonicalize()), (Ok(x), Ok(y)) if x == y)
+    })
+}
+
 /// The contrast of two colours as WCAG 2 defines it: 1 to 21.
 pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
     let lum = |c: [u8; 3]| {
