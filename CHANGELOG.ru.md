@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.5] — 2026-12-08
+
 ### Изменено
 
 - **Быстрее запуск.** Окно появляется на 15–30 мс раньше, на том же Mac раньше окон Alacritty и Ghostty; окно
@@ -85,7 +87,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.4...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.5...HEAD
+[0.1.5]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.5
 [0.1.4]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.4
 [0.1.3]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.3
 [0.1.2]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.2
