@@ -32,6 +32,8 @@ ferma-core = { path = "../ferma-core" }
 ferma-proto = { path = "../ferma-proto" }
 ferma-pty = { path = "../ferma-pty" }
 ferma-render = { path = "../ferma-render" }
+# Reads the reports of the ferma-update program (FR-UPD-1); no network in the window.
+ferma-update = { path = "../ferma-update" }
 unicode-width = "0.2.3"
 # AppKit directly instead of winit (ADR-0011): one objc2 version, full control of
 # NSTextInputClient (IME) and raw key events (Option as Meta).

@@ -370,6 +370,8 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     notify::setup();
     super::timing::mark("menu");
     app::with(|a| a.open_window());
+    // FR-UPD-1: well after the window is up, off the main thread and at a low priority.
+    super::update::check_later(10);
     (mtm, app)
 }
 
@@ -435,6 +437,10 @@ fn debug_hooks(mtm: MainThreadMarker) {
                     "move_tab" => app::later(|a| a.move_tab_to_new_window()),
                     "new_tab" => app::later(|a| a.new_tab()),
                     "settings" => app::later(|a| a.show_settings(None)),
+                    // FR-UPD-1 checks: a check now, Update, Skip This Version.
+                    "update_check" => super::update::check(),
+                    "update_install" => super::update::install(),
+                    "update_skip" => super::update::skip(),
                     // Ferma → Quit Ferma, as Cmd+Q (FR-WIN-3).
                     "quit" => {
                         if let Some(mtm) = MainThreadMarker::new() {

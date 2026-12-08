@@ -1,0 +1,16 @@
+[package]
+name = "ferma-update"
+description = "Checks for a new Ferma release, downloads it, checks its signature and puts it in place (FR-UPD-1, ADR-0015)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ferma-update"
+path = "src/main.rs"

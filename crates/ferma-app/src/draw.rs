@@ -143,6 +143,12 @@ pub enum BannerAction {
     StorageSettings,
     /// The settings file has a problem: open it.
     OpenSettingsFile,
+    /// A new release: download and install it (FR-UPD-1).
+    Update,
+    /// A new release: say nothing about this version again.
+    SkipUpdate,
+    /// The update failed: the release page, to do it by hand.
+    ReleasePage,
 }
 
 impl BannerAction {
@@ -152,6 +158,9 @@ impl BannerAction {
             BannerAction::RetryDisk => "Try the disk again",
             BannerAction::StorageSettings => "Storage…",
             BannerAction::OpenSettingsFile => "Open the file",
+            BannerAction::Update => "Update",
+            BannerAction::SkipUpdate => "Skip This Version",
+            BannerAction::ReleasePage => "Release Page",
         }
     }
 }
@@ -171,6 +180,8 @@ pub enum Topic {
     /// A program wrote to the clipboard (OSC 52): the user must see it, so it waits rather
     /// than goes when another message is in front.
     Clipboard,
+    /// A new release of Ferma and its install (FR-UPD-1).
+    Update,
 }
 
 /// A message over the bottom row of the window: what happened, and what to do about it.

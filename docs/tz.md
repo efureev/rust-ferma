@@ -233,6 +233,17 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   a change is written to the settings file in place (comments, order and unknown keys stay) and applies
   without a restart (FR-CFG-3).
 
+### 5.9 Updates
+
+- **FR-UPD-1 (S).** Ferma looks for a newer release itself: 10 s after the start and, when it comes to the front, once
+  a day. The check is one request to GitHub made by a program of its own (`ferma-update`) at background priority; the
+  window does not wait for it. A newer release is offered at the bottom of every window and once as a notification:
+  Update or Skip This Version. Nothing is installed without Update. Skip This Version says nothing more of that
+  version; a later one is offered again. Update downloads the release, checks its checksum, its signature (the same
+  developer, notarized), its bundle and its version, and once Ferma has quit puts it in place of the app and starts it;
+  the sessions go on (FR-SES-10). A failed install says why and offers the release page. `updates.check = false`
+  turns the check off; a build without a Developer ID checks nothing.
+
 ## 6. Non-functional requirements
 
 The numeric targets are preliminary: at stage 0 they are refined by measurements of Alacritty, Ghostty and iTerm2 on the same
@@ -306,14 +317,14 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-SEC-2 | History files: directory 0700, files 0600, deleted together with the session |
 | NFR-SEC-3 | OSC 52: reading the clipboard is forbidden; writing is allowed, no more than 1 MB (in the first version about 48 KB), each time with a notification on the tab; can be disabled in the settings |
 | NFR-SEC-4 | Terminal responses do not return output-controlled data to the PTY (the window title is not reported: CSI 21 t is not supported) |
-| NFR-SEC-5 | Ferma makes no network requests: no telemetry and no update checks |
+| NFR-SEC-5 | The only network requests of Ferma are the release check of FR-UPD-1 and the download the user asked for with Update; no telemetry; `updates.check = false` turns the check off |
 
 ### 6.7 Platform and distribution
 
 | ID | Requirement |
 |---|---|
 | NFR-PLAT-1 | macOS 14 and newer, Apple Silicon (arm64) only. Intel is not supported |
-| NFR-PLAT-2 | Distribution — a signed Ferma.app bundle with `ferma`, `fermad` and `fermactl`; `fermactl` is installed into PATH as a link |
+| NFR-PLAT-2 | Distribution — a signed Ferma.app bundle with `ferma`, `fermad`, `fermactl` and `ferma-update`; `fermactl` is installed into PATH as a link |
 | NFR-PLAT-3 | Total size of executables ≤ 15 MB |
 | NFR-PLAT-4 | Platform code (PTY, event waiting, rendering, notifications) is hidden behind traits so that Linux can be added |
 

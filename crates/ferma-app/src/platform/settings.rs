@@ -163,6 +163,7 @@ pub struct SettingsWindow {
     notifications: Retained<NSButton>,
     notify_interval: Retained<NSTextField>,
     bell_sound: Retained<NSButton>,
+    update_check: Retained<NSButton>,
 }
 
 /// Builds rows of one pane.
@@ -450,6 +451,7 @@ impl SettingsWindow {
         let notifications = r.checkbox("Notifications:", "Tell me when an agent waits or finishes");
         let notify_interval = r.field("At most one per tab every:", 56.0, "seconds");
         let bell_sound = r.checkbox("Bell:", "Play the alert sound");
+        let update_check = r.checkbox("Updates:", "Look for a new Ferma once a day");
         r.note("The tab flashes either way.");
         let notify = r;
 
@@ -509,6 +511,7 @@ impl SettingsWindow {
             notifications,
             notify_interval,
             bell_sound,
+            update_check,
         };
         w.show_values(config);
         w.window.center();
@@ -538,6 +541,7 @@ impl SettingsWindow {
             "blink" => set_on(&self.blink, value == "on"),
             "command" => self.command.setStringValue(&s),
             "bell_sound" => set_on(&self.bell_sound, value == "on"),
+            "update_check" => set_on(&self.update_check, value == "on"),
             "editor" => self.editor.setStringValue(&s),
             "hot_rows" => self.hot_rows.setStringValue(&s),
             "warm_total_mb" => self.warm_total_mb.setStringValue(&s),
@@ -638,6 +642,7 @@ impl SettingsWindow {
         self.cold_total_mb.setEnabled(c.history_disk);
         set_on(&self.notifications, c.notifications);
         set_on(&self.bell_sound, c.bell_sound);
+        set_on(&self.update_check, c.update_check);
         self.notify_interval.setEnabled(c.notifications);
     }
 
@@ -662,6 +667,7 @@ impl SettingsWindow {
         c.history_disk = on(&self.disk);
         c.notifications = on(&self.notifications);
         c.bell_sound = on(&self.bell_sound);
+        c.update_check = on(&self.update_check);
         // A colour the well shows unchanged stays as it was: the file only gets what was chosen.
         let pick = |w: &NSColorWell, base: ferma_render::Rgba, was: Option<[u8; 3]>| {
             let rgb = rgb_of(w);

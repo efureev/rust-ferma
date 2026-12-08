@@ -401,6 +401,8 @@ define_class!(
         fn applicationDidBecomeActive(&self, _n: &NSNotification) {
             // FR-CFG-3: the settings file may have been edited while Ferma was in the background.
             app::later_all(|a| a.check_settings_file());
+            // FR-UPD-1: a check when the last one is a day old; no timer while idle.
+            super::update::check_if_due();
         }
     }
 

@@ -36,6 +36,7 @@ ferma ──► macOS Notification Center, Dock icon
 | `fermad` | PTY and processes, output parsing, screens and history, window tabs, agent statuses | While there are sessions or clients (FR-SES-7) |
 | `ferma` | Window, tab bar, rendering of the active session, input, selection, notifications, Dock | Until the user quits the application; there may be no window (FR-WIN-3) |
 | `fermactl` | Commands for scripts and hooks | One command — one short run |
+| `ferma-update` | The release check, the download and the swap of the app (FR-UPD-1, ADR-0015) | One command — one run, started by `ferma` |
 
 **Starting `fermad`.** The client connects to the socket. If it cannot connect, it starts `fermad`
 in a separate session (`setsid`), waits for the socket to be ready (up to 3 s) and connects again. Two simultaneous
@@ -59,6 +60,7 @@ loaded their drivers and font tables when the window makes its own (NFR-PERF-8; 
 | `ferma-app` (`ferma`) | Window, tabs, input and IME, selection, clipboard, notifications, Dock | `ferma-render`, `ferma-client`, `ferma-config`, `objc2-app-kit`, `objc2-user-notifications`, `dispatch2` (ADR-0011) |
 | `ferma-config` | Settings file | — |
 | `fermactl` | Command line | `ferma-client`, `ferma-proto`, `signal-hook` (fast startup, small size) |
+| `ferma-update` | Updates: GitHub release, checks, swap; reports as lines of JSON | — (`curl`, `codesign` and others of macOS) |
 
 **Dependency direction:** `core → history → daemon`; `proto` and `client` are used by `daemon` (tests), `app`, `fermactl`;
 `render` is used only by `app`. No crate depends on `ferma-daemon` or `ferma-app`.
@@ -432,6 +434,26 @@ with what it last read, as it does the settings file: a theme file added, edited
   `Cargo.toml`, the commit in parentheses from `FermaCommit` in `Info.plist`, which `scripts/bundle.sh` writes (with `+`
   for changes not committed); `CFBundleVersion` is the number of commits, as Apple wants a number. The credits carry
   the site from `repository` in `Cargo.toml` as a link and the license.
+
+### 6.8 Updates (FR-UPD-1, ADR-0015)
+
+The window has no network code: `ferma-update` next to it does the work and writes one line of JSON per report to
+stdout (`ferma_update::Report`: `newer`, `current`, `unsigned`, `progress`, `ready`, `error`). `platform::update`
+starts it through `taskpolicy -b` on a thread of its own and hands each report to the main thread.
+
+- **When.** 10 s after the start, and on `applicationDidBecomeActive` when the last check is a day old; no timer.
+  `updates.check = false` or no `ferma-update` in the bundle: nothing. An error of the check says nothing.
+- **Offer.** A newer version that is not the skipped one: the message of topic `Update` in every window with Update
+  and Skip This Version, and one notification a run when notifications are on. The skipped version and the time of
+  the last check are in `~/Library/Application Support/Ferma/update-state`.
+- **Update.** `install` downloads and checks (sum, team of the signature, Gatekeeper, bundle id, version) and puts the
+  app next to the old one as `.Ferma-X.Y.Z.app`; its steps show in the message. On `ready` the window starts
+  `swap --staged … --wait-pid <its pid>` and quits as after a crash: no `End`, the sessions stay in `fermad`.
+  `swap` renames the apps, moves the old one to the Trash and starts the new one, which takes the sessions over
+  (4.8). An error leaves the old app and shows the message with Release Page.
+- **Tests.** `FERMA_UPDATER` names another program, `FERMA_UPDATE_API` another release address,
+  `FERMA_UPDATE_TEAM` the expected team (and skips Gatekeeper), `FERMA_UPDATE_NO_LAUNCH` leaves the new app not
+  started.
 
 ## 7. Output pipeline
 

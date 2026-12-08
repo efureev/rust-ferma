@@ -3,7 +3,7 @@
 [English](settings.md) · **Русский**
 
 Ferma → Settings… (Cmd+,) собирает все настройки по разделам: Appearance, Colors, Keyboard, Shell, History и
-Notifications. Изменения действуют без перезапуска и попадают в `~/.config/ferma/config.toml`, где переписываются только
+Notifications (с Updates). Изменения действуют без перезапуска и попадают в `~/.config/ferma/config.toml`, где переписываются только
 изменённые строки; комментарии остаются. Правка файла руками применяется, когда Ferma выходит на передний план.
 
 Файл, все ключи необязательны:
@@ -21,6 +21,7 @@ cursor_blink = false        # мигание курсора, только при
 bell_sound = false          # BEL ещё и играет звук (вкладка вспыхивает всегда), не чаще раза в секунду
 notifications.enabled = true
 notifications.min_interval = 30   # секунд между уведомлениями одной вкладки
+updates.check = true        # раз в сутки искать новую Ferma и предлагать её; без Update ничего не ставится
 
 [history]
 hot_rows = 2000             # строк над экраном в памяти; ячеек не больше 16 МиБ

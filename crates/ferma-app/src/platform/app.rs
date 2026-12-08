@@ -318,6 +318,12 @@ pub fn may_terminate() -> bool {
     !HOLD_QUIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Quits for an update (FR-UPD-1): no question and no session ends, as after a crash; the
+/// new Ferma takes the sessions over from fermad (FR-SES-10).
+pub fn quit_for_update() {
+    quit_app();
+}
+
 /// Quits the app; fermad follows on its own when no session and no client are left
 /// (FR-WIN-3, FR-SES-7).
 pub fn quit_app() {
@@ -1378,7 +1384,38 @@ impl App {
                 run(vec!["/usr/bin/open".into(), "x-apple.systempreferences:com.apple.settings.Storage".into()]);
             }
             BannerAction::OpenSettingsFile => self.settings_open_file(),
+            BannerAction::Update => super::update::install(),
+            BannerAction::SkipUpdate => super::update::skip(),
+            BannerAction::ReleasePage => super::update::open_page(),
         }
+    }
+
+    /// FR-UPD-1: a new release offered (`ask`: with Update and Skip This Version), or how
+    /// its install goes.
+    pub fn say_update(&mut self, text: &str, ask: bool) {
+        let actions: &[BannerAction] = if ask { &[BannerAction::Update, BannerAction::SkipUpdate] } else { &[] };
+        self.banners.say(Banner::with(draw::Topic::Update, text.to_string(), actions));
+        self.redraw(false);
+    }
+
+    pub fn say_update_failed(&mut self, text: &str) {
+        self.banners.say(Banner::with(draw::Topic::Update, text.to_string(), &[BannerAction::ReleasePage]));
+        self.redraw(false);
+    }
+
+    /// `updates.check` of the settings (FR-UPD-1).
+    pub fn update_check(&self) -> bool {
+        self.config.update_check
+    }
+
+    /// `notifications.enabled` of the settings: the update is told as a notification too.
+    pub fn notifications_on(&self) -> bool {
+        self.config.notifications
+    }
+
+    pub fn take_update_down(&mut self) {
+        self.banners.clear(draw::Topic::Update);
+        self.redraw(false);
     }
 
     /// FR-VT-12: a BEL. The tab's place in the bar flashes once when it can be seen (no frame

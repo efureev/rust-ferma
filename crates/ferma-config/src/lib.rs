@@ -274,6 +274,8 @@ pub struct Config {
     /// FR-AG-2 silence threshold.
     pub idle_after: f64,
     pub notifications: bool,
+    /// FR-UPD-1: look for a new release once a day and offer it.
+    pub update_check: bool,
     /// FR-VT-12: BEL plays the system sound besides flashing the tab.
     pub bell_sound: bool,
     /// FR-AG-5: at most one notification per session in this many seconds.
@@ -354,6 +356,7 @@ impl Default for Config {
             kill_grace: 3.0,
             idle_after: 5.0,
             notifications: true,
+            update_check: true,
             bell_sound: false,
             notify_interval: 30.0,
             keys: Vec::new(),
@@ -582,6 +585,7 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("session.kill_grace", Num(n)) if (0.1..=60.0).contains(&n) => c.kill_grace = n,
         ("session.idle_after", Num(n)) if (0.5..=3600.0).contains(&n) => c.idle_after = n,
         ("notifications.enabled", Bool(b)) => c.notifications = b,
+        ("updates.check", Bool(b)) => c.update_check = b,
         ("bell_sound", Bool(b)) => c.bell_sound = b,
         ("notifications.min_interval", Num(n)) if (0.0..=3600.0).contains(&n) => c.notify_interval = n,
         (k, Str(s)) if k.starts_with("keys.") => {
@@ -653,6 +657,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ("history.cold_total_mb".into(), mb(c.cold_total_bytes as f64)),
         ("history.disk".into(), b(c.history_disk)),
         ("notifications.enabled".into(), b(c.notifications)),
+        ("updates.check".into(), b(c.update_check)),
         ("notifications.min_interval".into(), n(c.notify_interval)),
     ];
     let named = [
