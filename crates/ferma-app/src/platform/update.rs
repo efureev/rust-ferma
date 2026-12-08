@@ -37,6 +37,8 @@ enum Shown {
     Offer,
     Progress,
     Failed,
+    /// A swap that failed after the last quit: an offer of a check may take its place.
+    Note,
 }
 
 thread_local! {
@@ -96,7 +98,7 @@ pub fn launched() {
     let _ = std::fs::remove_file(&path);
     let mut lines = text.lines();
     let (version, why) = (lines.next().unwrap_or(""), lines.next().unwrap_or("unknown"));
-    show(format!("Ferma {version} could not be put in place: {why}."), Shown::Failed);
+    show(format!("Ferma {version} could not be put in place: {why}."), Shown::Note);
 }
 
 /// The message in every window, and in windows opened later (`greet`).
@@ -109,13 +111,18 @@ fn put(a: &mut app::App, text: &str, kind: Shown) {
     match kind {
         Shown::Offer => a.say_update(text, true),
         Shown::Progress => a.say_update(text, false),
-        Shown::Failed => a.say_update_failed(text),
+        Shown::Failed | Shown::Note => a.say_update_failed(text),
     }
 }
 
 fn take_down() {
     OFFER.with(|o| o.borrow_mut().shown = None);
     app::later_all(|a| a.take_update_down());
+}
+
+/// × on the message: closed in every window, and not shown in windows opened later.
+pub fn dismissed() {
+    take_down();
 }
 
 /// A new window shows what the others do.
@@ -205,7 +212,9 @@ pub fn check() {
     let busy = OFFER.with(|o| {
         let mut o = o.borrow_mut();
         let busy = o.checking || o.installing;
-        o.checking = true;
+        if !busy {
+            o.checking = true;
+        }
         busy
     });
     if busy {
@@ -223,7 +232,11 @@ fn checked(r: Report) {
     let (skipped, _) = read_state();
     // An error (no network, GitHub down) says nothing and is tried again in a day.
     write_state(skipped.as_deref(), now());
-    if installing {
+    // An install (going, or failed meanwhile: its message stays until closed) and
+    // updates turned off meanwhile leave the message as it is.
+    let install_said =
+        OFFER.with(|o| o.borrow().shown.as_ref().is_some_and(|(_, k)| matches!(k, Shown::Progress | Shown::Failed)));
+    if installing || install_said || !enabled() {
         return;
     }
     let release = match r {

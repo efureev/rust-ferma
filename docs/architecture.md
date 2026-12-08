@@ -454,8 +454,9 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
   it with the process), renames the apps, moves the old one to the Trash and starts the new one, which takes the
   sessions over (4.8). An error of `install` leaves the old app and shows the message with Release Page; one of
   `swap` writes `update-failed` next to `update-state`, which the next start shows.
-- **Windows.** What the message says is kept: a window opened later shows it too. A check that finds nothing newer
-  and `updates.check = false` take the offer down.
+- **Windows.** What the message says is kept: a window opened later shows it too; × closes it in every window. A
+  check that finds nothing newer and `updates.check = false` take the offer down; the message of an install (its
+  steps, its error) stays until it is closed, whatever a check finds meanwhile.
 - **Tests.** `FERMA_UPDATER` names another program, `FERMA_UPDATE_API` another release address,
   `FERMA_UPDATE_NO_LAUNCH` leaves the new app not started; `FERMA_UPDATE_TEAM` (the expected team, `adhoc` for an ad
   hoc signature; skips Gatekeeper) works in a debug build only. Downloads go over https, or http to this machine.

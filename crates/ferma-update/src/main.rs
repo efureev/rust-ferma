@@ -238,9 +238,28 @@ impl Drop for Gone {
     }
 }
 
-/// https, or http to this machine (the check of a whole update in the verify skill).
+/// https, or http to this machine (the check of a whole update in the verify skill). The
+/// host is read whole: `http://localhost:@elsewhere/` is elsewhere.
 fn allowed_url(url: &str) -> bool {
-    url.starts_with("https://") || url.starts_with("http://127.0.0.1:") || url.starts_with("http://localhost:")
+    if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let (https, rest) = match (url.strip_prefix("https://"), url.strip_prefix("http://")) {
+        (Some(r), _) => (true, r),
+        (None, Some(r)) => (false, r),
+        _ => return false,
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains(['@', '\\']) {
+        return false;
+    }
+    if https {
+        return true;
+    }
+    let host = authority.rsplit_once(':').map_or(authority, |(h, port)| {
+        if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) { h } else { "" }
+    });
+    host == "127.0.0.1" || host == "localhost"
 }
 
 /// Staged apps of an install that never came to the swap (Ferma closed in the middle, a
@@ -296,33 +315,31 @@ fn swap(app: &Path, opts: &HashMap<String, String>, no_launch: bool) -> Result<(
         .unwrap_or("")
         .to_string();
     if !window_gone(std::time::Duration::from_secs(60)) {
-        // The window did not quit: it is still there to try again; nothing is left behind.
+        // The window did not quit: nothing is left behind, and the old app goes on.
         let _ = std::fs::remove_dir_all(&staged);
         return Err(format!("Ferma ({pid}) did not quit in 60 s"));
     }
-    let r = put_in_place(app, &staged, no_launch);
+    let r = put_in_place(app, &staged);
     if let Err(e) = &r {
+        // Written before the old app starts again: that start reads it.
         note_failure(&new_version, e);
+    }
+    if !no_launch {
+        let _ = Command::new("/usr/bin/open").arg(app).status();
     }
     r
 }
 
-fn put_in_place(app: &Path, staged: &Path, no_launch: bool) -> Result<(), String> {
-    let launch = |p: &Path| {
-        if !no_launch {
-            let _ = Command::new("/usr/bin/open").arg(p).status();
-        }
-    };
+/// The renames; whatever happens, an app is at `app` afterwards (the old one on failure).
+fn put_in_place(app: &Path, staged: &Path) -> Result<(), String> {
     let old_version = plist(app, "CFBundleShortVersionString").unwrap_or_default();
     let old = app.with_file_name(format!(".Ferma-old-{}.app", now()));
     if let Err(e) = std::fs::rename(app, &old) {
-        launch(app);
         return Err(format!("cannot move {} aside: {e}", app.display()));
     }
     if let Err(e) = std::fs::rename(staged, app) {
         let _ = std::fs::rename(&old, app);
         let _ = std::fs::remove_dir_all(staged);
-        launch(app);
         return Err(format!("cannot put {} in place: {e}", staged.display()));
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
@@ -331,7 +348,6 @@ fn put_in_place(app: &Path, staged: &Path, no_launch: bool) -> Result<(), String
         let _ = std::fs::remove_dir_all(&old);
     }
     log(&format!("updated {} from {old_version}", app.display()));
-    launch(app);
     Ok(())
 }
 

@@ -22,8 +22,9 @@ the GitHub API and the download, `shasum`, `ditto`, `codesign`, `spctl`, `PlistB
   app aside and the new one in its place (one disk, so a rename), the old one to the Trash (deleted when the Trash
   will not take it), start the new app. A failure is noted and told at the next start of Ferma.
 
-Downloads go over https only (http only to this machine, for the check of a whole update). The variables that point
-the program elsewhere for tests and skip Gatekeeper work in a debug build only.
+Downloads go over https only (http only to this machine, for the check of a whole update). `FERMA_UPDATE_TEAM`, which
+the tests use and which skips Gatekeeper, works in a debug build only; `FERMA_UPDATE_API` and `FERMA_UPDATER` work in
+every build, and what they bring must still pass every check.
 
 The window starts `check` through `taskpolicy -b` on a thread of its own 10 s after the start and, when it comes to
 the front, once a day; no timer. It offers the release in a message with Update and Skip This Version; the skipped

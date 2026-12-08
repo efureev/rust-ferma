@@ -2493,11 +2493,14 @@ impl App {
             && let Some(b) = self.banners.shown()
         {
             self.banner_press = true;
+            let topic = b.topic;
             let hit = draw::banner_buttons(self.layout.cols, b).find(|(x0, x1, _)| col >= *x0 && col < *x1);
             if kind == MouseKind::Down
                 && let Some((_, _, act)) = hit
             {
                 match act {
+                    // FR-UPD-1: an update message closed is closed in every window.
+                    None if topic == draw::Topic::Update => super::update::dismissed(),
                     None => self.banners.close(),
                     Some(a) => self.banner_action(a),
                 }
