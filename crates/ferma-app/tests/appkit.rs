@@ -169,6 +169,12 @@ const SCENARIOS: &[Scenario] = &[
         steps: the_dock_and_the_menu_bar_list_what_works,
     },
     Scenario { name: "no_menu_bar_item_unless_asked", config: "", steps: no_menu_bar_item_unless_asked },
+    Scenario { name: "the_dock_menu_shows_a_hidden_session", config: "", steps: the_dock_menu_shows_a_hidden_session },
+    Scenario {
+        name: "the_chip_follows_the_appearance",
+        config: "theme = \"system\"\n",
+        steps: the_chip_follows_the_appearance,
+    },
     Scenario {
         name: "no_check_when_updates_are_off",
         config: "updates.check = false\n",
@@ -1033,6 +1039,11 @@ fn a_failed_swap_is_told_at_the_next_start() -> Vec<Step> {
     ]
 }
 
+/// The tab of the hidden window.
+fn hidden_session() -> u32 {
+    app::seen().iter().find(|w| !w.shown).and_then(|w| w.tabs.first().copied()).unwrap_or(0)
+}
+
 fn chip() -> Option<(String, f32, f32)> {
     shown().first().and_then(|w| w.chip.clone())
 }
@@ -1043,9 +1054,10 @@ fn background_sessions_show_in_a_chip_and_open_here() -> Vec<Step> {
     use ferma_app::platform::overview;
     thread_local! {
         static FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        static CHIP: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
     }
     let second = std::rc::Rc::new(std::cell::Cell::new(0u32));
-    let (s0, s1, s2, s3) = (second.clone(), second.clone(), second.clone(), second.clone());
+    let (s0, s1, s2) = (second.clone(), second.clone(), second.clone());
     vec![
         until("the first window", || shown().len() == 1 && tabs().len() == 1),
         check("no chip with nothing in the background", || chip().is_none()),
@@ -1077,28 +1089,49 @@ fn background_sessions_show_in_a_chip_and_open_here() -> Vec<Step> {
         check("and this window drew no frame for it: the chip is a layer of its own", || {
             shown()[0].frames == FRAMES.get()
         }),
+        act("it stops and rings", || {
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            let bytes = b"\x03printf '\\a'; sleep 2; printf '\\a'\n";
+            c.send(&ferma_proto::Msg::Input { session: hidden_session(), bytes }).unwrap();
+        }),
+        // The first BEL may change what the chip says (a longer text moves the tabs: one
+        // frame); the second rings in the same state.
+        pause(1000),
+        act("as it is before the second BEL", || {
+            FRAMES.set(shown()[0].frames);
+            CHIP.with(|c| *c.borrow_mut() = chip().map(|c| c.0));
+        }),
+        pause(2000),
+        check("the second BEL drew no frame here", || {
+            shown()[0].frames == FRAMES.get() && CHIP.with(|c| c.borrow().clone()) == chip().map(|c| c.0)
+        }),
+        act("and it works again", || {
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            let bytes = b"while true; do echo x; sleep 0.2; done\n";
+            c.send(&ferma_proto::Msg::Input { session: hidden_session(), bytes }).unwrap();
+        }),
+        until("working again", || chip().is_some_and(|c| c.0 == "● 1 in background")),
         act("a click on the chip", || {
             let (_, x0, x1) = chip().unwrap();
             let y = shown()[0].bar_h / 2.0;
             click(wid(), (x0 + x1) / 2.0, y, 1);
         }),
-        until("its menu lists the session", move || {
+        until("its menu lists the session, under the chip", move || {
             let m = overview::last_menu();
-            m.first().is_some_and(|h| h == "In Background — 1")
+            overview::last_anchor()
+                && m.first().is_some_and(|h| h == "In Background — 1")
                 && m.get(1).is_some_and(|i| i.starts_with("●  ") && i.ends_with("· working"))
                 && m.last().is_some_and(|l| l == "Show Background Windows")
                 && s2.get() != 0
         }),
-        act("Open Here", move || overview_open_here(s3.get())),
+        act("Open Here", || overview::choose(1)),
         until("the session is here, in front, and the chip gone", move || {
             let w = &shown()[0];
             shown().len() == 1 && w.tabs.len() == 2 && w.active == second.get() && w.chip.is_none()
         }),
     ]
-}
-
-fn overview_open_here(session: u32) {
-    app::open_here(wid(), session);
 }
 
 fn the_dock_and_the_menu_bar_list_what_works() -> Vec<Step> {
@@ -1116,6 +1149,79 @@ fn the_dock_and_the_menu_bar_list_what_works() -> Vec<Step> {
             let m = overview::last_menu();
             m.first().is_some_and(|h| h == "Working") && m.get(1).is_some_and(|i| i.starts_with("●  "))
         }),
+    ]
+}
+
+fn the_dock_menu_shows_a_hidden_session() -> Vec<Step> {
+    // FR-AG-9: a session at work in a window kept in the background is in the Dock menu;
+    // choosing it brings its window back with it in front.
+    use ferma_app::platform::overview;
+    thread_local! {
+        static S: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    vec![
+        until("the first window", || shown().len() == 1 && tabs().len() == 1),
+        act("a second tab", || app::later(|a| a.new_tab())),
+        until("two tabs", || tabs().len() == 2),
+        act("into a window of its own", || {
+            S.set(tabs()[1]);
+            app::later(|a| a.move_tab_to_new_window());
+        }),
+        until("two windows", || shown().len() == 2),
+        act("kept in the background, at work", || {
+            let w = shown().iter().find(|w| w.tabs == vec![S.get()]).map(|w| w.wid).unwrap();
+            app::with_window(w, |a| a.hide_window());
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            let bytes = b"while true; do echo x; sleep 0.2; done\n";
+            c.send(&ferma_proto::Msg::Input { session: S.get(), bytes }).unwrap();
+        }),
+        until("the Dock menu lists it", || {
+            let _ = overview::dock_menu();
+            overview::last_sessions().contains(&S.get())
+        }),
+        act("choose it", || {
+            let at = overview::last_sessions().iter().position(|&s| s == S.get()).unwrap();
+            overview::choose(at as isize);
+        }),
+        until("its window is back with it in front", || {
+            shown().iter().any(|w| w.tabs == vec![S.get()] && w.active == S.get())
+        }),
+    ]
+}
+
+fn the_chip_follows_the_appearance() -> Vec<Step> {
+    // FR-TAB-13, FR-CFG-4: the chip takes the colours of the light and the dark appearance.
+    thread_local! {
+        static G: std::cell::Cell<[u8; 4]> = const { std::cell::Cell::new([0; 4]) };
+    }
+    let ground = || shown().first().and_then(|w| w.chip_ground);
+    vec![
+        until("the first window", || shown().len() == 1 && tabs().len() == 1),
+        act("dark", || start::set_appearance(true)),
+        until("dark", || {
+            let (config, _) = ferma_config::load();
+            let dark = Theme::from_config(&config.resolved(true)).background.0;
+            shown().first().is_some_and(|w| w.background == dark)
+        }),
+        act("a second tab", || app::later(|a| a.new_tab())),
+        until("two tabs", || tabs().len() == 2),
+        act("into a window of its own", || app::later(|a| a.move_tab_to_new_window())),
+        until("two windows", || shown().len() == 2),
+        act("that window kept in the background", || {
+            let w = shown().iter().find(|w| w.wid != 0).map(|w| w.wid).unwrap();
+            app::with_window(w, |a| a.hide_window());
+        }),
+        // At rest: no status change is left to make the chip again on its own.
+        until("the chip, its session at rest", move || {
+            shown().len() == 1 && ground().is_some() && chip().is_some_and(|c| c.0 == "○ 1 in background")
+        }),
+        act("light", move || {
+            G.set(ground().unwrap());
+            start::set_appearance(false);
+        }),
+        pause(800),
+        check("the chip in the light colours", move || ground().is_some_and(|g| g != G.get())),
     ]
 }
 
