@@ -341,3 +341,18 @@ fn the_prompt_being_drawn_is_known_after_a_resize_and_a_restore() {
     feed(&mut r, &format!("$ ls\r\n{C}{}", d(2)));
     assert_eq!(marks(r.row_flags(0)), RowFlags::PROMPT.union(RowFlags::DONE).union(RowFlags::FAILED).raw());
 }
+
+#[test]
+fn a_hand_over_while_a_command_runs_keeps_its_prompt_current() {
+    // Review: after a restore the prompt being drawn was guessed from the rows, and an old
+    // empty prompt on the cursor's row (the program moved the cursor up) was taken for it.
+    let mut t = term_with_history(20, 8, 100);
+    feed(&mut t, &format!("{A}$ \r\n{A}$ true\r\n{C}{}{A}$ python3 s.py\r\n{C}\x1b[H", d(0)));
+    let config = ferma_core::Config { max_history: 100, ..ferma_core::Config::default() };
+    let mut r = Terminal::restore(config, &t.snapshot(), &mut NoScrollback).unwrap();
+    feed(&mut r, &format!("\x1b[Jout1\r\nout2\r\n{}{A}$ ", d(1)));
+    let events: Vec<Event> = r.drain_events().collect();
+    assert!(events.contains(&Event::PromptsErased { count: 2, newest: true }), "{events:?}");
+    assert!(!events.iter().any(|e| matches!(e, Event::CommandEnd(_))), "{events:?}");
+    assert_eq!(marks(r.row_flags(0)), RowFlags::PROMPT.raw(), "the old empty prompt keeps what it had");
+}
