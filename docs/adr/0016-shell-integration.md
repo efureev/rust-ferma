@@ -14,16 +14,16 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   *running* (133;C: the command typed after it started), *done* and *failed* (133;D, with its exit code, ended it).
   The byte already goes with the row everywhere: into the warm and cold tiers (the record's flags) and to the window
   in `Screen`. In a reflow a mark goes with the first cell of its row, so a prompt that started on a row continuing a
-  wrapped line stays on its line. C and D land on the nearest prompt row above the cursor that has no result yet, on
-  the screen or in hot history; a prompt already in the warm tier keeps what it had. A row erased whole (ED, RIS,
+  wrapped line stays on its line. An A that comes while a full row waits to wrap marks the row the prompt's first
+  character goes to.
+- **Which prompt C and D mark.** Only the prompt of the latest A: the core keeps its absolute row (after a reflow,
+  and from a snapshot of an older format, the nearest prompt row above the cursor). Without one — its A never came,
+  it was erased, it went to the warm tier — they mark nothing rather than an older prompt. A row erased whole (ED, RIS,
   DECALN) loses its marks: what is printed there next is another command. The cursor's row keeps them under ED 0 and
-  ED 1, with which shells redraw a prompt; prompts erased above or below the prompt being drawn (from its A to its
-  C, found again from the rows after a reflow or a restore) when it is on the cursor's row were older ones (a shell
-  drew its prompt at the top and erased the rest). When the newest prompts were erased (ED 2, RIS,
-  DECALN, or ED 0 and ED 1 without a prompt on the cursor's row), C and D mark nothing until the next A: the prompt of
-  that command is gone, and an older one must not get its result. `fermad` drops the records of erased prompts,
-  older or newest. An A that comes while a full row waits to wrap marks the row the prompt's first character goes to;
-  `fermad` counts it from its A. Both states travel in the terminal's snapshot (format 2; format 1 is read).
+  ED 1, with which shells redraw a prompt. Prompts erased with the current one were the newest; erased while it stays,
+  older ones (a shell drew its prompt at the top and erased the rest); `fermad` drops the records of erased prompts
+  either way. The current prompt and a prompt waiting for its row travel in the terminal's snapshot (format 3;
+  formats 1 and 2 are read).
 - **Finding a prompt.** The history keeps the absolute numbers of its prompt rows in order: 8 bytes a prompt,
   counted in `warm_bytes`, at most 1/64 of the warm budget (16 Ki prompts for 8 MB), the oldest dropped first.
   Rows with a mark and nothing else compress to almost nothing, so without the limit the index would grow with
@@ -32,22 +32,24 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   window shows now, rows that came after its last frame included.
 - **Exit code and duration.** `fermad` notes them (for a running command, how long it has run so far) for prompts
   still on the screen or in hot history; the window asks for them (`CommandInfo`) only when the pointer rests on a
-  mark, once a row, and drops the tooltip when another row comes under the pointer (output, scrolling, another tab). They are not handed over.
-- **Getting the marks.** zsh, the shell of macOS, gets them by itself: a session's default shell starts with
-  `ZDOTDIR` at Ferma's folder `~/Library/Application Support/Ferma/shell-<version>` (0700, the owner of the home
-  folder only), whose `.zshenv` puts the user's `ZDOTDIR` back at once and reads their `.zshenv`; zsh then reads
-  `.zprofile`, `.zshrc` and `.zlogin` of the user as always. The folder is checked and written again for every
-  new session: a `ZDOTDIR` without its `.zshenv` would make zsh skip the user's files. It is not in the temporary
-  folder, whose files macOS deletes after three days. Hooks go through `add-zsh-hook`. bash and fish get the marks
-  by hand (`fermactl shell-integration bash|fish`). In bash A is in `PS1`, since bash writes its job notices after
-  the prompt commands: our last prompt command puts it there when it runs after every other one; when one was added
-  after it, A goes out at once for that prompt and ours moves to the end. C comes from the hooks of bash-preexec, taken
-  at once when it was loaded before and at the first prompt when after, else from a DEBUG trap of its own and two prompt commands on the first and last lines of
-  `PROMPT_COMMAND`. Those lines go back to the ends at a prompt when something was added after them; the text of the
-  other prompt commands is left as it is (where ours stood inside it, a command that passes the code on), and the code
-  of the command reaches them as it was. With a DEBUG trap of another program bash marks
-  prompts only. `shell_integration = false` turns
-  the automatic way off. The scripts have no `return` at the top: in an `eval` it would end the user's file.
+  mark, once a row, and drops the tooltip when another row comes under the pointer (output, scrolling, another tab).
+  They are not handed over.
+- **zsh.** zsh, the shell of macOS, gets the marks by itself: a session's default shell starts with `ZDOTDIR` at
+  Ferma's folder `~/Library/Application Support/Ferma/shell-<version>` (0700, the owner of the home folder only),
+  whose `.zshenv` puts the user's `ZDOTDIR` back at once and reads their `.zshenv`; zsh then reads `.zprofile`,
+  `.zshrc` and `.zlogin` of the user as always. The folder is checked and written again for every new session: a
+  `ZDOTDIR` without its `.zshenv` would make zsh skip the user's files. It is not in the temporary folder, whose
+  files macOS deletes after three days. Hooks go through `add-zsh-hook`. `shell_integration = false` turns this off.
+- **bash and fish** add the marks by hand (`fermactl shell-integration bash|fish`). bash has no hook before a
+  command (3.2 of macOS), so C comes from the hooks of bash-preexec when it is loaded (before the eval, or after it
+  from the first prompt on), else from a DEBUG trap of its own and two prompt commands on the first and last lines of
+  `PROMPT_COMMAND`, between which the trap stays quiet. A is in `PS1`, since bash writes its job notices after the
+  prompt commands; our last prompt command puts it there (with bash-preexec, a line of ours before its last one). When
+  a prompt command was added after ours, that prompt gets A at once and ours go back to the ends; the text of the other
+  prompt commands stays as it is (where a word of ours stood among them, a command that passes the code on), and the
+  code of the command reaches them as it was (0 under `set -e`, where another code would end the shell). Every
+  variable is read with a default for `set -u`. With a DEBUG trap of another program bash marks prompts only. The
+  scripts have no `return` at the top: in an `eval` it would end the user's file.
 - **Keys.** Cmd+↑ and Cmd+↓ go to the previous and next prompt (`PromptJump`); past the last one the view follows
   the output again. The mark is a bar in the left padding: grey while the command runs, green when it ended well, red
   when it failed; a prompt still waiting for a command has none.

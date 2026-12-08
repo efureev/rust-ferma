@@ -273,15 +273,14 @@ impl Grid {
         if l == 0 { None } else { Some(self.flags_mut(l - 1)) }
     }
 
-    /// The command typed after the nearest prompt at or above screen row `y` started
+    /// The command typed after the prompt on line `l` (hot history and screen) started
     /// (`end` None, OSC 133;C: RUNNING) or ended (`Some(failed)`, OSC 133;D: DONE, and
-    /// FAILED when it failed). Hot history rows are looked at too; a prompt already gone to
-    /// the warm tier keeps what it had. The screen row marked, when it is on the screen: it
-    /// changed and must be sent again.
-    pub(crate) fn mark_command(&mut self, y: usize, end: Option<bool>) -> Option<usize> {
-        let top = self.len - self.rows;
-        let from = top + y.min(self.rows.saturating_sub(1));
-        let l = (0..=from).rev().find(|&l| self.flags(l).contains(RowFlags::PROMPT))?;
+    /// FAILED when it failed). None when nothing changed; else the screen row marked, when it
+    /// is on the screen: it must be sent again.
+    pub(crate) fn mark_command(&mut self, l: usize, end: Option<bool>) -> Option<Option<usize>> {
+        if l >= self.len || !self.flags(l).contains(RowFlags::PROMPT) {
+            return None;
+        }
         let f = self.flags_mut(l);
         if f.contains(RowFlags::DONE) || (end.is_none() && f.contains(RowFlags::RUNNING)) {
             return None;
@@ -291,7 +290,12 @@ impl Grid {
             f.set(RowFlags::DONE, true);
             f.set(RowFlags::FAILED, failed);
         }
-        l.checked_sub(top)
+        Some(l.checked_sub(self.len - self.rows))
+    }
+
+    /// Lines of hot history and screen.
+    pub(crate) fn lines(&self) -> usize {
+        self.len
     }
 
     #[inline]

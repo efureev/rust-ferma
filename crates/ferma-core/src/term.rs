@@ -422,9 +422,9 @@ impl Terminal {
 
     pub fn resize<S: Scrollback>(&mut self, cols: usize, rows: usize, sink: &mut S) {
         self.st.resize(cols.max(1), rows.max(1), sink);
-        // Rows were laid out again: the prompt being drawn has another number now.
-        if self.st.waiting_prompt.is_some() {
-            self.st.find_waiting_prompt();
+        // Rows were laid out again: the prompt has another number now.
+        if self.st.current_prompt.is_some() {
+            self.st.find_current_prompt();
         }
     }
 
@@ -659,13 +659,10 @@ struct State {
     /// FR-HIS-8: OSC 133;A came while a line waited to wrap; the prompt starts on the row
     /// its first character goes to.
     prompt_at_wrap: bool,
-    /// FR-HIS-8: the prompt of the command now typed was erased (ED, RIS): its C and D mark
-    /// nothing, rather than an older prompt above, until the next A.
-    marks_cut: bool,
-    /// FR-HIS-8: the absolute row of the prompt being drawn, from its A to its C: the shell
-    /// erases what is below or above it then. Found again from the rows after a reflow and a
-    /// restore (`find_waiting_prompt`).
-    waiting_prompt: Option<u64>,
+    /// FR-HIS-8: the absolute row of the prompt of the latest OSC 133;A on the primary
+    /// screen: C and D mark only that one. None when it was erased (ED, RIS) or its A came on
+    /// the alternate screen: then they mark nothing rather than an older prompt.
+    current_prompt: Option<u64>,
     /// Cell the last printable went to, for combining marks.
     last_cell: Option<(usize, usize)>,
     /// The previous codepoint was ZWJ: the next one joins the same cluster.
@@ -715,8 +712,7 @@ impl State {
             kitty: [KittyStack::default(); 2],
             last_char: None,
             prompt_at_wrap: false,
-            marks_cut: false,
-            waiting_prompt: None,
+            current_prompt: None,
             last_cell: None,
             join_next: false,
             compaction_cooldown: 0,
@@ -954,28 +950,41 @@ impl State {
         if new && event {
             self.events.push(Event::Prompt);
         }
-        self.waiting_prompt = self.cursor_abs();
+        self.current_prompt = self.cursor_abs();
     }
 
-    /// The prompt being drawn from the rows: the nearest prompt row at or above the cursor
-    /// on the screen, unless its command started already.
-    fn find_waiting_prompt(&mut self) {
-        self.waiting_prompt = None;
+    /// The current prompt from the rows, when its number is not known (a reflow, an older
+    /// snapshot): the nearest prompt row at or above the cursor.
+    fn find_current_prompt(&mut self) {
+        self.current_prompt = None;
         if self.alt.is_some() {
             return;
         }
-        let Some(y) = (0..=self.cur.y).rev().find(|&y| self.primary.vflags(y).contains(RowFlags::PROMPT)) else {
-            return;
-        };
-        let f = self.primary.vflags(y);
-        if !f.contains(RowFlags::DONE) && !f.contains(RowFlags::RUNNING) {
-            self.waiting_prompt = Some(self.primary.first_abs() + (self.primary.history_len() + y) as u64);
+        let from = self.primary.lines() - self.rows + self.cur.y;
+        if let Some(l) = (0..=from).rev().find(|&l| self.primary.flags(l).contains(RowFlags::PROMPT)) {
+            self.current_prompt = Some(self.primary.first_abs() + l as u64);
         }
     }
 
     /// The absolute row of the cursor on the primary screen.
     fn cursor_abs(&self) -> Option<u64> {
         self.alt.is_none().then(|| self.primary.first_abs() + (self.primary.history_len() + self.cur.y) as u64)
+    }
+
+    /// OSC 133;C and D: the command of the current prompt started or ended. Told only when
+    /// its mark changed: there is no current prompt, or it was told already.
+    fn mark_command(&mut self, end: Option<bool>) -> bool {
+        let Some(abs) = self.current_prompt.filter(|_| self.alt.is_none()) else { return false };
+        let Some(l) = abs.checked_sub(self.primary.first_abs()) else { return false };
+        match self.primary.mark_command(l as usize, end) {
+            None => false,
+            Some(row) => {
+                if let Some(y) = row {
+                    self.mark_dirty(y);
+                }
+                true
+            }
+        }
     }
 
     /// A prompt waiting for its row (`prompt_at_wrap`) gets the cursor's row: its first
@@ -1176,20 +1185,20 @@ impl State {
                 for r in y + 1..rows {
                     self.fill_row(r, 0, cols, fill);
                 }
-                self.forget_prompts(y + 1..rows, true);
+                self.forget_prompts(y + 1..rows);
             }
             1 => {
                 for r in 0..y {
                     self.fill_row(r, 0, cols, fill);
                 }
-                self.forget_prompts(0..y, true);
+                self.forget_prompts(0..y);
                 self.fill_row(y, 0, x + 1, fill);
             }
             2 => {
                 for r in 0..rows {
                     self.fill_row(r, 0, cols, fill);
                 }
-                self.forget_prompts(0..rows, false);
+                self.forget_prompts(0..rows);
             }
             3 if self.alt.is_none() => {
                 self.primary.clear_history();
@@ -1213,23 +1222,21 @@ impl State {
         prompt
     }
 
-    /// Rows `rows` of the screen were erased whole: their prompts are gone (FR-HIS-8). With
-    /// the cursor's row a prompt that stays (`keeps_cursor_row`: ED 0, ED 1), they were older
-    /// ones. Else they were the newest, so C and D of the command typed now must not reach an
-    /// older one.
-    fn forget_prompts(&mut self, rows: std::ops::Range<usize>, keeps_cursor_row: bool) {
-        let mut count = 0;
+    /// Rows `rows` of the screen were erased whole: their prompts are gone (FR-HIS-8). The
+    /// current prompt among them: they were the newest, and its command gets no mark. Else
+    /// they were older ones (a shell drew its prompt at the top and erased the rest).
+    fn forget_prompts(&mut self, rows: std::ops::Range<usize>) {
+        let first = self.alt.is_none().then(|| self.primary.first_abs() + self.primary.history_len() as u64);
+        let (mut count, mut newest) = (0, false);
         for y in rows {
-            count += usize::from(self.forget_marks(y));
+            if self.forget_marks(y) {
+                count += 1;
+                newest |= first.is_some_and(|f| self.current_prompt == Some(f + y as u64));
+            }
         }
         if count > 0 {
-            // Older ones only when the cursor's row is the prompt being drawn: an old prompt
-            // there (a program moved the cursor up) says nothing of the ones erased.
-            let newest =
-                !(keeps_cursor_row && self.waiting_prompt.is_some() && self.waiting_prompt == self.cursor_abs());
             if newest {
-                self.marks_cut = true;
-                self.waiting_prompt = None;
+                self.current_prompt = None;
             }
             self.events.push(Event::PromptsErased { count, newest });
         }
@@ -1240,7 +1247,7 @@ impl State {
         for y in 0..self.rows {
             self.fill_row(y, 0, self.cols, e);
         }
-        self.forget_prompts(0..self.rows, false);
+        self.forget_prompts(0..self.rows);
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
         self.cur.x = 0;
@@ -1461,11 +1468,10 @@ impl State {
         for y in 0..self.rows {
             self.fill_row(y, 0, self.cols, Cell::EMPTY);
         }
-        self.forget_prompts(0..self.rows, false);
-        self.waiting_prompt = None;
+        self.forget_prompts(0..self.rows);
+        self.current_prompt = None;
         if std::mem::take(&mut self.prompt_at_wrap) {
             // Its A came, its row never did.
-            self.marks_cut = true;
             self.events.push(Event::PromptsErased { count: 1, newest: true });
         }
         self.cur = Cursor::default();
@@ -1906,12 +1912,12 @@ impl State {
             b"133" => match params.get(1).and_then(|p| p.first()) {
                 Some(b'A') => {
                     self.place_prompt(false);
-                    self.marks_cut = false;
                     if self.cur.pending_wrap && self.modes.contains(Modes::AUTOWRAP) {
                         // Output filled its last row: the prompt starts on the next one. An A
                         // again before any character is the same prompt.
                         if !self.prompt_at_wrap {
                             self.prompt_at_wrap = true;
+                            self.current_prompt = None;
                             self.events.push(Event::Prompt);
                         }
                     } else {
@@ -1921,24 +1927,15 @@ impl State {
                 Some(b'C') => {
                     // A prompt that printed nothing yet: it is here.
                     self.place_prompt(true);
-                    self.waiting_prompt = None;
-                    if !self.marks_cut {
-                        let y = self.cur.y;
-                        if let Some(row) = self.grid_mut().mark_command(y, None) {
-                            self.mark_dirty(row);
-                        }
+                    if self.mark_command(None) {
                         self.events.push(Event::CommandStart);
                     }
                 }
                 Some(b'D') => {
                     self.place_prompt(true);
-                    if !self.marks_cut {
-                        let code =
-                            params.get(2).and_then(|p| std::str::from_utf8(p).ok()).and_then(|s| s.parse::<i32>().ok());
-                        let y = self.cur.y;
-                        if let Some(row) = self.grid_mut().mark_command(y, Some(code.is_some_and(|c| c != 0))) {
-                            self.mark_dirty(row);
-                        }
+                    let code =
+                        params.get(2).and_then(|p| std::str::from_utf8(p).ok()).and_then(|s| s.parse::<i32>().ok());
+                    if self.mark_command(Some(code.is_some_and(|c| c != 0))) {
                         self.events.push(Event::CommandEnd(code));
                     }
                 }

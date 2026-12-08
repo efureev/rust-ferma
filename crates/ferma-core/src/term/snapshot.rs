@@ -20,8 +20,8 @@ use crate::style::{Attrs, Color, ColorKind, Style, StyleId, UnderlineStyle};
 
 const MAGIC: &[u8; 4] = b"FRMS";
 /// Version of the snapshot layout; a newer core reads every older one. 2: the state of the
-/// command marks (FR-HIS-8) at the end.
-pub const SNAPSHOT_FORMAT: u8 = 2;
+/// command marks (FR-HIS-8) at the end; 3: with the row of the current prompt.
+pub const SNAPSHOT_FORMAT: u8 = 3;
 const FORMAT: u8 = SNAPSHOT_FORMAT;
 
 /// SGR that sets exactly `style`, starting from a reset.
@@ -309,8 +309,9 @@ impl Terminal {
         out.push(u8::from(st.join_next));
         // The held back start of a UTF-8 character.
         put_bytes(&mut out, &self.carry[..self.carry_len]);
-        // Format 2: a prompt waiting for its row, and C and D cut off by an erased prompt.
-        out.push(u8::from(st.prompt_at_wrap) | u8::from(st.marks_cut) << 1);
+        // Format 3: a prompt waiting for its row, and the row of the current prompt.
+        out.push(u8::from(st.prompt_at_wrap));
+        out.extend_from_slice(&st.current_prompt.unwrap_or(u64::MAX).to_le_bytes());
         out
     }
 
@@ -366,6 +367,7 @@ impl Terminal {
         let join_next = r.u8()? != 0;
         let carry = r.bytes()?.to_vec();
         let marks = if format >= 2 { r.u8()? } else { 0 };
+        let current = if format >= 3 { Some(r.u64()?) } else { None };
 
         // The pen goes last: the pens of the saved cursors were set on the way.
         let pen = {
@@ -392,8 +394,11 @@ impl Terminal {
         st.last_cell = last_cell.filter(|&(x, y)| x < cols && y < rows);
         st.join_next = join_next;
         st.prompt_at_wrap = marks & 1 != 0;
-        st.marks_cut = marks & 2 != 0;
-        st.find_waiting_prompt();
+        match current {
+            Some(abs) => st.current_prompt = (abs != u64::MAX).then_some(abs),
+            // An older snapshot: from the rows.
+            None => st.find_current_prompt(),
+        }
         st.responses.clear();
         st.events.clear();
         st.dirty_all();
