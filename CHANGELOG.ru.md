@@ -9,12 +9,15 @@
 
 ## [Unreleased]
 
+## [0.1.8] — 2026-12-08
+
 ### Добавлено
 
-- **Обновления** (FR-UPD-1): при запуске и затем раз в сутки Ferma ищет новый выпуск и предлагает его внизу окна: Update или Skip This
-  Version. Update скачивает его, проверяет подпись и ставит на место; вкладки и их программы продолжают работать. После
-  Skip This Version тишина до следующей версии. Проверка идёт в отдельной маленькой программе с низким приоритетом и
-  это единственный сетевой запрос Ferma; `updates.check = false` (Settings → Notifications) её выключает.
+- **Обновления** (FR-UPD-1): при запуске и затем раз в сутки Ferma ищет новый выпуск и предлагает его внизу окна:
+  Update или Skip This Version. Update скачивает его, проверяет нотаризацию Apple и подпись тем же Developer ID и ставит
+  на место; вкладки и их программы продолжают работать. После Skip This Version тишина до следующей версии. Проверка
+  идёт в отдельной маленькой программе с низким приоритетом и это единственный сетевой запрос Ferma;
+  `updates.check = false` (Settings → Notifications) её выключает.
 
 ## [0.1.7] — 2026-12-08
 
@@ -115,7 +118,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.8
 [0.1.7]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.7
 [0.1.6]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.6
 [0.1.5]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.5

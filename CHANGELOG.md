@@ -9,12 +9,15 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.8] — 2026-12-08
+
 ### Added
 
-- **Updates** (FR-UPD-1): at start and then once a day Ferma looks for a new release and offers it at the bottom of the window: Update or
-  Skip This Version. Update downloads it, checks the signature and puts it in place; the tabs and their programs go on.
-  Skip This Version is quiet until the next one. The check runs in a small program of its own at a low priority and is
-  the only network request of Ferma; `updates.check = false` (Settings → Notifications) turns it off.
+- **Updates** (FR-UPD-1): at start and then once a day Ferma looks for a new release and offers it at the bottom of the
+  window: Update or Skip This Version. Update downloads it, checks that Apple notarized it and that it is signed with the
+  same Developer ID, and puts it in place; the tabs and their programs go on. Skip This Version is quiet until the next
+  one. The check runs in a small program of its own at a low priority and is the only network request of Ferma;
+  `updates.check = false` (Settings → Notifications) turns it off.
 
 ## [0.1.7] — 2026-12-08
 
@@ -116,7 +119,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.8
 [0.1.7]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.7
 [0.1.6]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.6
 [0.1.5]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.5
