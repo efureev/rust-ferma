@@ -86,7 +86,7 @@ description: Проверка Ferma своими глазами перед «г�
    приложения, как смена в системе (системные настройки не трогаются). Готово, когда окно и ответ OSC 11 программы,
    спросившей после переключения, сменили тему.
 5. Несколько окон: `FERMA_DEBUG_ACTIONS` — строки new_window, new_tab, move_tab, merge, close <номер>, key (окно в
-   фокус, как щелчком: для замеров мигания), по одной в
+   фокус, как щелчком: для замеров мигания), settings (окно настроек), по одной в
    секунду, через те же вызовы, что меню. Снимки окон: x.png, x-1.png, x-2.png. Готово, когда `fermactl list`
    показывает те же сессии (перенос и закрытие ничего не завершают и не запускают лишнего), после перезапуска
    приложения возвращаются все окна, а `daemon.clients` в `fermactl stats` равно числу живых окон плюс один.
@@ -114,6 +114,8 @@ description: Проверка Ferma своими глазами перед «г�
 ## Скорость и память
 
 Правка, которая меняет скорость или память, показывает числа до и после (CLAUDE.md, «Замер вместо слов»).
+Сначала `uptime`: load average ниже 3, и после тестов не осталось сирот (`ps -Ao ppid,etime,command | awk '$1==1'`);
+на занятом Mac разница «до/после» тонет в разбросе.
 
 1. **Без окна.** `/usr/bin/time -l target/release/examples/throughput <файл> none|history 120x40` (сборка:
    `cargo build --release -p ferma-history --example throughput`): МБ/с и `peak memory footprint`. Файл —
@@ -125,7 +127,11 @@ description: Проверка Ferma своими глазами перед «г�
    (docs/testing.md, 2.2). «До» — тот же стенд на старом коммите: `git worktree add <scratchpad>/before <коммит>`,
    там `scripts/bundle.sh`, затем `bench.py ferma --ferma-app <scratchpad>/before/target/Ferma.app`. Гоняй «до» и
    «после» по очереди, по два раза: разброс между часами — до 25%. Готово, когда обе пары записаны в 2.1.
-4. **Память по частям.** `vmmap -summary <pid>`: «Malloc Small (empty)» — свободная память, которую держит
+4. **Запуск и отклик (NFR-PERF-8).** `scripts/bench-terminals/startup.py ferma ferma=<scratchpad>/before/target/Ferma.app appkit`
+   — обе сборки и пустое окно AppKit по очереди: окно на экране, первый кадр, новая вкладка, окно настроек, новое
+   окно (метки `FERMA_DEBUG_TIMING=1`: миллисекунды от старта процесса в stderr; `FERMA_DEBUG_ACTIONS` понимает и
+   `settings`). Готово, когда медианы не хуже прежних, а footprint окна в покое через 15 с не вырос.
+5. **Память по частям.** `vmmap -summary <pid>`: «Malloc Small (empty)» — свободная память, которую держит
    распределитель (выделение в одном потоке и освобождение в другом её копит); «owned unmapped (graphics)» у окна —
    память драйвера Metal, пока окно рисует, в простое она становится освобождаемой и уходит из footprint.
    `heap <pid>` — живые объекты. Пик `fermad` против NFR-MEM-4 — `vmmap -summary`, строка «Physical footprint
