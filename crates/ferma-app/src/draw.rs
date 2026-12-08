@@ -676,6 +676,59 @@ pub fn word_at(m: &Mirror, y: usize, x: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_chip_says_what_goes_on_in_the_background_and_fits_the_bar() {
+        // FR-TAB-13.
+        assert_eq!(Chip::new(0, 0, 0, 200), None, "nothing in the background: no chip");
+        let wide = Chip::new(3, 1, 2, 200).unwrap();
+        assert_eq!((wide.mark, wide.text.as_str()), ("◆", "3 in background · 1 waiting"));
+        assert_eq!(wide.waiting_from, Some("3 in background".chars().count() + 1));
+        assert_eq!(wide.color, WAITING);
+        let working = Chip::new(2, 0, 2, 200).unwrap();
+        assert_eq!((working.mark, working.text.as_str(), working.waiting_from), ("●", "2 in background", None));
+        let idle = Chip::new(1, 0, 0, 200).unwrap();
+        assert_eq!(idle.mark, "○");
+        let narrow = Chip::new(3, 1, 0, 60).unwrap();
+        assert_eq!((narrow.text.as_str(), narrow.waiting_from), ("3", None), "a narrow bar: the number alone");
+        assert!(wide.cells() <= 200 / 3);
+    }
+
+    #[test]
+    fn the_chip_ends_at_the_right_edge_of_the_bar() {
+        let l = Layout {
+            width: 1000.0,
+            height: 600.0,
+            pad: 10.0,
+            cell_w: 10.0,
+            cell_h: 20.0,
+            bar_h: 30.0,
+            cols: 98,
+            rows: 28,
+        };
+        let c = Chip::new(3, 0, 1, 98).unwrap();
+        let (x0, x1) = chip_span(&l, &c);
+        assert_eq!(x1, 990.0, "the right edge of the last cell before the padding");
+        assert_eq!(x1 - x0, c.cells() as f32 * 10.0);
+    }
+
+    use super::*;
+
+    fn mirror_of(bytes: &[u8], cols: usize, rows: usize) -> Mirror {
+        use ferma_core::{Config as TermConfig, NoScrollback, Terminal};
+        use ferma_proto::{FrameReader, Msg, TableMark, ViewInfo, encode_screen};
+        let mut t = Terminal::new(cols, rows, TermConfig::default());
+        t.advance(bytes, &mut NoScrollback);
+        let mut out = Vec::new();
+        encode_screen(&mut out, 1, &t, 0, ViewInfo::hot(&t, 0), 0..0, true, &mut TableMark::default());
+        let mut reader = FrameReader::default();
+        reader.read_from(&mut &out[..]).unwrap();
+        let (kind, payload) = reader.next_frame().unwrap().unwrap();
+        let Msg::Screen(u) = Msg::decode(kind, payload).unwrap() else { panic!() };
+        let mut m = Mirror::default();
+        m.apply(&u).unwrap();
+        m
+    }
+
+    #[test]
     fn the_blinking_cursor_layer_shows_what_the_frame_would() {
         // FR-VT-11, NFR-IDLE-2: the layer's picture and place match draw()'s cursor.
         let t = Theme::from_config(&ferma_config::Config::default());

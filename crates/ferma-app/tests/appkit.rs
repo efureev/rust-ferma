@@ -159,6 +159,17 @@ const SCENARIOS: &[Scenario] = &[
         steps: closed_during_an_install_stays_closed_until_its_outcome,
     },
     Scenario {
+        name: "background_sessions_show_in_a_chip_and_open_here",
+        config: "",
+        steps: background_sessions_show_in_a_chip_and_open_here,
+    },
+    Scenario {
+        name: "the_dock_and_the_menu_bar_list_what_works",
+        config: "menu_bar_icon = true\n",
+        steps: the_dock_and_the_menu_bar_list_what_works,
+    },
+    Scenario { name: "no_menu_bar_item_unless_asked", config: "", steps: no_menu_bar_item_unless_asked },
+    Scenario {
         name: "no_check_when_updates_are_off",
         config: "updates.check = false\n",
         steps: no_check_when_updates_are_off,
@@ -1019,6 +1030,104 @@ fn a_failed_swap_is_told_at_the_next_start() -> Vec<Step> {
             update::check();
         }),
         until("the offer takes its place", || buttons().contains(&"Update".to_string())),
+    ]
+}
+
+fn chip() -> Option<(String, f32, f32)> {
+    shown().first().and_then(|w| w.chip.clone())
+}
+
+fn background_sessions_show_in_a_chip_and_open_here() -> Vec<Step> {
+    // FR-TAB-13: a window kept in the background shows in the other window's tab bar; its
+    // menu lists the session, and Open Here brings it into this window.
+    use ferma_app::platform::overview;
+    thread_local! {
+        static FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    let second = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let (s0, s1, s2, s3) = (second.clone(), second.clone(), second.clone(), second.clone());
+    vec![
+        until("the first window", || shown().len() == 1 && tabs().len() == 1),
+        check("no chip with nothing in the background", || chip().is_none()),
+        act("a second tab", || app::later(|a| a.new_tab())),
+        until("two tabs", || tabs().len() == 2),
+        act("into a window of its own", move || {
+            s1.set(tabs()[1]);
+            app::later(|a| a.move_tab_to_new_window());
+        }),
+        until("two windows", || shown().len() == 2),
+        act("that window kept in the background", || {
+            let w = shown().iter().find(|w| w.tabs.len() == 1 && w.wid != 0).map(|w| w.wid).unwrap();
+            app::with_window(w, |a| a.hide_window());
+        }),
+        until("the chip says so", || shown().len() == 1 && chip().is_some_and(|c| c.0 == "○ 1 in background")),
+        check("at the right end of the bar", || {
+            let w = &shown()[0];
+            chip().is_some_and(|(_, x0, x1)| x0 > w.bar.last().map_or(0.0, |b| b.2) && x1 <= w.frame.0)
+        }),
+        pause(600),
+        act("the hidden session gets to work", move || {
+            FRAMES.set(shown()[0].frames);
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            let bytes = b"while true; do echo x; sleep 0.2; done\n";
+            c.send(&ferma_proto::Msg::Input { session: s0.get(), bytes }).unwrap();
+        }),
+        until("the chip says it works", || chip().is_some_and(|c| c.0 == "● 1 in background")),
+        check("and this window drew no frame for it: the chip is a layer of its own", || {
+            shown()[0].frames == FRAMES.get()
+        }),
+        act("a click on the chip", || {
+            let (_, x0, x1) = chip().unwrap();
+            let y = shown()[0].bar_h / 2.0;
+            click(wid(), (x0 + x1) / 2.0, y, 1);
+        }),
+        until("its menu lists the session", move || {
+            let m = overview::last_menu();
+            m.first().is_some_and(|h| h == "In Background — 1")
+                && m.get(1).is_some_and(|i| i.starts_with("●  ") && i.ends_with("· working"))
+                && m.last().is_some_and(|l| l == "Show Background Windows")
+                && s2.get() != 0
+        }),
+        act("Open Here", move || overview_open_here(s3.get())),
+        until("the session is here, in front, and the chip gone", move || {
+            let w = &shown()[0];
+            shown().len() == 1 && w.tabs.len() == 2 && w.active == second.get() && w.chip.is_none()
+        }),
+    ]
+}
+
+fn overview_open_here(session: u32) {
+    app::open_here(wid(), session);
+}
+
+fn the_dock_and_the_menu_bar_list_what_works() -> Vec<Step> {
+    // FR-AG-9: a session at work is in the Dock menu, and in the menu bar item when the
+    // setting asks for it; with nothing at work neither lists anything.
+    use ferma_app::platform::overview;
+    vec![
+        until("the prompt", prompt),
+        act("output that goes on", || type_text("while true; do echo x; sleep 0.2; done\n")),
+        until("the menu bar item counts it", || overview::status_title().as_deref() == Some(" 1")),
+        act("the Dock menu opens", || {
+            let _ = overview::dock_menu();
+        }),
+        check("it lists the session under Working", || {
+            let m = overview::last_menu();
+            m.first().is_some_and(|h| h == "Working") && m.get(1).is_some_and(|i| i.starts_with("●  "))
+        }),
+    ]
+}
+
+fn no_menu_bar_item_unless_asked() -> Vec<Step> {
+    // FR-AG-9: menu_bar_icon is off by default: work shows in the Dock menu only.
+    use ferma_app::platform::overview;
+    vec![
+        until("the prompt", prompt),
+        act("output that goes on", || type_text("while true; do echo x; sleep 0.2; done\n")),
+        until("the Dock menu has it", || overview::dock_menu().is_some()),
+        pause(300),
+        check("no menu bar item", || overview::status_title().is_none()),
     ]
 }
 

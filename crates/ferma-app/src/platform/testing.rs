@@ -62,6 +62,8 @@ fn finish(code: i32) -> ! {
 pub fn drive(steps: Vec<Step>) {
     // A quit is what some scenarios wait for; it must not end the test process.
     app::hold_quit();
+    // A menu that opens tracks the mouse until it closes: the scenarios look at it instead.
+    super::overview::hold_menus();
     DRIVER.with(|d| *d.borrow_mut() = Some(Driver { steps: steps.into(), since: Instant::now() }));
     let block = block2::RcBlock::new(|_| tick());
     // SAFETY: the block captures nothing, and the timer is added to the main run loop
