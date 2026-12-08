@@ -68,6 +68,15 @@ description: Проверка Ferma своими глазами перед «г�
    «Универсальным доступом»), снимки `screencapture -l` на каждом шаге, открыть узкий. Широкие до и после
    сравнить попиксельно, а не `cmp`: значок статуса вкладки меняется, когда оболочка перерисовывает приглашение
    по SIGWINCH, текст — нет.
+8. Обновление (FR-UPD-1) от начала до конца. Собери выпуск-«новинку» с версией выше текущей (временно поменяй
+   `version` в Cargo.toml, `SIGN_ID=… NOTARY_PROFILE=ferma scripts/bundle.sh`, верни версию), положи zip, его
+   `.sha256` и `latest.json` в формате ответа GitHub в папку scratchpad и раздай `python3 -m http.server`. Текущую
+   сборку подписи Developer ID скопируй `ditto` в scratchpad (не в /Applications). Запусти её окно с
+   `FERMA_SOCKET`, `FERMA_CONFIG`, `FERMA_UPDATE_API=<адрес latest.json>`, `FERMA_UPDATE_NO_LAUNCH=1` и
+   `FERMA_DEBUG_ACTIONS` с `update_check` и `update_install`; до этого `fermactl new` с долгой командой. Проверь:
+   версия в Info.plist новая, рядом нет `.Ferma-*.app`, строка «updated» в `~/Library/Logs/Ferma/ferma-update.log`,
+   а новое окно с тем же сокетом показывает ту же сессию (`fermactl list`). Сообщения — `FERMA_DEBUG_SNAPSHOT`:
+   предложение с Update и Skip This Version, ошибка с Release Page (испорти `.sha256`).
 
 ## Окно настроек
 
