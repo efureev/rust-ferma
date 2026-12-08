@@ -1088,6 +1088,8 @@ mod tests {
             idle_after: 12.0,
             notifications: false,
             notify_interval: 0.0,
+            update_check: false,
+            menu_bar_icon: true,
             ..Config::default()
         };
         c.colors.foreground = Some([1, 2, 3]);

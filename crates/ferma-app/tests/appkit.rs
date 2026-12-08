@@ -196,6 +196,7 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: a_hidden_window_whose_sessions_are_lost_goes,
     },
+    Scenario { name: "two_windows_start_fermad_at_once", config: "", steps: two_windows_start_fermad_at_once },
     Scenario {
         name: "no_check_when_updates_are_off",
         config: "updates.check = false\n",
@@ -1123,12 +1124,13 @@ fn background_sessions_show_in_a_chip_and_open_here() -> Vec<Step> {
         }),
         // The first BEL (at 1 s) makes the session wait: the chip's text grows and moves
         // the tabs (one frame). The second (at 4 s) rings in the same state.
-        pause(2500),
+        until("the first BEL heard: it waits", || chip().is_some_and(|c| c.0.contains("1 waiting"))),
+        pause(300),
         act("as it is before the second BEL", || {
             FRAMES.set(shown()[0].frames);
             CHIP.with(|c| *c.borrow_mut() = chip().map(|c| c.0));
         }),
-        pause(3000),
+        pause(3500),
         check("the second BEL drew no frame here", || {
             shown()[0].frames == FRAMES.get() && CHIP.with(|c| c.borrow().clone()) == chip().map(|c| c.0)
         }),
@@ -1376,7 +1378,11 @@ fn a_hidden_window_whose_sessions_are_lost_goes() -> Vec<Step> {
             let ok = std::process::Command::new("/usr/bin/pkill").args(["-9", "-f", &pattern]).status().unwrap();
             assert!(ok.success(), "no fermad to stop");
         }),
-        until("no chip: of a window without fermad nothing true is known", || chip().is_none()),
+        Step::Until(
+            "no chip once they gave up: of a window without fermad nothing true is known".into(),
+            Box::new(|| chip().is_none()),
+            Duration::from_secs(20),
+        ),
         Step::Until(
             "both windows gave up on fermad, the front one offers to start it".into(),
             Box::new(|| {
@@ -1385,8 +1391,9 @@ fn a_hidden_window_whose_sessions_are_lost_goes() -> Vec<Step> {
             }),
             Duration::from_secs(20),
         ),
-        act("Start fermad", || {
+        act("Start fermad, clicked twice", || {
             let (x, y) = banner_button("Start fermad").unwrap();
+            click(wid(), x, y, 1);
             click(wid(), x, y, 1);
         }),
         Step::Until(
@@ -1394,8 +1401,61 @@ fn a_hidden_window_whose_sessions_are_lost_goes() -> Vec<Step> {
             Box::new(|| app::seen().len() == 1 && shown().len() == 1 && shown()[0].tabs.len() == 1 && chip().is_none()),
             Duration::from_secs(20),
         ),
+        pause(1000),
+        check("one connection: the second click started no second shell", || daemon_counter("daemon.sessions") == 1),
     ]);
     steps
+}
+
+fn two_windows_start_fermad_at_once() -> Vec<Step> {
+    // After a crash Start fermad in two windows at once: each window connects once (one
+    // shell each), none twice.
+    vec![
+        until("the first window", || shown().len() == 1 && tabs().len() == 1),
+        act("New Window", || app::open_new_window(0)),
+        until("two windows", || shown().len() == 2 && shown().iter().all(|w| w.tabs.len() == 1)),
+        act("fermad crashes", || {
+            let pattern = format!("fermad --socket {}", ferma_client::socket_path().display());
+            assert!(
+                std::process::Command::new("/usr/bin/pkill").args(["-9", "-f", &pattern]).status().unwrap().success()
+            );
+        }),
+        Step::Until(
+            "both offer to start it".into(),
+            Box::new(|| {
+                shown().len() == 2 && shown().iter().all(|w| w.banner_buttons.iter().any(|b| b.0 == "Start fermad"))
+            }),
+            Duration::from_secs(20),
+        ),
+        act("Start fermad in both at once", || {
+            for w in shown() {
+                app::with_window(w.wid, |a| a.banner_action(ferma_app::draw::BannerAction::StartFermad));
+            }
+        }),
+        Step::Until(
+            "both connected again".into(),
+            Box::new(|| shown().iter().all(|w| w.banner.is_none() && w.tabs.len() == 1)),
+            Duration::from_secs(20),
+        ),
+        pause(1000),
+        check("one shell a window: none connected twice", || daemon_counter("daemon.sessions") == 2),
+    ]
+}
+
+fn daemon_counter(name: &str) -> u64 {
+    let Ok(mut c) = ferma_client::Conn::connect(&ferma_client::socket_path()) else { return u64::MAX };
+    if c.hello(ferma_proto::ClientKind::Ctl).is_err() || c.send(&ferma_proto::Msg::Stats).is_err() {
+        return u64::MAX;
+    }
+    loop {
+        match c.recv() {
+            Ok(ferma_proto::Msg::Counters(l)) => {
+                return l.counters().flatten().find(|(k, _)| *k == name).map_or(u64::MAX, |(_, v)| v);
+            }
+            Ok(_) => {}
+            Err(_) => return u64::MAX,
+        }
+    }
 }
 
 fn no_menu_bar_item_unless_asked() -> Vec<Step> {
