@@ -11,7 +11,9 @@ Notifications. Изменения действуют без перезапуск
 ```toml
 font = "Monaco"
 font_size = 12
-theme = "dark"              # "light" или "system" — как в macOS
+theme = "dark"              # тема из списка ниже или "system" — как в macOS
+dark_theme = "dark"         # темы, которые "system" берёт в тёмном и в светлом оформлении
+light_theme = "light"
 option_as_meta = "left"     # "right", "both", "none"
 command = []                # команда новых вкладок, по умолчанию login-шелл
 editor = ""                 # Cmd+щелчок по пути, чьё приложение по умолчанию не просто показывает файл; пусто — текстовый редактор по умолчанию
@@ -35,6 +37,39 @@ idle_after = 5              # тишина, после которой сесси
 [colors]
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
+
+## Темы
+
+Settings → Appearance → Theme или `theme =` в файле. Смена действует сразу, без перезапуска.
+
+| `theme =` | Название | |
+|---|---|---|
+| `dark` | Ferma Dark | Мягкие цвета для текста на тёмном фоне; по умолчанию |
+| `light` | Ferma Light | То же на светлом фоне |
+| `classic` | Classic | Цвета xterm на чёрном: mc, dialog и другие программы, которые красят фон базовыми цветами, выглядят как задумано |
+| `solarized-dark`, `solarized-light` | Solarized Dark, Solarized Light | В светлой текст — base01: base00 не дотягивает до контраста ниже |
+| `dracula` | Dracula | |
+| `nord` | Nord | |
+| `gruvbox-dark`, `gruvbox-light` | Gruvbox Dark, Gruvbox Light | |
+| `tokyo-night` | Tokyo Night | |
+| `catppuccin-mocha`, `catppuccin-latte` | Catppuccin Mocha, Catppuccin Latte | |
+
+Текст на фоне каждой встроенной темы держит контраст WCAG AA (4,5:1). 16 цветов у каждой темы свои: тема, где это мягкие
+цвета для текста (Ferma Dark, Gruvbox Light), показывает программы, которые красят ими фон, например mc, иначе, чем
+терминал с цветами xterm. Для таких программ — Classic.
+
+**Свои темы.** Settings → Appearance → Import Theme… берёт пресет цветов iTerm2 (`.itermcolors`) или тему Alacritty
+(`.toml`) и делает её текущей. Файл копируется в `~/.config/ferma/themes/` (рядом с файлом настроек) и называется по
+нему: `theme = "Night Owl"` для `Night Owl.toml`. Файл, положенный туда руками, тоже попадает в список. Имя встроенной темы
+(без учёта регистра), «system» или «Match System» получает « (imported)»; файл с таким именем, положенный руками, в
+список не попадает. Импорт темы с именем, которое уже есть, заменяет её, в том числе в другом формате, и сразу
+применяется: изменённый файл темы действует после повторного импорта. Из файла Ferma берёт 16 цветов, текст, фон,
+курсор и выделение; яркий цвет, которого нет, — обычный, курсора нет — цвет текста. Цвета Display P3 из `.itermcolors`
+переводятся в sRGB, другие цветовые пространства считаются sRGB; пресет только с цветами «(Dark)» и «(Light)» даёт
+тёмные. Таблицы Alacritty можно писать как `[colors.primary]`, `primary.background =` или `primary = { … }`.
+
+**Цвета поверх темы.** `[colors]` задаёт отдельные цвета поверх любой темы: `background`, `foreground`, `cursor`,
+`selection`, `color0` … `color15` (Settings → Colors; Use Theme Colors возвращает цвета темы).
 
 ## Ссылки и пути
 

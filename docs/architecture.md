@@ -418,7 +418,12 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
   with a wrong value keeps the value in force (`ferma_config::load_over`) and the window shows a warning; while the file
   has any warning, limits for all tabs do not get smaller.
   `--idle-after` and `--kill-grace` on the command line win over the file.
-- **Theme after the system** (FR-CFG-4): `theme = "system"` is resolved to dark or light by the window from
+- **Themes** (FR-CFG-2): the gallery and the reading of `.itermcolors` files and Alacritty themes from the `themes`
+  folder next to the settings file are `ferma_config::themes`, shared by the window and `fermad`;
+  `Config::theme_colors` puts `[colors]` over the theme. The window derives the tab bar colours from the theme's
+  background. "Import Theme…" is an `NSOpenPanel` sheet over the settings window: a file that reads as a theme is
+  copied into the folder and becomes the theme in force.
+- **Theme after the system** (FR-CFG-4): `theme = "system"` is resolved to `dark_theme` or `light_theme` by the window from
   `NSApp.effectiveAppearance`, again on `viewDidChangeEffectiveAppearance`. `fermad` cannot see the appearance: the
   window sends `Appearance { dark }` at start and on every change, and `fermad` recomputes the colours it reports to
   programs (OSC 10/11/12), running sessions included. Until a window tells it, `fermad` takes dark.

@@ -16,6 +16,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use crate::theme::Theme;
+use ferma_config::themes::ThemeEntry;
 use ferma_config::{Config, OptionAsMeta, ThemeName};
 
 use super::app;
@@ -96,6 +97,11 @@ define_class!(
             app::later_settings(|a| a.settings_theme_colors());
         }
 
+        #[unsafe(method(importTheme:))]
+        fn importTheme(&self, _sender: Option<&AnyObject>) {
+            app::later_settings(|a| a.settings_import_theme());
+        }
+
         #[unsafe(method(openFile:))]
         fn openFile(&self, _sender: Option<&AnyObject>) {
             app::later_settings(|a| a.settings_open_file());
@@ -131,6 +137,8 @@ pub struct SettingsWindow {
     switcher: Retained<NSSegmentedControl>,
     _target: Retained<Target>,
     theme: Retained<NSPopUpButton>,
+    /// The themes the theme list shows, in its order; "Match System" comes after them.
+    themes: Vec<ThemeEntry>,
     font: Retained<NSPopUpButton>,
     fonts: Vec<String>,
     /// The system appearance is dark: colour wells show the colours in force.
@@ -375,7 +383,9 @@ impl SettingsWindow {
 
         let mut panes = PANES.iter().map(|_| Rows { mtm, pane: Pane::new(mtm), target: &target, y: 18.0 });
         let mut r = panes.next().unwrap();
-        let theme = r.popup("Theme:", &["Dark", "Light", "Match System"]);
+        let theme = r.popup("Theme:", &[]);
+        r.button("Import Theme…", sel!(importTheme:));
+        r.note("An iTerm2 colour preset (.itermcolors) or an Alacritty theme (.toml).");
         let fonts = monospaced_families(&config.font);
         let names: Vec<&str> = fonts.iter().map(String::as_str).collect();
         let font = r.popup("Font:", &names);
@@ -476,6 +486,7 @@ impl SettingsWindow {
             switcher,
             _target: target,
             theme,
+            themes: Vec::new(),
             font,
             fonts,
             extra_font: None,
@@ -548,15 +559,31 @@ impl SettingsWindow {
         self.window.performClose(None);
     }
 
+    /// The theme list again: the gallery, the files of the `themes` folder (one may have
+    /// come since), then "Match System".
+    fn fill_themes(&mut self) {
+        let themes = ferma_config::themes::list();
+        if themes == self.themes {
+            return;
+        }
+        self.theme.removeAllItems();
+        for t in &themes {
+            self.theme.addItemWithTitle(&NSString::from_str(&t.name));
+        }
+        self.theme.addItemWithTitle(&NSString::from_str("Match System"));
+        self.themes = themes;
+    }
+
     /// Puts the settings into the controls (on open, after a save, after an outside edit).
     pub fn show_values(&mut self, c: &Config) {
         let values: std::collections::HashMap<String, Option<String>> = ferma_config::entries(c).into_iter().collect();
         let number = |key: &str| values.get(key).cloned().flatten().unwrap_or_default();
-        self.theme.selectItemAtIndex(match c.theme {
-            ThemeName::Dark => 0,
-            ThemeName::Light => 1,
-            ThemeName::System => 2,
-        });
+        self.fill_themes();
+        let at = match &c.theme {
+            ThemeName::System => self.themes.len(),
+            t => self.themes.iter().position(|e| e.id == t.id()).unwrap_or(0),
+        };
+        self.theme.selectItemAtIndex(at as isize);
         // A font set in the file but missing from the list joins it, in order: the next
         // change elsewhere in the window must not put the old font back. Only the
         // latest such font stays.
@@ -611,10 +638,10 @@ impl SettingsWindow {
     /// The settings the controls show, or the keys whose text the file would not accept.
     pub fn read(&self, current: &Config) -> Result<Config, Vec<&'static str>> {
         let mut c = current.clone();
-        c.theme = match self.theme.indexOfSelectedItem() {
-            1 => ThemeName::Light,
-            2 => ThemeName::System,
-            _ => ThemeName::Dark,
+        let at = usize::try_from(self.theme.indexOfSelectedItem()).unwrap_or(0);
+        c.theme = match self.themes.get(at) {
+            None => ThemeName::System,
+            Some(e) => ThemeName::from_id(&e.id).unwrap_or(ThemeName::Dark),
         };
         if let Some(f) = usize::try_from(self.font.indexOfSelectedItem()).ok().and_then(|i| self.fonts.get(i)) {
             c.font = f.clone();

@@ -88,8 +88,8 @@ fermactl attach 2                           # посмотреть сессию 
 
 ## Настройки
 
-Ferma → Settings… (Cmd+,) или `~/.config/ferma/config.toml` руками; изменения действуют без перезапуска. Все ключи,
-сочетания `[keys]` и то, какие пути и URL в выводе открываются по Cmd+щелчку, — [docs/settings.ru.md](docs/settings.ru.md).
+Ferma → Settings… (Cmd+,) или `~/.config/ferma/config.toml` руками; изменения действуют без перезапуска. Все ключи, темы
+(Classic для mc, импорт тем iTerm2 и Alacritty), сочетания `[keys]` и то, какие пути и URL в выводе открываются по Cmd+щелчку, — [docs/settings.ru.md](docs/settings.ru.md).
 
 ## Документация
 

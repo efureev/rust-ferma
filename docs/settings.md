@@ -11,7 +11,9 @@ The file, every key is optional:
 ```toml
 font = "Monaco"
 font_size = 12
-theme = "dark"              # "light", or "system" to follow macOS
+theme = "dark"              # a theme below, or "system" to follow macOS
+dark_theme = "dark"         # the themes "system" takes in the dark and in the light appearance
+light_theme = "light"
 option_as_meta = "left"     # "right", "both", "none"
 command = []                # command for new tabs, the login shell by default
 editor = ""                 # Cmd+click on a path whose default app would not just show it; empty: the default text editor
@@ -35,6 +37,40 @@ idle_after = 5              # silence after which a session counts as idle
 [colors]
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
+
+## Themes
+
+Settings → Appearance → Theme, or `theme =` in the file. The change applies at once, without a restart.
+
+| `theme =` | Name | |
+|---|---|---|
+| `dark` | Ferma Dark | Soft colours for text on a dark background; the default |
+| `light` | Ferma Light | The same on a light background |
+| `classic` | Classic | The colours of xterm on black: mc, dialog and other programs that paint backgrounds with the basic colours look as they were made to |
+| `solarized-dark`, `solarized-light` | Solarized Dark, Solarized Light | The light one takes base01 for text: base00 falls short of the contrast below |
+| `dracula` | Dracula | |
+| `nord` | Nord | |
+| `gruvbox-dark`, `gruvbox-light` | Gruvbox Dark, Gruvbox Light | |
+| `tokyo-night` | Tokyo Night | |
+| `catppuccin-mocha`, `catppuccin-latte` | Catppuccin Mocha, Catppuccin Latte | |
+
+Text on the background of every built-in theme keeps WCAG AA contrast (4.5:1). The 16 colours are each theme's own: a
+theme that makes them soft colours for text (Ferma Dark, Gruvbox Light) shows programs that paint backgrounds with them,
+such as mc, otherwise than a terminal with the colours of xterm. For those programs take Classic.
+
+**Your own themes.** Settings → Appearance → Import Theme… takes an iTerm2 colour preset (`.itermcolors`) or an
+Alacritty theme (`.toml`) and makes it the theme in force. The file is copied into `~/.config/ferma/themes/` (next to the
+settings file) and is named after it: `theme = "Night Owl"` for `Night Owl.toml`. A file put there by hand joins the list
+too. A name a built-in theme already has (letter case aside), "system" or "Match System" gets " (imported)"; a file
+with such a name put there by hand is not listed. Importing a theme of a name already there replaces it, also in the
+other format, and applies at once: an edited theme file takes effect when imported again. Ferma reads from such a file
+the 16 colours, text, background, cursor and selection; a bright colour left out is the normal one, a missing cursor is
+the text colour. Display P3 colours of an `.itermcolors` file are converted to sRGB, other colour spaces taken as
+sRGB; a preset with only "(Dark)" and "(Light)" colours gives its dark ones. Alacritty tables may be written as
+`[colors.primary]`, `primary.background =` or `primary = { … }`.
+
+**Colours over a theme.** `[colors]` sets single colours over any theme: `background`, `foreground`, `cursor`,
+`selection`, `color0` … `color15` (Settings → Colors; Use Theme Colors brings the theme's back).
 
 ## Links and paths
 

@@ -1953,6 +1953,64 @@ impl App {
         self.save_settings(c);
     }
 
+    /// Settings → Import Theme… (FR-CFG-2): a sheet to pick an .itermcolors or Alacritty
+    /// .toml file; it goes into the `themes` folder and becomes the theme in force.
+    pub fn settings_import_theme(&mut self) {
+        let Some(w) = &self.settings else { return };
+        let panel = objc2_app_kit::NSOpenPanel::openPanel(self.mtm);
+        panel.setCanChooseFiles(true);
+        panel.setCanChooseDirectories(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setMessage(Some(&NSString::from_str(
+            "Choose an iTerm2 colour preset (.itermcolors) or an Alacritty theme (.toml).",
+        )));
+        let chosen = panel.clone();
+        let done = block2::RcBlock::new(move |answer: objc2_app_kit::NSModalResponse| {
+            if answer != objc2_app_kit::NSModalResponseOK {
+                return;
+            }
+            let Some(path) = chosen.URL().and_then(|u| u.path()).map(|p| p.to_string()) else { return };
+            later_settings(move |a| a.settings_theme_imported(&path));
+        });
+        panel.beginSheetModalForWindow_completionHandler(w.window(), &done);
+    }
+
+    /// The theme read again, as it is now (its file may have changed), and drawn.
+    pub fn refresh_theme(&mut self) {
+        self.theme = Theme::from_config(&self.config.resolved(self.system_dark));
+        if let Some(w) = &mut self.settings {
+            w.show_values(&self.config);
+        }
+        self.redraw(false);
+    }
+
+    /// A theme file picked in the sheet (or given by FERMA_DEBUG_ACTIONS `import_theme <path>`).
+    pub fn settings_theme_imported(&mut self, path: &str) {
+        match ferma_config::themes::import(Path::new(path)) {
+            Ok(id) => {
+                let mut c = self.config.clone();
+                c.theme = ferma_config::ThemeName::Named(id);
+                let same = c == self.config;
+                self.save_settings(c);
+                if same {
+                    // The theme in force imported again (an updated file): the settings did
+                    // not change, the colours did. Every window and fermad (OSC 10/11/12) read it.
+                    self.send(&Msg::ReloadSettings);
+                    later_all(|a| a.refresh_theme());
+                }
+            }
+            Err(e) => {
+                let Some(w) = &self.settings else { return };
+                let alert = NSAlert::new(self.mtm);
+                alert.setMessageText(&NSString::from_str("This file is not a theme Ferma can read"));
+                alert.setInformativeText(&NSString::from_str(&format!(
+                    "{e}\n\nFerma reads iTerm2 colour presets (.itermcolors) and Alacritty themes (.toml)."
+                )));
+                alert.beginSheetModalForWindow_completionHandler(w.window(), None);
+            }
+        }
+    }
+
     pub fn settings_open_file(&mut self) {
         let path = ferma_config::path();
         if !path.exists() {

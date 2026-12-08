@@ -423,6 +423,12 @@ fn debug_hooks(mtm: MainThreadMarker) {
             };
             let _ = dispatch2::DispatchQueue::main().after(t, move || match action.split_once(' ') {
                 Some(("close", w)) => app::request_close(w.parse().unwrap_or(0)),
+                // Settings → Import Theme… with this file picked (FR-CFG-2).
+                Some(("import_theme", path)) => {
+                    let path = path.to_string();
+                    app::later(|a| a.show_settings(None));
+                    app::later_settings(move |a| a.settings_theme_imported(&path));
+                }
                 _ => match action.as_str() {
                     "new_window" => app::open_new_window(0),
                     "merge" => app::merge_all(),
@@ -459,7 +465,7 @@ fn debug_hooks(mtm: MainThreadMarker) {
         let p = p.to_string_lossy().to_lowercase();
         let pane = settings::PANES.iter().position(|n| n.to_lowercase() == p).or_else(|| p.parse().ok());
         app::with(|a| a.show_settings(pane));
-        // FERMA_DEBUG_SETTINGS_SET="theme=Light\nfont_size=15": controls set as by a click, one per line.
+        // FERMA_DEBUG_SETTINGS_SET="theme=Ferma Light\nfont_size=15": controls set as by a click, one per line.
         for pair in std::env::var("FERMA_DEBUG_SETTINGS_SET").unwrap_or_default().lines() {
             if let Some((name, value)) = pair.split_once('=') {
                 let (name, value) = (name.trim().to_string(), value.to_string());

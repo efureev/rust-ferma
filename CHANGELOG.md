@@ -9,6 +9,15 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **A theme gallery** (FR-CFG-2): twelve themes in Settings → Appearance — Ferma Dark and Light, **Classic** (the colours
+  of xterm: mc, dialog and other programs that paint backgrounds look as they were made to), Solarized, Dracula, Nord,
+  Gruvbox, Tokyo Night, Catppuccin. Text of each keeps WCAG AA contrast.
+- **Your own themes**: Import Theme… takes an iTerm2 colour preset (`.itermcolors`) or an Alacritty theme (`.toml`).
+- `dark_theme` and `light_theme`: the themes `theme = "system"` takes. All of it in
+  [docs/settings.md](docs/settings.md#themes).
+
 ## [0.1.6] — 2026-12-08
 
 ### Changed

@@ -32,7 +32,10 @@ Alacritty. Colourful output 16–54% faster in the core, Unicode 23% (testing.md
 Done on 2026-12-08: the first frame comes 15–28 ms sooner (143 → 128 ms with `fermad` running, 159 → 131 without),
 and the window is on the screen sooner than an empty AppKit window, Alacritty and Ghostty; the settings window is built in
 61 ms instead of 121 and is on the screen in 91; a new tab takes 7 ms, a new window 27 (NFR-PERF-8, refined;
-[testing.md](testing.md), 2.1). Resizing without flicker is the item of section 4.
+[testing.md](testing.md), 2.1). Resizing without flicker is the item of section 4. Closing and quitting work as on a Mac
+(FR-WIN-3, ADR-0014). A gallery of twelve themes, Classic with the colours of xterm among them (mc looks as it was made
+to), and import of `.itermcolors` and Alacritty themes; a theme changes without a restart, text keeps WCAG AA contrast
+(FR-CFG-2, [settings.md](settings.md#themes)).
 
 ## Rules for every item
 
@@ -110,7 +113,6 @@ Ferma should look as tidy as it works: no tricks that cost frames.
 
 | What | Done when |
 |---|---|
-| A theme gallery: a dozen tuned light and dark themes, import of `.itermcolors` and Alacritty themes | A theme changes without a restart, within a frame; text contrast at least WCAG AA |
 | Text drawn as well as Terminal: checked against snapshots of Terminal and iTerm2 for Monaco, Menlo, SF Mono, JetBrains Mono on Retina and on a 1× display; if the pictures show it closer, blending in linear light with a correction by text brightness instead of the fixed 1/1.4 curve | A picture test: edges have no more mid-tones than Terminal's |
 | Padding, line height, cursor shape (block, bar, underline) in the settings | Values in `config.toml` and the settings window; zero frames when idle |
 | A tab bar in the macOS 26 style: status icons, command progress from OSC 9;4, blur only where the system has it on | The bar is a Core Animation layer and does not redraw the text |

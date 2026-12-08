@@ -1,7 +1,7 @@
-//! Colours of the window: built-in dark and light themes, the 256-colour
-//! palette and overrides from the settings (FR-CFG-2).
+//! Colours of the window: the theme in force (`ferma_config::themes`) with the overrides
+//! of the settings, the 256-colour palette and the tab bar derived from it (FR-CFG-2).
 
-use ferma_config::{Config, ThemeName};
+use ferma_config::Config;
 use ferma_core::{Attrs, Color, ColorKind, Style};
 use ferma_render::Rgba;
 
@@ -19,72 +19,39 @@ pub struct Theme {
     pub bar_dim: Rgba,
 }
 
-const DARK16: [[u8; 3]; 16] = [
-    [0x1e, 0x1e, 0x1e],
-    [0xe0, 0x6c, 0x75],
-    [0x98, 0xc3, 0x79],
-    [0xe5, 0xc0, 0x7b],
-    [0x61, 0xaf, 0xef],
-    [0xc6, 0x78, 0xdd],
-    [0x56, 0xb6, 0xc2],
-    [0xd8, 0xd8, 0xd8],
-    [0x5c, 0x63, 0x70],
-    [0xf0, 0x8a, 0x92],
-    [0xb5, 0xe0, 0x90],
-    [0xf5, 0xd4, 0x95],
-    [0x86, 0xc4, 0xf7],
-    [0xd9, 0x9c, 0xea],
-    [0x7c, 0xd0, 0xdb],
-    [0xff, 0xff, 0xff],
-];
-
-const LIGHT16: [[u8; 3]; 16] = [
-    [0x38, 0x3a, 0x42],
-    [0xca, 0x12, 0x43],
-    [0x40, 0xa0, 0x2b],
-    [0xc1, 0x84, 0x01],
-    [0x40, 0x78, 0xf2],
-    [0xa6, 0x26, 0xa4],
-    [0x01, 0x84, 0xbc],
-    [0xa0, 0xa1, 0xa7],
-    [0x69, 0x6c, 0x77],
-    [0xe4, 0x56, 0x49],
-    [0x50, 0xa1, 0x4f],
-    [0xc1, 0x84, 0x01],
-    [0x52, 0x6f, 0xff],
-    [0xb8, 0x3b, 0xc8],
-    [0x0e, 0x97, 0xa5],
-    [0xfa, 0xfa, 0xfa],
-];
-
 fn rgb(c: [u8; 3]) -> Rgba {
     Rgba([c[0], c[1], c[2], 255])
 }
 
+fn scale(c: [u8; 3], k: f32) -> [u8; 3] {
+    c.map(|v| (v as f32 * k).round() as u8)
+}
+
+fn toward_white(c: [u8; 3], t: f32) -> [u8; 3] {
+    c.map(|v| (v as f32 + (255.0 - v as f32) * t).round() as u8)
+}
+
+/// `a` weighted by `t`, `b` by 1 - t.
+fn blend(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
+    let m = mix(rgb(a), rgb(b), t);
+    [m.0[0], m.0[1], m.0[2]]
+}
+
 impl Theme {
     pub fn from_config(c: &Config) -> Theme {
-        let (base16, sel, bar, bar_active, bar_text, bar_dim) = match c.theme {
-            // System is resolved before (Config::resolved); unresolved it counts as dark.
-            ThemeName::Dark | ThemeName::System => (
-                DARK16,
-                [0x3e, 0x51, 0x6e],
-                [0x16, 0x16, 0x16],
-                [0x2a, 0x2a, 0x2a],
-                [0xd0, 0xd0, 0xd0],
-                [0x80, 0x80, 0x80],
-            ),
-            ThemeName::Light => (
-                LIGHT16,
-                [0xc8, 0xd8, 0xf0],
-                [0xe6, 0xe6, 0xe6],
-                [0xfa, 0xfa, 0xfa],
-                [0x30, 0x30, 0x30],
-                [0x80, 0x80, 0x80],
-            ),
+        // The theme with the colours set in [colors] over it (FR-CFG-2); the tab bar follows
+        // its background: a shade darker under a dark theme, lighter above a black one.
+        let t = c.theme_colors();
+        let (bar, bar_active) = if !t.dark {
+            (scale(t.background, 0.92), t.background)
+        } else if t.background.iter().all(|&v| v < 0x10) {
+            (toward_white(t.background, 0.06), toward_white(t.background, 0.14))
+        } else {
+            (scale(t.background, 0.733), toward_white(t.background, 0.053))
         };
         let mut palette = [Rgba::default(); 256];
-        for (i, p) in palette.iter_mut().enumerate().take(16) {
-            *p = rgb(c.colors.palette[i].unwrap_or(base16[i]));
+        for (p, c) in palette.iter_mut().zip(t.palette) {
+            *p = rgb(c);
         }
         // 6x6x6 cube and the grey ramp, as in xterm.
         let level = |v: usize| if v == 0 { 0 } else { (55 + v * 40) as u8 };
@@ -95,17 +62,16 @@ impl Theme {
             let v = (8 + n * 10) as u8;
             *p = Rgba::rgb(v, v, v);
         }
-        let [fg, bg, cursor] = c.terminal_colors();
         Theme {
-            foreground: rgb(fg),
-            background: rgb(bg),
-            cursor: rgb(cursor),
-            selection: rgb(c.colors.selection.unwrap_or(sel)),
+            foreground: rgb(t.foreground),
+            background: rgb(t.background),
+            cursor: rgb(t.cursor),
+            selection: rgb(t.selection),
             palette,
             bar: rgb(bar),
             bar_active: rgb(bar_active),
-            bar_text: rgb(bar_text),
-            bar_dim: rgb(bar_dim),
+            bar_text: rgb(blend(t.foreground, t.background, 0.95)),
+            bar_dim: rgb(blend(t.foreground, t.background, 0.55)),
         }
     }
 

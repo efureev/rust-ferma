@@ -6,6 +6,10 @@
 
 use std::path::PathBuf;
 
+pub mod themes;
+
+pub use themes::ThemeColors;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OptionAsMeta {
     Left,
@@ -14,12 +18,38 @@ pub enum OptionAsMeta {
     None,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeName {
+    /// Ferma Dark, `theme = "dark"`.
     Dark,
+    /// Ferma Light, `theme = "light"`.
     Light,
-    /// Dark or light after the system appearance (FR-CFG-4).
+    /// `dark_theme` or `light_theme` after the system appearance (FR-CFG-4).
     System,
+    /// Another theme of the gallery or of the `themes` folder, by its id (FR-CFG-2).
+    Named(String),
+}
+
+impl ThemeName {
+    /// What `theme =` says in the file.
+    pub fn id(&self) -> &str {
+        match self {
+            ThemeName::Dark => "dark",
+            ThemeName::Light => "light",
+            ThemeName::System => "system",
+            ThemeName::Named(id) => id,
+        }
+    }
+
+    /// A theme by its id; None for a name no theme has.
+    pub fn from_id(id: &str) -> Option<ThemeName> {
+        match id {
+            "dark" => Some(ThemeName::Dark),
+            "light" => Some(ThemeName::Light),
+            "system" => Some(ThemeName::System),
+            other => themes::find(other).is_ok().then(|| ThemeName::Named(other.to_string())),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -208,6 +238,9 @@ pub struct Config {
     pub font: String,
     pub font_size: f32,
     pub theme: ThemeName,
+    /// The themes `theme = "system"` takes in the dark and in the light appearance.
+    pub dark_theme: String,
+    pub light_theme: String,
     pub colors: Colors,
     pub option_as_meta: OptionAsMeta,
     /// Default command of new tabs; empty means the login shell (FR-SES-2).
@@ -250,23 +283,40 @@ impl Config {
     pub fn resolved(&self, system_dark: bool) -> Config {
         let mut c = self.clone();
         if c.theme == ThemeName::System {
-            c.theme = if system_dark { ThemeName::Dark } else { ThemeName::Light };
+            let id = if system_dark { &c.dark_theme } else { &c.light_theme };
+            c.theme = ThemeName::from_id(id).filter(|t| *t != ThemeName::System).unwrap_or(if system_dark {
+                ThemeName::Dark
+            } else {
+                ThemeName::Light
+            });
         }
         c
     }
 
-    /// Text, background and cursor colours after the theme and the overrides; an
-    /// unresolved System counts as dark ([`Config::resolved`] first).
-    pub fn terminal_colors(&self) -> [[u8; 3]; 3] {
-        let base = match self.theme {
-            ThemeName::Dark | ThemeName::System => [[0xd8; 3], [0x1e; 3], [0xd8; 3]],
-            ThemeName::Light => [[0x38, 0x3a, 0x42], [0xfa; 3], [0x38, 0x3a, 0x42]],
+    /// The colours in force: the theme's, with the colours set in [colors] over them. An
+    /// unresolved System counts as Ferma Dark ([`Config::resolved`] first), and so does a
+    /// theme whose file is gone.
+    pub fn theme_colors(&self) -> ThemeColors {
+        let mut t = match &self.theme {
+            ThemeName::Dark | ThemeName::System => themes::builtin("dark"),
+            ThemeName::Light => themes::builtin("light"),
+            ThemeName::Named(id) => themes::find(id).unwrap_or_else(|_| themes::builtin("dark")),
         };
-        [
-            self.colors.foreground.unwrap_or(base[0]),
-            self.colors.background.unwrap_or(base[1]),
-            self.colors.cursor.unwrap_or(base[2]),
-        ]
+        let o = &self.colors;
+        t.foreground = o.foreground.unwrap_or(t.foreground);
+        t.background = o.background.unwrap_or(t.background);
+        t.cursor = o.cursor.unwrap_or(t.cursor);
+        t.selection = o.selection.unwrap_or(t.selection);
+        for (p, o) in t.palette.iter_mut().zip(o.palette) {
+            *p = o.unwrap_or(*p);
+        }
+        t
+    }
+
+    /// Text, background and cursor colours after the theme and the overrides.
+    pub fn terminal_colors(&self) -> [[u8; 3]; 3] {
+        let t = self.theme_colors();
+        [t.foreground, t.background, t.cursor]
     }
 }
 
@@ -276,6 +326,8 @@ impl Default for Config {
             font: "Monaco".into(),
             font_size: 12.0,
             theme: ThemeName::Dark,
+            dark_theme: "dark".into(),
+            light_theme: "light".into(),
             colors: Colors { foreground: None, background: None, cursor: None, selection: None, palette: [None; 16] },
             option_as_meta: OptionAsMeta::Left,
             command: Vec::new(),
@@ -463,12 +515,18 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
     match (key, v) {
         ("font", Str(s)) if !s.is_empty() => c.font = s,
         ("font_size", Num(n)) if (6.0..=72.0).contains(&n) => c.font_size = n as f32,
-        ("theme", Str(s)) => {
-            c.theme = match s.as_str() {
-                "dark" => ThemeName::Dark,
-                "light" => ThemeName::Light,
-                "system" => ThemeName::System,
-                _ => return false,
+        ("theme", Str(s)) => match ThemeName::from_id(&s) {
+            Some(t) => c.theme = t,
+            None => return false,
+        },
+        ("dark_theme" | "light_theme", Str(s)) => {
+            if !matches!(ThemeName::from_id(&s), Some(t) if t != ThemeName::System) {
+                return false;
+            }
+            if key == "dark_theme" {
+                c.dark_theme = s;
+            } else {
+                c.light_theme = s;
             }
         }
         ("option_as_meta", Str(s)) => {
@@ -543,14 +601,9 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
                 format!("{}", c.font_size)
             }),
         ),
-        (
-            "theme".into(),
-            s(match c.theme {
-                ThemeName::Dark => "dark",
-                ThemeName::Light => "light",
-                ThemeName::System => "system",
-            }),
-        ),
+        ("theme".into(), s(c.theme.id())),
+        ("dark_theme".into(), s(&c.dark_theme)),
+        ("light_theme".into(), s(&c.light_theme)),
         ("cursor_blink".into(), b(c.cursor_blink)),
         ("bell_sound".into(), b(c.bell_sound)),
         (

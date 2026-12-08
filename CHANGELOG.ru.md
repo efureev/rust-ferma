@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+### Добавлено
+
+- **Галерея тем** (FR-CFG-2): двенадцать тем в Settings → Appearance — Ferma Dark и Light, **Classic** (цвета xterm: mc,
+  dialog и другие программы, которые красят фон, выглядят как задумано), Solarized, Dracula, Nord, Gruvbox, Tokyo
+  Night, Catppuccin. Текст каждой держит контраст WCAG AA.
+- **Свои темы**: Import Theme… берёт пресет цветов iTerm2 (`.itermcolors`) или тему Alacritty (`.toml`).
+- `dark_theme` и `light_theme`: какие темы берёт `theme = "system"`. Всё это — в
+  [docs/settings.ru.md](docs/settings.ru.md#темы).
+
 ## [0.1.6] — 2026-12-08
 
 ### Изменено
