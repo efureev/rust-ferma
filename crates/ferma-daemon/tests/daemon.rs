@@ -69,7 +69,13 @@ impl Drop for Daemon {
             let _ = c.hello(ClientKind::Ctl);
             let _ = c.send(&Msg::Shutdown);
         }
-        std::thread::sleep(Duration::from_millis(50));
+        // Shutdown takes a program that ignores SIGHUP and SIGTERM through the whole
+        // escalation (FR-SES-4); a fermad killed before its end leaves the program running
+        // after the test, as an orphan.
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while self.child.try_wait().is_ok_and(|s| s.is_none()) && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
