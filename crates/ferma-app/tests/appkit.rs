@@ -36,10 +36,11 @@ install)
   if [ "$mode" = dies ]; then kill -9 $$; fi
   if [ "$mode" = slow ]; then
     # Each next report waits for the scenario: no timing.
-    while [ ! -f "$HOME/go-verify" ]; do sleep 0.05; done
+    # A scenario that failed meanwhile took its folder: no waiting for good.
+    while [ ! -f "$HOME/go-verify" ]; do [ -d "$HOME" ] || exit 1; sleep 0.05; done
     echo '{"status":"progress","step":"verify"}'
     touch "$HOME/verify-sent"
-    while [ ! -f "$HOME/go-end" ]; do sleep 0.05; done
+    while [ ! -f "$HOME/go-end" ]; do [ -d "$HOME" ] || exit 1; sleep 0.05; done
     echo '{"status":"error","error":"slow and broken"}'; exit 1
   fi
   if [ "$mode" = broken ]; then echo '{"status":"error","error":"the download does not match its checksum"}'; exit 1; fi
