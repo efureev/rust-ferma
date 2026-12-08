@@ -29,9 +29,15 @@ impl RowFlags {
     pub const FAILED: RowFlags = RowFlags(32);
     /// On a prompt row: a command typed after it started (OSC 133;C) and has not ended.
     pub const RUNNING: RowFlags = RowFlags(64);
+    /// The prompt of the latest OSC 133;A of this screen: the one C and D mark. A flag of
+    /// its row, so it goes with the row when lines scroll in a region, are inserted or
+    /// deleted, or are laid out again.
+    pub const CURRENT: RowFlags = RowFlags(128);
     /// The marks of a command: they belong to the first row of a line and go with it
     /// through a reflow, the history tiers and a hand-over.
     pub const MARKS: RowFlags = RowFlags(8 | 16 | 32 | 64);
+    /// The marks and CURRENT: what goes with a prompt's line and goes when it is erased.
+    pub(crate) const COMMAND: RowFlags = RowFlags(8 | 16 | 32 | 64 | 128);
 
     #[inline]
     pub const fn raw(self) -> u8 {
@@ -298,6 +304,18 @@ impl Grid {
         self.len
     }
 
+    /// The line of the current prompt (CURRENT), newest first.
+    pub(crate) fn current_prompt(&self) -> Option<usize> {
+        (0..self.len).rev().find(|&l| self.flags(l).contains(RowFlags::CURRENT))
+    }
+
+    /// No prompt is current any more; the screen row that changed, when on the screen.
+    pub(crate) fn clear_current(&mut self) -> Option<usize> {
+        let l = self.current_prompt()?;
+        self.flags_mut(l).set(RowFlags::CURRENT, false);
+        l.checked_sub(self.len - self.rows)
+    }
+
     #[inline]
     pub(crate) fn vflags(&self, y: usize) -> RowFlags {
         self.flags(self.len - self.rows + y)
@@ -561,7 +579,7 @@ impl Grid {
                         at[i] = Some((len + s.x, s.pending));
                     }
                 }
-                let m = self.flags(r).intersection(RowFlags::MARKS);
+                let m = self.flags(r).intersection(RowFlags::COMMAND);
                 if m != RowFlags::default() {
                     row_marks.push((len, m));
                 }

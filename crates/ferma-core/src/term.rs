@@ -312,6 +312,12 @@ fn incomplete_tail(bytes: &[u8]) -> usize {
     n
 }
 
+/// Flags as others see them: which prompt is current is the core's own business (FR-HIS-8).
+fn hide_current(mut f: RowFlags) -> RowFlags {
+    f.set(RowFlags::CURRENT, false);
+    f
+}
+
 impl Terminal {
     pub fn new(cols: usize, rows: usize, config: Config) -> Self {
         Self {
@@ -422,10 +428,6 @@ impl Terminal {
 
     pub fn resize<S: Scrollback>(&mut self, cols: usize, rows: usize, sink: &mut S) {
         self.st.resize(cols.max(1), rows.max(1), sink);
-        // Rows were laid out again: the prompt has another number now.
-        if self.st.current_prompt.is_some() {
-            self.st.find_current_prompt();
-        }
     }
 
     pub fn cols(&self) -> usize {
@@ -468,7 +470,7 @@ impl Terminal {
     }
 
     pub fn row_flags(&self, y: usize) -> RowFlags {
-        self.st.grid().vflags(y)
+        hide_current(self.st.grid().vflags(y))
     }
 
     /// Sets the marks of a command (FR-HIS-8) on screen row `y`: a view of deep history
@@ -507,7 +509,7 @@ impl Terminal {
 
     /// Flags (soft wrap) of hot history row `i`.
     pub fn history_row_flags(&self, i: usize) -> RowFlags {
-        self.st.primary.flags(i)
+        hide_current(self.st.primary.flags(i))
     }
 
     /// Absolute number of the oldest hot history row of the primary screen.
@@ -659,10 +661,6 @@ struct State {
     /// FR-HIS-8: OSC 133;A came while a line waited to wrap; the prompt starts on the row
     /// its first character goes to.
     prompt_at_wrap: bool,
-    /// FR-HIS-8: the absolute row of the prompt of the latest OSC 133;A on the primary
-    /// screen: C and D mark only that one. None when it was erased (ED, RIS) or its A came on
-    /// the alternate screen: then they mark nothing rather than an older prompt.
-    current_prompt: Option<u64>,
     /// Cell the last printable went to, for combining marks.
     last_cell: Option<(usize, usize)>,
     /// The previous codepoint was ZWJ: the next one joins the same cluster.
@@ -712,7 +710,6 @@ impl State {
             kitty: [KittyStack::default(); 2],
             last_char: None,
             prompt_at_wrap: false,
-            current_prompt: None,
             last_cell: None,
             join_next: false,
             compaction_cooldown: 0,
@@ -943,40 +940,50 @@ impl State {
         let f = self.grid_mut().vflags_mut(y);
         // A prompt drawn again on its row (a redraw) is the same prompt.
         let new = !f.contains(RowFlags::PROMPT) || f.contains(RowFlags::DONE);
-        f.set(RowFlags::MARKS, false);
-        f.set(RowFlags::PROMPT, true);
+        let current = f.contains(RowFlags::CURRENT);
+        if !current {
+            self.clear_current();
+        }
+        let f = self.grid_mut().vflags_mut(y);
+        f.set(RowFlags::COMMAND, false);
+        f.set(RowFlags::PROMPT.union(RowFlags::CURRENT), true);
         // The row's cells may not change: its mark must reach the window anyway.
         self.mark_dirty(y);
         if new && event {
             self.events.push(Event::Prompt);
         }
-        self.current_prompt = self.cursor_abs();
     }
 
-    /// The current prompt from the rows, when its number is not known (a reflow, an older
-    /// snapshot): the nearest prompt row at or above the cursor.
-    fn find_current_prompt(&mut self) {
-        self.current_prompt = None;
-        if self.alt.is_some() {
-            return;
+    /// The latest prompt of this screen is no longer the one C and D mark. Nothing to send:
+    /// the window does not see CURRENT.
+    fn clear_current(&mut self) {
+        let _ = self.grid_mut().clear_current();
+    }
+
+    /// The current prompt of a snapshot without the flag (an older format): the newest prompt
+    /// row of the primary screen.
+    pub(crate) fn guess_current_prompt(&mut self) {
+        let lines = self.primary.lines();
+        if let Some(l) = (0..lines).rev().find(|&l| self.primary.flags(l).contains(RowFlags::PROMPT)) {
+            self.primary.flags_mut(l).set(RowFlags::CURRENT, true);
         }
-        let from = self.primary.lines() - self.rows + self.cur.y;
-        if let Some(l) = (0..=from).rev().find(|&l| self.primary.flags(l).contains(RowFlags::PROMPT)) {
-            self.current_prompt = Some(self.primary.first_abs() + l as u64);
+    }
+
+    /// Makes primary line `l` the current prompt (a snapshot of format 3 named it).
+    pub(crate) fn set_current_line(&mut self, l: usize) {
+        if l < self.primary.lines() && self.primary.flags(l).contains(RowFlags::PROMPT) {
+            let _ = self.primary.clear_current();
+            self.primary.flags_mut(l).set(RowFlags::CURRENT, true);
         }
     }
 
-    /// The absolute row of the cursor on the primary screen.
-    fn cursor_abs(&self) -> Option<u64> {
-        self.alt.is_none().then(|| self.primary.first_abs() + (self.primary.history_len() + self.cur.y) as u64)
-    }
-
-    /// OSC 133;C and D: the command of the current prompt started or ended. Told only when
-    /// its mark changed: there is no current prompt, or it was told already.
+    /// OSC 133;C and D: the command of the current prompt of this screen started or ended.
+    /// Told only when its mark changed: there is no current prompt (its A never came, it was
+    /// erased or went to the warm tier), or it was told already.
     fn mark_command(&mut self, end: Option<bool>) -> bool {
-        let Some(abs) = self.current_prompt.filter(|_| self.alt.is_none()) else { return false };
-        let Some(l) = abs.checked_sub(self.primary.first_abs()) else { return false };
-        match self.primary.mark_command(l as usize, end) {
+        let grid = self.grid_mut();
+        let Some(l) = grid.current_prompt() else { return false };
+        match grid.mark_command(l, end) {
             None => false,
             Some(row) => {
                 if let Some(y) = row {
@@ -1215,8 +1222,8 @@ impl State {
     fn forget_marks(&mut self, y: usize) -> bool {
         let f = self.grid_mut().vflags_mut(y);
         let prompt = f.contains(RowFlags::PROMPT);
-        if f.intersection(RowFlags::MARKS) != RowFlags::default() {
-            f.set(RowFlags::MARKS, false);
+        if f.intersection(RowFlags::COMMAND) != RowFlags::default() {
+            f.set(RowFlags::COMMAND, false);
             self.mark_dirty(y);
         }
         prompt
@@ -1226,18 +1233,12 @@ impl State {
     /// current prompt among them: they were the newest, and its command gets no mark. Else
     /// they were older ones (a shell drew its prompt at the top and erased the rest).
     fn forget_prompts(&mut self, rows: std::ops::Range<usize>) {
-        let first = self.alt.is_none().then(|| self.primary.first_abs() + self.primary.history_len() as u64);
         let (mut count, mut newest) = (0, false);
         for y in rows {
-            if self.forget_marks(y) {
-                count += 1;
-                newest |= first.is_some_and(|f| self.current_prompt == Some(f + y as u64));
-            }
+            newest |= self.grid_mut().vflags_mut(y).contains(RowFlags::CURRENT);
+            count += usize::from(self.forget_marks(y));
         }
         if count > 0 {
-            if newest {
-                self.current_prompt = None;
-            }
             self.events.push(Event::PromptsErased { count, newest });
         }
     }
@@ -1469,7 +1470,6 @@ impl State {
             self.fill_row(y, 0, self.cols, Cell::EMPTY);
         }
         self.forget_prompts(0..self.rows);
-        self.current_prompt = None;
         if std::mem::take(&mut self.prompt_at_wrap) {
             // Its A came, its row never did.
             self.events.push(Event::PromptsErased { count: 1, newest: true });
@@ -1917,7 +1917,7 @@ impl State {
                         // again before any character is the same prompt.
                         if !self.prompt_at_wrap {
                             self.prompt_at_wrap = true;
-                            self.current_prompt = None;
+                            self.clear_current();
                             self.events.push(Event::Prompt);
                         }
                     } else {

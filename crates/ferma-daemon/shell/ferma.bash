@@ -149,20 +149,40 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     _ferma_preexec
     return 0
   }
-  # With bash-preexec: D, and the next command is told by its preexec hook.
+  # With bash-preexec: D, and the next command is told by its preexec hook. Our line goes
+  # into PROMPT_COMMAND from here (bash-preexec calls this at its installing prompt too, its
+  # own lines in place): added at the eval, it would run after the installing line and end
+  # the mode in which bash-preexec tells the command typed. Added now, it runs from the next
+  # prompt on, so A goes into PS1 now.
   _ferma_precmd() {
     _ferma_status=$?
     _ferma_done
     _ferma_ready=1
+    if [[ -z "${_ferma_array-}" ]]; then
+      case "${_ferma_nl}${PROMPT_COMMAND-}${_ferma_nl}" in
+        *"${_ferma_nl}_ferma_ps1${_ferma_nl}"*) ;;
+        *)
+          _ferma_with_ps1
+          _ferma_a last
+          ;;
+      esac
+    else
+      _ferma_a last
+    fi
   }
   _ferma_use_bp() {
     _ferma_bp=1
     precmd_functions+=(_ferma_precmd)
     preexec_functions+=(_ferma_preexec)
   }
+  # PROMPT_COMMAND as an array (bash 5.1 and later) is left as it is: A only, in PS1.
+  if [[ "$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
+    _ferma_array=1
+  fi
   if [[ -n "${bash_preexec_imported-}" ]]; then
     _ferma_use_bp
-    PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND${_ferma_nl}}_ferma_ps1"
+  elif [[ -n "${_ferma_array-}" ]]; then
+    _ferma_a last
   else
     if [[ -z "$(builtin trap -p DEBUG)" ]]; then
       builtin trap '_ferma_debug' DEBUG

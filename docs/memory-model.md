@@ -81,7 +81,7 @@ over it is cheap and rare, and copying rows between pages does not require re-en
   the last column); *fill* (the row was erased or scrolled in with a background colour, BCE: the blanks after its
   text reach the end of the row). They serve copying and reflow. Four more bits are the command marks of OSC 133
   (FR-HIS-8, ADR-0016): *prompt*, *running*, *done*, *failed*; they stay with the first row of their line through reflow and go
-  with the row into every tier.
+  with the row into every tier. The last bit, *current*, tells the core which prompt C and D mark; others do not see it.
 - **Reflow** (FR-VT-13). A new width lays the primary screen and its hot history out again: rows joined by soft
   wrap become one line and are cut at the new width; padding is skipped while the next row still starts with its
   wide character, and a fill reaches the end of the line's last row at any width without making rows of its own.

@@ -20,7 +20,8 @@ use crate::style::{Attrs, Color, ColorKind, Style, StyleId, UnderlineStyle};
 
 const MAGIC: &[u8; 4] = b"FRMS";
 /// Version of the snapshot layout; a newer core reads every older one. 2: the state of the
-/// command marks (FR-HIS-8) at the end; 3: with the row of the current prompt.
+/// command marks (FR-HIS-8) at the end; 3: with the row of the current prompt (now a flag of
+/// the row, which travels with the flags: written empty, read from older writers).
 pub const SNAPSHOT_FORMAT: u8 = 3;
 const FORMAT: u8 = SNAPSHOT_FORMAT;
 
@@ -311,7 +312,7 @@ impl Terminal {
         put_bytes(&mut out, &self.carry[..self.carry_len]);
         // Format 3: a prompt waiting for its row, and the row of the current prompt.
         out.push(u8::from(st.prompt_at_wrap));
-        out.extend_from_slice(&st.current_prompt.unwrap_or(u64::MAX).to_le_bytes());
+        out.extend_from_slice(&u64::MAX.to_le_bytes());
         out
     }
 
@@ -394,10 +395,20 @@ impl Terminal {
         st.last_cell = last_cell.filter(|&(x, y)| x < cols && y < rows);
         st.join_next = join_next;
         st.prompt_at_wrap = marks & 1 != 0;
+        let flagged = (0..st.primary.lines()).any(|l| st.primary.flags(l).contains(RowFlags::CURRENT));
         match current {
-            Some(abs) => st.current_prompt = (abs != u64::MAX).then_some(abs),
-            // An older snapshot: from the rows.
-            None => st.find_current_prompt(),
+            // The flag came with the rows.
+            _ if flagged => {}
+            // A writer that kept the row by number.
+            Some(abs) if abs != u64::MAX => {
+                if let Some(l) = abs.checked_sub(st.primary.first_abs()) {
+                    st.set_current_line(l as usize);
+                }
+            }
+            Some(_) => {}
+            // Format 2 knew when the prompt was erased (bit 1); else the newest prompt.
+            None if marks & 2 != 0 => {}
+            None => st.guess_current_prompt(),
         }
         st.responses.clear();
         st.events.clear();

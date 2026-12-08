@@ -16,14 +16,16 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   in `Screen`. In a reflow a mark goes with the first cell of its row, so a prompt that started on a row continuing a
   wrapped line stays on its line. An A that comes while a full row waits to wrap marks the row the prompt's first
   character goes to.
-- **Which prompt C and D mark.** Only the prompt of the latest A: the core keeps its absolute row (after a reflow,
-  and from a snapshot of an older format, the nearest prompt row above the cursor). Without one — its A never came,
-  it was erased, it went to the warm tier — they mark nothing rather than an older prompt. A row erased whole (ED, RIS,
+- **Which prompt C and D mark.** Only the prompt of the latest A of that screen (the primary and the alternate one
+  each have theirs). Which one it is, is a fifth bit of the flag byte, *current*, that only the core sees: it goes
+  with the row when lines scroll in a region, are inserted or deleted, or are laid out again. Without one — its A
+  never came, it was erased, it went to the warm tier — they mark nothing rather than an older prompt. A row erased whole (ED, RIS,
   DECALN) loses its marks: what is printed there next is another command. The cursor's row keeps them under ED 0 and
   ED 1, with which shells redraw a prompt. Prompts erased with the current one were the newest; erased while it stays,
   older ones (a shell drew its prompt at the top and erased the rest); `fermad` drops the records of erased prompts
-  either way. The current prompt and a prompt waiting for its row travel in the terminal's snapshot (format 3;
-  formats 1 and 2 are read).
+  either way. The current prompt travels in the terminal's snapshot with the flags, a prompt waiting for its row in
+  a byte of its own (format 3; formats 1 and 2 are read: there the newest prompt row is the current one, unless format
+  2 tells it was erased).
 - **Finding a prompt.** The history keeps the absolute numbers of its prompt rows in order: 8 bytes a prompt,
   counted in `warm_bytes`, at most 1/64 of the warm budget (16 Ki prompts for 8 MB), the oldest dropped first.
   Rows with a mark and nothing else compress to almost nothing, so without the limit the index would grow with
@@ -42,7 +44,8 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   files macOS deletes after three days. Hooks go through `add-zsh-hook`. `shell_integration = false` turns this off.
 - **bash and fish** add the marks by hand (`fermactl shell-integration bash|fish`). bash has no hook before a
   command (3.2 of macOS), so C comes from the hooks of bash-preexec when it is loaded (before the eval, or after it
-  from the first prompt on), else from a DEBUG trap of its own and two prompt commands on the first and last lines of
+  from the first prompt on; our line goes into its `PROMPT_COMMAND` from our precmd function, after it installed
+  itself), else from a DEBUG trap of its own and two prompt commands on the first and last lines of
   `PROMPT_COMMAND`, between which the trap stays quiet. A is in `PS1`, since bash writes its job notices after the
   prompt commands; our last prompt command puts it there (with bash-preexec, a line of ours before its last one). When
   a prompt command was added after ours, that prompt gets A at once and ours go back to the ends; the text of the other
@@ -62,4 +65,5 @@ line. A `ZDOTDIR` set in `/etc/zshenv` wins: zsh then reads the user's files onl
 itself. A prompt theme that empties `precmd_functions` loses the marks, as in other terminals; it can source the
 script again. In bash a command in a subshell of its own, `( … )`, gets no mark: the DEBUG trap does not see it. In bash 3.2 a
 key bound with `bind -x` looks like a command to the trap (bash 4 tells it by `READLINE_POINT`): the empty line
-after such a key gets a mark.
+after such a key gets a mark. `PROMPT_COMMAND` as an array (bash 5.1 and later) is left as it is: without
+bash-preexec bash then marks prompts only (checked on bash 3.2, the one of macOS).
