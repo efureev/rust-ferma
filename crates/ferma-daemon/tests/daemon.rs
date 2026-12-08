@@ -520,6 +520,25 @@ fn cmd_up_and_down_walk_the_prompts_in_every_tier() {
 }
 
 #[test]
+fn cmd_up_lands_on_the_prompt_while_frames_are_held_back() {
+    // Review: rows that came after the last frame sent (the window had no credit) were added
+    // to the jump's offset a second time, so Cmd+Up showed rows far above the prompt.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "seq -f pre%g 1 1000; printf '\\033]133;A\\007P1\\n'; seq -f row%g 1 30; echo mid; \
+                  sleep 1; seq -f post%g 1 400; echo end; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "mid");
+    // No more credit: the 400 rows come while the window shows an older frame.
+    std::thread::sleep(Duration::from_millis(2500));
+    v.send(&Msg::PromptJump { session: id, up: true }).unwrap();
+    top_until(&mut v, &mut m, "P1");
+}
+
+#[test]
 fn a_command_tells_its_exit_code_and_how_long_it_ran() {
     // FR-HIS-8: what the tooltip of a mark shows.
     let d = Daemon::start(&[]);
@@ -563,6 +582,60 @@ fn a_command_tells_its_exit_code_and_how_long_it_ran() {
     };
     assert_eq!(exit, i32::MIN, "no exit code while it runs");
     assert!(millis < 2000, "how long it has run so far: {millis} ms");
+}
+
+#[test]
+fn bash_marks_only_the_commands_that_ran() {
+    // Review: bash printed D at every prompt, so an empty line and Ctrl+C after `false` came
+    // out as failed commands of their own.
+    let d = Daemon::start(&[]);
+    let rc = d.dir.join("bashrc");
+    std::fs::write(&rc, format!("PS1='$ '\neval \"$(cat {}/shell/ferma.bash)\"\n", env!("CARGO_MANIFEST_DIR")))
+        .unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/bash", "--rcfile", rc.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for (keys, wait) in [(&b"false\r"[..], "$ false"), (b"\r", ""), (b"\x03", ""), (b"true\r", "$ true")] {
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        if !wait.is_empty() {
+            screen_until(&mut v, &mut m, wait);
+        }
+    }
+    c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+    let text = screen_until(&mut v, &mut m, "\nend");
+    let marks = |y: usize| m.row_flags(y).intersection(ferma_core::RowFlags::MARKS);
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let rows: Vec<(String, ferma_core::RowFlags)> =
+        (0..m.rows).map(|y| (m.row_text(y), marks(y))).filter(|(t, _)| t.starts_with('$')).collect();
+    let of = |text: &str| rows.iter().filter(|(t, _)| t.trim_end() == text).map(|r| r.1).collect::<Vec<_>>();
+    assert_eq!(of("$ false"), [p.union(done).union(failed)], "{text}\n{rows:?}");
+    assert_eq!(of("$ true"), [p.union(done)], "{rows:?}");
+    assert!(of("$").iter().all(|&f| f == p), "an empty line and Ctrl+C ran nothing: {rows:?}");
+}
+
+#[test]
+fn the_shell_folder_comes_back_for_a_new_tab() {
+    // Review: the folder was written once a fermad; a cleaner that removed it left new zsh
+    // tabs with a ZDOTDIR that has no .zshenv, and zsh then skips the user's own files.
+    let d = Daemon::start_env(&[], "", &[("SHELL", "/bin/zsh")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    new_session(&mut c, &[]);
+    let support = d.dir.join("Library/Application Support/Ferma");
+    let folder = std::fs::read_dir(&support)
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("shell-")))
+        .expect("the scripts' folder");
+    assert!(folder.join("zsh/.zshenv").is_file());
+    std::fs::remove_dir_all(&folder).unwrap();
+    new_session(&mut c, &[]);
+    assert!(folder.join("zsh/.zshenv").is_file(), "written again for the new tab");
+    assert!(folder.join("ferma.zsh").is_file());
 }
 
 #[test]

@@ -617,3 +617,24 @@ fn prompt_rows_go_to_a_new_fermad_and_an_older_state_reads_without_them() {
     assert_eq!(o.range(), n.range(), "the history reads the same");
     assert_eq!(o.prompt_before(50), None, "without its prompts");
 }
+
+#[test]
+fn the_index_of_prompts_stays_within_the_budget() {
+    // Review: rows with a mark and nothing else compress to almost nothing, so the warm
+    // budget held millions of them and the index grew to 268 MB.
+    let budgets = Budgets { warm: 8 << 20, cold: 0, disk: false };
+    let mut h = History::new(13, temp_dir("prompt-budget"), budgets, None);
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    let chunk = "\x1b]133;A\x07\n".repeat(10_000);
+    for _ in 0..200 {
+        t.advance(chunk.as_bytes(), &mut h);
+    }
+    assert!(h.prompts.len() <= (8 << 20) / 64 / 8, "{} prompts", h.prompts.len());
+    assert!(
+        h.warm_bytes() - h.warm_only_bytes() < 1 << 20,
+        "{} bytes over the blocks",
+        h.warm_bytes() - h.warm_only_bytes()
+    );
+    let (_, end) = h.range();
+    assert_eq!(h.prompt_before(end), Some(end - 1), "the newest prompts are the ones kept");
+}

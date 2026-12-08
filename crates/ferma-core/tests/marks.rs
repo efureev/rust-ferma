@@ -110,3 +110,52 @@ fn a_changed_mark_is_sent_again() {
     feed(&mut t, A);
     assert_eq!(t.dirty_rows().collect::<Vec<_>>(), [3], "the row the next prompt starts on");
 }
+
+#[test]
+fn a_cleared_screen_takes_the_marks_with_it() {
+    // Review: Ctrl+L in zsh (ED 2, the prompt drawn again without A) left the marks on the
+    // blank rows; the next commands' C and D then landed on them: a red mark beside `true`,
+    // a grey one for good beside `echo y`.
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ false\r\n{C}{}{A}$ echo x\r\n{C}x\r\n{}{A}$ ", d(1), d(0)));
+    feed(&mut t, "\x1b[H\x1b[2J$ ");
+    assert!(all_marks(&t).iter().all(|&m| m == 0), "nothing left: {:?}", all_marks(&t));
+    feed(&mut t, &format!("true\r\n{C}{}{A}$ echo y\r\n{C}y\r\n{}{A}$ ", d(0), d(0)));
+    assert_eq!(marks(t.row_flags(0)), 0, "true ran after a prompt nobody marked");
+    assert_eq!(marks(t.row_flags(1)), RowFlags::PROMPT.union(RowFlags::DONE).raw(), "echo y ended well");
+    assert_eq!(marks(t.row_flags(3)), RowFlags::PROMPT.raw(), "the prompt that waits");
+}
+
+#[test]
+fn erasing_below_keeps_the_marks_of_the_prompt_row() {
+    // A shell redraws its prompt with ED 0 from the prompt's row: its mark stays.
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ ls\r\n"));
+    feed(&mut t, "\x1b[1;1H\x1b[J$ ls -l");
+    assert_eq!(marks(t.row_flags(0)), RowFlags::PROMPT.raw());
+}
+
+#[test]
+fn a_prompt_on_a_row_that_continues_a_line_keeps_its_mark_through_a_reflow() {
+    // Review: output without a newline at its end (printf '%0100d' 0) wraps, the prompt
+    // starts on the wrapped row, and a resize dropped its mark for good.
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, &format!("{}{A}$ t\r\n{C}{}", "0".repeat(15), d(0)));
+    let done = RowFlags::PROMPT.union(RowFlags::DONE).raw();
+    assert_eq!(marks(t.row_flags(1)), done);
+    t.resize(40, 6, &mut NoScrollback);
+    assert!(t.visible_text().starts_with("000000000000000$ t"), "{}", t.visible_text());
+    assert_eq!(marks(t.row_flags(0)), done, "one line now: the mark is on it");
+    // Narrow again: where in that one row the prompt started is not kept, so the mark goes
+    // to the first row of the line; it stays with its line and is not lost.
+    t.resize(10, 6, &mut NoScrollback);
+    let at = t.visible_text().lines().position(|l| l.contains('$')).unwrap();
+    let marked: Vec<usize> = (0..6).filter(|&y| marks(t.row_flags(y)) != 0).collect();
+    assert_eq!(marked.len(), 1, "{:?}", all_marks(&t));
+    assert!(marked[0] <= at, "on the prompt's line: {marked:?}, prompt on {at}");
+    assert!(
+        (marked[0]..at).all(|y| t.row_flags(y).contains(RowFlags::WRAPPED)),
+        "one line from the mark to the prompt"
+    );
+    assert_eq!(marks(t.row_flags(marked[0])), done);
+}

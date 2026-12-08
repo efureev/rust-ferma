@@ -1343,6 +1343,26 @@ fn commands_are_marked_and_cmd_up_walks_them() -> Vec<Step> {
         until("the next one", || top_row() == "two"),
         act("Cmd+Down", || press("cmd+down")),
         until("the live screen again", || shown()[0].offset == 0 && prompt_below("160")),
+        // Review: the tooltip stayed for another view of the same place.
+        act("Cmd+Up twice", || {
+            press("cmd+up");
+            press("cmd+up");
+        }),
+        until("the failed command on top again", || top_row() == "one"),
+        act("the pointer over its mark", || {
+            let (_, y) = cell_px(0, 0);
+            hover(wid(), shown()[0].grid.0 / 2.0, y);
+        }),
+        until("its tooltip", || shown()[0].tip.is_some()),
+        act("Cmd+Down", || press("cmd+down")),
+        until("the view moved: no tooltip", || top_row() == "two" && shown()[0].tip.is_none()),
+        act("the pointer over the mark of two", || {
+            let (_, y) = cell_px(0, 0);
+            hover(wid(), shown()[0].grid.0 / 2.0 + 1.0, y);
+        }),
+        until("its tooltip", || shown()[0].tip.as_deref().is_some_and(|t| t.starts_with("Running"))),
+        act("a new tab", || press("cmd+t")),
+        until("another tab: no tooltip", || tabs().len() == 2 && shown()[0].tip.is_none()),
     ]
 }
 
