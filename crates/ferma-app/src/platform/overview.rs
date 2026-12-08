@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ferma_proto::Status;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSColor, NSForegroundColorAttributeName, NSImage, NSMenu, NSMenuDelegate, NSMenuItem, NSStatusBar, NSStatusItem,
     NSVariableStatusItemLength,
@@ -95,6 +95,10 @@ thread_local! {
     static STATUS: RefCell<Option<Retained<NSStatusItem>>> = const { RefCell::new(None) };
     static STATUS_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     static LAST_MENU: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// For the tests: the menu itself, to choose an item as a click does, and whether the
+    /// chip's menu had a place to open.
+    static LAST_MENU_OBJ: RefCell<Option<Retained<NSMenu>>> = const { RefCell::new(None) };
+    static LAST_ANCHOR: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The AppKit tests look at a menu instead of having it track the mouse.
@@ -107,6 +111,29 @@ pub fn hold_menus() {
 /// For the tests: the titles of the last menu that would have opened.
 pub fn last_menu() -> Vec<String> {
     LAST_MENU.with(|m| m.borrow().clone())
+}
+
+/// For the tests: the item `index` of the last menu is chosen, as a click does.
+pub fn choose(index: isize) {
+    if let Some(m) = LAST_MENU_OBJ.with(|m| m.borrow().clone()) {
+        m.performActionForItemAtIndex(index);
+    }
+}
+
+/// For the tests: the session of each item of the last menu (0 for others).
+pub fn last_sessions() -> Vec<u32> {
+    LAST_MENU_OBJ
+        .with(|m| m.borrow().as_ref().map_or_else(Vec::new, |m| m.itemArray().iter().map(|i| i.tag() as u32).collect()))
+}
+
+/// For the tests: the chip's last menu had a place to open under the chip.
+pub fn last_anchor() -> bool {
+    LAST_ANCHOR.with(Cell::get)
+}
+
+fn hold(menu: &NSMenu) {
+    LAST_MENU.with(|m| *m.borrow_mut() = titles(menu));
+    LAST_MENU_OBJ.with(|m| *m.borrow_mut() = Some(menu.retain()));
 }
 
 /// For the tests: the title of the menu bar item, None when it is not there.
@@ -207,11 +234,13 @@ pub fn pop_background_menu(wid: usize) {
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     menu.addItem(&action(mtm, "Show Background Windows", sel!(showBackground:)));
     MENU_WID.with(|w| w.set(wid));
+    let anchor = app::chip_anchor(wid);
     if HOLD_MENUS.load(Ordering::Relaxed) {
-        LAST_MENU.with(|m| *m.borrow_mut() = titles(&menu));
+        LAST_ANCHOR.with(|a| a.set(anchor.is_some()));
+        hold(&menu);
         return;
     }
-    let Some((view, at)) = app::chip_anchor(wid) else { return };
+    let Some((view, at)) = anchor else { return };
     // Tracks the mouse until the menu closes: never called inside the app's borrow.
     let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
 }
@@ -248,7 +277,7 @@ fn fill_live(menu: &NSMenu, mtm: MainThreadMarker, show_ferma: bool) -> usize {
         menu.addItem(&action(mtm, "Show Ferma", sel!(showFerma:)));
     }
     if HOLD_MENUS.load(Ordering::Relaxed) {
-        LAST_MENU.with(|m| *m.borrow_mut() = titles(menu));
+        hold(menu);
     }
     items.len()
 }

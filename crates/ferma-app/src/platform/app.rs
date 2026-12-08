@@ -118,6 +118,8 @@ pub struct Seen {
     pub link: Option<(String, CellSpan)>,
     /// FR-TAB-13: the chip's mark and text, and its left and right edge in pixels.
     pub chip: Option<(String, f32, f32)>,
+    /// The ground colour of the chip's picture.
+    pub chip_ground: Option<[u8; 4]>,
 }
 
 /// Sets the size of the content of window `wid` in points, as dragging its edge does (tests).
@@ -186,6 +188,7 @@ pub fn seen() -> Vec<Seen> {
                     flashing: a.bell_flash.clone(),
                     frames: a.frames,
                     link: a.hover_link.as_ref().map(|h| (h.target.to_string(), (h.from, h.to))),
+                    chip_ground: a.chip_key.as_ref().map(|k| k.3.0),
                     chip: a.chip.as_ref().map(|c| {
                         let (x0, x1) = draw::chip_span(&a.layout, c);
                         (format!("{} {}", c.mark, c.text), x0, x1)
@@ -1032,8 +1035,8 @@ impl App {
         cursor.setZPosition(1.0);
         layer.addSublayer(&cursor);
         self.cursor_layer = Some(cursor);
-        // FR-TAB-13: the chip goes on its own layer, rounded by Core Animation: a change of
-        // it draws no frame.
+        // FR-TAB-13: the chip goes on its own layer, its round ends in its picture: a change
+        // of it draws no frame.
         let chip = objc2_quartz_core::CALayer::new();
         chip.setHidden(true);
         chip.setZPosition(1.0);
@@ -1150,8 +1153,8 @@ impl App {
         self.update_layout();
         self.sync_size();
         // The chip's long text needs room: a narrow bar gets the number alone; its layer
-        // moves with the right edge.
-        self.update_chip();
+        // moves with the right edge. One frame either way.
+        let _ = self.update_chip();
         self.redraw(false);
     }
 
@@ -1308,16 +1311,22 @@ impl App {
             (notes, tabs, s.screen_pending)
         };
         // Notes that change nothing on this window's screen: a status or a notification of
-        // a session (another window's too), a paste taken, a text not asked for here.
-        let quiet = |n: &Note| {
-            matches!(
-                n,
-                Note::StatusChanged { .. }
-                    | Note::Exited { .. }
-                    | Note::Notification { .. }
-                    | Note::PasteTaken(_)
-                    | Note::Text { .. }
-            )
+        // a session (another window's too), a paste taken, a text not asked for here; a BEL
+        // (`bell` draws its own flash, and another window's BEL changes nothing here); a
+        // closed tab (the tab list that follows tells the bar); a history notice of another
+        // window's tab.
+        let quiet = |n: &Note| match n {
+            Note::StatusChanged { .. }
+            | Note::Exited { .. }
+            | Note::Notification { .. }
+            | Note::PasteTaken(_)
+            | Note::Text { .. }
+            | Note::Bell(_)
+            | Note::Closed(_) => true,
+            Note::Notice { session, kind, .. } => {
+                *kind != ferma_proto::Notice::HistoryDiskRetried && !self.has_tab(*session)
+            }
+            _ => false,
         };
         let mut visual = notes.iter().any(|n| !quiet(n));
         let mut confirms = Vec::new();
@@ -2083,6 +2092,8 @@ impl App {
             w.system_dark = dark;
             w.show_values(&self.config);
         }
+        // FR-TAB-13: the chip takes the colours of the new appearance.
+        self.place_chip();
         self.redraw(false);
     }
 
@@ -2278,8 +2289,11 @@ impl App {
         self.theme = Theme::from_config(&c.resolved(self.system_dark));
         self.config = c;
         super::update::settings_applied(self.config.update_check);
-        // FR-TAB-13: the chip takes the colours of the new theme.
-        self.place_chip();
+        // FR-TAB-13: the chip takes the colours of the new theme (with a new font, `font_step`
+        // below makes it once at the new size).
+        if !font {
+            self.place_chip();
+        }
         // FR-AG-9: the menu bar item follows its setting.
         later_global(set_badge);
         if warnings.is_empty() {
@@ -2454,24 +2468,35 @@ impl App {
     }
 
     /// FR-TAB-13: what goes on in hidden windows; the chip changes only with it or the width.
+    /// Nothing is done when they are as before: a tab list comes after every title change.
     fn set_background(&mut self, counts: (usize, usize, usize)) {
+        // Before fermad has named this window, Open Here would have nowhere to go.
+        let counts = if self.window_id == 0 { (0, 0, 0) } else { counts };
+        if counts == self.bg_counts {
+            return;
+        }
         self.bg_counts = counts;
-        self.update_chip();
+        if self.update_chip() {
+            self.redraw(false);
+        }
     }
 
-    fn update_chip(&mut self) {
+    /// Makes the chip for the counts and the width; true when its width changed (the tabs
+    /// move: a frame is due).
+    fn update_chip(&mut self) -> bool {
         let l = self.layout;
         let avail = if l.cell_w > 0.0 { ((l.width - 2.0 * l.pad) / l.cell_w).max(0.0) as usize } else { 0 };
         let (n, waiting, working) = self.bg_counts;
         let chip = draw::Chip::new(n, waiting, working, avail);
-        // Only a change of its width moves the tabs and needs a frame; the layer first, so
-        // that frame (and a debug snapshot of it) shows the chip too.
+        // Only a change of its width moves the tabs and needs a frame (the caller draws it);
+        // the layer is placed first, so that frame (and a debug snapshot of it) shows it too.
         let reflow = chip.as_ref().map(draw::Chip::cells) != self.chip.as_ref().map(draw::Chip::cells);
+        let changed = chip != self.chip;
         self.chip = chip;
-        self.place_chip();
-        if reflow {
-            self.redraw(false);
+        if changed || self.chip.is_some() {
+            self.place_chip();
         }
+        reflow
     }
 
     /// The chip's layer: its picture made again only when its text, colours or size
@@ -2479,8 +2504,9 @@ impl App {
     fn place_chip(&mut self) {
         let Some(cl) = self.chip_layer.clone() else { return };
         let Some(c) = self.chip.as_ref().filter(|_| self.window_shown) else {
-            self.chip_key = None;
-            with_no_animation(|| cl.setHidden(true));
+            if self.chip_key.take().is_some() {
+                with_no_animation(|| cl.setHidden(true));
+            }
             return;
         };
         let l = self.layout;
