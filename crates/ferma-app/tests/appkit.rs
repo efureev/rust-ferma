@@ -60,6 +60,11 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "an_imported_theme_becomes_the_theme", config: "", steps: an_imported_theme_becomes_the_theme },
     Scenario {
+        name: "a_theme_whose_file_broke_stays_the_theme",
+        config: "",
+        steps: a_theme_whose_file_broke_stays_the_theme,
+    },
+    Scenario {
         name: "the_cursor_blinks_as_a_layer",
         config: "cursor_blink = true\n",
         steps: the_cursor_blinks_as_a_layer,
@@ -421,6 +426,38 @@ fn an_imported_theme_becomes_the_theme() -> Vec<Step> {
             app::later_settings(move |a| a.settings_theme_imported(&path));
         }),
         until("the new background", || shown().first().is_some_and(|w| w.background == [0x10, 0x20, 0x30, 255])),
+    ]
+}
+
+fn a_theme_whose_file_broke_stays_the_theme() -> Vec<Step> {
+    // Review, round 3: with the file of the theme in force no longer a theme, a change of the
+    // font size in Settings wrote theme = "dark"; only what the user changed is written.
+    let dir = config_file().parent().unwrap().to_path_buf();
+    let file = dir.join("Gone.toml");
+    std::fs::write(
+        &file,
+        "[colors.primary]\nbackground = '#203040'\nforeground = '#f0f0f0'\n[colors.normal]\nblack = '#000000'\n\
+         red = '#aa0000'\ngreen = '#00aa00'\nyellow = '#aaaa00'\nblue = '#0000aa'\nmagenta = '#aa00aa'\n\
+         cyan = '#00aaaa'\nwhite = '#aaaaaa'\n",
+    )
+    .unwrap();
+    let path = file.display().to_string();
+    let themes = dir.join("themes/Gone.toml");
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("open Settings and import the theme", move || {
+            app::with(|a| a.show_settings(None));
+            let path = path.clone();
+            app::later_settings(move |a| a.settings_theme_imported(&path));
+        }),
+        until("the theme in force", || config_text().contains("theme = \"Gone\"")),
+        act("its file breaks, Settings shows again", move || {
+            std::fs::write(&themes, "[window]\nopacity = 0.9\n").unwrap();
+            app::with(|a| a.show_settings(None));
+        }),
+        act("font size 15", || app::later_settings(|a| a.settings_debug_set("font_size", "15"))),
+        until("the size is written", || config_text().contains("font_size = 15")),
+        check("the theme stays", || config_text().contains("theme = \"Gone\"")),
     ]
 }
 

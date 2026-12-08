@@ -897,4 +897,36 @@ red     = '#cb4b16'
         assert!(ids.contains(&"Good".to_string()) && !ids.contains(&"notes".to_string()), "{ids:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn an_import_names_the_theme_as_the_file_on_disk_is_named() {
+        // Review, round 3: APFS takes "Night Owl" for "night owl" and é in either Unicode form
+        // for the same name; the import returned the source's name, which find did not know.
+        let dir = std::env::temp_dir().join(format!("ferma-themes-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (themes, downloads) = (dir.join("themes"), dir.join("Downloads"));
+        std::fs::create_dir_all(&themes).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::write(dir.join("probe"), "").unwrap();
+        if !dir.join("PROBE").exists() {
+            // A case-sensitive volume keeps the names apart: nothing to check.
+            return;
+        }
+        std::fs::write(themes.join("night owl.toml"), ALACRITTY).unwrap();
+        let id = import_into(&themes, &themes.join("Night Owl.toml")).unwrap();
+        assert_eq!(id, "night owl");
+        assert!(find_in(&themes, &id).is_ok());
+        let nfc = "Caf\u{e9}";
+        std::fs::write(themes.join(format!("{nfc}.toml")), ALACRITTY).unwrap();
+        let nfd = downloads.join("Cafe\u{301}.toml");
+        std::fs::write(&nfd, ALACRITTY.replace("#fdf6e3", "#102030")).unwrap();
+        let id = import_into(&themes, &nfd).unwrap();
+        let t = find_in(&themes, &id).expect("the name on disk");
+        assert_eq!(t.background, [0x10, 0x20, 0x30], "the new colours");
+        std::fs::write(themes.join("mine.toml"), ALACRITTY).unwrap();
+        let link = downloads.join("Mine.toml");
+        std::os::unix::fs::symlink(themes.join("mine.toml"), &link).unwrap();
+        assert_eq!(import_into(&themes, &link).unwrap(), "mine");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
