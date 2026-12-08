@@ -823,11 +823,11 @@ fn bash_marks_with_prompt_commands_added_in_every_way() {
     }
 }
 
-/// A stand-in of bash-preexec as far as it matters here: its DEBUG trap set at the first
-/// prompt (a trap set in a sourced file goes when the file ends, in bash 3.2), its two prompt
-/// commands put back at the ends of PROMPT_COMMAND at every prompt, and commands told only
-/// after its last prompt command ran.
-const BASH_PREEXEC: &str = "bash_preexec_imported=defined\nprecmd_functions=()\npreexec_functions=()\n__bp_set() { return \"$1\"; }\n__bp_precmd_invoke_cmd() {\n  local s=$? f\n  __bp_ready=\n  # As bash-preexec: the trap is set at the first prompt (one set in a sourced file goes\n  # when the file ends, in bash 3.2).\n  if [[ -z \"${__bp_installed-}\" ]]; then\n    __bp_installed=1\n    trap '__bp_preexec_invoke_exec' DEBUG\n  fi\n  for f in \"${precmd_functions[@]}\"; do __bp_set $s; \"$f\"; done\n  local nl=$'\\n'\n  local rest=\"${PROMPT_COMMAND-}$nl\" line out=\"\"\n  while [[ -n \"$rest\" ]]; do\n    line=\"${rest%%\"$nl\"*}\"; rest=\"${rest#*\"$nl\"}\"\n    case \"$line\" in \"\"|__bp_precmd_invoke_cmd|__bp_interactive_mode) continue ;; esac\n    out=\"$out$line$nl\"\n  done\n  PROMPT_COMMAND=\"__bp_precmd_invoke_cmd$nl${out}__bp_interactive_mode\"\n}\n__bp_interactive_mode() { __bp_ready=1; }\n__bp_preexec_invoke_exec() {\n  [[ -n \"${__bp_ready-}\" ]] || return 0\n  [[ \"$BASH_COMMAND\" == __bp_* || \"${FUNCNAME[1]-}\" == __bp_* ]] && return 0\n  __bp_ready=\n  local f\n  for f in \"${preexec_functions[@]}\"; do \"$f\"; done\n  return 0\n}\nPROMPT_COMMAND=$'__bp_precmd_invoke_cmd\\n'\"${PROMPT_COMMAND-}\"$'\\n__bp_interactive_mode'\ndeclare -ft __bp_precmd_invoke_cmd\n";
+/// A stand-in of bash-preexec as far as it matters here: installed at the first prompt by a
+/// line of PROMPT_COMMAND (a trap set in a sourced file goes when the file ends, in bash
+/// 3.2), which calls the precmd functions itself; its two prompt commands put back at the
+/// ends of PROMPT_COMMAND at every prompt; commands told only after its last one ran.
+const BASH_PREEXEC: &str = "bash_preexec_imported=defined\nprecmd_functions=()\npreexec_functions=()\n__bp_set() { return \"$1\"; }\n__bp_lines() {\n  local nl=$'\\n'\n  local rest=\"${PROMPT_COMMAND-}$nl\" line out=\"\"\n  while [[ -n \"$rest\" ]]; do\n    line=\"${rest%%\"$nl\"*}\"; rest=\"${rest#*\"$nl\"}\"\n    case \"$line\" in \"\"|__bp_precmd_invoke_cmd|__bp_interactive_mode|__bp_install) continue ;; esac\n    out=\"$out$line$nl\"\n  done\n  PROMPT_COMMAND=\"__bp_precmd_invoke_cmd$nl${out}__bp_interactive_mode\"\n}\n__bp_precmd_invoke_cmd() {\n  local s=$? f\n  __bp_ready=\n  for f in \"${precmd_functions[@]}\"; do __bp_set $s; \"$f\"; done\n  __bp_lines\n}\n__bp_interactive_mode() { __bp_ready=1; }\n__bp_preexec_invoke_exec() {\n  [[ -n \"${__bp_ready-}\" ]] || return 0\n  [[ \"$BASH_COMMAND\" == __bp_* || \"${FUNCNAME[1]-}\" == __bp_* ]] && return 0\n  __bp_ready=\n  local f\n  for f in \"${preexec_functions[@]}\"; do \"$f\"; done\n  return 0\n}\n# As bash-preexec: installed at the first prompt by a line of PROMPT_COMMAND (a trap set in a\n# sourced file goes when the file ends, in bash 3.2); it calls the precmd functions and turns\n# its mode on itself.\n__bp_install() {\n  local s=$?\n  trap '__bp_preexec_invoke_exec' DEBUG\n  __bp_lines\n  __bp_set $s\n  __bp_precmd_invoke_cmd\n  __bp_interactive_mode\n}\ndeclare -ft __bp_install __bp_precmd_invoke_cmd\nPROMPT_COMMAND=\"${PROMPT_COMMAND:+$PROMPT_COMMAND$'\\n'}__bp_install\"\n";
 
 #[test]
 fn bash_marks_with_set_u_names_like_ours_and_bash_preexec_loaded_after() {
@@ -908,6 +908,39 @@ fn bash_marks_with_our_words_in_the_middle_a_ps1_line_after_bash_preexec_and_set
     std::thread::sleep(Duration::from_millis(400));
     c.send(&Msg::Input { session: id, bytes: b"echo ali${x}ve\r" }).unwrap();
     screen_until(&mut v, &mut m, "\nalive");
+}
+
+#[test]
+fn the_first_command_runs_marked_with_bash_preexec_loaded_first() {
+    // Review: our line went into PROMPT_COMMAND at the eval, after the line that installs
+    // bash-preexec at the first prompt; it ran after the install had turned the mode on in
+    // which bash-preexec tells the command typed, and the first command of every session got
+    // no C.
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    std::fs::write(&path, format!("PS1='$ '\n{BASH_PREEXEC}eval \"$(cat {script})\"\n")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/bash", "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    c.send(&Msg::Input { session: id, bytes: b"sleep 3\r" }).unwrap();
+    screen_until(&mut v, &mut m, "$ sleep 3");
+    let running = ferma_core::RowFlags::PROMPT.union(ferma_core::RowFlags::RUNNING);
+    let end = Instant::now() + Duration::from_secs(2);
+    loop {
+        let y = (0..m.rows).find(|&y| m.row_text(y).trim_end() == "$ sleep 3").unwrap();
+        if m.row_flags(y) == running {
+            break;
+        }
+        assert!(Instant::now() < end, "the first command runs: {:?}", m.row_flags(y));
+        if let Ok(Msg::Screen(u)) = v.recv() {
+            m.apply(&u).unwrap();
+            v.send(&Msg::FrameReady).unwrap();
+        }
+    }
 }
 
 #[test]

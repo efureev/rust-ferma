@@ -356,3 +356,98 @@ fn a_hand_over_while_a_command_runs_keeps_its_prompt_current() {
     assert!(!events.iter().any(|e| matches!(e, Event::CommandEnd(_))), "{events:?}");
     assert_eq!(marks(r.row_flags(0)), RowFlags::PROMPT.raw(), "the old empty prompt keeps what it had");
 }
+
+const FAILED_MARK: u8 = 8 | 16 | 32;
+
+#[test]
+fn a_command_in_the_alternate_screen_ends_on_its_prompt_after_a_resize() {
+    // Review: a resize while vim was open lost the prompt, and the command ran for good.
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ vim\r\n{C}\x1b[?1049hvim"));
+    t.resize(30, 5, &mut NoScrollback);
+    feed(&mut t, &format!("\x1b[?1049l{}", d(1)));
+    let all = all_marks(&t);
+    assert!(all.contains(&FAILED_MARK), "{all:?}");
+}
+
+#[test]
+fn rows_that_move_without_new_numbers_keep_their_prompt() {
+    // Review: a scroll region (as apt draws its progress), an inserted line or a resize after
+    // the cursor went up moved the prompt row away from the number kept for it.
+    type Moves = Box<dyn Fn(&mut Terminal)>;
+    let cases: [(&str, Moves); 4] = [
+        ("region", Box::new(|t| feed(t, "\x1b[1;5r\x1b[5H\r\n1\r\n2\x1b[r\x1b[6H"))),
+        ("region below the top", Box::new(|t| feed(t, "\x1b[2;5r\x1b[5H\r\n1\r\n2\x1b[r\x1b[6H"))),
+        ("inserted line", Box::new(|t| feed(t, "\x1b[1H\x1b[L\x1b[6H"))),
+        (
+            "resize after the cursor went up",
+            Box::new(|t| {
+                feed(t, "\x1b[H");
+                t.resize(20, 7, &mut NoScrollback);
+            }),
+        ),
+    ];
+    for (name, moves) in cases {
+        let mut t = term_with_history(20, 6, 100);
+        feed(&mut t, &format!("x\r\ny\r\n{A}$ \r\n{A}$ cmd\r\n{C}"));
+        moves(&mut t);
+        feed(&mut t, &d(1));
+        let all = all_marks(&t);
+        assert_eq!(all.iter().filter(|&&m| m == FAILED_MARK).count(), 1, "{name}: {all:?}");
+        assert_eq!(
+            all.iter().filter(|&&m| m & (16 | 32 | 64) != 0).count(),
+            1,
+            "{name}: no other row has a result: {all:?}"
+        );
+    }
+}
+
+#[test]
+fn a_prompt_in_the_alternate_screen_leaves_the_outer_one_alone() {
+    // Review: a shell in the alternate screen took the outer prompt's place for good; erasing
+    // it there was taken for older prompts.
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ x\r\n{C}\x1b[?1049h{A}in\r\n{C}{}\x1b[?1049l{}", d(0), d(1)));
+    assert_eq!(marks(t.row_flags(0)), FAILED_MARK, "the outer command ended with its own code");
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ x\r\n{C}\x1b[?1049h{A}in"));
+    t.drain_events().for_each(drop);
+    feed(&mut t, "\x1b[2J");
+    assert_eq!(t.drain_events().collect::<Vec<_>>(), [Event::PromptsErased { count: 1, newest: true }]);
+}
+
+/// A snapshot of format 2 made from one of today's: the current prompt is not a flag of its
+/// rows there, and its last byte has bit 1 when the prompt was erased.
+fn as_format_2(mut s: Vec<u8>, erased: bool) -> Vec<u8> {
+    s.truncate(s.len() - 8);
+    s[4] = 2;
+    let n = u32::from_le_bytes(s[17..21].try_into().unwrap()) as usize;
+    for f in &mut s[21..21 + n] {
+        *f &= !128;
+    }
+    if erased {
+        *s.last_mut().unwrap() |= 2;
+    }
+    s
+}
+
+#[test]
+fn a_snapshot_of_format_2_gives_its_command_the_right_prompt() {
+    // Review: read from a fermad of the previous commit while vim was open, the prompt of the
+    // command was lost; after a Ctrl+L the result went on an old empty prompt.
+    let config = || ferma_core::Config { max_history: 100, ..ferma_core::Config::default() };
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ \r\n{A}$ vim\r\n{C}\x1b[?1049hvim"));
+    let mut r = Terminal::restore(config(), &as_format_2(t.snapshot(), false), &mut NoScrollback).unwrap();
+    feed(&mut r, &format!("\x1b[?1049l{}", d(0)));
+    assert_eq!(marks(r.row_flags(1)), RowFlags::PROMPT.union(RowFlags::DONE).raw(), "vim ended on its prompt");
+    let mut t = term_with_history(20, 3, 100);
+    for _ in 0..4 {
+        feed(&mut t, &format!("{A}$ \r\n"));
+    }
+    feed(&mut t, &format!("{A}$ \x1b[H\x1b[2J$ "));
+    let mut r = Terminal::restore(config(), &as_format_2(t.snapshot(), true), &mut NoScrollback).unwrap();
+    feed(&mut r, &format!("ls\r\n{C}out\r\n{}", d(1)));
+    let all = all_marks(&r);
+    assert!(all.iter().all(|&m| m == 0 || m == RowFlags::PROMPT.raw()), "no result on an old prompt: {all:?}");
+}
