@@ -350,6 +350,18 @@ fn import_into(dir: &Path, p: &Path) -> Result<String, String> {
     Ok(on_disk)
 }
 
+/// What the `themes` folder holds, to tell a change: every theme file with its time and size.
+/// The window looks at it when Ferma comes to the front, as at the settings file.
+pub fn folder_stamp() -> Vec<(PathBuf, std::time::SystemTime, u64)> {
+    theme_files(&themes_dir())
+        .into_iter()
+        .filter_map(|p| {
+            let m = std::fs::metadata(&p).ok()?;
+            Some((p, m.modified().ok()?, m.len()))
+        })
+        .collect()
+}
+
 /// Whether two theme names lead to one file in the `themes` folder: the file system of a Mac
 /// takes "Café" in either Unicode form, and letter case aside, for one name.
 pub fn same_file_name(a: &str, b: &str) -> bool {

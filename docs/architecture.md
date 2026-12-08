@@ -422,7 +422,8 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
   folder next to the settings file are `ferma_config::themes`, shared by the window and `fermad`;
   `Config::theme_colors` puts `[colors]` over the theme. The window derives the tab bar colours from the theme's
   background. "Import Theme…" is an `NSOpenPanel` sheet over the settings window: a file that reads as a theme is
-  copied into the folder and becomes the theme in force.
+  copied into the folder and becomes the theme in force. When Ferma comes to the front the window compares the folder
+with what it last read, as it does the settings file: a theme file added, edited or removed applies.
 - **Theme after the system** (FR-CFG-4): `theme = "system"` is resolved to `dark_theme` or `light_theme` by the window from
   `NSApp.effectiveAppearance`, again on `viewDidChangeEffectiveAppearance`. `fermad` cannot see the appearance: the
   window sends `Appearance { dark }` at start and on every change, and `fermad` recomputes the colours it reports to

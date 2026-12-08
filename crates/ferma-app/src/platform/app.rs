@@ -682,6 +682,8 @@ pub struct App {
     settings: Option<SettingsWindow>,
     /// Modification time and length of the settings file we last read (FR-CFG-3).
     config_stamp: Option<(SystemTime, u64)>,
+    /// The `themes` folder as last read: a theme file added, edited or removed applies too.
+    themes_stamp: Vec<(PathBuf, SystemTime, u64)>,
     /// The system appearance is dark, for theme = "system" (FR-CFG-4).
     system_dark: bool,
     /// Number of this window in the app (FR-WIN-4) and its tab group in fermad.
@@ -779,6 +781,7 @@ impl App {
             answered_size: None,
             settings: None,
             config_stamp: settings_stamp(),
+            themes_stamp: ferma_config::themes::folder_stamp(),
             system_dark: system_is_dark(mtm),
             wid,
             window_id: 0,
@@ -1977,6 +1980,9 @@ impl App {
 
     /// A theme file picked in the sheet (or given by FERMA_DEBUG_ACTIONS `import_theme <path>`).
     pub fn settings_theme_imported(&mut self, path: &str) {
+        // An edit of the settings file made meanwhile comes first: the import then writes theme
+        // over it, unless the file already names this theme.
+        self.check_settings_file();
         match ferma_config::themes::import(Path::new(path)) {
             Ok(id) => {
                 let mut c = self.config.clone();
@@ -2046,14 +2052,21 @@ impl App {
 
     /// Ferma came to the front: an edit of the file made in an editor applies now.
     pub fn check_settings_file(&mut self) {
-        if settings_stamp() != self.config_stamp {
+        let themes = ferma_config::themes::folder_stamp() != self.themes_stamp;
+        if settings_stamp() != self.config_stamp || themes {
             self.reload_settings();
+        }
+        if themes {
+            // The same settings may name a theme whose file came, went or changed: fermad
+            // answers programs with its colours (OSC 10/11/12).
+            self.send(&Msg::ReloadSettings);
         }
     }
 
     pub fn reload_settings(&mut self) {
         let (c, warnings) = ferma_config::load_over(&self.config);
         self.config_stamp = settings_stamp();
+        self.themes_stamp = ferma_config::themes::folder_stamp();
         self.apply_settings(c, warnings);
     }
 
