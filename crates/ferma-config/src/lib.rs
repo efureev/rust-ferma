@@ -1250,4 +1250,42 @@ mod tests {
         assert_eq!(with_shift("enter"), "enter", "a named key stays as it is");
         assert_eq!(with_shift("ü"), "Ü");
     }
+
+    #[test]
+    fn a_theme_is_named_by_its_id() {
+        // FR-CFG-2: the gallery by id; a name no theme has is a warning, not a theme.
+        let (c, w) = parse("theme = \"classic\"\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.theme, ThemeName::Named("classic".into()));
+        assert_eq!(c.theme_colors().palette[4], [0, 0, 0xee]);
+        assert_eq!(c.terminal_colors(), [[0xe5; 3], [0; 3], [0xe5; 3]]);
+        let (c, w) = parse("theme = \"no such theme\"\n");
+        assert_eq!(w.len(), 1);
+        assert_eq!(c.theme, ThemeName::Dark);
+        let written: Vec<_> =
+            entries(&parse("theme = \"nord\"\n").0).into_iter().filter(|(k, _)| k == "theme").collect();
+        assert_eq!(written, [("theme".to_string(), Some("\"nord\"".to_string()))]);
+    }
+
+    #[test]
+    fn system_takes_the_dark_and_the_light_theme() {
+        // FR-CFG-4 with the gallery: dark_theme and light_theme, Ferma's own by default.
+        let (c, w) = parse("theme = \"system\"\ndark_theme = \"dracula\"\nlight_theme = \"gruvbox-light\"\n");
+        assert!(w.is_empty(), "{w:?}");
+        assert_eq!(c.resolved(true).theme_colors().background, [0x28, 0x2a, 0x36]);
+        assert_eq!(c.resolved(false).theme_colors().background, [0xfb, 0xf1, 0xc7]);
+        let plain = parse("theme = \"system\"\n").0;
+        assert_eq!(plain.resolved(true).theme, ThemeName::Dark);
+        assert_eq!(plain.resolved(false).theme, ThemeName::Light);
+        let (_, w) = parse("dark_theme = \"system\"\nlight_theme = \"nope\"\n");
+        assert_eq!(w.len(), 2, "system is not a theme of its own: {w:?}");
+    }
+
+    #[test]
+    fn colours_set_in_the_file_go_over_any_theme() {
+        let (c, _) = parse("theme = \"nord\"\n[colors]\ncolor4 = \"#123456\"\nbackground = \"#000000\"\n");
+        let t = c.theme_colors();
+        assert_eq!((t.palette[4], t.background), ([0x12, 0x34, 0x56], [0, 0, 0]));
+        assert_eq!(t.palette[1], [0xbf, 0x61, 0x6a], "the rest is Nord's");
+    }
 }

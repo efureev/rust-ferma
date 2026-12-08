@@ -574,3 +574,246 @@ fn alacritty_color(value: &str) -> Option<[u8; 3]> {
     let n = u32::from_str_radix(hex, 16).ok()?;
     Some(rgb(n))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_built_in_theme_keeps_text_readable() {
+        // Roadmap, section 4: the contrast of text is at least WCAG AA (4.5:1).
+        for b in BUILTIN {
+            let c = b.colors();
+            let ratio = contrast(c.foreground, c.background);
+            assert!(ratio >= 4.5, "{}: text on the background {ratio:.2}", b.name);
+            assert_eq!(c.dark, is_dark(c.background), "{} says dark = {}", b.name, b.dark);
+        }
+        let ids: Vec<&str> = BUILTIN.iter().map(|b| b.id).collect();
+        let mut once = ids.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), ids.len(), "{ids:?}");
+    }
+
+    #[test]
+    fn classic_paints_the_basic_colours_of_xterm() {
+        // mc paints its panels with colour 4 under colour 7: dark blue and light grey.
+        let c = find("classic").unwrap();
+        assert_eq!(c.palette[4], [0x00, 0x00, 0xee]);
+        assert_eq!(c.palette[7], [0xe5, 0xe5, 0xe5]);
+        assert!(contrast(c.palette[7], c.palette[4]) >= 4.5, "white on blue reads");
+    }
+
+    const ITERM: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>Ansi 0 Color</key>
+	<dict>
+		<key>Alpha Component</key>
+		<real>1</real>
+		<key>Blue Component</key>
+		<real>0.0</real>
+		<key>Color Space</key>
+		<string>sRGB</string>
+		<key>Green Component</key>
+		<real>0.0</real>
+		<key>Red Component</key>
+		<real>0.0</real>
+	</dict>
+	<key>Ansi 4 Color</key>
+	<dict>
+		<key>Blue Component</key>
+		<real>0.78</real>
+		<key>Green Component</key>
+		<integer>0</integer>
+		<key>Red Component</key>
+		<real>0.0078</real>
+	</dict>
+	<key>Background Color</key>
+	<dict>
+		<key>Blue Component</key><real>0.1</real>
+		<key>Green Component</key><real>0.1</real>
+		<key>Red Component</key><real>0.1</real>
+	</dict>
+	<key>Foreground Color</key>
+	<dict>
+		<key>Blue Component</key><real>0.9</real>
+		<key>Green Component</key><real>0.9</real>
+		<key>Red Component</key><real>0.9</real>
+	</dict>
+	<key>Selection Color</key>
+	<dict>
+		<key>Blue Component</key><real>1</real>
+		<key>Green Component</key><real>0.5</real>
+		<key>Red Component</key><real>0.25</real>
+	</dict>
+</dict>
+</plist>"#;
+
+    fn full_iterm() -> String {
+        // The sample has colours 0 and 4; the rest of 0…7 as grey steps.
+        let mut s = ITERM.to_string();
+        for i in [1, 2, 3, 5, 6, 7] {
+            let v = i as f64 / 10.0;
+            let entry = format!(
+                "\t<key>Ansi {i} Color</key>\n\t<dict><key>Blue Component</key><real>{v}</real><key>Green Component</key><real>{v}</real><key>Red Component</key><real>{v}</real></dict>\n"
+            );
+            s = s.replacen("\t<key>Background Color</key>", &format!("{entry}\t<key>Background Color</key>"), 1);
+        }
+        s
+    }
+
+    #[test]
+    fn an_iterm2_preset_reads_as_a_theme() {
+        let t = parse_itermcolors(&full_iterm(), "Mine").unwrap();
+        assert_eq!(t.name, "Mine");
+        assert_eq!(t.background, [26, 26, 26]);
+        assert_eq!(t.foreground, [230, 230, 230]);
+        assert_eq!(t.palette[4], [2, 0, 199]);
+        assert_eq!(t.palette[12], [2, 0, 199], "a bright colour left out is the normal one");
+        assert_eq!(t.selection, [64, 128, 255]);
+        assert_eq!(t.cursor, t.foreground, "no cursor colour: the text colour");
+        assert!(t.dark);
+        assert!(parse_itermcolors(ITERM, "x").unwrap_err().contains("palette"), "colours 1–3 missing");
+        assert!(parse_itermcolors("<plist><dict></dict></plist>", "x").is_err());
+    }
+
+    const ALACRITTY: &str = r##"# A theme of Alacritty
+[colors.primary]
+background = '#fdf6e3'   # base3
+foreground = "0x586e75"
+
+[colors.cursor]
+text = 'CellBackground'
+cursor = 'CellForeground'
+
+[colors.selection]
+background = '#eee8d5'
+
+[colors.normal]
+black   = '#073642'
+red     = '#dc322f'
+green   = '#859900'
+yellow  = '#b58900'
+blue    = '#268bd2'
+magenta = '#d33682'
+cyan    = '#2aa198'
+white   = '#eee8d5'
+
+[colors.bright]
+black   = '#002b36'
+red     = '#cb4b16'
+"##;
+
+    #[test]
+    fn an_alacritty_theme_reads_as_a_theme() {
+        let t = parse_alacritty(ALACRITTY, "Sol").unwrap();
+        assert_eq!(t.background, [0xfd, 0xf6, 0xe3]);
+        assert_eq!(t.foreground, [0x58, 0x6e, 0x75], "0x colours too");
+        assert_eq!(t.palette[4], [0x26, 0x8b, 0xd2]);
+        assert_eq!(t.palette[9], [0xcb, 0x4b, 0x16]);
+        assert_eq!(t.palette[12], [0x26, 0x8b, 0xd2], "bright blue left out: the normal blue");
+        assert_eq!(t.cursor, t.foreground, "CellForeground is left to Ferma");
+        assert_eq!(t.selection, [0xee, 0xe8, 0xd5]);
+        assert!(!t.dark);
+        assert!(parse_alacritty("[window]\nopacity = 0.9\n", "x").is_err());
+    }
+
+    #[test]
+    fn imported_themes_join_the_list_and_keep_built_in_names() {
+        let dir = std::env::temp_dir().join(format!("ferma-themes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (downloads, themes) = (dir.join("Downloads"), dir.join("themes"));
+        std::fs::create_dir_all(&downloads).unwrap();
+        let src = downloads.join("Night Owl.toml");
+        std::fs::write(&src, ALACRITTY).unwrap();
+        assert_eq!(import_into(&themes, &src).unwrap(), "Night Owl");
+        let same = downloads.join("dracula.itermcolors");
+        std::fs::write(&same, full_iterm()).unwrap();
+        assert_eq!(import_into(&themes, &same).unwrap(), "dracula (imported)");
+        let bad = downloads.join("broken.toml");
+        std::fs::write(&bad, "[window]\n").unwrap();
+        assert!(import_into(&themes, &bad).is_err(), "a file that is not a theme is not copied");
+        assert!(!themes.join("broken.toml").exists());
+        let ids: Vec<String> = list_in(&themes).into_iter().map(|e| e.id).collect();
+        assert_eq!(&ids[..3], ["dark", "light", "classic"]);
+        assert!(ids.contains(&"Night Owl".to_string()) && ids.contains(&"dracula (imported)".to_string()));
+        assert_eq!(find_in(&themes, "Night Owl").unwrap().palette[4], [0x26, 0x8b, 0xd2]);
+        assert_eq!(find_in(&themes, "dracula").unwrap().name, "Dracula", "the built-in one keeps its name");
+        assert!(find_in(&themes, "nothing").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn importing_a_file_of_the_folder_keeps_it_and_a_new_format_replaces_the_old() {
+        // Review: a copy onto itself emptied the file; two files of one name kept the old one.
+        let dir = std::env::temp_dir().join(format!("ferma-themes-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let themes = dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        let inside = themes.join("Mine.toml");
+        std::fs::write(&inside, ALACRITTY).unwrap();
+        assert_eq!(import_into(&themes, &inside).unwrap(), "Mine");
+        assert_eq!(std::fs::read_to_string(&inside).unwrap(), ALACRITTY, "the file stays as it was");
+        let iterm = dir.join("Mine.itermcolors");
+        std::fs::write(&iterm, full_iterm()).unwrap();
+        assert_eq!(import_into(&themes, &iterm).unwrap(), "Mine");
+        assert!(!inside.exists(), "the other format of that name goes");
+        assert_eq!(find_in(&themes, "Mine").unwrap().background, [26, 26, 26], "the new one is in force");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reserved_names_stay_with_the_gallery_and_the_system_choice() {
+        // Review: a file titled like a built-in theme or "Match System" shifted the list.
+        let dir = std::env::temp_dir().join(format!("ferma-themes-reserved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let themes = dir.join("themes");
+        std::fs::create_dir_all(&themes).unwrap();
+        for name in ["Nord.toml", "Match System.toml", "system.toml", "DRACULA.itermcolors"] {
+            std::fs::write(themes.join(name), ALACRITTY).unwrap();
+        }
+        let names: Vec<String> = list_in(&themes).into_iter().map(|e| e.name).collect();
+        assert_eq!(names.len(), BUILTIN.len(), "{names:?}");
+        assert!(find_in(&themes, "system").is_err() && find_in(&themes, "Match System").is_err());
+        assert_eq!(find_in(&themes, "nord").unwrap().name, "Nord");
+        let src = dir.join("system.toml");
+        std::fs::write(&src, ALACRITTY).unwrap();
+        assert_eq!(import_into(&themes, &src).unwrap(), "system (imported)");
+        let src = dir.join("Nord.toml");
+        std::fs::write(&src, ALACRITTY).unwrap();
+        assert_eq!(import_into(&themes, &src).unwrap(), "Nord (imported)");
+        assert_eq!(list_in(&themes).len(), BUILTIN.len() + 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn alacritty_tables_may_be_inline_or_dotted() {
+        // Review: [colors] with primary = { … } or primary.background = … read as no colours.
+        let palette = "[colors.normal]\nblack = '#000000'\nred = '#110000'\ngreen = '#001100'\nyellow = '#111100'\n\
+                       blue = '#000011'\nmagenta = '#110011'\ncyan = '#001111'\nwhite = '#eeeeee'\n";
+        let inline = format!("[colors]\nprimary = {{ background = '#102030', foreground = \"#f0f0f0\" }}\n{palette}");
+        let t = parse_alacritty(&inline, "x").unwrap();
+        assert_eq!((t.background, t.foreground), ([0x10, 0x20, 0x30], [0xf0; 3]));
+        let dotted = format!("[colors]\nprimary.background = '#102030'\nprimary.foreground = '#f0f0f0'\n{palette}");
+        assert_eq!(parse_alacritty(&dotted, "x").unwrap().background, [0x10, 0x20, 0x30]);
+    }
+
+    #[test]
+    fn display_p3_colours_turn_into_srgb_and_dark_variants_count() {
+        // Review: P3 was read as sRGB; iTerm2 3.5 writes "… Color (Dark)" and "(Light)" keys.
+        // sRGB red written as Display P3 comes back as sRGB red.
+        let red = p3_to_srgb([0.9175, 0.2003, 0.1386]);
+        assert!(red[0] >= 253 && red[1] <= 3 && red[2] <= 3, "{red:?}");
+        assert_eq!(p3_to_srgb([0.5, 0.5, 0.5]), [128, 128, 128], "grey stays grey");
+        let p3 = full_iterm().replacen("<string>sRGB</string>", "<string>P3</string>", 1);
+        assert_eq!(parse_itermcolors(&p3, "x").unwrap().palette[0], [0, 0, 0]);
+        let variants = full_iterm().replace(" Color</key>", " Color (Dark)</key>");
+        let light =
+            variants.replace(" (Dark)</key>", " (Light)</key>").replace("<real>0.1</real>", "<real>0.95</real>");
+        let entries = &light[light.find("<key>Ansi 0").unwrap()..light.rfind("</dict>").unwrap()];
+        let both = variants.replacen("</dict>\n</plist>", &format!("{entries}</dict>\n</plist>"), 1);
+        let t = parse_itermcolors(&both, "x").unwrap();
+        assert_eq!(t.background, [26, 26, 26], "the dark colours");
+    }
+}

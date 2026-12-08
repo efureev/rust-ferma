@@ -49,6 +49,17 @@ const SCENARIOS: &[Scenario] = &[
         steps: system_theme_follows_the_appearance,
     },
     Scenario {
+        name: "system_theme_takes_the_chosen_pair",
+        config: "theme = \"system\"\ndark_theme = \"nord\"\nlight_theme = \"solarized-light\"\n",
+        steps: system_theme_takes_the_chosen_pair,
+    },
+    Scenario {
+        name: "a_theme_of_the_gallery_applies_at_once",
+        config: "",
+        steps: a_theme_of_the_gallery_applies_at_once,
+    },
+    Scenario { name: "an_imported_theme_becomes_the_theme", config: "", steps: an_imported_theme_becomes_the_theme },
+    Scenario {
         name: "the_cursor_blinks_as_a_layer",
         config: "cursor_blink = true\n",
         steps: the_cursor_blinks_as_a_layer,
@@ -196,6 +207,14 @@ fn press(keys: &str) {
     start::press(keys);
 }
 
+/// Cmd+Q as AppKit hands it on: `terminate:`, the path of the menu item and of Quit in the
+/// Dock. Pressed through the menu while another app is in front, the key equivalent stops the
+/// steps' timer before it reaches the app.
+fn quit() {
+    let mtm = objc2::MainThreadMarker::new().unwrap();
+    objc2_app_kit::NSApplication::sharedApplication(mtm).terminate(None);
+}
+
 fn config_file() -> PathBuf {
     PathBuf::from(std::env::var_os("FERMA_CONFIG").expect("FERMA_CONFIG"))
 }
@@ -322,6 +341,86 @@ fn system_theme_follows_the_appearance() -> Vec<Step> {
         until("the dark background", move || bg() == Some(dark)),
         act("the system goes light", || start::set_appearance(false)),
         until("the light background", move || bg() == Some(light)),
+    ]
+}
+
+fn system_theme_takes_the_chosen_pair() -> Vec<Step> {
+    // FR-CFG-2, FR-CFG-4: with theme = "system" the appearance picks dark_theme or light_theme.
+    let bg = || shown().first().map(|w| w.background);
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("the system goes dark", || start::set_appearance(true)),
+        until("Nord", move || bg() == Some([0x2e, 0x34, 0x40, 255])),
+        act("the system goes light", || start::set_appearance(false)),
+        until("Solarized Light", move || bg() == Some([0xfd, 0xf6, 0xe3, 255])),
+    ]
+}
+
+fn a_theme_of_the_gallery_applies_at_once() -> Vec<Step> {
+    // Roadmap, section 4: a theme chosen in Settings applies without a restart, and the file
+    // gets that one line (FR-CFG-6); Classic paints colour 4 dark blue for mc.
+    let before = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let (b1, b2) = (before.clone(), before.clone());
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("open Settings", move || {
+            *b1.borrow_mut() = config_text();
+            app::with(|a| a.show_settings(None));
+        }),
+        until("the settings window", || shown().first().is_some_and(|w| w.settings_open)),
+        act("Theme: Classic", || app::later_settings(|a| a.settings_debug_set("theme", "Classic"))),
+        until("a black background", || shown().first().is_some_and(|w| w.background == [0, 0, 0, 255])),
+        check("only the theme line in the file", move || {
+            let now = config_text();
+            let added: Vec<&str> = now.lines().filter(|l| !b2.borrow().lines().any(|o| o == *l)).collect();
+            let kept: Vec<&str> = now.lines().filter(|l| *l != "theme = \"classic\"").collect();
+            added == ["theme = \"classic\""] && kept == b2.borrow().lines().collect::<Vec<_>>()
+        }),
+        check("blue is dark blue", || {
+            let (c, _) = ferma_config::load();
+            Theme::from_config(&c).palette[4].0 == [0, 0, 0xee, 255]
+        }),
+    ]
+}
+
+fn an_imported_theme_becomes_the_theme() -> Vec<Step> {
+    // Roadmap, section 4: an Alacritty theme picked in Settings → Import Theme… goes into
+    // the themes folder and is the theme in force at once.
+    let dir = config_file().parent().unwrap().to_path_buf();
+    let file = dir.join("Downloads/Night Owl.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        "[colors.primary]\nbackground = '#011627'\nforeground = '#d6deeb'\n[colors.normal]\nblack = '#011627'\n\
+         red = '#ef5350'\ngreen = '#22da6e'\nyellow = '#addb67'\nblue = '#82aaff'\nmagenta = '#c792ea'\n\
+         cyan = '#21c7a8'\nwhite = '#ffffff'\n",
+    )
+    .unwrap();
+    let path = file.display().to_string();
+    let again = file.clone();
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("open Settings", || {
+            app::with(|a| a.show_settings(None));
+        }),
+        until("the settings window", || shown().first().is_some_and(|w| w.settings_open)),
+        act("import the theme", move || {
+            let path = path.clone();
+            app::later_settings(move |a| a.settings_theme_imported(&path));
+        }),
+        until("its background", || shown().first().is_some_and(|w| w.background == [0x01, 0x16, 0x27, 255])),
+        check("the file names it", || config_text().contains("theme = \"Night Owl\"")),
+        check("it is in the themes folder", {
+            let dir = dir.clone();
+            move || dir.join("themes/Night Owl.toml").exists()
+        }),
+        act("the theme changed and imported again", move || {
+            let text = std::fs::read_to_string(&again).unwrap().replace("#011627", "#102030");
+            std::fs::write(&again, text).unwrap();
+            let path = again.display().to_string();
+            app::later_settings(move |a| a.settings_theme_imported(&path));
+        }),
+        until("the new background", || shown().first().is_some_and(|w| w.background == [0x10, 0x20, 0x30, 255])),
     ]
 }
 
@@ -515,7 +614,7 @@ fn cmd_q_with_nothing_running_quits() -> Vec<Step> {
         until("the first tab", || tabs().len() == 1),
         act("Cmd+T", || press("cmd+t")),
         until("two tabs", || tabs().len() == 2),
-        act("Cmd+Q", || press("cmd+q")),
+        act("Cmd+Q", quit),
         until("Ferma quits", app::quitting),
         check("without a question", || !modal_open()),
     ]
@@ -540,7 +639,7 @@ fn the_dock_icon_brings_back_the_window_with_the_work() -> Vec<Step> {
             c.send(&ferma_proto::Msg::Input { session: WORK.get(), bytes: b"sleep 100 &\n" }).unwrap();
         }),
         pause(800),
-        act("Cmd+Q", || press("cmd+q")),
+        act("Cmd+Q", quit),
         until("the question", modal_open),
         act("Keep in Background", || answer_modal_button(1)),
         until("no window shown, one window left with the work", || {
@@ -562,7 +661,7 @@ fn cmd_q_with_a_job_in_the_background_asks() -> Vec<Step> {
         until("the prompt in the new tab", prompt),
         act("a job in the background", || type_text("sleep 100 &\n")),
         pause(800),
-        act("Cmd+Q", || press("cmd+q")),
+        act("Cmd+Q", quit),
         until("the question", modal_open),
         act("Keep in Background", || answer_modal_button(1)),
         until("the window hides, only the tab with the job left", || {
@@ -573,7 +672,7 @@ fn cmd_q_with_a_job_in_the_background_asks() -> Vec<Step> {
             app::with(|a| a.show_window());
         }),
         until("the window is back", || shown().len() == 1),
-        act("Cmd+Q again", || press("cmd+q")),
+        act("Cmd+Q again", quit),
         until("the question", modal_open),
         act("End and Quit", || answer_modal_button(0)),
         until("Ferma quits", app::quitting),
