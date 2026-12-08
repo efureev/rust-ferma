@@ -393,6 +393,7 @@ impl Terminal {
         st.join_next = join_next;
         st.prompt_at_wrap = marks & 1 != 0;
         st.marks_cut = marks & 2 != 0;
+        st.find_waiting_prompt();
         st.responses.clear();
         st.events.clear();
         st.dirty_all();

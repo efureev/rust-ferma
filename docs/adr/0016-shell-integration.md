@@ -18,7 +18,8 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   the screen or in hot history; a prompt already in the warm tier keeps what it had. A row erased whole (ED, RIS,
   DECALN) loses its marks: what is printed there next is another command. The cursor's row keeps them under ED 0 and
   ED 1, with which shells redraw a prompt; prompts erased above or below the prompt being drawn (from its A to its
-  C) when it is on the cursor's row were older ones (a shell drew its prompt at the top and erased the rest). When the newest prompts were erased (ED 2, RIS,
+  C, found again from the rows after a reflow or a restore) when it is on the cursor's row were older ones (a shell
+  drew its prompt at the top and erased the rest). When the newest prompts were erased (ED 2, RIS,
   DECALN, or ED 0 and ED 1 without a prompt on the cursor's row), C and D mark nothing until the next A: the prompt of
   that command is gone, and an older one must not get its result. `fermad` drops the records of erased prompts,
   older or newest. An A that comes while a full row waits to wrap marks the row the prompt's first character goes to;
@@ -40,8 +41,8 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   folder, whose files macOS deletes after three days. Hooks go through `add-zsh-hook`. bash and fish get the marks
   by hand (`fermactl shell-integration bash|fish`). In bash A is in `PS1`, since bash writes its job notices after
   the prompt commands: our last prompt command puts it there when it runs after every other one; when one was added
-  after it, A goes out at once for that prompt and ours moves to the end. C comes from the hooks of bash-preexec when
-  it was loaded before, else from a DEBUG trap of its own and two prompt commands on the first and last lines of
+  after it, A goes out at once for that prompt and ours moves to the end. C comes from the hooks of bash-preexec, taken
+  at once when it was loaded before and at the first prompt when after, else from a DEBUG trap of its own and two prompt commands on the first and last lines of
   `PROMPT_COMMAND`. Those lines go back to the ends at a prompt when something was added after them; the text of the
   other prompt commands is left as it is (where ours stood inside it, a command that passes the code on), and the code
   of the command reaches them as it was. With a DEBUG trap of another program bash marks

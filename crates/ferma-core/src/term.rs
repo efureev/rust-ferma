@@ -422,6 +422,10 @@ impl Terminal {
 
     pub fn resize<S: Scrollback>(&mut self, cols: usize, rows: usize, sink: &mut S) {
         self.st.resize(cols.max(1), rows.max(1), sink);
+        // Rows were laid out again: the prompt being drawn has another number now.
+        if self.st.waiting_prompt.is_some() {
+            self.st.find_waiting_prompt();
+        }
     }
 
     pub fn cols(&self) -> usize {
@@ -659,8 +663,8 @@ struct State {
     /// nothing, rather than an older prompt above, until the next A.
     marks_cut: bool,
     /// FR-HIS-8: the absolute row of the prompt being drawn, from its A to its C: the shell
-    /// erases what is below or above it then. Not in a snapshot: lost, an erase counts the
-    /// prompts it took as the newest, which only costs one command its mark.
+    /// erases what is below or above it then. Found again from the rows after a reflow and a
+    /// restore (`find_waiting_prompt`).
     waiting_prompt: Option<u64>,
     /// Cell the last printable went to, for combining marks.
     last_cell: Option<(usize, usize)>,
@@ -951,6 +955,22 @@ impl State {
             self.events.push(Event::Prompt);
         }
         self.waiting_prompt = self.cursor_abs();
+    }
+
+    /// The prompt being drawn from the rows: the nearest prompt row at or above the cursor
+    /// on the screen, unless its command started already.
+    fn find_waiting_prompt(&mut self) {
+        self.waiting_prompt = None;
+        if self.alt.is_some() {
+            return;
+        }
+        let Some(y) = (0..=self.cur.y).rev().find(|&y| self.primary.vflags(y).contains(RowFlags::PROMPT)) else {
+            return;
+        };
+        let f = self.primary.vflags(y);
+        if !f.contains(RowFlags::DONE) && !f.contains(RowFlags::RUNNING) {
+            self.waiting_prompt = Some(self.primary.first_abs() + (self.primary.history_len() + y) as u64);
+        }
     }
 
     /// The absolute row of the cursor on the primary screen.
