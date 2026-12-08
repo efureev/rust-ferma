@@ -365,6 +365,23 @@ fn a_window_bound_again_hears_its_tabs_and_shows_nothing() {
 }
 
 #[test]
+fn a_window_bound_to_a_group_that_is_gone_hears_it_has_no_tabs() {
+    // FR-TAB-13: after fermad started afresh a hidden window binds a group it no longer
+    // has, or one whose number another window took: no tabs, so the window goes.
+    let d = Daemon::start(&[]);
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowBind { window: 42 }).unwrap();
+    assert_eq!(window_state(&mut b), (42, vec![]), "a group fermad does not have");
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wa, tabs_a) = window_state(&mut a);
+    let mut c = d.conn(ClientKind::Window);
+    c.send(&Msg::WindowBind { window: wa }).unwrap();
+    assert_eq!(window_state(&mut c), (wa, vec![]), "a group another window shows");
+    assert_eq!(window_state(&mut a).1, tabs_a, "that window keeps its tabs");
+}
+
+#[test]
 fn closing_a_busy_tab_asks_first() {
     // FR-TAB-3.
     let d = Daemon::start(&[]);

@@ -192,6 +192,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: the_chip_takes_a_new_font,
     },
     Scenario {
+        name: "a_hidden_window_whose_sessions_are_lost_goes",
+        config: "",
+        steps: a_hidden_window_whose_sessions_are_lost_goes,
+    },
+    Scenario {
         name: "no_check_when_updates_are_off",
         config: "updates.check = false\n",
         steps: no_check_when_updates_are_off,
@@ -1356,6 +1361,39 @@ fn the_chip_takes_a_new_font() -> Vec<Step> {
             let w = &shown()[0];
             w.chip_picture != P.get() && w.chip_picture != 0 && w.cell == CELL.get()
         }),
+    ]);
+    steps
+}
+
+fn a_hidden_window_whose_sessions_are_lost_goes() -> Vec<Step> {
+    // FR-TAB-13: fermad stops and a new one starts with none of the sessions: the hidden
+    // window hears its group is gone and goes; the chip says nothing of lost sessions.
+    let mut steps = one_hidden_window();
+    steps.extend([
+        act("fermad crashes, its sessions with it", || {
+            let socket = ferma_client::socket_path();
+            let pattern = format!("fermad --socket {}", socket.display());
+            let ok = std::process::Command::new("/usr/bin/pkill").args(["-9", "-f", &pattern]).status().unwrap();
+            assert!(ok.success(), "no fermad to stop");
+        }),
+        until("no chip: of a window without fermad nothing true is known", || chip().is_none()),
+        Step::Until(
+            "both windows gave up on fermad, the front one offers to start it".into(),
+            Box::new(|| {
+                banner_button("Start fermad").is_some()
+                    && app::seen().iter().all(|w| w.banner.as_deref().is_some_and(|b| b.contains("has stopped")))
+            }),
+            Duration::from_secs(20),
+        ),
+        act("Start fermad", || {
+            let (x, y) = banner_button("Start fermad").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        Step::Until(
+            "the hidden window heard its tabs are gone and went; still no chip".into(),
+            Box::new(|| app::seen().len() == 1 && shown().len() == 1 && shown()[0].tabs.len() == 1 && chip().is_none()),
+            Duration::from_secs(20),
+        ),
     ]);
     steps
 }
