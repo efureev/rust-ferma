@@ -155,6 +155,9 @@ struct Client {
     /// The window attached: after its tab list it hears what the histories of its tabs still
     /// have to say (NFR-REL-5).
     notices_pending: bool,
+    /// The window is hidden (Detach, WindowBind): a tab activated in its group is not
+    /// shown to it nor marked seen (FR-TAB-13, NFR-IDLE-3).
+    hidden: bool,
 }
 
 /// The tabs of one window, in order, and the one in front.
@@ -189,6 +192,7 @@ impl Client {
             state_pending: false,
             window: None,
             notices_pending: false,
+            hidden: false,
         }
     }
 
@@ -779,6 +783,7 @@ impl Daemon {
             Msg::Detach => {
                 if let Some(c) = self.client(slot) {
                     c.view = None;
+                    c.hidden = true;
                 }
                 // A window that hides is no place for new sessions (`fermactl new`, Focus):
                 // they go to a window that shows something (FR-TAB-13).
@@ -901,15 +906,17 @@ impl Daemon {
                 if let Some(c) = self.client(slot) {
                     c.show((active != 0).then_some(active));
                     c.notices_pending = true;
+                    c.hidden = false;
                 }
                 self.window_state_dirty = true;
             }
             // FR-TAB-13: a hidden window after a reconnect: bound again, nothing else.
             Msg::WindowBind { window } => {
                 if self.win(window).is_some_and(|w| self.windows[w].client.is_none()) {
-                    let last = self.last_window;
                     self.attach_window(slot, window, 0);
-                    self.last_window = last;
+                    if let Some(c) = self.client(slot) {
+                        c.hidden = true;
+                    }
                     self.window_state_dirty = true;
                 } else {
                     // Its group is gone (this fermad started afresh, the sessions were lost;
@@ -1139,15 +1146,20 @@ impl Daemon {
     fn activate(&mut self, id: u32) {
         let Some(w) = self.window_of(id) else { return };
         self.windows[w].active = id;
+        self.window_state_dirty = true;
+        // A hidden window's group only changes its tab in front: nobody sees it (FR-TAB-13).
+        let client = self.windows[w].client.and_then(|c| self.clients[c].as_mut());
+        if client.as_ref().is_some_and(|c| c.hidden) {
+            return;
+        }
+        if let Some(c) = client {
+            c.show(Some(id));
+        }
         if let Some(s) = self.session(id) {
             s.activity = false;
             s.attention = false;
             s.last_shown = Instant::now();
         }
-        if let Some(c) = self.windows[w].client.and_then(|c| self.clients[c].as_mut()) {
-            c.show(Some(id));
-        }
-        self.window_state_dirty = true;
     }
 
     // ---- windows (FR-WIN-4) ----

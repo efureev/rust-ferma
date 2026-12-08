@@ -280,7 +280,9 @@ neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
   `NoSessions` to every window and the application quits; `fermad` goes on its own once the sessions are gone and no
   client is left (FR-SES-7). `Shutdown` sets `quit` first and sends no `NoSessions`: the window stays and says
   `fermad` stopped. `WindowClose { into }` ("Merge All Windows", moving tabs) appends the tabs to group `into`.
-- **Which window.** `fermactl new` adds the tab to the window used last; `Focus` (`fermactl focus`, a notification click)
+- **Which window.** `fermactl new` adds the tab to the window used last, unless it is hidden (Keep in Background): a
+  window that hides (`Detach`) hands "used last" to a shown window; a hidden window's group only changes its active
+  tab, nothing is shown to it nor marked seen; `Focus` (`fermactl focus`, a notification click)
   is sent only to the window that has the tab, and a tab in a group no window shows moves into a shown window first.
 
 ## 6. ferma client
@@ -420,7 +422,7 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
 - **Settings window** (FR-CFG-6): Ferma → Settings… (Cmd+,), AppKit controls in six panes: Appearance (theme,
   font, size, cursor blinking), Colors (text, background, cursor, selection, 16 palette colors, back to the theme's),
   Keyboard (Option as Meta), Shell (command of new tabs, editor for paths, closing timeout, idle threshold), History (all budgets and
-  disk), Notifications (and the bell sound). The window is created when opened and released when closed.
+  disk), Notifications (the bell sound, updates, the menu bar item). The window is created when opened and released when closed.
 - **Writing.** A changed control: the window reads all controls, checks numbers with the same rules as the
   file (`ferma_config::with_value`; a value out of range beeps and goes back; a comma before exactly three digits,
   "10,240", is not taken), and `ferma_config::save` rewrites only the keys that differ from what the window showed, so an

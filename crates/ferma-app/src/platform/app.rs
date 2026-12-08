@@ -192,7 +192,7 @@ pub fn seen() -> Vec<Seen> {
                     flashing: a.bell_flash.clone(),
                     frames: a.frames,
                     link: a.hover_link.as_ref().map(|h| (h.target.to_string(), (h.from, h.to))),
-                    chip_ground: a.chip_key.as_ref().map(|k| k.3.0),
+                    chip_ground: a.chip_key.as_ref().map(|k| k.colors.0.0),
                     chip_layer: a.chip_layer.as_ref().filter(|l| !l.isHidden()).map(|l| {
                         let f = l.frame();
                         let s = f64::from(a.scale());
@@ -577,7 +577,16 @@ pub fn show_ferma() {
 }
 
 /// What the chip's picture shows: its characters and colours, its size, its ground.
-type ChipKey = (Vec<(char, ferma_render::Rgba)>, usize, usize, ferma_render::Rgba, (String, u32));
+/// What the chip's picture was made of: the chip, its size in pixels, the bar's ground and
+/// text colours, the font and its size.
+#[derive(Clone, PartialEq)]
+struct ChipKey {
+    chip: draw::Chip,
+    size: (usize, usize),
+    colors: (ferma_render::Rgba, ferma_render::Rgba),
+    font: String,
+    font_size: u32,
+}
 
 /// After a change of tabs, statuses or windows: the Dock badge counts waiting tabs of every
 /// window (FR-AG-6); shown windows tell in their chip what goes on in hidden ones
@@ -587,8 +596,9 @@ fn set_badge(apps: &mut Apps) {
     let (mut working, mut waiting) = (0, 0);
     // In hidden windows: sessions, of them waiting, working, done with a turn.
     let mut bg = (0, 0, 0, 0);
-    // A window that lost fermad knows nothing true of its tabs: it is not counted.
-    for a in apps.iter().flatten().filter(|a| a.connected) {
+    // A window that gave up on fermad knows nothing true of its tabs: it is not counted. One
+    // still connecting (a hand-over takes a moment) is, so nothing blinks meanwhile.
+    for a in apps.iter().flatten().filter(|a| a.connected || a.reconnecting) {
         let hidden = a.window.is_some() && !a.window_shown;
         for t in &a.shared.lock().unwrap().tabs {
             let (w, k) = (t.status == Status::Waiting, t.status == Status::Working);
@@ -615,7 +625,7 @@ pub fn background_tabs(wid: usize) -> Vec<super::overview::Item> {
         let Ok(apps) = c.try_borrow() else { return Vec::new() };
         apps.iter()
             .flatten()
-            .filter(|a| a.wid != wid && a.connected && a.window.is_some() && !a.window_shown)
+            .filter(|a| a.wid != wid && (a.connected || a.reconnecting) && a.window.is_some() && !a.window_shown)
             .flat_map(|a| a.items())
             .collect()
     })
@@ -627,7 +637,7 @@ pub fn live_tabs() -> Vec<super::overview::Item> {
         let Ok(apps) = c.try_borrow() else { return Vec::new() };
         apps.iter()
             .flatten()
-            .filter(|a| a.connected)
+            .filter(|a| a.connected || a.reconnecting)
             .flat_map(|a| a.items())
             .filter(|i| matches!(i.status, Status::Working | Status::Waiting))
             .collect()
@@ -1016,6 +1026,8 @@ impl App {
         };
         let writer = conn.as_ref().and_then(|c| c.writer().ok());
         let (Some(conn), Some(writer)) = (conn, writer) else {
+            // Given up: its tabs are no longer told of (FR-TAB-13).
+            later_global(set_badge);
             self.banners.say(match refused {
                 // fermad answers but refuses this window: another protocol version (NFR-REL-7).
                 Some(why) => Banner::with(
@@ -1603,9 +1615,16 @@ impl App {
     }
 
     /// A button of the message at the bottom was clicked.
-    fn banner_action(&mut self, a: BannerAction) {
+    /// A button of the message at the bottom (public for the AppKit tests).
+    pub fn banner_action(&mut self, a: BannerAction) {
         match a {
             BannerAction::StartFermad => {
+                // One connection at a time: a second click, or another window's start, is
+                // already on its way.
+                if self.connected || self.reconnecting {
+                    return;
+                }
+                self.reconnecting = true;
                 self.banners.say(Banner::with(draw::Topic::Connection, "Starting fermad…", &[]));
                 let wid = self.wid;
                 let _ = std::thread::Builder::new().name("ferma-start".into()).spawn(move || {
@@ -2589,13 +2608,22 @@ impl App {
         let (x0, x1) = draw::chip_span(&l, c);
         let inset = ((l.bar_h - l.cell_h) / 4.0).round();
         let (w, h) = ((x1 - x0).round().max(0.0) as usize, (l.bar_h - 2.0 * inset).round().max(0.0) as usize);
-        // The font too: another with the same cell size draws other glyphs.
-        let font = (self.config.font.clone(), self.font_size.to_bits());
-        let key = (c.chars(self.theme.bar_text), w, h, self.theme.bar_active, font);
+        // The font too: another with the same cell size draws other glyphs. Compared in
+        // place, nothing allocated: this runs on every resize event.
+        let (colors, font_size) = ((self.theme.bar_active, self.theme.bar_text), self.font_size.to_bits());
+        let same = self.chip_key.as_ref().is_some_and(|k| {
+            k.chip == *c
+                && k.size == (w, h)
+                && k.colors == colors
+                && k.font == self.config.font
+                && k.font_size == font_size
+        });
         let scale = f64::from(self.scale());
-        if self.chip_key.as_ref() != Some(&key) {
+        if !same {
+            let key = ChipKey { chip: c.clone(), size: (w, h), colors, font: self.config.font.clone(), font_size };
             // The rounded ends are in the picture (clear outside): no mask for the compositor.
-            let Some(image) = self.renderer.label_picture(w, h, key.3, l.cell_w.round() as usize, &key.0) else {
+            let chars = c.chars(colors.1);
+            let Some(image) = self.renderer.label_picture(w, h, colors.0, l.cell_w.round() as usize, &chars) else {
                 self.chip_key = None;
                 with_no_animation(|| cl.setHidden(true));
                 return;
