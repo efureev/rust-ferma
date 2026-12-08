@@ -9,6 +9,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- **Faster start.** The window appears 15–30 ms sooner, on the same Mac sooner than Alacritty's and Ghostty's;
+  the settings window opens about 60 ms sooner (NFR-PERF-8).
+
 ## [0.1.4] — 2026-12-07
 
 ### Added

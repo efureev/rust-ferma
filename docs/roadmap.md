@@ -29,6 +29,11 @@ path from the output of cargo, tsc, pytest or Claude Code in the editor at its l
 ahead of Alacritty (NFR-PERF-2). Plain scrolling of short lines: 40 → 13 ms in vtebench, ahead of Ghostty and
 Alacritty. Colourful output 16–54% faster in the core, Unicode 23% (testing.md, 2.1).
 
+Done on 2026-12-08: the first frame comes 15–28 ms sooner (143 → 128 ms with `fermad` running, 159 → 131 without),
+and the window is on the screen sooner than an empty AppKit window, Alacritty and Ghostty; the settings window is built in
+61 ms instead of 121 and is on the screen in 91; a new tab takes 7 ms, a new window 27 (NFR-PERF-8, refined;
+[testing.md](testing.md), 2.1). Resizing without flicker is the item of section 4.
+
 ## Rules for every item
 
 Speed, memory and zero cost when idle are what sets Ferma apart; a new feature does not spend them.
@@ -97,7 +102,6 @@ to do (fermad gone, disk full, a settings file with errors); dragging and renami
 | Quick switching: Cmd+P finds a tab by name, folder, status | Opens within a frame, all from the keyboard |
 | Quiet: "do not disturb" for a tab (no notifications, no badge count); macOS Focus is respected | Toggled from the tab's menu |
 | Context menus for tabs and text: copy, paste, open link, find the selection, rename, close others | Every item also has a shortcut |
-| Responsiveness: a window in 100 ms, a new tab in 50 ms, the settings in 100 ms; resizing without flicker | Measured in testing.md (NFR-PERF-8) |
 | System accessibility settings: large text, "Increase contrast", "Reduce motion" (no scrolling animations) | Checked with each turned on |
 
 ## 4. Looks

@@ -41,7 +41,9 @@ ferma ──► macOS Notification Center, Dock icon
 in a separate session (`setsid`), waits for the socket to be ready (up to 3 s) and connects again. Two simultaneous
 starts are resolved by a lock file next to the socket: the second `fermad` sees the lock and exits.
 `fermad` accepts connections only from processes of the same user (`getpeereid`), even if the directory
-permissions were changed.
+permissions were changed. The window does this, and reads its settings, on a thread of its own while AppKit starts
+(`sharedApplication`, about 60 ms); a second thread makes a renderer and drops it, so Metal and Core Text have
+loaded their drivers and font tables when the window makes its own (NFR-PERF-8; testing.md, 2.1).
 
 ## 3. Crates
 

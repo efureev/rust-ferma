@@ -257,7 +257,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-PERF-5 | During a 1 GB stream | input latency p99 ≤ 16 ms; tab switch ≤ 1 frame; after Ctrl+C the screen settles ≤ 100 ms |
 | NFR-PERF-6 | Fairness between sessions | a stream in one session slows down the output and input of another by no more than 10% |
 | NFR-PERF-7 | Full-redraw frame, full-screen window on 5K | ≤ 2 ms of CPU; no more frames than the display refresh rate; no changes — zero frames |
-| NFR-PERF-8 | Startup | window to first frame ≤ 100 ms with `fermad` running; `fermad` ready to accept ≤ 20 ms |
+| NFR-PERF-8 | Startup and response | from the start of the process to the first frame ≤ 150 ms with `fermad` running, and the window on the screen no later than an empty AppKit window; without `fermad` at most 20 ms more; a new tab and a new window ≤ 50 ms to their frame; the settings window ≤ 100 ms |
 | NFR-PERF-9 | Tab switch | new screen no later than the next frame |
 | NFR-PERF-10 | History scrolling | 60 frames/s over the warm tier; first load of a block from disk ≤ 20 ms |
 | NFR-PERF-11 | `fermactl status` | ≤ 5 ms from start to exit |

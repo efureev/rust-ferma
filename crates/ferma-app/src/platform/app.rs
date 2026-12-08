@@ -34,6 +34,7 @@ use ferma_render::Renderer;
 use super::net::{Note, SharedRef};
 use super::notify;
 use super::settings::SettingsWindow;
+use super::timing::{self, Timing};
 use super::view::{FermaView, WindowDelegate};
 
 /// The windows of the app (FR-WIN-4), by window number; a closed window leaves None
@@ -278,6 +279,7 @@ pub fn wake(wid: usize) {
 /// non-zero takes that tab into it, otherwise it shows a window no one shows yet
 /// or a new one with a shell.
 pub fn open_new_window(adopt: u32) {
+    timing::mark("window_request");
     dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else { return };
         // The last window closed only hides and keeps its tabs: Cmd+N brings it back
@@ -557,6 +559,8 @@ pub struct App {
     restore: bool,
     /// Where another window puts its top left corner: next to the one in front.
     cascade_from: Option<NSPoint>,
+    /// FERMA_DEBUG_TIMING: the marks still owed by the next frames (NFR-PERF-8).
+    timing: Timing,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
@@ -644,6 +648,7 @@ impl App {
             adopt: 0,
             restore: wid == 0,
             cascade_from: None,
+            timing: Timing::default(),
         }
     }
 
@@ -734,11 +739,16 @@ impl App {
 
     pub fn open_window(&mut self) {
         let mtm = self.mtm;
-        let rect = NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(960.0, 620.0));
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
             | NSWindowStyleMask::Resizable;
+        // The first window starts where it was left (NFR-PERF-8): made at another size,
+        // it is laid out twice, once more when the autosaved frame is applied below.
+        let saved = if self.cascade_from.is_none() { saved_frame(MAIN_FRAME) } else { None };
+        let rect = saved.map_or(NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(960.0, 620.0)), |f| {
+            NSWindow::contentRectForFrameRect_styleMask(f, style, mtm)
+        });
         // SAFETY: standard initializer; the window is kept alive by `self` (not released on close).
         let window = unsafe {
             let w = NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -778,7 +788,7 @@ impl App {
             }
             // The first window keeps its place across starts.
             None => {
-                window.setFrameAutosaveName(&NSString::from_str("FermaMain"));
+                window.setFrameAutosaveName(&NSString::from_str(MAIN_FRAME));
             }
         }
         window.makeFirstResponder(Some(&view));
@@ -789,7 +799,13 @@ impl App {
         self.view = Some(view);
         self.layer = Some(layer);
         self.delegate = Some(delegate);
+        if timing::on() {
+            let first = self.wid == 0;
+            self.timing.frame = Some(if first { "first_frame" } else { "window_frame" });
+            self.timing.screen = Some(if first { "first_screen" } else { "window_screen" });
+        }
         self.show_window();
+        timing::mark(if self.wid == 0 { "window_shown" } else { "new_window_shown" });
     }
 
     pub fn show_window(&mut self) {
@@ -991,8 +1007,10 @@ impl App {
         // No cursor over the message at the bottom: the row under it is not drawn.
         let under_banner = self.banners.shown().is_some() && s.mirror.cursor.y + 1 >= self.layout.rows;
         let cursor = if layered && !under_banner { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
+        let active = s.active;
         drop(guard);
         self.renderer.present(&layer);
+        self.timing.presented(network, active);
         self.frames += 1;
         self.last_frame = Instant::now();
         if !self.rest_scheduled {
@@ -1627,6 +1645,10 @@ impl App {
     }
 
     pub fn new_tab(&mut self) {
+        if timing::on() {
+            timing::mark("tab_request");
+            self.timing.tab_from = Some(self.active());
+        }
         let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
         self.selection = None;
         self.send(&Msg::TabNew { cols, rows });
@@ -1648,12 +1670,21 @@ impl App {
     // ---- settings (FR-CFG-3, FR-CFG-6) ----
 
     pub fn show_settings(&mut self, pane: Option<usize>) {
+        timing::mark("settings_request");
         // The window shows the file as it is now, also after an edit made while Ferma was in front.
         self.check_settings_file();
         let (mtm, dark) = (self.mtm, self.system_dark);
         let w = self.settings.get_or_insert_with(|| SettingsWindow::new(mtm, &self.config, dark));
         w.show(pane);
         NSApplication::sharedApplication(self.mtm).activate();
+        if timing::on() {
+            timing::mark("settings_built");
+            // Marked when the window's first drawing has gone to the screen with this
+            // transaction, not when it is built.
+            let shown = block2::RcBlock::new(|| timing::mark("settings_shown"));
+            // SAFETY: the block takes nothing and Core Animation copies it; it runs on the main thread.
+            unsafe { objc2_quartz_core::CATransaction::setCompletionBlock(Some(&shown)) };
+        }
         self.settings_snapshot();
     }
 
@@ -2700,6 +2731,27 @@ fn settings_stamp() -> Option<(SystemTime, u64)> {
     Some((m.modified().ok()?, m.len()))
 }
 
+/// The autosave name of the first window's frame.
+const MAIN_FRAME: &str = "FermaMain";
+
+/// The frame AppKit saved under `name`.
+fn saved_frame(name: &str) -> Option<NSRect> {
+    let key = NSString::from_str(&format!("NSWindow Frame {name}"));
+    let text = objc2_foundation::NSUserDefaults::standardUserDefaults().stringForKey(&key)?.to_string();
+    let (x, y, w, h) = parse_frame(&text)?;
+    Some(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)))
+}
+
+/// "x y width height" and the screen after them, as AppKit writes a frame; None for
+/// anything else (a hand-made value must not reach `initWithContentRect`).
+fn parse_frame(text: &str) -> Option<(f64, f64, f64, f64)> {
+    let v: Vec<f64> = text.split_whitespace().take(4).map_while(|n| n.parse().ok()).collect();
+    match v[..] {
+        [x, y, w, h] if v.iter().all(|n| n.is_finite()) && w > 0.0 && h > 0.0 => Some((x, y, w, h)),
+        _ => None,
+    }
+}
+
 /// Layer changes without Core Animation's implicit animations.
 fn with_no_animation(f: impl FnOnce()) {
     objc2_quartz_core::CATransaction::begin();
@@ -2829,5 +2881,29 @@ mod signature_tests {
         std::fs::write(app.join("Contents/Resources/app/bin/code"), "#!/bin/sh\necho planted\n").unwrap();
         assert!(!meets(&app, requirement), "a changed script inside the app does not");
         std::fs::remove_dir_all(&app).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod frame_tests {
+    use super::parse_frame;
+
+    #[test]
+    fn a_saved_frame_is_read_as_appkit_writes_it_and_nothing_else() {
+        // NFR-PERF-8: the first window is made at this frame before AppKit applies it.
+        assert_eq!(parse_frame("218 133 1435 884 0 0 1728 1084"), Some((218.0, 133.0, 1435.0, 884.0)));
+        assert_eq!(parse_frame("-1200 -40.5 800 600"), Some((-1200.0, -40.5, 800.0, 600.0)));
+        for bad in [
+            "",
+            "218 133 1435",
+            "218 133 0 884",
+            "218 133 1435 -1",
+            "a b c d",
+            "inf 0 800 600",
+            "0 0 inf 600",
+            "0 NaN 800 600",
+        ] {
+            assert_eq!(parse_frame(bad), None, "{bad:?}");
+        }
     }
 }

@@ -9,9 +9,9 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSBitmapImageFileType, NSButton, NSColor, NSColorSpace, NSColorWell,
-    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSFontManager, NSFontTraitMask, NSPopUpButton,
-    NSSegmentSwitchTracking, NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType, NSTextAlignment,
-    NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSPopUpButton, NSSegmentSwitchTracking,
+    NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType, NSTextAlignment, NSTextField, NSView,
+    NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
@@ -296,18 +296,8 @@ impl Rows<'_> {
 }
 
 /// Monospaced font families installed on this Mac, sorted, with `current` among them.
-fn monospaced_families(mtm: MainThreadMarker, current: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let names = NSFontManager::sharedFontManager(mtm).availableFontNamesWithTraits(NSFontTraitMask::FixedPitchFontMask);
-    for name in names.iter().flat_map(|a| a.iter()) {
-        // Families whose name starts with a dot are private system fonts.
-        if let Some(family) = NSFont::fontWithName_size(&name, 12.0).and_then(|f| f.familyName()) {
-            let family = family.to_string();
-            if !family.starts_with('.') && !out.contains(&family) {
-                out.push(family);
-            }
-        }
-    }
+fn monospaced_families(current: &str) -> Vec<String> {
+    let mut out = ferma_render::monospaced_families();
     if !out.iter().any(|f| f == current) {
         out.push(current.to_string());
     }
@@ -386,7 +376,7 @@ impl SettingsWindow {
         let mut panes = PANES.iter().map(|_| Rows { mtm, pane: Pane::new(mtm), target: &target, y: 18.0 });
         let mut r = panes.next().unwrap();
         let theme = r.popup("Theme:", &["Dark", "Light", "Match System"]);
-        let fonts = monospaced_families(mtm, &config.font);
+        let fonts = monospaced_families(&config.font);
         let names: Vec<&str> = fonts.iter().map(String::as_str).collect();
         let font = r.popup("Font:", &names);
         let font_size = r.field("Size:", 56.0, "");

@@ -11,6 +11,7 @@ use objc2_foundation::NSString;
 
 use ferma_client::Conn;
 use ferma_proto::ClientKind;
+use ferma_render::Renderer;
 
 use super::{about, app, net, notify, settings, view};
 
@@ -272,6 +273,7 @@ fn fatal(mtm: MainThreadMarker, text: &str) -> ! {
 
 /// The `ferma` binary: the app, its debug hooks, the run loop.
 pub fn main() {
+    super::timing::mark("main");
     let (mtm, app) = launch();
     debug_hooks(mtm);
     app.run();
@@ -281,12 +283,34 @@ pub fn main() {
 /// the caller runs the app.
 pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     let mtm = MainThreadMarker::new().expect("ferma runs on the main thread");
-    let app = NSApplication::sharedApplication(mtm);
-    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    let (config, warnings) = ferma_config::load();
     let socket = ferma_client::socket_path();
     let daemon = ferma_client::daemon_path();
-    let mut conn = match Conn::connect_or_spawn(&socket, &daemon) {
+    // NFR-PERF-8: AppKit's own start (`sharedApplication`, about 60 ms) holds the main
+    // thread; meanwhile one thread reads the settings and reaches fermad (starting it when
+    // needed), another makes a renderer and drops it: Metal and Core Text load their
+    // drivers and font tables once per process, so the window's own renderer finds them ready.
+    let early = {
+        let (socket, daemon) = (socket.clone(), daemon.clone());
+        std::thread::spawn(move || {
+            let (config, warnings) = ferma_config::load();
+            let conn = Conn::connect_or_spawn(&socket, &daemon).map(|mut c| {
+                let hello = c.hello_build(ClientKind::Window);
+                (c, hello)
+            });
+            (config, warnings, conn)
+        })
+    };
+    let warm = std::thread::spawn(|| {
+        let (config, _) = ferma_config::load();
+        // The screen's scale is AppKit's to tell; 2.0 is a Retina screen, and on another
+        // the font tables are warm all the same.
+        let _ = Renderer::new(&config.font, config.font_size, 2.0);
+    });
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    super::timing::mark("appkit");
+    let Ok((config, warnings, conn)) = early.join() else { fatal(mtm, "fermad does not answer: the start failed") };
+    let (mut conn, hello) = match conn {
         Ok(c) => c,
         Err(e) => fatal(mtm, &format!("fermad does not answer: {e}")),
     };
@@ -294,7 +318,6 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     // sessions to ours; the sessions go on. Never the other way: an older Ferma opened
     // next to a newer fermad uses it as it is.
     let ours = daemon.canonicalize().map(|p| ferma_client::build_of(&p)).unwrap_or_default();
-    let hello = conn.hello_build(ClientKind::Window);
     let stale = ferma_client::should_hand_over(
         &hello.as_ref().map(Clone::clone).map_err(ToString::to_string),
         &ours,
@@ -328,10 +351,13 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
             }
         };
     }
+    super::timing::mark("connected");
     let writer = conn.writer().unwrap_or_else(|e| fatal(mtm, &e.to_string()));
     let shared = Arc::new(Mutex::new(net::Shared::default()));
     net::spawn(conn, Arc::clone(&shared), 0);
+    let _ = warm.join();
     app::install(app::App::new(mtm, config, warnings, shared, writer, 0));
+    super::timing::mark("renderer");
     // fermad may have outlived an edit of the settings file made while Ferma was closed.
     app::with(|a| {
         a.send(&ferma_proto::Msg::ReloadSettings);
@@ -342,6 +368,7 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     let delegate = view::AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     notify::setup();
+    super::timing::mark("menu");
     app::with(|a| a.open_window());
     (mtm, app)
 }
@@ -401,6 +428,7 @@ fn debug_hooks(mtm: MainThreadMarker) {
                     "merge" => app::merge_all(),
                     "move_tab" => app::later(|a| a.move_tab_to_new_window()),
                     "new_tab" => app::later(|a| a.new_tab()),
+                    "settings" => app::later(|a| a.show_settings(None)),
                     // The window as if clicked: focused, so the cursor blinks (measurements).
                     "key" => app::later(|a| a.make_key()),
                     other => eprintln!("ferma: FERMA_DEBUG_ACTIONS: no action {other}"),

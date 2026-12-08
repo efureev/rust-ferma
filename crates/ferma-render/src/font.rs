@@ -9,7 +9,58 @@ use objc2_core_foundation::{
     CFDictionary, CFRetained, CFString, CFType, CGFloat, CGPoint, CGRect, CGSize, kCFBooleanTrue,
 };
 use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo};
-use objc2_core_text::{CTFont, CTFontOrientation, CTFontSymbolicTraits, CTLine, CTLineBoundsOptions};
+use objc2_core_text::{CTFont, CTFontDescriptor, CTFontOrientation, CTFontSymbolicTraits, CTLine, CTLineBoundsOptions};
+
+/// Families of the monospaced fonts installed on this Mac, each once and unsorted, without
+/// the private system ones (a name that starts with a dot). Only font descriptors are read,
+/// no font is made: about 4 ms where making an NSFont of every fixed-pitch face took 60–100
+/// ms of the settings window's start (NFR-PERF-8).
+pub fn monospaced_families() -> Vec<String> {
+    let mono = CTFontSymbolicTraits::TraitMonoSpace.0;
+    let symbolic = |d: &CTFontDescriptor| -> Option<u32> {
+        // SAFETY: a static CoreText key; the traits attribute is a dictionary from
+        // CFString keys to CF values, as documented.
+        let traits =
+            unsafe { d.attribute(objc2_core_text::kCTFontTraitsAttribute) }?.downcast::<CFDictionary>().ok()?;
+        // SAFETY: as above.
+        let traits = unsafe { CFRetained::cast_unchecked::<CFDictionary<CFString, CFType>>(traits) };
+        // SAFETY: a static CoreText key.
+        let value = traits.get(unsafe { objc2_core_text::kCTFontSymbolicTrait })?;
+        Some(value.downcast::<objc2_core_foundation::CFNumber>().ok()?.as_i64()? as u32)
+    };
+    // SAFETY: static CoreText keys; the values are the CF types the keys document.
+    let found = unsafe {
+        let wanted = objc2_core_foundation::CFNumber::new_i64(i64::from(mono));
+        let traits =
+            CFDictionary::<CFString, CFType>::from_slices(&[objc2_core_text::kCTFontSymbolicTrait], &[wanted.as_ref()]);
+        let attrs = CFDictionary::<CFString, CFType>::from_slices(
+            &[objc2_core_text::kCTFontTraitsAttribute],
+            &[traits.as_ref()],
+        );
+        CTFontDescriptor::with_attributes(attrs.as_opaque()).matching_font_descriptors(None)
+    };
+    let Some(found) = found else { return Vec::new() };
+    // SAFETY: CoreText returns an array of font descriptors.
+    let found = unsafe { CFRetained::cast_unchecked::<objc2_core_foundation::CFArray<CTFontDescriptor>>(found) };
+    let mut out: Vec<String> = Vec::new();
+    for d in found.iter() {
+        // Matching by traits is not strict: each face says itself whether it is monospaced.
+        if symbolic(&d).is_none_or(|t| t & mono == 0) {
+            continue;
+        }
+        // SAFETY: a static CoreText key; the family name is a CFString.
+        let Some(family) = unsafe { d.attribute(objc2_core_text::kCTFontFamilyNameAttribute) }
+            .and_then(|f| f.downcast::<CFString>().ok())
+            .map(|f| f.to_string())
+        else {
+            continue;
+        };
+        if !family.starts_with('.') && !out.contains(&family) {
+            out.push(family);
+        }
+    }
+    out
+}
 
 /// Regular, bold, italic, bold italic.
 pub const VARIANTS: usize = 4;
@@ -209,5 +260,23 @@ mod tests {
         assert!(bold * 100 > regular * 120, "bold {bold} against regular {regular}");
         // A family with a bold face uses it as it is.
         assert_eq!(Fonts::load("Menlo", 12.0, 2.0).fake_bold, [false; VARIANTS]);
+    }
+
+    #[test]
+    fn the_font_list_holds_the_monospaced_families_once() {
+        // NFR-PERF-8: the settings window lists families from Core Text descriptors now,
+        // not from an NSFont of every fixed-pitch face. Menlo and Monaco come with macOS.
+        let families = monospaced_families();
+        for name in ["Menlo", "Monaco"] {
+            assert!(families.iter().any(|f| f == name), "{name} missing: {families:?}");
+        }
+        for name in ["Helvetica", "Times New Roman"] {
+            assert!(!families.iter().any(|f| f == name), "{name} is not monospaced: {families:?}");
+        }
+        assert!(!families.iter().any(|f| f.starts_with('.')), "a private system font: {families:?}");
+        let mut once = families.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), families.len(), "{families:?}");
     }
 }

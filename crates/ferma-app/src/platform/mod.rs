@@ -9,4 +9,5 @@ pub mod settings;
 pub mod start;
 #[cfg(feature = "appkit-tests")]
 pub mod testing;
+pub mod timing;
 pub mod view;

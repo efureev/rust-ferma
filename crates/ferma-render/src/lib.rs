@@ -22,7 +22,7 @@ use objc2_metal::{
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
-pub use font::{BOLD, Fonts, ITALIC};
+pub use font::{BOLD, Fonts, ITALIC, monospaced_families};
 
 const SHADER: &str = include_str!("shader.metal");
 

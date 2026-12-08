@@ -568,6 +568,23 @@ impl Drop for RawMode {
     }
 }
 
+/// When this process started (`pbi_start_tvsec` of proc_pidinfo), for start-up timing
+/// that includes the loader and AppKit before `main` (NFR-PERF-8).
+pub fn self_start_time() -> Option<std::time::SystemTime> {
+    // SAFETY: proc_bsdinfo is plain data; proc_pidinfo writes at most the given size.
+    let info = unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+        let p = (&mut info as *mut libc::proc_bsdinfo).cast::<libc::c_void>();
+        if libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTBSDINFO, 0, p, size) != size {
+            return None;
+        }
+        info
+    };
+    let since = std::time::Duration::new(info.pbi_start_tvsec, info.pbi_start_tvusec as u32 * 1000);
+    Some(std::time::UNIX_EPOCH + since)
+}
+
 /// Physical footprint of this process in bytes, as Activity Monitor shows it
 /// (`ri_phys_footprint` of proc_pid_rusage).
 pub fn self_footprint() -> u64 {
