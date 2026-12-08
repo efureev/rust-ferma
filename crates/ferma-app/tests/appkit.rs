@@ -26,13 +26,15 @@ v=$(cat "$HOME/updater-version" 2>/dev/null || echo 9.9.9)
 case "$1" in
 check)
   [ -f "$HOME/updater-slow" ] && sleep 2
-  if [ "$mode" = newer ] || [ "$mode" = broken ]; then
+  if [ -n "$mode" ] && [ "$mode" != current ]; then
     echo "{\"status\":\"newer\",\"version\":\"$v\",\"page\":\"https://example.com/p\",\"zip\":\"https://example.com/z\",\"sha256\":\"https://example.com/s\"}"
   else
     echo '{"status":"current","version":"0.0.1"}'
   fi ;;
 install)
   echo '{"status":"progress","step":"download"}'
+  if [ "$mode" = dies ]; then kill -9 $$; fi
+  if [ "$mode" = slow ]; then sleep 1; echo '{"status":"progress","step":"verify"}'; sleep 1; echo '{"status":"error","error":"slow and broken"}'; exit 1; fi
   if [ "$mode" = broken ]; then echo '{"status":"error","error":"the download does not match its checksum"}'; exit 1; fi
   echo '{"status":"progress","step":"verify"}'
   echo "{\"status\":\"ready\",\"staged\":\"$HOME/.Ferma-$v.app\"}" ;;
@@ -141,6 +143,12 @@ const SCENARIOS: &[Scenario] = &[
         name: "a_check_during_an_install_does_not_stop_later_ones",
         config: "",
         steps: a_check_during_an_install_does_not_stop_later_ones,
+    },
+    Scenario { name: "an_install_killed_midway_says_so", config: "", steps: an_install_killed_midway_says_so },
+    Scenario {
+        name: "closed_during_an_install_stays_closed_until_its_outcome",
+        config: "",
+        steps: closed_during_an_install_stays_closed_until_its_outcome,
     },
     Scenario {
         name: "no_check_when_updates_are_off",
@@ -798,6 +806,9 @@ fn update_quits_for_the_swap_and_keeps_the_sessions() -> Vec<Step> {
         }),
         pause(500),
         check("the session lives on", move || sessions() == 1),
+        act("the system terminates the app", quit),
+        pause(500),
+        check("asked nothing, ended nothing", move || !modal_open() && sessions() == 1),
     ]
 }
 
@@ -897,6 +908,57 @@ fn a_check_during_an_install_does_not_stop_later_ones() -> Vec<Step> {
             update::check();
         }),
         until("offered again", || buttons().contains(&"Update".to_string())),
+    ]
+}
+
+fn an_install_killed_midway_says_so() -> Vec<Step> {
+    // FR-UPD-1: ferma-update killed after a step (Activity Monitor, out of memory): the
+    // window says so and is not left installing for good.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a newer release, a check", || {
+            std::fs::write(home_file("updater-mode"), "dies").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        check("one notification a version, kept across starts", || {
+            std::fs::read_to_string(home_file("Library/Application Support/Ferma/update-state"))
+                .is_ok_and(|s| s.contains("notified=9.9.9"))
+        }),
+        act("Update", update::install),
+        until("said", || banner().is_some_and(|b| b.contains("ended without an outcome"))),
+        act("×, a check", || {
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            update::check();
+        }),
+        until("offered again", || buttons().contains(&"Update".to_string())),
+    ]
+}
+
+fn closed_during_an_install_stays_closed_until_its_outcome() -> Vec<Step> {
+    // FR-UPD-1: × on the steps of an install: the next step does not bring them back; its
+    // outcome is shown.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a newer release, a check", || {
+            std::fs::write(home_file("updater-mode"), "slow").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        act("Update", update::install),
+        until("downloading", || banner().is_some_and(|b| b.contains("Downloading"))),
+        act("×", || {
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("closed", || banner().is_none()),
+        pause(1300),
+        check("the next step stays quiet", || banner().is_none()),
+        until("the outcome is shown", || banner().is_some_and(|b| b.contains("slow and broken"))),
     ]
 }
 

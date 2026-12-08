@@ -41,12 +41,16 @@ fn tmp(name: &str) -> PathBuf {
 
 /// A bundle with an Info.plist of `version`, signed ad hoc.
 fn fake_app(at: &Path, version: &str) -> PathBuf {
+    fake_app_of(at, version, "dev.ferma.Ferma")
+}
+
+fn fake_app_of(at: &Path, version: &str, id: &str) -> PathBuf {
     let app = at.join("Ferma.app");
     std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
     std::fs::write(
         app.join("Contents/Info.plist"),
         format!(
-            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>dev.ferma.Ferma</string>\
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string>\
              <key>CFBundleExecutable</key><string>ferma</string><key>CFBundleShortVersionString</key><string>{version}</string></dict></plist>"
         ),
     )
@@ -287,4 +291,50 @@ fn a_window_gone_during_the_download_leaves_nothing_behind() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert!(!work.exists(), "{} is left", work.display());
+}
+
+#[test]
+fn install_refuses_another_app_signed_the_same_way() {
+    // FR-UPD-1: a well signed app of another bundle is not Ferma.
+    let dir = tmp("install-other");
+    let installed = fake_app(&dir.join("Applications"), "0.1.7").display().to_string();
+    let new_dir = dir.join("new");
+    fake_app_of(&new_dir, "0.1.9", "com.example.Other");
+    let zip = zip_of(&new_dir);
+    let sum = sha(&zip, &dir);
+    let base = serve(vec![
+        ("/Ferma-0.1.9.zip".into(), zip),
+        ("/Ferma-0.1.9.zip.sha256".into(), format!("{sum}  Ferma-0.1.9.zip\n").into_bytes()),
+    ]);
+    let (zip_url, sum_url) = (format!("{base}/Ferma-0.1.9.zip"), format!("{base}/Ferma-0.1.9.zip.sha256"));
+    let r = update(
+        &["install", "--version", "0.1.9", "--zip", &zip_url, "--sha256", &sum_url, "--app", &installed],
+        &[("FERMA_UPDATE_TEAM", "adhoc")],
+    );
+    assert!(matches!(r.last(), Some(Report::Error(e)) if e == "the download is not Ferma"), "{r:?}");
+    assert!(!dir.join("Applications/.Ferma-0.1.9.app").exists());
+}
+
+#[test]
+fn install_clears_the_work_of_a_killed_one() {
+    // FR-UPD-1: an install killed (no cleanup ran) leaves its folder; an hour later the next
+    // install removes it, and leaves a fresh one of another install alone.
+    let dir = tmp("install-stale-work");
+    let work = dir.join("tmp");
+    let (old, fresh) = (work.join("ferma-update-999991"), work.join("ferma-update-999992"));
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(&fresh).unwrap();
+    let ok = Command::new("touch").args(["-t", "202001010000"]).arg(&old).status().unwrap();
+    assert!(ok.success());
+    let installed = fake_app(&dir.join("Applications"), "0.1.7").display().to_string();
+    let out = Command::new(env!("CARGO_BIN_EXE_ferma-update"))
+        .args(["install", "--version", "0.1.9", "--zip", "http://127.0.0.1:9/z", "--sha256", "http://127.0.0.1:9/s"])
+        .args(["--app", &installed])
+        .env("FERMA_UPDATE_TEAM", "adhoc")
+        .env("TMPDIR", &work)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(!old.exists(), "the killed one's folder goes");
+    assert!(fresh.exists(), "a fresh one stays");
 }
