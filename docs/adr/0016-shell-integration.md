@@ -17,8 +17,8 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   wrapped line stays on its line. C and D land on the nearest prompt row above the cursor that has no result yet, on
   the screen or in hot history; a prompt already in the warm tier keeps what it had. A row erased whole (ED, RIS,
   DECALN) loses its marks: what is printed there next is another command. The cursor's row keeps them under ED 0 and
-  ED 1, with which shells redraw a prompt; prompts erased above or below a prompt on the cursor's row were older
-  ones (a shell drew its prompt at the top and erased the rest). When the newest prompts were erased (ED 2, RIS,
+  ED 1, with which shells redraw a prompt; prompts erased above or below the prompt being drawn (from its A to its
+  C) when it is on the cursor's row were older ones (a shell drew its prompt at the top and erased the rest). When the newest prompts were erased (ED 2, RIS,
   DECALN, or ED 0 and ED 1 without a prompt on the cursor's row), C and D mark nothing until the next A: the prompt of
   that command is gone, and an older one must not get its result. `fermad` drops the records of erased prompts,
   older or newest. An A that comes while a full row waits to wrap marks the row the prompt's first character goes to;
@@ -38,11 +38,13 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   `.zprofile`, `.zshrc` and `.zlogin` of the user as always. The folder is checked and written again for every
   new session: a `ZDOTDIR` without its `.zshenv` would make zsh skip the user's files. It is not in the temporary
   folder, whose files macOS deletes after three days. Hooks go through `add-zsh-hook`. bash and fish get the marks
-  by hand (`fermactl shell-integration bash|fish`). In bash A is in `PS1` (put back at every prompt), since bash
-  writes its job notices after the prompt commands; C comes from the hooks of bash-preexec when it was loaded before,
-  else from a DEBUG trap of its own and two prompt commands on the first and last lines of `PROMPT_COMMAND`. Those
-  lines go back to the ends at a prompt when something was added after them; the text of the other prompt commands is
-  left as it is, and the code of the command reaches them as it was. With a DEBUG trap of another program bash marks
+  by hand (`fermactl shell-integration bash|fish`). In bash A is in `PS1`, since bash writes its job notices after
+  the prompt commands: our last prompt command puts it there when it runs after every other one; when one was added
+  after it, A goes out at once for that prompt and ours moves to the end. C comes from the hooks of bash-preexec when
+  it was loaded before, else from a DEBUG trap of its own and two prompt commands on the first and last lines of
+  `PROMPT_COMMAND`. Those lines go back to the ends at a prompt when something was added after them; the text of the
+  other prompt commands is left as it is (where ours stood inside it, a command that passes the code on), and the code
+  of the command reaches them as it was. With a DEBUG trap of another program bash marks
   prompts only. `shell_integration = false` turns
   the automatic way off. The scripts have no `return` at the top: in an `eval` it would end the user's file.
 - **Keys.** Cmd+↑ and Cmd+↓ go to the previous and next prompt (`PromptJump`); past the last one the view follows

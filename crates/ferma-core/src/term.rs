@@ -446,14 +446,14 @@ impl Terminal {
         }
     }
 
-    /// The last column was written and the next character wraps first (DEC "last column
-    /// flag"); the cursor stays on that column meanwhile.
     /// OSC 133;A came and its row is not known yet: it is the row of the prompt's first
     /// character (FR-HIS-8). `fermad` counts this prompt with the rows.
     pub fn prompt_pending(&self) -> bool {
         self.st.prompt_at_wrap
     }
 
+    /// The last column was written and the next character wraps first (DEC "last column
+    /// flag"); the cursor stays on that column meanwhile.
     pub fn pending_wrap(&self) -> bool {
         self.st.cur.pending_wrap
     }
@@ -658,6 +658,10 @@ struct State {
     /// FR-HIS-8: the prompt of the command now typed was erased (ED, RIS): its C and D mark
     /// nothing, rather than an older prompt above, until the next A.
     marks_cut: bool,
+    /// FR-HIS-8: the absolute row of the prompt being drawn, from its A to its C: the shell
+    /// erases what is below or above it then. Not in a snapshot: lost, an erase counts the
+    /// prompts it took as the newest, which only costs one command its mark.
+    waiting_prompt: Option<u64>,
     /// Cell the last printable went to, for combining marks.
     last_cell: Option<(usize, usize)>,
     /// The previous codepoint was ZWJ: the next one joins the same cluster.
@@ -708,6 +712,7 @@ impl State {
             last_char: None,
             prompt_at_wrap: false,
             marks_cut: false,
+            waiting_prompt: None,
             last_cell: None,
             join_next: false,
             compaction_cooldown: 0,
@@ -945,6 +950,12 @@ impl State {
         if new && event {
             self.events.push(Event::Prompt);
         }
+        self.waiting_prompt = self.cursor_abs();
+    }
+
+    /// The absolute row of the cursor on the primary screen.
+    fn cursor_abs(&self) -> Option<u64> {
+        self.alt.is_none().then(|| self.primary.first_abs() + (self.primary.history_len() + self.cur.y) as u64)
     }
 
     /// A prompt waiting for its row (`prompt_at_wrap`) gets the cursor's row: its first
@@ -1192,9 +1203,14 @@ impl State {
             count += usize::from(self.forget_marks(y));
         }
         if count > 0 {
-            let y = self.cur.y;
-            let newest = !(keeps_cursor_row && self.grid_mut().vflags_mut(y).contains(RowFlags::PROMPT));
-            self.marks_cut |= newest;
+            // Older ones only when the cursor's row is the prompt being drawn: an old prompt
+            // there (a program moved the cursor up) says nothing of the ones erased.
+            let newest =
+                !(keeps_cursor_row && self.waiting_prompt.is_some() && self.waiting_prompt == self.cursor_abs());
+            if newest {
+                self.marks_cut = true;
+                self.waiting_prompt = None;
+            }
             self.events.push(Event::PromptsErased { count, newest });
         }
     }
@@ -1426,6 +1442,7 @@ impl State {
             self.fill_row(y, 0, self.cols, Cell::EMPTY);
         }
         self.forget_prompts(0..self.rows, false);
+        self.waiting_prompt = None;
         if std::mem::take(&mut self.prompt_at_wrap) {
             // Its A came, its row never did.
             self.marks_cut = true;
@@ -1884,6 +1901,7 @@ impl State {
                 Some(b'C') => {
                     // A prompt that printed nothing yet: it is here.
                     self.place_prompt(true);
+                    self.waiting_prompt = None;
                     if !self.marks_cut {
                         let y = self.cur.y;
                         if let Some(row) = self.grid_mut().mark_command(y, None) {
