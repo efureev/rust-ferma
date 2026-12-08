@@ -248,7 +248,8 @@ fn reserved(id: &str) -> bool {
 
 /// Every theme: the gallery, then the files of the `themes` folder by name. A file with a
 /// reserved name ([`reserved`]) is not listed: the built-in one keeps the name. Of two files
-/// with one name the first in order counts (an import leaves one).
+/// with one name the first in order counts (an import leaves one); a file that does not read as
+/// a theme is left out.
 pub fn list() -> Vec<ThemeEntry> {
     list_in(&themes_dir())
 }
@@ -258,7 +259,8 @@ fn list_in(dir: &Path) -> Vec<ThemeEntry> {
         BUILTIN.iter().map(|b| ThemeEntry { id: b.id.into(), name: b.name.into() }).collect();
     for p in theme_files(dir) {
         let id = file_id(&p);
-        if !reserved(&id) && !out.iter().any(|e| e.id == id) {
+        // A file that does not read as a theme is not offered: choosing it would do nothing.
+        if !reserved(&id) && !out.iter().any(|e| e.id == id) && load_file(&p).is_ok() {
             out.push(ThemeEntry { name: id.clone(), id });
         }
     }
@@ -318,16 +320,17 @@ fn import_into(dir: &Path, p: &Path) -> Result<String, String> {
     let to = dir.join(format!("{id}.{ext}"));
     // Copying a file onto itself empties it on macOS.
     let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y);
-    if same(p, &to) {
-        return Ok(id);
-    }
-    for other in ["itermcolors", "toml"] {
-        let old = dir.join(format!("{id}.{other}"));
-        if other != ext && !same(p, &old) {
+    // A theme of that name in another format or another letter case goes: the file system of
+    // a Mac does not tell "Night Owl" from "night owl", and the new file must be the one in force
+    // under the name the settings get.
+    for old in theme_files(dir) {
+        if file_id(&old).to_lowercase() == id.to_lowercase() && !same(p, &old) {
             let _ = std::fs::remove_file(&old);
         }
     }
-    std::fs::copy(p, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    if !same(p, &to) {
+        std::fs::copy(p, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    }
     Ok(id)
 }
 
@@ -503,6 +506,7 @@ pub fn parse_alacritty(text: &str, name: &str) -> Result<ThemeColors, String> {
         let key = key.trim().trim_matches(|c| c == '"' || c == '\'');
         // [colors] with primary.background = … or primary = { background = …, … }
         let (sect, key) = match key.rsplit_once('.') {
+            Some((s, k)) if section.is_empty() => (s.to_string(), k.to_string()),
             Some((s, k)) => (format!("{section}.{s}"), k.to_string()),
             None => (section.clone(), key.to_string()),
         };
