@@ -80,6 +80,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_theme_deleted_while_settings_are_open_keeps_its_name,
     },
     Scenario {
+        name: "importing_a_missing_theme_takes_the_warning_down",
+        config: "theme = \"Gone\"\n",
+        steps: importing_a_missing_theme_takes_the_warning_down,
+    },
+    Scenario {
         name: "the_cursor_blinks_as_a_layer",
         config: "cursor_blink = true\n",
         steps: the_cursor_blinks_as_a_layer,
@@ -549,6 +554,33 @@ fn a_theme_deleted_while_settings_are_open_keeps_its_name() -> Vec<Step> {
             app::later_settings(|a| a.settings_debug_set("theme", "Night Owl"));
         }),
         until("the file names Night Owl", || config_text().contains("theme = \"Night Owl\"")),
+    ]
+}
+
+fn importing_a_missing_theme_takes_the_warning_down() -> Vec<Step> {
+    // Review, round 6: theme = "Gone" without a file warns; importing Gone.toml brings the
+    // theme and takes the warning down, though the settings file does not change.
+    let dir = config_file().parent().unwrap().to_path_buf();
+    let src = dir.join("Downloads/Gone.toml");
+    std::fs::create_dir_all(src.parent().unwrap()).unwrap();
+    std::fs::write(
+        &src,
+        "[colors.primary]\nbackground = '#203040'\nforeground = '#f0f0f0'\n[colors.normal]\nblack = '#000000'\n\
+         red = '#aa0000'\ngreen = '#00aa00'\nyellow = '#aaaa00'\nblue = '#0000aa'\nmagenta = '#aa00aa'\n\
+         cyan = '#00aaaa'\nwhite = '#aaaaaa'\n",
+    )
+    .unwrap();
+    let path = src.display().to_string();
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        until("the warning", || banner().is_some_and(|b| b.contains("no theme"))),
+        act("open Settings and import Gone.toml", move || {
+            app::with(|a| a.show_settings(None));
+            let p = path.clone();
+            app::later_settings(move |a| a.settings_theme_imported(&p));
+        }),
+        until("its colours", || shown().first().is_some_and(|w| w.background == [0x20, 0x30, 0x40, 255])),
+        until("no warning", || banner().is_none()),
     ]
 }
 

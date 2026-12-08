@@ -942,4 +942,22 @@ red     = '#cb4b16'
         assert_eq!(import_into(&themes, &link).unwrap(), "mine");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn two_names_of_one_file_are_one_theme() {
+        // Review, round 6: dark_theme in another Unicode form than the imported file.
+        let dir = std::env::temp_dir().join(format!("ferma-themes-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("probe"), "").unwrap();
+        let folds = dir.join("PROBE").exists();
+        std::fs::write(dir.join("Caf\u{e9}.itermcolors"), "").unwrap();
+        assert!(same_file_name_in(&dir, "Caf\u{e9}", "Caf\u{e9}"));
+        assert!(!same_file_name_in(&dir, "Caf\u{e9}", "Other"));
+        if folds {
+            assert!(same_file_name_in(&dir, "Cafe\u{301}", "Caf\u{e9}"), "NFD and NFC name one file");
+            assert!(same_file_name_in(&dir, "caf\u{e9}", "Caf\u{e9}"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
