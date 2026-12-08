@@ -216,6 +216,7 @@ is sent instead, so that the receiver does not drop the connection.
 |---|---|
 | `Hello` | Version and client kind: window, fermactl, text (`fermactl attach`) |
 | `WindowAttach { window, adopt, cols, rows }` | Show a window: a new one around tab `adopt`, else a window no client shows yet, else a new one (section 5.4) |
+| `WindowBind { window }` | A hidden window binds its group again after a reconnect, without a screen: it is told its tabs, nothing is shown, activated, resized or marked seen, and new sessions do not go there (FR-TAB-13; protocol 12) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
 | `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |
 | `End { all, how }` | End the tabs of this window (close button) or every session (Cmd+Q): `Ask` only when none has work, `Force` all, `KeepBusy` all but those with work (FR-WIN-3) |
@@ -402,6 +403,8 @@ mask) is made only when its text or colours change; the frame only leaves it its
 unless its width moves the tabs. A click opens an `NSMenu` of those sessions after the mouse event, outside the app's
 borrow (its tracking loop). The Dock menu (`applicationDockMenu:`) and the optional menu bar item (`NSStatusItem`,
 `menu_bar_icon`) list sessions working or waiting in every window (FR-AG-9); their menus are built when they open.
+A hidden window keeps hearing its tabs: after a reconnect it binds its group again with `WindowBind`, and a window
+that hides (`Detach`) stops being the one new sessions of `fermactl new` go to.
 
 A window draws a frame on a message of fermad only when something it shows changed: its screen, its tab bar (a hash
 of the tabs, their marks and the active one), a link under the pointer, a message. A status or a notification of a

@@ -780,6 +780,18 @@ impl Daemon {
                 if let Some(c) = self.client(slot) {
                     c.view = None;
                 }
+                // A window that hides is no place for new sessions (`fermactl new`, Focus):
+                // they go to a window that shows something (FR-TAB-13).
+                if let Some(w) = self.client_window(slot)
+                    && self.windows[w].id == self.last_window
+                    && let Some(shown) = self.windows.iter().find(|x| {
+                        x.client.is_some_and(|c| {
+                            c != slot && self.clients.get(c).and_then(Option::as_ref).is_some_and(|c| c.view.is_some())
+                        })
+                    })
+                {
+                    self.last_window = shown.id;
+                }
             }
             Msg::Input { session, bytes } | Msg::Paste { session, bytes } => {
                 let paste = matches!(m, Msg::Paste { .. });
@@ -891,6 +903,15 @@ impl Daemon {
                     c.notices_pending = true;
                 }
                 self.window_state_dirty = true;
+            }
+            // FR-TAB-13: a hidden window after a reconnect: bound again, nothing else.
+            Msg::WindowBind { window } => {
+                if self.win(window).is_some_and(|w| self.windows[w].client.is_none()) {
+                    let last = self.last_window;
+                    self.attach_window(slot, window, 0);
+                    self.last_window = last;
+                    self.window_state_dirty = true;
+                }
             }
             Msg::TabNew { cols, rows } => {
                 let window = self.client_window(slot).map(|w| self.windows[w].id);

@@ -16,6 +16,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - **The Dock menu lists working and waiting sessions** of every window (FR-AG-9); a click shows the session. The same
   list can be in the menu bar: `menu_bar_icon = true` (Settings → Notifications).
 
+### Fixed
+
+- A session started with `fermactl new` no longer goes into a window kept in the background when that window was the
+  last one used: it goes to a window that shows something.
+
 ### Changed
 
 - A window no longer draws a frame when only a session of another window changes its status: 11–13 frames in 10 s

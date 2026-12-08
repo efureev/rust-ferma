@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 11;
+pub const VERSION: u16 = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -447,6 +447,12 @@ pub enum Msg<'a> {
         cols: u16,
         rows: u16,
     },
+    /// A hidden window binds its tab group again (after a reconnect), without a screen:
+    /// fermad tells it the states of its tabs; nothing is shown, activated, resized or
+    /// marked seen, and new sessions do not go there (FR-TAB-13).
+    WindowBind {
+        window: u32,
+    },
     TabNew {
         cols: u16,
         rows: u16,
@@ -582,6 +588,7 @@ mod ty {
     pub const UPGRADE: u16 = 28;
     pub const RETRY_DISK: u16 = 29;
     pub const END: u16 = 30;
+    pub const WINDOW_BIND: u16 = 31;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -624,6 +631,7 @@ impl<'a> Msg<'a> {
             Msg::Copy { .. } => COPY,
             Msg::ClearHistory { .. } => CLEAR_HISTORY,
             Msg::WindowAttach { .. } => WINDOW_ATTACH,
+            Msg::WindowBind { .. } => WINDOW_BIND,
             Msg::TabNew { .. } => TAB_NEW,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
@@ -678,6 +686,7 @@ impl<'a> Msg<'a> {
             | Msg::Focus { session }
             | Msg::ClearHistory { session }
             | Msg::TabActivate { session }
+            | Msg::WindowBind { window: session }
             | Msg::Created { session }
             | Msg::PasteTaken { session } => put_u32(out, session),
             Msg::Appearance { dark } => put_u8(out, dark as u8),
@@ -818,6 +827,7 @@ impl<'a> Msg<'a> {
             FOCUS => Msg::Focus { session: d.u32()? },
             CLEAR_HISTORY => Msg::ClearHistory { session: d.u32()? },
             TAB_ACTIVATE => Msg::TabActivate { session: d.u32()? },
+            WINDOW_BIND => Msg::WindowBind { window: d.u32()? },
             CREATED => Msg::Created { session: d.u32()? },
             RENAME => Msg::Rename { session: d.u32()?, name: d.str()? },
             SET_STATUS => Msg::SetStatus { session: d.u32()?, status: Status::from_u8(d.u8()?)?, message: d.str()? },

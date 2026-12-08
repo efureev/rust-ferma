@@ -1035,9 +1035,7 @@ impl App {
         } else if self.window.is_some() && self.window_id != 0 && self.tab_count() > 0 {
             // A hidden window binds its tab group again, without its screen: fermad tells it
             // the states of its tabs (FR-TAB-13, FR-AG-9), as before the connection broke.
-            let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
-            self.send(&Msg::WindowAttach { window: self.window_id, adopt: 0, cols, rows });
-            self.send(&Msg::Detach);
+            self.send(&Msg::WindowBind { window: self.window_id });
         }
     }
 
