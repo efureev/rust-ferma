@@ -691,9 +691,14 @@ mod tests {
         assert_eq!((working.mark, working.text.as_str(), working.waiting_from), ("●", "2 in background", None));
         let idle = Chip::new(1, 0, 0, 0, 200).unwrap();
         assert_eq!(idle.mark, "○");
+        assert_eq!(Chip::new(2, 0, 0, 1, 200).unwrap().mark, "✓", "a turn done comes before rest");
         let narrow = Chip::new(3, 1, 0, 0, 60).unwrap();
         assert_eq!((narrow.text.as_str(), narrow.waiting_from), ("3", None), "a narrow bar: the number alone");
         assert!(wide.cells() <= 200 / 3);
+        // The whole text when it takes at most a third of the bar, to the cell.
+        let fits = "3 in background · 1 waiting".chars().count() + 4;
+        assert_eq!(Chip::new(3, 1, 0, 0, fits * 3).unwrap().text, "3 in background · 1 waiting");
+        assert_eq!(Chip::new(3, 1, 0, 0, fits * 3 - 1).unwrap().text, "3");
     }
 
     #[test]
