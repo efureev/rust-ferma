@@ -12,7 +12,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 ### Added
 
 - **What goes on in the background** (FR-TAB-13): a window kept in the background is told at the right end of the tab
-  bar — "● 2 in background · 1 waiting"; a click lists its sessions, Open Here brings one into this window.
+  bar — "◆ 2 in background · 1 waiting"; a click lists its sessions, Open Here brings one into this window.
 - **The Dock menu lists working and waiting sessions** of every window (FR-AG-9); a click shows the session. The same
   list can be in the menu bar: `menu_bar_icon = true` (Settings → Notifications).
 

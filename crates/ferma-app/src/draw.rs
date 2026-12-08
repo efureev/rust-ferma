@@ -149,14 +149,17 @@ pub struct Chip {
 impl Chip {
     /// None when nothing goes on in the background. The whole text when it takes at most a
     /// third of the bar (`avail` cells), else the number alone.
-    pub fn new(background: usize, waiting: usize, working: usize, avail: usize) -> Option<Chip> {
+    pub fn new(background: usize, waiting: usize, working: usize, done: usize, avail: usize) -> Option<Chip> {
         if background == 0 {
             return None;
         }
+        // The most urgent first: waiting for input, at work, done with a turn, at rest.
         let (mark, color) = if waiting > 0 {
             ("◆", WAITING)
         } else if working > 0 {
             ("●", WORKING)
+        } else if done > 0 {
+            ("✓", DONE)
         } else {
             ("○", IDLE)
         };
@@ -199,6 +202,7 @@ pub fn chip_span(l: &Layout, c: &Chip) -> (f32, f32) {
 const WORKING: Rgba = Rgba::rgb(0x61, 0xaf, 0xef);
 const WAITING: Rgba = Rgba::rgb(0xff, 0x9e, 0x3d);
 const IDLE: Rgba = Rgba::rgb(0x80, 0x80, 0x80);
+const DONE: Rgba = Rgba::rgb(0x98, 0xc3, 0x79);
 
 /// What a message at the bottom of the window offers to do (clear messages).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,7 +349,7 @@ fn status_mark(t: &Tab) -> (&'static str, Rgba) {
     match t.status {
         Status::Working => ("●", WORKING),
         Status::Waiting => ("◆", WAITING),
-        Status::TurnDone => ("✓", Rgba::rgb(0x98, 0xc3, 0x79)),
+        Status::TurnDone => ("✓", DONE),
         Status::Idle => ("○", Rgba::rgb(0x80, 0x80, 0x80)),
         Status::Exited if t.exit_code == 0 => ("■", Rgba::rgb(0x80, 0x80, 0x80)),
         Status::Exited => ("✗", Rgba::rgb(0xe0, 0x6c, 0x75)),
@@ -678,16 +682,16 @@ mod tests {
     #[test]
     fn the_chip_says_what_goes_on_in_the_background_and_fits_the_bar() {
         // FR-TAB-13.
-        assert_eq!(Chip::new(0, 0, 0, 200), None, "nothing in the background: no chip");
-        let wide = Chip::new(3, 1, 2, 200).unwrap();
+        assert_eq!(Chip::new(0, 0, 0, 0, 200), None, "nothing in the background: no chip");
+        let wide = Chip::new(3, 1, 2, 0, 200).unwrap();
         assert_eq!((wide.mark, wide.text.as_str()), ("◆", "3 in background · 1 waiting"));
         assert_eq!(wide.waiting_from, Some("3 in background".chars().count() + 1));
         assert_eq!(wide.color, WAITING);
-        let working = Chip::new(2, 0, 2, 200).unwrap();
+        let working = Chip::new(2, 0, 2, 1, 200).unwrap();
         assert_eq!((working.mark, working.text.as_str(), working.waiting_from), ("●", "2 in background", None));
-        let idle = Chip::new(1, 0, 0, 200).unwrap();
+        let idle = Chip::new(1, 0, 0, 0, 200).unwrap();
         assert_eq!(idle.mark, "○");
-        let narrow = Chip::new(3, 1, 0, 60).unwrap();
+        let narrow = Chip::new(3, 1, 0, 0, 60).unwrap();
         assert_eq!((narrow.text.as_str(), narrow.waiting_from), ("3", None), "a narrow bar: the number alone");
         assert!(wide.cells() <= 200 / 3);
     }
@@ -704,7 +708,7 @@ mod tests {
             cols: 98,
             rows: 28,
         };
-        let c = Chip::new(3, 0, 1, 98).unwrap();
+        let c = Chip::new(3, 0, 1, 0, 98).unwrap();
         let (x0, x1) = chip_span(&l, &c);
         assert_eq!(x1, 990.0, "the right edge of the last cell before the padding");
         assert_eq!(x1 - x0, c.cells() as f32 * 10.0);

@@ -72,10 +72,10 @@ define_class!(
             app::show_background();
         }
 
-        /// From the menu bar: Ferma in front, a hidden window with tabs shown.
+        /// From the menu bar: Ferma in front, with a window.
         #[unsafe(method(showFerma:))]
         fn showFerma(&self, _sender: Option<&AnyObject>) {
-            app::reopen();
+            app::show_ferma();
         }
     }
 );

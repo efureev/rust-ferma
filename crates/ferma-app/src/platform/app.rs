@@ -120,6 +120,10 @@ pub struct Seen {
     pub chip: Option<(String, f32, f32)>,
     /// The ground colour of the chip's picture.
     pub chip_ground: Option<[u8; 4]>,
+    /// The chip's layer as Core Animation has it: its frame in pixels (x, y, width,
+    /// height) when shown, and which picture it holds (to tell a new one).
+    pub chip_layer: Option<(f32, f32, f32, f32)>,
+    pub chip_picture: usize,
 }
 
 /// Sets the size of the content of window `wid` in points, as dragging its edge does (tests).
@@ -189,6 +193,18 @@ pub fn seen() -> Vec<Seen> {
                     frames: a.frames,
                     link: a.hover_link.as_ref().map(|h| (h.target.to_string(), (h.from, h.to))),
                     chip_ground: a.chip_key.as_ref().map(|k| k.3.0),
+                    chip_layer: a.chip_layer.as_ref().filter(|l| !l.isHidden()).map(|l| {
+                        let f = l.frame();
+                        let s = f64::from(a.scale());
+                        let (x, y, w, h) = (f.origin.x * s, f.origin.y * s, f.size.width * s, f.size.height * s);
+                        (x as f32, y as f32, w as f32, h as f32)
+                    }),
+                    // SAFETY: only the address of the contents object is read, to compare it.
+                    chip_picture: a
+                        .chip_layer
+                        .as_ref()
+                        .and_then(|l| unsafe { l.contents() })
+                        .map_or(0, |c| (&*c as *const objc2::runtime::AnyObject) as usize),
                     chip: a.chip.as_ref().map(|c| {
                         let (x0, x1) = draw::chip_span(&a.layout, c);
                         (format!("{} {}", c.mark, c.text), x0, x1)
@@ -521,14 +537,47 @@ pub fn drop_tab(wid: usize, session: u32, at: NSPoint, top: isize) {
 pub fn focus_anywhere(session: u32) {
     later_global(move |apps| {
         let owner = apps.iter().position(|a| a.as_ref().is_some_and(|a| a.has_tab(session)));
-        if let Some(a) = pick(apps, owner.map_or(To::Front, To::Window)) {
-            a.focus_session(session);
+        match owner.and_then(|w| apps.get_mut(w)).and_then(Option::as_mut) {
+            Some(a) => a.focus_session(session),
+            // Gone meanwhile (a menu built before it closed): Ferma comes forward, no
+            // window's tab or selection is touched.
+            None => {
+                if let Some(mtm) = MainThreadMarker::new() {
+                    NSApplication::sharedApplication(mtm).activate();
+                }
+            }
+        }
+    });
+}
+
+/// From the menu bar: Ferma in front: a shown window (brought back if minimized), else a
+/// hidden one with tabs.
+pub fn show_ferma() {
+    later_global(|apps| {
+        let shown = apps.iter_mut().flatten().find(|a| a.window_shown && a.window.is_some());
+        match shown {
+            Some(a) => {
+                if let Some(w) = &a.window {
+                    if w.isMiniaturized() {
+                        w.deminiaturize(None);
+                    }
+                    w.makeKeyAndOrderFront(None);
+                }
+            }
+            None => {
+                if let Some(a) = apps.iter_mut().flatten().find(|a| a.window.is_some() && a.tab_count() > 0) {
+                    a.show_window();
+                }
+            }
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).activate();
         }
     });
 }
 
 /// What the chip's picture shows: its characters and colours, its size, its ground.
-type ChipKey = (Vec<(char, ferma_render::Rgba)>, usize, usize, ferma_render::Rgba);
+type ChipKey = (Vec<(char, ferma_render::Rgba)>, usize, usize, ferma_render::Rgba, (String, u32));
 
 /// After a change of tabs, statuses or windows: the Dock badge counts waiting tabs of every
 /// window (FR-AG-6); shown windows tell in their chip what goes on in hidden ones
@@ -536,8 +585,8 @@ type ChipKey = (Vec<(char, ferma_render::Rgba)>, usize, usize, ferma_render::Rgb
 fn set_badge(apps: &mut Apps) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let (mut working, mut waiting) = (0, 0);
-    // In hidden windows: sessions, of them waiting, of them working.
-    let mut bg = (0, 0, 0);
+    // In hidden windows: sessions, of them waiting, working, done with a turn.
+    let mut bg = (0, 0, 0, 0);
     for a in apps.iter().flatten() {
         let hidden = a.window.is_some() && !a.window_shown;
         for t in &a.shared.lock().unwrap().tabs {
@@ -545,13 +594,14 @@ fn set_badge(apps: &mut Apps) {
             waiting += usize::from(w);
             working += usize::from(k);
             if hidden {
-                bg = (bg.0 + 1, bg.1 + usize::from(w), bg.2 + usize::from(k));
+                let d = usize::from(t.status == Status::TurnDone);
+                bg = (bg.0 + 1, bg.1 + usize::from(w), bg.2 + usize::from(k), bg.3 + d);
             }
         }
     }
     notify::set_badge(mtm, waiting);
     for a in apps.iter_mut().flatten() {
-        let counts = if a.window_shown { bg } else { (0, 0, 0) };
+        let counts = if a.window_shown { bg } else { (0, 0, 0, 0) };
         a.set_background(counts);
     }
     let on = apps.iter().flatten().any(|a| a.config.menu_bar_icon);
@@ -759,7 +809,7 @@ pub struct App {
     hits: Vec<TabHit>,
     hover_tab: Option<u32>,
     /// FR-TAB-13: what goes on in hidden windows, and its chip in the bar.
-    bg_counts: (usize, usize, usize),
+    bg_counts: (usize, usize, usize, usize),
     /// What the tab bar showed in the last tab list (bar_hash).
     bar_hash: u64,
     chip: Option<draw::Chip>,
@@ -870,7 +920,7 @@ impl App {
             marked: String::new(),
             hits: Vec::new(),
             hover_tab: None,
-            bg_counts: (0, 0, 0),
+            bg_counts: (0, 0, 0, 0),
             bar_hash: 0,
             chip: None,
             bell_flash: Vec::new(),
@@ -982,6 +1032,12 @@ impl App {
             self.sent_size = None;
             self.answered_size = None;
             self.send(&Msg::WindowAttach { window: self.window_id, adopt: 0, cols, rows });
+        } else if self.window.is_some() && self.window_id != 0 && self.tab_count() > 0 {
+            // A hidden window binds its tab group again, without its screen: fermad tells it
+            // the states of its tabs (FR-TAB-13, FR-AG-9), as before the connection broke.
+            let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+            self.send(&Msg::WindowAttach { window: self.window_id, adopt: 0, cols, rows });
+            self.send(&Msg::Detach);
         }
     }
 
@@ -1326,6 +1382,9 @@ impl App {
             Note::Notice { session, kind, .. } => {
                 *kind != ferma_proto::Notice::HistoryDiskRetried && !self.has_tab(*session)
             }
+            // A question is a sheet of its own; a clipboard write tells only from the tab in front.
+            Note::Confirm { .. } | Note::ConfirmEnd { .. } => true,
+            Note::Clipboard { session, .. } => !(*session == self.active() && self.window_shown),
             _ => false,
         };
         let mut visual = notes.iter().any(|n| !quiet(n));
@@ -2469,9 +2528,9 @@ impl App {
 
     /// FR-TAB-13: what goes on in hidden windows; the chip changes only with it or the width.
     /// Nothing is done when they are as before: a tab list comes after every title change.
-    fn set_background(&mut self, counts: (usize, usize, usize)) {
+    fn set_background(&mut self, counts: (usize, usize, usize, usize)) {
         // Before fermad has named this window, Open Here would have nowhere to go.
-        let counts = if self.window_id == 0 { (0, 0, 0) } else { counts };
+        let counts = if self.window_id == 0 { (0, 0, 0, 0) } else { counts };
         if counts == self.bg_counts {
             return;
         }
@@ -2486,8 +2545,8 @@ impl App {
     fn update_chip(&mut self) -> bool {
         let l = self.layout;
         let avail = if l.cell_w > 0.0 { ((l.width - 2.0 * l.pad) / l.cell_w).max(0.0) as usize } else { 0 };
-        let (n, waiting, working) = self.bg_counts;
-        let chip = draw::Chip::new(n, waiting, working, avail);
+        let (n, waiting, working, done) = self.bg_counts;
+        let chip = draw::Chip::new(n, waiting, working, done, avail);
         // Only a change of its width moves the tabs and needs a frame (the caller draws it);
         // the layer is placed first, so that frame (and a debug snapshot of it) shows it too.
         let reflow = chip.as_ref().map(draw::Chip::cells) != self.chip.as_ref().map(draw::Chip::cells);
@@ -2513,7 +2572,9 @@ impl App {
         let (x0, x1) = draw::chip_span(&l, c);
         let inset = ((l.bar_h - l.cell_h) / 4.0).round();
         let (w, h) = ((x1 - x0).round().max(0.0) as usize, (l.bar_h - 2.0 * inset).round().max(0.0) as usize);
-        let key = (c.chars(self.theme.bar_text), w, h, self.theme.bar_active);
+        // The font too: another with the same cell size draws other glyphs.
+        let font = (self.config.font.clone(), self.font_size.to_bits());
+        let key = (c.chars(self.theme.bar_text), w, h, self.theme.bar_active, font);
         let scale = f64::from(self.scale());
         if self.chip_key.as_ref() != Some(&key) {
             // The rounded ends are in the picture (clear outside): no mask for the compositor.
