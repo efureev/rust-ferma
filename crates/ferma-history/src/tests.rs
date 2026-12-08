@@ -638,3 +638,27 @@ fn the_index_of_prompts_stays_within_the_budget() {
     let (_, end) = h.range();
     assert_eq!(h.prompt_before(end), Some(end - 1), "the newest prompts are the ones kept");
 }
+
+#[test]
+fn a_new_fermad_does_not_keep_more_prompts_than_its_budget() {
+    // Review: take_over cut the index to the limit but kept its memory: 8.4 MB for a
+    // 256 KB limit.
+    let dir = temp_dir("prompt-shrink");
+    let big = Budgets { warm: 1 << 30, cold: 0, disk: false };
+    let mut h = History::new(14, dir.clone(), big, None);
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    let chunk = "\x1b]133;A\x07\n".repeat(10_000);
+    for _ in 0..100 {
+        t.advance(chunk.as_bytes(), &mut h);
+    }
+    assert!(h.prompts.len() > 900_000);
+    let state = h.hand_over();
+    let small = Budgets { warm: 16 << 20, cold: 0, disk: false };
+    let n = History::take_over(14, dir, small, None, &state).unwrap();
+    assert_eq!(n.prompts.len(), (16 << 20) / 64 / 8);
+    assert!(
+        n.warm_bytes() - n.warm_only_bytes() <= 2 * (16 << 20) / 64,
+        "{} bytes",
+        n.warm_bytes() - n.warm_only_bytes()
+    );
+}

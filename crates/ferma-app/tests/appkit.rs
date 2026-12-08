@@ -182,6 +182,11 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "show_ferma_brings_a_window_back", config: "", steps: show_ferma_brings_a_window_back },
     Scenario {
+        name: "a_mark_tooltip_goes_when_output_moves_its_row",
+        config: "",
+        steps: a_mark_tooltip_goes_when_output_moves_its_row,
+    },
+    Scenario {
         name: "commands_are_marked_and_cmd_up_walks_them",
         config: "",
         steps: commands_are_marked_and_cmd_up_walks_them,
@@ -1355,14 +1360,29 @@ fn commands_are_marked_and_cmd_up_walks_them() -> Vec<Step> {
         }),
         until("its tooltip", || shown()[0].tip.is_some()),
         act("Cmd+Down", || press("cmd+down")),
-        until("the view moved: no tooltip", || top_row() == "two" && shown()[0].tip.is_none()),
-        act("the pointer over the mark of two", || {
-            let (_, y) = cell_px(0, 0);
-            hover(wid(), shown()[0].grid.0 / 2.0 + 1.0, y);
+        // The pointer has not moved: now it rests on the mark of two, and the tooltip is two's.
+        until("the view moved: the tooltip of two", || {
+            top_row() == "two" && shown()[0].tip.as_deref().is_some_and(|t| t.starts_with("Running"))
         }),
-        until("its tooltip", || shown()[0].tip.as_deref().is_some_and(|t| t.starts_with("Running"))),
         act("a new tab", || press("cmd+t")),
         until("another tab: no tooltip", || tabs().len() == 2 && shown()[0].tip.is_none()),
+    ]
+}
+
+fn a_mark_tooltip_goes_when_output_moves_its_row() -> Vec<Step> {
+    // Review: the tooltip was kept while the view did not scroll, so output that moved the
+    // marked row from under a resting pointer left another command's code on the screen.
+    vec![
+        until("the shell", prompt),
+        act("a failed command", || type_text("printf '\\033]133;A\\007one\\n\\033]133;C\\007\\033]133;D;2\\007'\n")),
+        until("its row", || row_of("one").is_some()),
+        act("the pointer over its mark", || {
+            let (_, y) = cell_px(0, row_of("one").unwrap());
+            hover(wid(), shown()[0].grid.0 / 2.0, y);
+        }),
+        until("its tooltip", || shown()[0].tip.as_deref().is_some_and(|t| t.starts_with("Exit code 2"))),
+        act("output", || type_text("seq 1 100\n")),
+        until("the row moved away: no tooltip", || prompt_below("100") && shown()[0].tip.is_none()),
     ]
 }
 

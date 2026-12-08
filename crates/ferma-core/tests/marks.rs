@@ -159,3 +159,54 @@ fn a_prompt_on_a_row_that_continues_a_line_keeps_its_mark_through_a_reflow() {
     );
     assert_eq!(marks(t.row_flags(marked[0])), done);
 }
+
+#[test]
+fn after_a_cleared_screen_a_result_does_not_reach_an_older_prompt() {
+    // Review: after Ctrl+L the next command's C and D found the empty prompt of an Enter
+    // pressed earlier, now in history: a red mark beside an empty prompt.
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ echo a\r\n{C}a\r\n{}", d(0)));
+    for _ in 0..8 {
+        feed(&mut t, &format!("{A}$ \r\n"));
+    }
+    feed(&mut t, &format!("{A}$ "));
+    t.drain_events().for_each(drop);
+    feed(&mut t, "\x1b[H\x1b[2J$ ");
+    assert_eq!(t.drain_events().collect::<Vec<_>>(), [Event::PromptsErased(6)], "the prompts on the screen went");
+    feed(&mut t, &format!("false\r\n{C}{}", d(1)));
+    let history: Vec<u8> = (0..t.history_len()).map(|i| marks(t.history_row_flags(i))).collect();
+    assert!(
+        history
+            .iter()
+            .all(|&m| m == 0 || m == RowFlags::PROMPT.raw() || m == RowFlags::PROMPT.union(RowFlags::DONE).raw()),
+        "{history:?}"
+    );
+    assert_eq!(marks(t.row_flags(0)), 0, "the prompt of false was not marked: nothing to put its result on");
+    assert!(t.drain_events().all(|e| !matches!(e, Event::CommandStart | Event::CommandEnd(_))), "nor told");
+    feed(&mut t, &format!("{A}$ true\r\n{C}{}{A}$ ", d(0)));
+    assert_eq!(marks(t.row_flags(1)), RowFlags::PROMPT.union(RowFlags::DONE).raw(), "the next prompt counts again");
+}
+
+#[test]
+fn a_reset_cuts_the_marks_too() {
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ \r\n{A}$ reset\r\n{C}\x1bc{}{A}$ ", d(0)));
+    // Only the prompt after the reset is left, and the result of reset went nowhere.
+    let all = all_marks(&t);
+    assert_eq!(all.iter().filter(|&&m| m != 0).count(), 1, "{all:?}");
+    assert!(all.iter().all(|&m| m == 0 || m == RowFlags::PROMPT.raw()), "no result anywhere: {all:?}");
+}
+
+#[test]
+fn a_prompt_after_output_that_fills_its_row_starts_on_the_next_row() {
+    // Review: printf '%010d' at 10 columns leaves the cursor waiting to wrap; the A that
+    // came then marked the row of the zeros, and the prompt was on the next one.
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, &format!("{}{A}$ x\r\n{C}{}", "0".repeat(10), d(0)));
+    assert_eq!(marks(t.row_flags(0)), 0, "the output row");
+    assert_eq!(marks(t.row_flags(1)), RowFlags::PROMPT.union(RowFlags::DONE).raw(), "the prompt row");
+    // The same with a carriage return before the prompt: it stays on the row of the zeros.
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, &format!("{}{A}\r$ x\r\n{C}{}", "0".repeat(10), d(0)));
+    assert_eq!(marks(t.row_flags(0)), RowFlags::PROMPT.union(RowFlags::DONE).raw());
+}

@@ -618,6 +618,86 @@ fn bash_marks_only_the_commands_that_ran() {
 }
 
 #[test]
+fn bash_keeps_the_prompt_commands_of_others_working() {
+    // Review: our hook made the code of the command 0 for the prompt commands after it, and
+    // a command added to PROMPT_COMMAND after the eval made an empty line a command.
+    let d = Daemon::start(&[]);
+    let rc = d.dir.join("bashrc");
+    let codes = d.dir.join("codes");
+    std::fs::write(
+        &rc,
+        format!(
+            "PS1='$ '\nst() {{ echo $? >> {codes}; }}\nPROMPT_COMMAND=st\neval \"$(cat {}/shell/ferma.bash)\"\n\
+             PROMPT_COMMAND=\"$PROMPT_COMMAND; history -a 2>/dev/null\"\n",
+            env!("CARGO_MANIFEST_DIR"),
+            codes = codes.display()
+        ),
+    )
+    .unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/bash", "--rcfile", rc.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 12 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    // The first prompt puts our hooks at the ends again; from the next one on it all counts.
+    for (keys, wait) in
+        [(&b":\r"[..], "$ :"), (b"false\r", "$ false"), (b"\r", ""), (b"\x03", ""), (b"true\r", "$ true")]
+    {
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        if !wait.is_empty() {
+            screen_until(&mut v, &mut m, wait);
+        }
+    }
+    c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+    screen_until(&mut v, &mut m, "\nend");
+    let marks = |y: usize| m.row_flags(y).intersection(ferma_core::RowFlags::MARKS);
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let rows: Vec<(String, ferma_core::RowFlags)> =
+        (0..m.rows).map(|y| (m.row_text(y), marks(y))).filter(|(t, _)| t.starts_with('$')).collect();
+    let of = |text: &str| rows.iter().filter(|(t, _)| t.trim_end() == text).map(|r| r.1).collect::<Vec<_>>();
+    assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rows:?}");
+    assert_eq!(of("$ true"), [p.union(done)], "{rows:?}");
+    assert!(of("$").iter().all(|&f| f == p), "an empty line and Ctrl+C ran nothing: {rows:?}");
+    let codes = std::fs::read_to_string(&codes).unwrap();
+    assert!(codes.lines().any(|l| l == "1"), "the prompt command saw the code of false: {codes:?}");
+}
+
+#[test]
+fn records_follow_their_prompts_when_the_screen_is_erased() {
+    // Review: after Ctrl+L the prompts erased with the screen kept their records, and the
+    // tooltips of older commands showed the codes of newer ones.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "printf '\\033]133;A\\007$ false\\n\\033]133;C\\007\\033]133;D;1\\007'; seq 1 12; \
+                  printf '\\033]133;A\\007$ \\n\\033]133;A\\007$ \\033[H\\033[2J$ true\\n'; \
+                  printf '\\033]133;C\\007\\033]133;D;0\\007\\033]133;A\\007$ y\\n\\033]133;C\\007\\033]133;D;3\\007'; \
+                  printf '\\033]133;A\\007$ '; echo; echo done; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "done");
+    let y = (0..m.rows).find(|&y| m.row_text(y).trim_end() == "$ y").expect("the row of y");
+    let ask = |c: &mut Conn, request: u32, row: u64| {
+        c.send(&Msg::CommandInfo { request, session: id, row }).unwrap();
+        loop {
+            if let Msg::CommandIs { request: r, exit, .. } = c.recv().unwrap()
+                && r == request
+            {
+                break exit;
+            }
+        }
+    };
+    assert_eq!(ask(&mut c, 1, m.abs_row(y)), 3, "y ended with 3");
+    // false is in hot history now: its row is the first of the session.
+    v.send(&Msg::Viewport { session: id, offset: 1000 }).unwrap();
+    top_until(&mut v, &mut m, "$ false");
+    assert_eq!(ask(&mut c, 2, m.abs_row(0)), 1, "false keeps its own code");
+}
+
+#[test]
 fn the_shell_folder_comes_back_for_a_new_tab() {
     // Review: the folder was written once a fermad; a cleaner that removed it left new zsh
     // tabs with a ZDOTDIR that has no .zshenv, and zsh then skips the user's own files.
