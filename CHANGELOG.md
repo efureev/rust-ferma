@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.6] — 2026-12-08
+
 ### Changed
 
 - **Closing and quitting work as on a Mac** (FR-WIN-3). Cmd+Q quits Ferma and the window's close button closes the
@@ -96,7 +98,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.6
 [0.1.5]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.5
 [0.1.4]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.4
 [0.1.3]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.3

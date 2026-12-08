@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.6] — 2026-12-08
+
 ### Изменено
 
 - **Закрытие и выход — как принято в macOS** (FR-WIN-3). Cmd+Q завершает Ferma, красная кнопка закрывает окно вместе с
@@ -95,7 +97,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.6
 [0.1.5]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.5
 [0.1.4]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.4
 [0.1.3]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.3
