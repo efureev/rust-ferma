@@ -207,7 +207,32 @@ eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, when shell_integration
 fermactl shell-integration fish | source      # ~/.config/fish/config.fish
 ```
 
+The tooltip of a bar: "Done · 0.4 s", "Exit code 2 · 12.3 s", for a running command "Running · 1 min 01 s", how long
+it has run so far. Under a minute the time is in seconds with tenths, then "2 min 05 s", past an hour "1 h 03 min".
+The tooltip shows only over the bar and goes when the row moves from under the pointer. The code and the time do not
+pass to a new `fermad` (`fermactl upgrade`): the bars of older commands keep their colour, and the tooltip is shorter,
+"Done" or "Failed". The colours of the bars do not depend on the theme.
+
+There is no bar beside a prompt still waiting for a command, nor after Enter on an empty line or Ctrl+C at the prompt:
+such prompts ran nothing. `clear` and Ctrl+L erase the rows together with their marks. vim, htop, less and other
+full-screen programs print no marks themselves, so their screen has no bars; the prompt the program was started from
+stays grey and gets its result when the program exits. The mark is on the first row of the prompt: on the top one of a
+two-line prompt. At the oldest command Cmd+↑ no longer moves the view; Cmd+↓ after the last one brings back the live
+screen.
+
+Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
+
+- a command that printed so much that its prompt went to the warm history while it ran stays grey and gets no result;
+- in bash a command in a subshell, `( … )`, gets no bar;
+- in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
+  bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked;
+- a zsh theme that empties `precmd_functions` takes the marks away too; a `ZDOTDIR` set in `/etc/zshenv` turns off
+  Ferma's marks for zsh. Either way the zsh line at the end of your own `.zshrc` helps;
+- the fish script has never been run yet: there is no fish on the development machine.
+
 ## Shortcuts
+
+Every shortcut and mouse action: [hotkeys.md](hotkeys.md).
 
 `[keys]` binds a shortcut to an action (FR-CFG-5); a binding comes before the menu, so it can replace a menu shortcut.
 The key is the one at that place on a US keyboard, so shortcuts work in any layout.

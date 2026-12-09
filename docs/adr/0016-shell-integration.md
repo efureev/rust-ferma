@@ -69,4 +69,5 @@ key bound with `bind -x` looks like a command to the trap (bash 4 tells it by `R
 after such a key gets a mark. On a prompt where ours is not the last prompt
 command yet (bash-preexec installing itself, before the eval or after it; a prompt command added after the eval), one
 that runs after ours and sets PS1 (starship) takes A out of it: that prompt stays unmarked, the next ones are marked. `PROMPT_COMMAND` as an array (bash 5.1 and later) is left as it is: without
-bash-preexec bash then marks prompts only (checked on bash 3.2, the one of macOS).
+bash-preexec bash then marks prompts only (checked on bash 3.2, the one of macOS). The fish script has never been
+run: there is no fish on the development machine, and no test covers it.
