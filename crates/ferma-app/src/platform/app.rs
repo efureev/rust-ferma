@@ -4116,25 +4116,16 @@ fn pop_line_menu(wid: usize, at: NSPoint) {
 
 /// The home folder as the session's folder spells it: a process reports its folder with
 /// symlinks resolved (/private/var/… for /var/…), so the real path of HOME when they differ.
-/// A folder Finder opens as a document (an app, a bundle, a package), by what makes one: an
-/// extension and a Contents folder, or an extension of the kinds macOS always takes as one.
+/// A folder Finder would open as a document rather than show: anything with an extension
+/// (most packages have one; a plain folder rarely does), a folder with Contents (an app), or
+/// what LaunchServices takes for a package (the bundle bit, a package type of some app). It
+/// fails closed: such a path is only shown in its folder (`open -R`).
 fn is_package(p: &Path) -> bool {
-    let Some(ext) = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) else { return false };
-    const KINDS: [&str; 12] = [
-        "app",
-        "bundle",
-        "framework",
-        "plugin",
-        "kext",
-        "pkg",
-        "mpkg",
-        "xpc",
-        "appex",
-        "prefpane",
-        "qlgenerator",
-        "saver",
-    ];
-    KINDS.contains(&ext.as_str()) || p.join("Contents").is_dir()
+    if p.extension().is_some() || p.join("Contents").is_dir() {
+        return true;
+    }
+    // NSWorkspace is thread-safe; this runs off the main thread.
+    objc2_app_kit::NSWorkspace::sharedWorkspace().isFilePackageAtPath(&NSString::from_str(&p.to_string_lossy()))
 }
 
 /// For the tests: the pointer is the hand (over the session line's folder).

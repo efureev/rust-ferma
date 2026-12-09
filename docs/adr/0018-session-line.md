@@ -44,8 +44,9 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
   seen. No command, no timer.
 - **Mouse.** The folder under the pointer takes the theme's bright blue and the hand; a click on it (on the release,
   as a button) shows it in Finder; a right click offers Copy Path and Show in Finder. The folder may
-  come from a program's output (OSC 7): only a real folder is opened in Finder, and anything else (a file, an app or
-  another package) is only shown in its folder (`open -R`), never opened. Presses and moves on the line never reach the program; a
+  come from a program's output (OSC 7): only a plain folder is opened in Finder (no extension, no Contents, not a
+  package to LaunchServices), and anything else (a file, an app, a package, a folder with an extension) is only shown
+  in its folder (`open -R`), never opened. Presses and moves on the line never reach the program; a
   drag begun in the terminal ends there as usual (a selection, a program's mouse report).
 
 ## Numbers
