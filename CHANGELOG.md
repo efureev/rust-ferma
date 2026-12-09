@@ -13,6 +13,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 - `fermactl shell-integration fish` in fish 4 no longer marks every command a second time: fish 4 marks by itself, the
   line is needed in fish 3 only (docs/settings.md, "Shell integration").
+- bash 5.1 and later with `PROMPT_COMMAND` as an array: commands are marked, not prompts only; an element added to the
+  array after the integration line no longer turns an empty line and Ctrl+C into "failed commands".
 
 ## [0.1.9] — 2026-12-09
 

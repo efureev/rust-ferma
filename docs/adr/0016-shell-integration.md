@@ -72,6 +72,9 @@ script again. In bash a command in a subshell of its own, `( … )`, gets no mar
 key bound with `bind -x` looks like a command to the trap (bash 4 tells it by `READLINE_POINT`): the empty line
 after such a key gets a mark. On a prompt where ours is not the last prompt
 command yet (bash-preexec installing itself, before the eval or after it; a prompt command added after the eval), one
-that runs after ours and sets PS1 (starship) takes A out of it: that prompt stays unmarked, the next ones are marked. `PROMPT_COMMAND` as an array (bash 5.1 and later) is left as it is: without
-bash-preexec bash then marks prompts only (checked on bash 3.2, the one of macOS). fish is checked on 4.9: its own
+that runs after ours and sets PS1 (starship) takes A out of it: that prompt stays unmarked, the next ones are marked. In a `PROMPT_COMMAND` array
+(bash 5.1 and later run all its elements) our commands are the first and the last element, those of others stay
+between them; an element added after the eval puts ours back at the ends, as a line does. bash before 5.1 runs the
+first element of an array only, so there prompts only are marked with an array. Checked on bash 3.2 (the one of
+macOS) and 5.3, with the real bash-preexec and without. fish is checked on 4.9: its own
 marks and our script with `no-mark-prompt` (the way it is meant to work in fish 3, which marks nothing); fish 3 itself has not been run.

@@ -224,7 +224,8 @@ screen.
 Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
 
 - a command that printed so much that its prompt went to the warm history while it ran stays grey and gets no result;
-- in bash a command in a subshell, `( … )`, gets no bar;
+- in bash a command in a subshell, `( … )`, gets no bar; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
+  prompts are marked;
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked;
 - a zsh theme that empties `precmd_functions` takes the marks away too; a `ZDOTDIR` set in `/etc/zshenv` turns off
