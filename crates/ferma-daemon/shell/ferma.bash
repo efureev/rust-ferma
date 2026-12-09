@@ -60,7 +60,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         builtin printf '\e]133;A\a'
         return 0
       fi
-      PS1="$_ferma_ps1${PS1-}"
+      # printf -v and not an assignment: a PS1 made read-only below our line (bash before 5.1
+      # has no ${PS1@a} to tell) stays as it is, instead of the prompt command ending in an error.
+      builtin printf -v PS1 '%s' "$_ferma_ps1${PS1-}" 2>/dev/null
+      if [[ "${PS1-}" != *"$_ferma_ps1"* ]]; then
+        _ferma_ps1_ro=1
+        builtin printf '\e]133;A\a'
+      fi
     fi
   }
   # Whether PS1 is read-only: ${PS1@a} in bash 5.1 and later, as found at the eval in older ones.
@@ -83,10 +89,16 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         _ferma_begin | _ferma_end | _ferma_ps1 | _ferma_trapcheck | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp" | "$_ferma_lt") continue ;;
       esac
       # Our lines at the start of a line, one after another ("_ferma_begin …;_ferma_end …; y").
-      while [[ "$line" == "$_ferma_lb;"* || "$line" == "$_ferma_le;"* || "$line" == "$_ferma_lp;"* || "$line" == "$_ferma_lt;"* ]]; do
+      while [[ "$line" == "$_ferma_lb;"* || "$line" == "$_ferma_le;"* || "$line" == "$_ferma_lp;"* || "$line" == "$_ferma_lt;"* ||
+        "$line" == "$_ferma_lb ;"* || "$line" == "$_ferma_le ;"* ]]; do
         line="${line#*;}"
       done
       # Our lines in the middle of a line (PROMPT_COMMAND="$PROMPT_COMMAND; …" sourced again).
+      # Also with a space by the semicolon ("$PROMPT_COMMAND ; y", as autojump writes it).
+      line="${line//" ; $_ferma_le"/}"
+      line="${line//"; $_ferma_le"/}"
+      line="${line//" ;$_ferma_le"/}"
+      line="${line//"$_ferma_le ;"/}"
       line="${line//";$_ferma_le"/}"
       line="${line//"$_ferma_lt;"/}"
       line="${line//";$_ferma_lt"/}"
@@ -213,7 +225,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     fi
     t="$(builtin trap -p DEBUG)"
     if [[ -z "$t" || "$t" == "trap -- - DEBUG" ]]; then
-      builtin trap '[[ -z ${_ferma_ready-} ]] || _ferma_debug "$_"' DEBUG
+      builtin trap '_ferma_trap "$_"' DEBUG
     fi
     _ferma_check_trap=
     if [[ -n "${_ferma_check_later-}" ]]; then
@@ -407,6 +419,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # the command typed; an empty line or Ctrl+C runs only PROMPT_COMMAND. Completion, bind -x
   # (bash 4 and later) and subshells are not commands, nor are our own functions under set -T.
   # Returns 0 always: with extdebug another code would skip the command.
+  # The DEBUG trap. A function first and not [[: starship up to 1.18 in bash before 4.4 calls
+  # the first word of the trap it finds ($dbg_trap). The check of _ferma_ready here keeps a
+  # loop typed at the prompt quick once its first command started; "$_" handed in keeps $_
+  # after the trap what it was (mkdir d && cd "$_").
+  _ferma_trap() {
+    [[ -z ${_ferma_ready-} ]] || _ferma_debug "$1"
+  }
   _ferma_debug() {
     if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 ]]; then
       return 0
@@ -418,7 +437,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     # calls ours from a function of its own (starship in bash 3.2): ours anywhere in the stack.
     local f
     for f in "${FUNCNAME[@]:1}"; do
-      if [[ "$f" == _ferma_* ]]; then
+      if [[ "$f" == _ferma_* && "$f" != _ferma_trap ]]; then
         return 0
       fi
     done
@@ -509,10 +528,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       _ferma_others "${PROMPT_COMMAND[0]-}"
       PROMPT_COMMAND[0]="$_ferma_left${_ferma_left:+$_ferma_nl}$_ferma_lp"
     else
-      # The check of _ferma_ready in the trap itself: a loop typed at the prompt runs no
-      # function per command once its first one started. "$_" is handed in, so that $_ after
-      # the trap is what it was (mkdir d && cd "$_").
-      # The DEBUG trap: decided by _ferma_trapcheck from the top level (below), or at the first
+      # The DEBUG trap (_ferma_trap): decided by _ferma_trapcheck from the top level (below), or at the first
       # prompt when this runs inside source, where the trap of another program is hidden.
       _ferma_check_trap=1
       _ferma_check_later=

@@ -64,7 +64,11 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   a prompt command was added after ours, ours go back to the ends; the text of the other
   prompt commands stays as it is (where a word of ours stood among them, a command that passes the code on), and the
   code of the command reaches them as it was (0 under `set -e`, where another code would end the shell). Every
-  variable is read with a default for `set -u`. With a DEBUG trap of another program bash marks prompts only. The
+  variable is read with a default for `set -u`. With a DEBUG trap of another program bash marks prompts only; it goes off on our commands at the end
+  of `PROMPT_COMMAND` too (a title from `$BASH_COMMAND` shows `_ferma_pass`); the settings say how to skip them. Our
+  trap is `_ferma_trap "$_"`: a function first and not `[[`, since starship up to 1.18 in bash before 4.4 calls the
+  first word of the trap it finds on its own; its check of `_ferma_ready` keeps a loop typed at the prompt quick (a
+  function call per command costs about 2.5 µs). The
   scripts have no `return` at the top: in an `eval` it would end the user's file.
 - **Keys.** Cmd+↑ and Cmd+↓ go to the previous and next prompt (`PromptJump`); past the last one the view follows
   the output again. The mark is a bar in the left padding: grey while the command runs, green when it ended well, red
@@ -93,7 +97,9 @@ logged through `tee`. C from `PS0` solves it. For a compound command with a redi
 `{ …; } > file`) the trap goes off with the redirection in place: C then goes to stderr when that is the terminal
 (else the mark would land in the user's file); a session sent through `tee` as a whole goes the old way. What is left:
 `{ …; } > file 2>&1`, where C lands in the file. A read-only `PS1`: A is
-written at once by our last prompt command. bash 5.3 in POSIX mode answers `trap -p DEBUG` with no trap as
+written at once by our last prompt command; PS1 changes through `printf -v`, which does not end the prompt command
+for such a variable, so a PS1 made `readonly` below the integration line in bash before 5.1 (no `${PS1@a}` there) is
+seen at the first prompt. bash 5.3 in POSIX mode answers `trap -p DEBUG` with no trap as
 `trap -- - DEBUG`: that is no trap of another program. Only a function with the trace attribute called from the top
 level sees the trap of another program, and not inside `source`: bash 4 and later hide the trap while they read a file
 and keep one set inside it. So the check is `_ferma_trapcheck` from the top level of the integration line, and inside `source` in bash 4 and
