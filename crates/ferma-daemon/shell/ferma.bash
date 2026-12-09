@@ -486,9 +486,15 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       # prompt when this runs inside source, where the trap of another program is hidden.
       _ferma_check_trap=1
       _ferma_check_later=
-      # bash 4 and later keep a trap set inside source and drop the one it hid; bash 3.2 puts the
-      # one from before source back when it ends, so there ours can go in at once.
+      # bash 4 and later keep a trap set inside source and drop the one it hid, and the startup
+      # files bash reads itself count as source too: there the check waits for the first prompt
+      # (unless set -T). bash 3.2 puts the trap from before source back when it ends, so there
+      # ours can go in at once.
+      # Called from a function of the user (a wrapper that loads us lazily), the check from the
+      # top of the eval would run inside that function and see nothing either.
       if ((BASH_VERSINFO[0] >= 4)) && ! [[ -o functrace ]] && _ferma_has source ${FUNCNAME[@]+"${FUNCNAME[@]}"}; then
+        _ferma_check_later=1
+      elif [[ ${#FUNCNAME[@]} -gt 1 && "${FUNCNAME[1]}" != main && "${FUNCNAME[1]}" != source ]]; then
         _ferma_check_later=1
       fi
       if [[ -n "${_ferma_array-}" ]]; then

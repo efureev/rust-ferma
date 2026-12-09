@@ -92,9 +92,11 @@ logged through `tee` and of commands like `for …; done > file`. C from `PS0` s
 written at once by our last prompt command. bash 5.3 in POSIX mode answers `trap -p DEBUG` with no trap as
 `trap -- - DEBUG`: that is no trap of another program. Only a function with the trace attribute called from the top
 level sees the trap of another program, and not inside `source`: bash 4 and later hide the trap while they read a file
-and keep one set inside it. So the check is `_ferma_trapcheck` from the top level of the integration line, and inside
-`source` (as `~/.bash_profile` reads `~/.bashrc`) the first command of the first prompt, which then takes itself out
-of `PROMPT_COMMAND`. bash 3.2 puts back the trap from before `source` when it ends, so there ours goes in at once. The
+and keep one set inside it. So the check is `_ferma_trapcheck` from the top level of the integration line, and inside `source` in bash 4 and
+later (startup files bash reads itself count too, so in bash 5 this is the usual case) and inside a function of the
+user (a lazy loader) the first command of the first prompt, which then takes itself out of `PROMPT_COMMAND`. The price:
+a program loaded below the integration line that wraps the DEBUG trap already there into its own does not see ours,
+and then only prompts are marked (none is known on macOS with bash 5: starship for bash 4.4 and later uses `PS0`). bash 3.2 puts back the trap from before `source` when it ends, so there ours goes in at once. The
 lists of bash-preexec are checked item by item, not through `${list[*]}`, which joins them by the first character of
 `IFS`. Our last line, on a line of its own, comes after two line
 breaks: after a backslash at the end of a line of others the first only goes on with it. The trap checks
