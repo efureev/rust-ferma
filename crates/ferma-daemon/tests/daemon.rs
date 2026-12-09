@@ -1387,7 +1387,9 @@ fn bash_marks_with_read_only_variables_odd_prompt_commands_posix_mode_and_a_logg
 
 #[test]
 fn bash_keeps_a_debug_trap_of_the_user_when_sourced_and_its_lists_with_another_ifs() {
-    // FR-HIS-8, ADR-0016 (review): bash 4 and later take the DEBUG trap away while they read a
+    // FR-HIS-8, ADR-0016 (review): the line in a function of the user (a lazy loader) left no
+    // trap at all after round 10: the check from the top of the eval ran inside that function.
+    // bash 4 and later take the DEBUG trap away while they read a
     // file with source and keep a trap set inside it, so our line in ~/.bashrc, sourced from
     // ~/.bash_profile, took the place of a trap of the user; a function sees no trap anyway
     // without the trace attribute. With IFS of no space the lists of bash-preexec, checked
@@ -1397,11 +1399,20 @@ fn bash_keeps_a_debug_trap_of_the_user_when_sourced_and_its_lists_with_another_i
     let mut bashes = vec!["/bin/bash"];
     bashes.extend(bash5());
     for bash in &bashes {
-        for (trap, commands) in [("trap 'n=$((n+1))' DEBUG\n", false), ("", true)] {
+        // (wrapped: the line inside a function of the user, which loads it lazily.)
+        for (trap, commands, wrapped) in [
+            ("trap 'n=$((n+1))' DEBUG\n", false, false),
+            ("", true, false),
+            ("", true, true),
+            ("set -T\n", true, true),
+            ("trap 'n=$((n+1))' DEBUG\n", false, true),
+        ] {
             let d = Daemon::start(&[]);
             let inner = d.dir.join("inner");
             let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
-            std::fs::write(&inner, format!("PS1='$ '\neval \"$(cat {script})\"\n")).unwrap();
+            let eval = format!("eval \"$(cat {script})\"");
+            let line = if wrapped { format!("load() {{ {eval}; }}\nload") } else { eval };
+            std::fs::write(&inner, format!("PS1='$ '\n{line}\n")).unwrap();
             let path = d.dir.join("bashrc");
             std::fs::write(&path, format!("{trap}source {}\n", inner.display())).unwrap();
             let mut c = d.conn(ClientKind::Ctl);
@@ -1424,7 +1435,7 @@ fn bash_keeps_a_debug_trap_of_the_user_when_sourced_and_its_lists_with_another_i
             let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
             if commands {
                 // The first command of the tab too: the trap goes in at the first prompt.
-                assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
+                assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash} {trap}{line}\n{text}\n{rows:?}");
                 assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
             } else {
                 assert!(
