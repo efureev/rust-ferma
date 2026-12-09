@@ -75,7 +75,11 @@ A command whose prompt has gone to the warm tier while it ran keeps its running 
 reflow to a wider window and back, a prompt that started inside a wrapped line has its mark on the first row of that
 line. A `ZDOTDIR` set in `/etc/zshenv` wins: zsh then reads the user's files only, as always, and gets no marks by
 itself. A prompt theme that empties `precmd_functions` loses the marks, as in other terminals; it can source the
-script again. In bash a command in a subshell of its own, `( … )`, gets no mark: the DEBUG trap does not see it. In bash 3.2 a
+script again. In bash a command in a subshell of its own, `( … )`, gets no mark: the DEBUG trap does not see it; nor does it see a function defined at the command line. A signal trap of the user
+(WINCH, USR1) that goes off at the prompt runs as a command, and the DEBUG trap takes it for a typed one: the next
+empty line comes out as a "command that went well". C from `PS0` (bash 4.4 and later) in place of the DEBUG trap would
+solve it; that is work of its own. The integration line makes an exported `PROMPT_COMMAND` not exported: nested shells
+would get our commands without our functions. In bash 3.2 a
 key bound with `bind -x` looks like a command to the trap (bash 4 tells it by `READLINE_POINT`): the empty line
 after such a key gets a mark. On a prompt where ours is not the last prompt
 command yet (bash-preexec installing itself, before the eval or after it; a prompt command added after the eval), one

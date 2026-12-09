@@ -201,13 +201,17 @@ zsh новой вкладки получает метки сам и как об�
 (собственный старт Ferma для zsh лежит в `~/Library/Application Support/Ferma/shell-<версия>`).
 `shell_integration = false` (Settings → Shell) это выключает. fish 4 ставит метки сам, ничего добавлять не нужно. Для
 bash, для fish 3 (или fish 4.0.6 и новее с `no-mark-prompt`) или для шелла на другой машине (ssh), где `fermactl` есть в PATH,
-добавьте одну строку в его файл запуска:
+добавьте одну строку в его файл запуска. Проверка `fermactl` перед ней нужна для других терминалов, где его нет в PATH:
 
 ```sh
-eval "$(fermactl shell-integration bash)"     # в конце ~/.bashrc
-eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, если shell_integration = false
-fermactl shell-integration fish | source      # ~/.config/fish/config.fish; в fish 4 без no-mark-prompt ничего не делает
+command -v fermactl >/dev/null && eval "$(fermactl shell-integration bash)"   # в конце ~/.bashrc
+command -v fermactl >/dev/null && eval "$(fermactl shell-integration zsh)"    # ~/.zshrc, если shell_integration = false
+type -q fermactl; and fermactl shell-integration fish | source              # ~/.config/fish/config.fish; в fish 4 без no-mark-prompt ничего не делает
 ```
+
+bash в macOS открывается как login-шелл и читает `~/.bash_profile`, а не `~/.bashrc`: если `~/.bash_profile` не
+подключает `~/.bashrc`, поставьте строку в конец `~/.bash_profile`. Экспортированный `PROMPT_COMMAND` строка делает
+неэкспортированным: иначе шеллы, запущенные из вкладки, получили бы наши команды без наших функций.
 
 Подсказка на полоске: «Done · 0.4 s», «Exit code 2 · 12.3 s», у идущей команды — «Running · 1 min 01 s», сколько она
 идёт до сих пор. До минуты время пишется в секундах с десятыми, дальше — «2 min 05 s», после часа — «1 h 03 min».
@@ -225,7 +229,9 @@ fermactl shell-integration fish | source      # ~/.config/fish/config.fish; в f
 
 - команда, которая вывела так много, что её промпт ушёл в тёплую историю, пока она шла, остаётся серой и итога не
   получает;
-- в bash у команды в подоболочке, `( … )`, полоски нет; в bash до 5.1 с `PROMPT_COMMAND`-массивом отмечаются только
+- в bash у команды в подоболочке, `( … )`, и у функции, объявленной в командной строке (`f() { …; }`), полоски нет;
+  ловушка пользователя на сигнал (`trap … WINCH`, `USR1`), сработавшая на промпте, делает следующую пустую строку
+  «успешной командой»; в bash до 5.1 с `PROMPT_COMMAND`-массивом отмечаются только
   промпты;
 - в bash со starship или другой командой, которая задаёт PS1 после нашей, один промпт может остаться без метки — тот,
   на котором устанавливается bash-preexec или после строки подключения дописали команду промпта; следующие

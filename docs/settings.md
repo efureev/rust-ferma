@@ -200,13 +200,17 @@ zsh of a new tab gets the marks by itself and reads your own `.zshenv`, `.zprofi
 (Ferma's own start for zsh is in `~/Library/Application Support/Ferma/shell-<version>`).
 `shell_integration = false` (Settings → Shell) turns that off. fish 4 marks by itself: nothing to add. For bash, for
 fish 3 (or fish 4.0.6 and later with `no-mark-prompt`), or for a shell on another machine (ssh) with `fermactl` on its PATH, add one
-line to its startup file:
+line to its startup file. The check for `fermactl` before it is for other terminals, where it is not on the PATH:
 
 ```sh
-eval "$(fermactl shell-integration bash)"     # at the end of ~/.bashrc
-eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, when shell_integration = false
-fermactl shell-integration fish | source      # ~/.config/fish/config.fish; does nothing in fish 4 without no-mark-prompt
+command -v fermactl >/dev/null && eval "$(fermactl shell-integration bash)"   # at the end of ~/.bashrc
+command -v fermactl >/dev/null && eval "$(fermactl shell-integration zsh)"    # ~/.zshrc, when shell_integration = false
+type -q fermactl; and fermactl shell-integration fish | source              # ~/.config/fish/config.fish; does nothing in fish 4 without no-mark-prompt
 ```
+
+bash on macOS opens as a login shell and reads `~/.bash_profile`, not `~/.bashrc`: if `~/.bash_profile` does not
+source `~/.bashrc`, put the line at the end of `~/.bash_profile`. The line makes an exported `PROMPT_COMMAND` not
+exported: shells started from the tab would get our commands without our functions.
 
 The tooltip of a bar: "Done · 0.4 s", "Exit code 2 · 12.3 s", for a running command "Running · 1 min 01 s", how long
 it has run so far. Under a minute the time is in seconds with tenths, then "2 min 05 s", past an hour "1 h 03 min".
@@ -224,7 +228,9 @@ screen.
 Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
 
 - a command that printed so much that its prompt went to the warm history while it ran stays grey and gets no result;
-- in bash a command in a subshell, `( … )`, gets no bar; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
+- in bash a command in a subshell, `( … )`, and a function defined at the command line (`f() { …; }`) get no bar; a
+  signal trap of the user (`trap … WINCH`, `USR1`) that goes off at the prompt makes the next empty line a "command
+  that went well"; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
   prompts are marked;
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked.

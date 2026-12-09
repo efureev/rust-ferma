@@ -31,7 +31,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   _ferma_begin() {
     local code=$?
     _ferma_in_prompt=1
-    if [[ -n "${_ferma_ran-}" ]]; then
+    # Once a prompt: bash 5.3 runs PROMPT_COMMAND again after a Ctrl+C in it, with $? 130.
+    if [[ -n "${_ferma_ran-}" && -z "${_ferma_status-}" ]]; then
       _ferma_status=$code
     fi
     _ferma_ret $code
@@ -105,7 +106,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     [[ "${1-}" == "$_ferma_lb" || "${1-}" == "$_ferma_lb;"* || "${1-}" == "$_ferma_lb${_ferma_nl}"* ]]
   }
   # Whether PROMPT_COMMAND is an array: without a subshell in bash 5.1 and later, where it
-  # is asked at every prompt (a sparse one without element 0 is asked the slow way).
+  # is asked at every prompt; with ${PROMPT_COMMAND+x} empty (unset, or an array without
+  # element 0) through declare -p.
   _ferma_is_array() {
     if [[ -n "${_ferma_arrays-}" && -n "${PROMPT_COMMAND+x}" ]]; then
       [[ "${PROMPT_COMMAND@a}" == *a* ]]
@@ -157,6 +159,9 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     # others) while PROMPT_COMMAND starts with our first line, it is not the end of the prompt
     # commands. Without that line it puts PROMPT_COMMAND back in order.
     if [[ -z "${_ferma_in_prompt-}" ]] && _ferma_starts "${PROMPT_COMMAND[0]-}"; then
+      # A again: a command run in between (starship_precmd of starship 1.27 and older, which
+      # runs the PROMPT_COMMAND it found, ours with it, and then sets PS1) may have taken it out.
+      _ferma_a
       _ferma_ret $code
       return
     fi
@@ -305,6 +310,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   if _ferma_is_array; then
     _ferma_array=1
   fi
+  # An exported PROMPT_COMMAND would carry our commands into shells started from this one,
+  # which have not our functions: "command not found" at every prompt there.
+  _ferma_decl="$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" || :
+  if [[ "${_ferma_decl%% PROMPT_COMMAND*}" == *x* ]]; then
+    builtin export -n PROMPT_COMMAND
+  fi
+  unset _ferma_decl
   if [[ -n "${bash_preexec_imported-}" ]]; then
     _ferma_use_bp
   elif [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
