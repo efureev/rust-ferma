@@ -228,7 +228,8 @@ screen.
 Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
 
 - a command that printed so much that its prompt went to the warm history while it ran stays grey and gets no result;
-- in bash with a DEBUG trap of another program or of your own (`trap … DEBUG`) only prompts are marked;
+- in bash with a DEBUG trap of another program or of your own (`trap … DEBUG`) only prompts are marked, except with
+  programs that wrap our trap, already there, into their own (starship in bash 3.2 loaded after the integration line);
 - in bash a command in a subshell, `( … )`, and a function defined at the command line (`f() { …; }`) get no bar; a
   signal trap of the user (`trap … WINCH`, `USR1`) that goes off at the prompt makes the next empty line a "command
   that went well", and so does `${ …; }` or `${| …; }` in PS1 in bash 5.3; in bash 3.2 the DEBUG trap spoils `PIPESTATUS` (as bash-preexec's does): after `false | true` it is

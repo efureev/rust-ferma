@@ -90,6 +90,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       line="${line//_ferma_trapcheck;/}"
       line="${line//;_ferma_trapcheck/}"
       line="${line//"$_ferma_lb;"/}"
+      line="${line//";$_ferma_lb"/}"
       # Our last line after the commands of others on their line (_ferma_close).
       case "$line" in
         *";$_ferma_le") line="${line%";$_ferma_le"}" ;;
@@ -389,9 +390,17 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 ]]; then
       return 0
     fi
-    if [[ "${BASH_COMMAND-}" == _ferma_* || -n "${_ferma_in_prompt-}" || "${FUNCNAME[1]-}" == _ferma_* ]]; then
+    if [[ "${BASH_COMMAND-}" == _ferma_* || -n "${_ferma_in_prompt-}" ]]; then
       return 0
     fi
+    # A command inside one of our functions (set -T), also when the trap of another program
+    # calls ours from a function of its own (starship in bash 3.2): ours anywhere in the stack.
+    local f
+    for f in "${FUNCNAME[@]:1}"; do
+      if [[ "$f" == _ferma_* ]]; then
+        return 0
+      fi
+    done
     _ferma_preexec
     return 0
   }

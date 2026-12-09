@@ -40,8 +40,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   backslash or `\;` no longer breaks the marks; `shopt -s nocasematch` with `set -E` no longer hides the code of the
   command from prompt commands; bash 5.3 in POSIX mode (`set -o posix`) marks commands again.
 - bash 4 and later: the integration line in a `~/.bashrc` read by `~/.bash_profile` no longer puts its own DEBUG trap in
-  place of the user's, and the integration line inside a function (a lazy loader) marks commands again; with another
-  `IFS` the lists of bash-preexec no longer grow when the file is sourced again.
+  place of the user's.
+- bash with `set -T` and a DEBUG trap of another program that calls ours (starship in bash 3.2): no extra mark of a
+  command start before every prompt any more, and empty lines are no longer marked as failed.
 
 ## [0.1.9] — 2026-12-09
 

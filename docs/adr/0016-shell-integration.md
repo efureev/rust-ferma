@@ -96,7 +96,11 @@ and keep one set inside it. So the check is `_ferma_trapcheck` from the top leve
 later (startup files bash reads itself count too, so in bash 5 this is the usual case) and inside a function of the
 user (a lazy loader) the first command of the first prompt, which then takes itself out of `PROMPT_COMMAND`. The price:
 a program loaded below the integration line that wraps the DEBUG trap already there into its own does not see ours,
-and then only prompts are marked (none is known on macOS with bash 5: starship for bash 4.4 and later uses `PS0`). bash 3.2 puts back the trap from before `source` when it ends, so there ours goes in at once. The
+and then only prompts are marked (none is known on macOS with bash 5: starship for bash 4.4 and later uses `PS0`). In bash 3.2 a program loaded below
+the integration line by `source` inside a function of its own that sets a DEBUG trap as it loads loses it: bash 3.2
+puts ours back when `source` ends (so it was before too; starship today loads through `eval`). Our functions are
+looked for in the whole `FUNCNAME`: with `set -T` the trap goes off inside them too, also when a wrapper of another
+program calls it. bash 3.2 puts back the trap from before `source` when it ends, so there ours goes in at once. The
 lists of bash-preexec are checked item by item, not through `${list[*]}`, which joins them by the first character of
 `IFS`. Our last line, on a line of its own, comes after two line
 breaks: after a backslash at the end of a line of others the first only goes on with it. The trap checks
