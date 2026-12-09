@@ -64,6 +64,7 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Enter, Cmd+G | The next match, older |
 | Shift+Enter, Cmd+Shift+G | The previous match, newer |
 | Backspace, Option+Backspace | Erase a character, a word |
+| Cmd+Backspace | Clear the query |
 | Esc | Close the bar, its marks go; Cmd+F opens it again with the last query |
 | Click ↑, ↓ | The older, the newer match |
 | Click × | Close the bar |

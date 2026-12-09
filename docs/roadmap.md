@@ -57,7 +57,7 @@ Ferma becomes the terminal it is developed in.
 
 | What | Requirement | Done when |
 |---|---|---|
-| ~~History search with Cmd+F, the cold tier included, with highlights~~ — done 2026-12-09 | FR-HIS-6, ADR-0017 | 1 GB of history in 0.7–1.1 s, `fermad` keeps its loop, ≤ 2 MB more at the peak ([testing.md](testing.md), 2.1) |
+| ~~History search with Cmd+F, the cold tier included, with highlights~~ — done 2026-12-09 | FR-HIS-6, ADR-0017 | 1 GB of history in 0.7–1.2 s, `fermad` keeps its loop, ≤ 2 MB more at the peak ([testing.md](testing.md), 2.1) |
 
 ## 2. Claude Code and other agents — the main thing
 

@@ -95,6 +95,12 @@ impl Selection {
         if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
     }
 
+    /// Some cell of `row` is selected (or may be: a rectangle's columns are not looked at).
+    pub fn touches_row(&self, row: u64) -> bool {
+        let (a, b) = self.ordered();
+        row >= a.0 && row <= b.0
+    }
+
     pub fn contains(&self, row: u64, col: usize) -> bool {
         let (a, b) = self.ordered();
         if row < a.0 || row > b.0 {
@@ -606,13 +612,33 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         } else {
             &spans[spans.partition_point(|s| s.y < y)..spans.partition_point(|s| s.y <= y)]
         };
-        let found_at = |x: usize| found.iter().find(|s| s.from <= x && x < s.to).map(|s| s.current);
+        // The row's spans are in order and apart, and the cells are asked left to right (each
+        // twice): a cursor over them, not a look through all of them for each cell.
+        let next = std::cell::Cell::new(0usize);
+        let found_at = |x: usize| {
+            let mut i = next.get();
+            while i < found.len() && found[i].to <= x {
+                i += 1;
+            }
+            next.set(i);
+            found.get(i).filter(|s| s.from <= x).map(|s| s.current)
+        };
         let ground = |x: usize| {
             let (_, bg) = t.cell_colors(&m.style(row[x]));
             if f.selection.is_some_and(|s| s.contains(abs, x)) { t.selection } else { bg }
         };
-        if found.is_empty() {
+        // A row with matches and no selection: its backgrounds as without them, then a fill per
+        // span over them (fills are drawn in order). With a selection, cell by cell: the selection
+        // stays on top of a match.
+        let selected = f.selection.is_some_and(|s| s.touches_row(abs));
+        if found.is_empty() || !selected {
             backgrounds(r, y, cols, ground, t.background);
+            for s in found {
+                let to = s.to.min(cols);
+                if s.from < to {
+                    r.fill_cells(s.from, y, to - s.from, if s.current { t.found_current } else { t.found });
+                }
+            }
         } else {
             let marked = |x: usize| match found_at(x) {
                 _ if f.selection.is_some_and(|s| s.contains(abs, x)) => t.selection,

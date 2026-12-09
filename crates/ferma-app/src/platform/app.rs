@@ -847,6 +847,8 @@ pub struct App {
     bell_flash: Vec<u32>,
     /// A press on the message at the bottom: its drag and release are the message's too.
     banner_press: bool,
+    /// FR-HIS-6: a press on the find bar: its drag and release are the bar's too.
+    find_press: bool,
     /// When the bell sound last played: a flood of BEL plays it at most once a second.
     last_beep: Option<Instant>,
     /// Frames drawn, for the AppKit tests.
@@ -973,6 +975,7 @@ impl App {
             chip: None,
             bell_flash: Vec::new(),
             banner_press: false,
+            find_press: false,
             last_beep: None,
             frames: 0,
             hover_link: None,
@@ -1895,7 +1898,10 @@ impl App {
     /// A shortcut of [keys] runs its action; true when the key is taken (FR-CFG-5).
     /// Called before the menu sees the key, so a binding can replace a menu shortcut.
     pub fn key_binding(&mut self, e: &NSEvent) -> bool {
-        if self.config.keys.is_empty() || !self.marked.is_empty() || self.renaming.is_some() {
+        // Typing into a field (a tab's name, the find bar) is the field's: Shift+Enter steps,
+        // Option+Backspace erases a word there, whatever [keys] gives the program.
+        let in_bar = self.find.as_ref().is_some_and(|f| f.focused);
+        if self.config.keys.is_empty() || !self.marked.is_empty() || self.renaming.is_some() || in_bar {
             return false;
         }
         let Some(action) = Self::shortcut_of(e).and_then(|s| self.config.key_action(&s).cloned()) else { return false };
@@ -2101,10 +2107,11 @@ impl App {
         }
         if let Some(f) = self.find.as_ref().filter(|f| f.focused) {
             self.marked.clear();
-            // One line: a newline in typed or pasted text ends it.
+            // One line: a newline in typed or pasted text ends it; a tab or another control
+            // character is not shown, as the query has none (Needle drops them).
             let line = text.split(['\n', '\r']).next().unwrap_or("");
             let mut t = f.text.clone();
-            t.push_str(line);
+            t.extend(line.chars().filter(|c| !c.is_control()));
             self.find_set(t);
             return;
         }
@@ -2169,10 +2176,16 @@ impl App {
     /// The input method gives up composing: what was composed is kept (AppKit contract).
     pub fn commit_marked(&mut self) {
         let text = std::mem::take(&mut self.marked);
-        if !text.is_empty() {
-            self.input(text.as_bytes());
-            self.redraw(false);
+        if text.is_empty() {
+            return;
         }
+        // FR-HIS-6: what an input method was composing in the find bar ends there.
+        if self.find.as_ref().is_some_and(|f| f.focused) {
+            self.insert_text(&text);
+            return;
+        }
+        self.input(text.as_bytes());
+        self.redraw(false);
     }
 
     pub fn set_marked(&mut self, text: String) {
@@ -3072,9 +3085,18 @@ impl App {
         }
         // FR-HIS-6: the find bar in the top right: its buttons, or the focus for typing; a press
         // elsewhere leaves typing to the program and the marks on.
+        // Its press's drag and release are the bar's; a drag or release coming from the terminal
+        // goes on to it (a selection, a program's mouse report), as over the message below.
+        if self.find_press && matches!(kind, MouseKind::Drag | MouseKind::Up) {
+            self.find_press = kind == MouseKind::Drag;
+            return;
+        }
         if let Some(f) = self.find.as_mut() {
             let at = draw::find_layout(self.layout.cols);
-            if let Some(at) = at.filter(|at| row == 0 && col >= at.x0) {
+            if let Some(at) = at.filter(|at| row == 0 && col >= at.x0)
+                && matches!(kind, MouseKind::Down | MouseKind::RightDown)
+            {
+                self.find_press = kind == MouseKind::Down;
                 if kind == MouseKind::Down {
                     match col {
                         c if c == at.up => self.find_step(true),

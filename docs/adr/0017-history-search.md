@@ -51,7 +51,9 @@ screen of the tab in front only (invariant 5); the history lives in `fermad`, in
 - **The bar is drawn in the frame**, at the right of the top row of the grid, as the rename field of a tab is: the query
   with a bar cursor, "3 of 120", ↑ ↓ ×; while typing goes into it the terminal's cursor is hollow and does not blink, so an
   idle window draws no frame. Typing, Backspace (Option+Backspace a word), Cmd+V and IME go into it while it
-  has the focus; a click in the terminal leaves typing to the program and the marks on; Esc closes it; Cmd+F opens it
+  has the focus, and bindings of `[keys]` do not act there (as in a tab's name); a press on the bar is the bar's with
+  its drag and release, while a drag begun in the terminal ends there as usual; a click in the terminal leaves typing to
+  the program and the marks on; Esc closes it; Cmd+F opens it
   again with the last query. The cells under it are not drawn.
 - **Protocol 14:** `Search`, `SearchStep` from the window; `SearchFound`, `SearchHit` from `fermad`; each with the
   number of the query.
@@ -63,8 +65,9 @@ on disk (146 MB), one thread, release, Apple Silicon: no match 0.68–0.71 s; a 
 million) 0.82 s; "загрузка" 0.81 s; "é" 0.81 s; "e" (35.6 million) 1.16–1.22 s (the newline between lines costs about 5%
 on it); a piece with a letter left out, "für", "ms é", "item é", "ée": 0.93–1.07 s (3.2–6.3 s before the letter
 was looked for in the line). The peak footprint of that process
-with all the searches 17.5–18.1 MB against 16.0–17.7 MB filling the history alone. The window's marks: 17–29 µs for a
-200×60 screen; while the bar is closed a frame is drawn by the same code as before the search (a dense 200×60 frame
+with all the searches 17.5–18.1 MB against 16.0–17.7 MB filling the history alone. The window's marks: 17–46 µs for a
+200×60 screen, and a frame with them costs 0–8 µs more than one without, with 60 to 1380 spans (a fill per span over
+the row's backgrounds); while the bar is closed a frame is drawn by the same code as before the search (a dense 200×60 frame
 146–147 µs against 147–149 before it). The first match in the newest rows reaches the window in 1 ms with 6 million
 rows of history behind them.
 
@@ -78,6 +81,8 @@ rows of history behind them.
   not (the Kelvin sign K, İ against a query of i and a combining dot) does not match a lower-case query.
 - A block that cannot be read (deleted under the cold budget while the search runs, damaged) is skipped; the count does
   not say so.
+- While a full-screen program (vim, less) is open the search sees its screen in place of the shell's: the last lines
+  of the shell's output under it are found again once it is closed, as scrolling shows them.
 - A query that overlaps itself ("abab") in a line longer than 1024 rows of the window may be counted once more at
   the edge where the line is cut: the exact count would hold the whole line, which the bound is there to prevent.
 - In a window narrower than 24 columns there is no bar to draw: Cmd+F searches, the marks show, the count does not.
@@ -88,6 +93,6 @@ rows of history behind them.
 
 - **Searching in the window**: it does not have the history, and fetching 1 GB from `fermad` costs more than the search.
 - **An index of the history**: memory that grows with the output (invariant 4) for a search that is fast enough without.
-- **Several threads**: one does 1 GB in 0.7–1.1 s; more would take cores from the programs for little.
+- **Several threads**: one does 1 GB in 0.7–1.2 s; more would take cores from the programs for little.
 - **A native NSSearchField over the frame**: another view to composite and focus juggling with the terminal view, while
   the frame already draws a text field (the rename of a tab) in the theme's colours.
