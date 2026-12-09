@@ -1061,7 +1061,7 @@ fn bash_marks_with_an_err_trap_hooks_sourced_again_and_our_word_in_an_element() 
 }
 
 #[test]
-fn bash_marks_prompts_when_prompt_command_is_set_anew_or_an_array_is_not_run() {
+fn bash_marks_prompts_when_prompt_command_is_set_anew_and_commands_with_an_array_in_old_bash() {
     // FR-HIS-8, ADR-0016 (review): PROMPT_COMMAND set anew after the eval (history -a), and in
     // bash before 5.1 a PROMPT_COMMAND array with PS1 set after the eval, left no mark at all,
     // not even on prompts. Now prompts are marked there; commands are not where none of our
@@ -2038,6 +2038,27 @@ fn bash_marks_commands_with_an_array_in_bash_3_2_and_keeps_c_out_of_a_pipe_of_it
         // C of the session itself still goes the way of the rest.
         let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ false")).unwrap();
         assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done).union(failed), "{bash}");
+    }
+}
+
+#[test]
+fn bash_5_marks_commands_with_an_empty_prompt_command_array() {
+    // FR-HIS-8, ADR-0016 (review round 21): with PROMPT_COMMAND=() before our line, bash 5.1 and
+    // later got our first line without the check of the trap, which waits for the first prompt
+    // in a startup file: no trap, no command of the tab marked.
+    let Some(bash) = bash5() else {
+        eprintln!("bash 5 is not installed: an empty PROMPT_COMMAND array is not checked");
+        return;
+    };
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    for rc in [
+        "PS1='$ '\nPROMPT_COMMAND=()\neval \"$(cat SCRIPT)\"\n",
+        "PS1='$ '\ndeclare -a PROMPT_COMMAND\neval \"$(cat SCRIPT)\"\n",
+    ] {
+        let (text, rows) = bash_rows_in(bash, rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rc}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{rc}\n{rows:?}");
     }
 }
 
