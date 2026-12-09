@@ -223,6 +223,16 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: cmd_f_finds_and_steps_through_the_history,
     },
+    Scenario {
+        name: "the_find_bar_draws_no_frames_while_idle",
+        config: "cursor_blink = true\n",
+        steps: the_find_bar_draws_no_frames_while_idle,
+    },
+    Scenario {
+        name: "enter_before_the_first_match_goes_to_it",
+        config: "",
+        steps: enter_before_the_first_match_goes_to_it,
+    },
     Scenario { name: "mouse_selection_and_copy", config: "", steps: mouse_selection_and_copy },
     Scenario { name: "paste_reaches_the_program", config: "", steps: paste_reaches_the_program },
     Scenario { name: "tab_bar_click_rename_and_close", config: "", steps: tab_bar_click_rename_and_close },
@@ -1651,6 +1661,51 @@ fn cmd_f_finds_and_steps_through_the_history() -> Vec<Step> {
         }),
         act("a new tab", || press("cmd+t")),
         until("the search went with its tab", || tabs().len() == 2 && shown()[0].find.is_none()),
+    ]
+}
+
+fn the_find_bar_draws_no_frames_while_idle() -> Vec<Step> {
+    // NFR-IDLE-3, review: with a blinking cursor and typing in the find bar, the window drew a
+    // Metal frame twice a second for ever (the hollow cursor blinked in the frame).
+    static FRAMES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let frames = || shown().first().map_or(0, |w| w.frames);
+    vec![
+        until("the shell", prompt),
+        act("the window focused", || {
+            app::with_window(wid(), |a| a.focus_changed(true));
+        }),
+        act("Cmd+F", || press("cmd+f")),
+        until("typing goes into the bar", || shown().first().and_then(|w| w.find.clone()).is_some_and(|f| f.2)),
+        act("type zzz", || type_text("zzz")),
+        until("nothing found", || find_label() == "No matches"),
+        pause(1500),
+        act("count the frames", move || FRAMES.store(frames(), std::sync::atomic::Ordering::SeqCst)),
+        pause(2000),
+        check("no frame in 2 s", move || frames() == FRAMES.load(std::sync::atomic::Ordering::SeqCst)),
+        act("Esc", || press("escape")),
+        pause(1500),
+        check("the cursor blinks again: a layer", || shown()[0].cursor_hidden.is_some()),
+    ]
+}
+
+fn enter_before_the_first_match_goes_to_it() -> Vec<Step> {
+    // Review: Enter typed right after the query, before anything was found, got "none" and used
+    // up the first step: the view stayed at the bottom until a second Enter.
+    vec![
+        until("the shell", prompt),
+        act("an old match under 300,000 rows", || type_text("printf 'nee%s A\\n' dle; seq 1 300000\n")),
+        Step::Until("it ran".into(), Box::new(|| prompt_below("300000")), Duration::from_secs(60)),
+        act("Cmd+F", || press("cmd+f")),
+        until("the bar", || shown().first().and_then(|w| w.find.clone()).is_some_and(|f| f.2)),
+        act("type needle and Enter at once", || {
+            type_text("needle");
+            press("enter");
+        }),
+        Step::Until(
+            "the view at the match".into(),
+            Box::new(|| find_label() == "1 of 1" && current_row().as_deref() == Some("needle A")),
+            Duration::from_secs(10),
+        ),
     ]
 }
 

@@ -671,7 +671,9 @@ fn search_all(h: &History, q: &str) -> (Vec<Vec<search::Hit>>, search::Scanned) 
     let mut batches = Vec::new();
     let done = h.search_source().scan(&needle, usize::MAX, &stop, &mut |hits, more| {
         assert_eq!(more, 0);
-        batches.push(hits.to_vec())
+        if !hits.is_empty() {
+            batches.push(hits.to_vec())
+        }
     });
     (batches, done)
 }
@@ -749,7 +751,19 @@ fn search_finds_what_matching_every_line_finds() {
     // the same as matching every line's characters, for queries of every kind.
     let mut h = History::new(1, temp_dir("search-ref"), Budgets::default(), None);
     let mut t = Terminal::new(30, 2, Config { max_history: 1, ..Config::default() });
-    let words = ["Ошибка", "ошибка", "ERROR", "error", "Café", "café", "世界", "naïve", "e\x1b[31mrr\x1b[0mor", "Ёлка"];
+    let words = [
+        "Ошибка",
+        "ошибка",
+        "ERROR",
+        "error",
+        "Café",
+        "café",
+        "世界",
+        "naïve",
+        "e\x1b[31mrr\x1b[0mor",
+        "Ёлка",
+        "👨\u{200D}👩\u{200D}👧 er",
+    ];
     for i in 0..4000usize {
         let w = words[i % words.len()];
         let pad = " ".repeat(i % 23);
@@ -883,4 +897,18 @@ fn search_keeps_the_newest_places_of_a_long_line_in_a_narrow_window() {
         kept.sort_by_key(|x| std::cmp::Reverse((x.row, x.col)));
         assert_eq!(kept, all[..400], "the 400 newest ({tens}, {newer})");
     }
+}
+
+#[test]
+fn search_hands_every_block_out_even_without_matches() {
+    // Review: fermad sends a batch from the scan's call, and blocks without matches made
+    // none: matches found early waited for the end of the scan.
+    let mut h = History::new(1, temp_dir("search-calls"), Budgets::default(), None);
+    feed(&mut h, 0..20_000);
+    let blocks = h.warm.len() + 1;
+    let needle = ferma_core::find::Needle::new("000003 tail").unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut calls = 0;
+    h.search_source().scan(&needle, usize::MAX, &stop, &mut |_, _| calls += 1);
+    assert!(calls >= blocks, "{calls} calls for {blocks} blocks");
 }
