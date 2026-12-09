@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.10] — 2026-12-09
+
 ### Added
 
 - `fermactl` is found by name in every tab of Ferma: the folder of Ferma's programs ends the `PATH` of a session. Agent
@@ -187,7 +189,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.10
 [0.1.9]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.9
 [0.1.8]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.8
 [0.1.7]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.7

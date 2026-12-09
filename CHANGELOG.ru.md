@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.10] — 2026-12-09
+
 ### Добавлено
 
 - `fermactl` находится по имени в каждой вкладке Ferma: папка программ Ferma стоит в конце `PATH` сессии. Хуки агентов
@@ -187,7 +189,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.10...HEAD
+[0.1.10]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.10
 [0.1.9]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.9
 [0.1.8]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.8
 [0.1.7]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.7
