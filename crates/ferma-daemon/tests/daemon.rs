@@ -854,7 +854,9 @@ fn fish_marks_commands_by_itself_or_with_our_script_never_twice() {
     };
     let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
     let line = "cat SCRIPT | source\necho after-$(functions -q __ferma_prompt; and echo hooked; or echo quiet)";
-    for (features, init, hooked) in [("", "", None), ("", line, Some("after-quiet")), ("no-mark-prompt", line, Some("after-hooked"))] {
+    for (features, init, hooked) in
+        [("", "", None), ("", line, Some("after-quiet")), ("no-mark-prompt", line, Some("after-hooked"))]
+    {
         let (text, rows) = fish_rows(&fish, features, init);
         if let Some(h) = hooked {
             assert!(text.contains(h), "{features} {init}: {h}\n{text}");
@@ -866,7 +868,10 @@ fn fish_marks_commands_by_itself_or_with_our_script_never_twice() {
     }
     // The case above is ours only if no-mark-prompt really keeps fish quiet.
     let (text, rows) = fish_rows(&fish, "no-mark-prompt", "");
-    assert!(rows.iter().all(|r| r.1 == ferma_core::RowFlags::default()), "fish marked by itself with no-mark-prompt\n{text}\n{rows:?}");
+    assert!(
+        rows.iter().all(|r| r.1 == ferma_core::RowFlags::default()),
+        "fish marked by itself with no-mark-prompt\n{text}\n{rows:?}"
+    );
 }
 
 #[test]
