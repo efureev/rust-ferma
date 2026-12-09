@@ -946,44 +946,52 @@ fn the_first_command_runs_marked_with_bash_preexec_loaded_first() {
 
 #[test]
 fn a_later_precmd_function_never_puts_a_mark_on_another_row() {
-    // Reviews 8 and 9: with bash-preexec loaded first, a precmd function added after ours runs
-    // after it at the installing prompt. One that prints must not leave A on the row above
-    // the prompt (A goes into PS1 then); one that sets PS1 (starship) takes A out of it, and
-    // that first prompt of the session stays unmarked rather than marked on a wrong row.
+    // Reviews 8 to 10: a precmd function or a prompt command that runs after ours, at the
+    // prompt where ours is not last yet (bash-preexec installing itself, before the eval or
+    // after it; a prompt command added after the eval). One that prints must not leave A on
+    // the row above the prompt: A goes into PS1. One that sets PS1 (starship) takes A out of
+    // it, and that prompt stays unmarked rather than marked on a wrong row.
     let (p, done) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE);
-    // The first prompt: marked where it starts, or (PS1 set after ours) not at all.
-    let any = [p.union(done), ferma_core::RowFlags::default()];
-    for (later, first, prompt) in [
-        ("precmd() {{ echo; }}", &any[..1], "$ "),
-        ("sp() {{ PS1='sp$ '; }}\nprecmd_functions+=(sp)", &any[..], "sp$ "),
+    // The first prompt: its result where it starts, or none (A gone with PS1), or the prompt
+    // alone (the first command after PROMPT_COMMAND was put in order again is not told).
+    let any = [p.union(done), ferma_core::RowFlags::default(), p];
+    let echo = "precmd() { echo; }\n";
+    let pp = "pp() { printf 'status line\\n'; }\nprecmd_functions+=(pp)\n";
+    let sp = "sp() { PS1='sp$ '; }\nprecmd_functions+=(sp)\n";
+    let eval = "eval \"$(cat SCRIPT)\"\n";
+    for (rc, first, prompt) in [
+        (format!("PS1='$ '\n{BASH_PREEXEC}{eval}{echo}"), &any[..1], "$ "),
+        (format!("PS1='$ '\n{BASH_PREEXEC}{eval}{sp}"), &any[..], "sp$ "),
+        (format!("PS1='$ '\n{eval}{BASH_PREEXEC}{pp}"), &any[..1], "$ "),
+        (format!("PS1='$ '\n{eval}{BASH_PREEXEC}{echo}"), &any[..1], "$ "),
+        (format!("PS1='$ '\n{eval}PROMPT_COMMAND+=$'\\necho'\n"), &[p], "$ "),
     ] {
         let d = Daemon::start(&[]);
         let path = d.dir.join("bashrc");
         let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
-        let later = later.replace("{{", "{").replace("}}", "}");
-        std::fs::write(&path, format!("PS1='$ '\n{BASH_PREEXEC}eval \"$(cat {script})\"\n{later}\n")).unwrap();
+        std::fs::write(&path, rc.replace("SCRIPT", &script)).unwrap();
         let mut c = d.conn(ClientKind::Ctl);
         let id = new_session(&mut c, &["/bin/bash", "--rcfile", path.to_str().unwrap(), "-i"]);
         let mut v = d.conn(ClientKind::Attach);
-        v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
+        v.send(&Msg::Attach { session: id, cols: 60, rows: 14 }).unwrap();
         let mut m = Mirror::default();
         screen_until(&mut v, &mut m, prompt.trim_end());
-        c.send(&Msg::Input { session: id, bytes: b"echo one\r" }).unwrap();
-        screen_until(&mut v, &mut m, "\none");
-        c.send(&Msg::Input { session: id, bytes: b"echo two\r" }).unwrap();
-        screen_until(&mut v, &mut m, "\ntwo");
-        c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
-        screen_until(&mut v, &mut m, "\nend");
+        for word in ["one", "two", "end"] {
+            c.send(&Msg::Input { session: id, bytes: format!("echo {word}\r").as_bytes() }).unwrap();
+            screen_until(&mut v, &mut m, &format!("\n{word}"));
+        }
         let rows: Vec<(String, ferma_core::RowFlags)> = (0..m.rows)
             .map(|y| (m.row_text(y).trim_end().to_string(), m.row_flags(y).intersection(ferma_core::RowFlags::MARKS)))
             .collect();
         let of =
             |t: &str| rows.iter().find(|(r, _)| r == t).map(|r| r.1).unwrap_or_else(|| panic!("no row {t}: {rows:?}"));
-        assert!(first.contains(&of(&format!("{prompt}echo one"))), "{later}: {rows:?}");
-        assert_eq!(of(&format!("{prompt}echo two")), p.union(done), "{later}: {rows:?}");
-        let marked = rows.iter().filter(|(_, f)| *f != ferma_core::RowFlags::default()).count();
-        let prompts = rows.iter().filter(|(t, _)| t.starts_with(prompt.trim_end())).count();
-        assert!(marked <= prompts, "marks only on prompt rows: {rows:?}");
+        assert!(first.contains(&of(&format!("{prompt}echo one"))), "{rc}\n{rows:?}");
+        assert_eq!(of(&format!("{prompt}echo two")), p.union(done), "{rc}\n{rows:?}");
+        let wrong: Vec<&(String, ferma_core::RowFlags)> = rows
+            .iter()
+            .filter(|(t, f)| *f != ferma_core::RowFlags::default() && !t.starts_with(prompt.trim_end()))
+            .collect();
+        assert!(wrong.is_empty(), "marks only on prompt rows: {rc}\n{wrong:?}");
     }
 }
 
