@@ -233,6 +233,18 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: enter_before_the_first_match_goes_to_it,
     },
+    Scenario {
+        name: "typing_in_the_find_bar_stays_in_the_bar",
+        // BASE follows: the shell is set here, and the table [x] takes BASE's `command`, which
+        // would otherwise land in [keys].
+        config: "command = [\"/bin/sh\"]\n[keys]\n\"shift+enter\" = \"text:echo LEAK-$((40+2))\\r\"\n\n[x]\n",
+        steps: typing_in_the_find_bar_stays_in_the_bar,
+    },
+    Scenario {
+        name: "a_drag_released_over_the_find_bar_ends_where_it_began",
+        config: "",
+        steps: a_drag_released_over_the_find_bar_ends_where_it_began,
+    },
     Scenario { name: "mouse_selection_and_copy", config: "", steps: mouse_selection_and_copy },
     Scenario { name: "paste_reaches_the_program", config: "", steps: paste_reaches_the_program },
     Scenario { name: "tab_bar_click_rename_and_close", config: "", steps: tab_bar_click_rename_and_close },
@@ -1706,6 +1718,72 @@ fn enter_before_the_first_match_goes_to_it() -> Vec<Step> {
             Box::new(|| find_label() == "1 of 1" && current_row().as_deref() == Some("needle A")),
             Duration::from_secs(10),
         ),
+    ]
+}
+
+fn typing_in_the_find_bar_stays_in_the_bar() -> Vec<Step> {
+    // Review: a [keys] binding fired while typing went into the find bar (Shift+Enter gave the
+    // program its text instead of a step back), and an input method's text ended by unmarkText
+    // went to the program, not to the bar.
+    vec![
+        until("the shell", prompt),
+        act("two matches", || type_text("printf 'nee%s A\\n' dle; seq 1 5; printf 'nee%s B\\n' dle; seq 1 5\n")),
+        until("it ran", || prompt_below("5")),
+        act("Cmd+F", || press("cmd+f")),
+        until("the bar", || shown().first().and_then(|w| w.find.clone()).is_some_and(|f| f.2)),
+        act("type needle", || type_text("needle")),
+        until("two found, the nearest current", || find_label() == "1 of 2"),
+        act("Enter", || press("enter")),
+        until("the older one", || find_label() == "2 of 2"),
+        act("Shift+Enter, bound in [keys] to a command", || press("shift+enter")),
+        until("back to the newer one", || find_label() == "1 of 2"),
+        act("an input method composes and AppKit ends it (unmarkText)", || {
+            app::with_window(wid(), |a| a.set_marked("Ж".into()));
+            app::with_window(wid(), |a| a.commit_marked());
+        }),
+        until("the text is the bar's", || shown()[0].find.as_ref().is_some_and(|f| f.0 == "needleЖ")),
+        pause(500),
+        check("the program got none of it", || {
+            let s = screen();
+            !s.iter().any(|r| r.contains("LEAK-42") || r.ends_with("$ Ж"))
+        }),
+    ]
+}
+
+fn a_drag_released_over_the_find_bar_ends_where_it_began() -> Vec<Step> {
+    // Review: a drag or release over the find bar was dropped: a selection stayed "selecting"
+    // after the button was up, and a program that reports the mouse got the press alone.
+    vec![
+        until("the shell", prompt),
+        act("lines", || type_text("seq 1 5\n")),
+        until("ran", || prompt_below("5")),
+        act("Cmd+F and a query", || {
+            press("cmd+f");
+            type_text("zzz");
+        }),
+        until("nothing found", || find_label() == "No matches"),
+        act("drag from row 3 to the bar and release there", || {
+            let cols = shown()[0].cols;
+            drag(wid(), cell_px(0, 3), cell_px(cols - 12, 0));
+        }),
+        until("a selection, ended", || {
+            let w = &shown()[0];
+            w.selected && !w.selecting
+        }),
+        act("mouse reports on, cat -v", || {
+            press("escape");
+            press("ctrl+c");
+            type_text("printf '\\033[?1000h'; cat -v\n");
+        }),
+        pause(800),
+        act("Cmd+F, then a drag from row 5 released over the bar", || {
+            press("cmd+f");
+            let cols = shown()[0].cols;
+            drag(wid(), cell_px(0, 5), cell_px(cols - 12, 0));
+        }),
+        pause(300),
+        act("Enter to cat", || press("enter")),
+        until("the program got the press and the release", || screen().iter().any(|r| r.matches("^[[M").count() >= 2)),
     ]
 }
 
