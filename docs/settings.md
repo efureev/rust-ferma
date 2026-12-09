@@ -230,7 +230,8 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
 - a command that printed so much that its prompt went to the warm history while it ran stays grey and gets no result;
 - in bash a command in a subshell, `( … )`, and a function defined at the command line (`f() { …; }`) get no bar; a
   signal trap of the user (`trap … WINCH`, `USR1`) that goes off at the prompt makes the next empty line a "command
-  that went well"; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
+  that went well"; in bash 3.2 the DEBUG trap spoils `PIPESTATUS` (as bash-preexec's does): after `false | true` it is
+  `[0]`, not `[1 0]`; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
   prompts are marked;
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked.

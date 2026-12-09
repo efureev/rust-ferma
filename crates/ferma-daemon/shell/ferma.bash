@@ -277,7 +277,12 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # the mode in which bash-preexec tells the command typed. Added now, it runs from the next
   # prompt on.
   _ferma_precmd() {
-    _ferma_status=$?
+    local code=$?
+    # Once a prompt: bash 5.3 runs PROMPT_COMMAND again after a Ctrl+C in it, and
+    # bash-preexec hands its precmd functions $? 130 then.
+    if [[ -z "${_ferma_status-}" ]]; then
+      _ferma_status=$code
+    fi
     _ferma_done
     _ferma_ready=1
     if [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
@@ -301,39 +306,55 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       return 0
     fi
     _ferma_bp=1
-    precmd_functions+=(_ferma_precmd)
+    # First: a slow precmd function before ours, cut by Ctrl+C, would leave the code to the pass
+    # bash 5.3 makes again, where it is 130. bash-preexec sets $? again for each function.
+    precmd_functions=(_ferma_precmd ${precmd_functions[@]+"${precmd_functions[@]}"})
     preexec_functions+=(_ferma_preexec)
   }
+  # Puts our commands in: at the eval, and again when the file that holds it is sourced anew
+  # (source ~/.bashrc), which may have set PS1 and PROMPT_COMMAND anew and left no mark.
   # PROMPT_COMMAND as an array: our elements at its ends in bash 5.1 and later. Older ones run
   # its first element only, so there prompts only: A in PS1, put back by our line at the end
-  # of element 0 (PS1 set after the eval would lose it). With bash-preexec its hooks.
-  if _ferma_is_array; then
-    _ferma_array=1
-  fi
-  # An exported PROMPT_COMMAND would carry our commands into shells started from this one,
-  # which have not our functions: "command not found" at every prompt there.
-  _ferma_decl="$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" || :
-  if [[ "${_ferma_decl%% PROMPT_COMMAND*}" == *x* ]]; then
-    builtin export -n PROMPT_COMMAND
-  fi
-  unset _ferma_decl
-  if [[ -n "${bash_preexec_imported-}" ]]; then
-    _ferma_use_bp
-  elif [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
-    PROMPT_COMMAND[0]="${PROMPT_COMMAND[0]-}${PROMPT_COMMAND[0]:+$_ferma_nl}$_ferma_lp"
-    _ferma_a
-  else
-    if [[ -z "$(builtin trap -p DEBUG)" ]]; then
-      builtin trap '_ferma_debug' DEBUG
+  # of element 0 (PS1 set after the eval would lose it). With bash-preexec its hooks. Returns
+  # 0: it runs at the top of the user's file, where another code would set off an ERR trap.
+  _ferma_install() {
+    _ferma_array=
+    if _ferma_is_array; then
+      _ferma_array=1
     fi
-    if [[ -n "${_ferma_array-}" ]]; then
-      _ferma_to_array
+    # An exported PROMPT_COMMAND would carry our commands into shells started from this one,
+    # which have not our functions: "command not found" at every prompt there.
+    local decl
+    decl="$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" || :
+    if [[ "${decl%% PROMPT_COMMAND*}" == *x* ]]; then
+      builtin export -n PROMPT_COMMAND
+    fi
+    if [[ -n "${bash_preexec_imported-}" ]]; then
+      _ferma_use_bp
+    elif [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
+      _ferma_others "${PROMPT_COMMAND[0]-}"
+      PROMPT_COMMAND[0]="$_ferma_left${_ferma_left:+$_ferma_nl}$_ferma_lp"
     else
-      _ferma_first "${PROMPT_COMMAND-}"
-      PROMPT_COMMAND="$_ferma_joined${_ferma_nl}$_ferma_le"
+      # The check of _ferma_ready in the trap itself: a loop typed at the prompt runs no
+      # function per command once its first one started. "$_" is handed in, so that $_ after
+      # the trap is what it was (mkdir d && cd "$_").
+      if [[ -z "$(builtin trap -p DEBUG)" ]]; then
+        builtin trap '[[ -z ${_ferma_ready-} ]] || _ferma_debug "$_"' DEBUG
+      fi
+      if [[ -n "${_ferma_array-}" ]]; then
+        _ferma_to_array
+      else
+        _ferma_others "${PROMPT_COMMAND-}"
+        _ferma_first "$_ferma_left"
+        PROMPT_COMMAND="$_ferma_joined${_ferma_nl}$_ferma_le"
+      fi
     fi
     # A from the first prompt on, even if PROMPT_COMMAND is set anew after the eval and our
     # lines are gone: then prompts are still marked.
     _ferma_a
-  fi
+    return 0
+  }
+  _ferma_install
+elif [[ $- == *i* ]]; then
+  _ferma_install
 fi

@@ -26,7 +26,10 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - bash with direnv (mise, starship and others that put their hook first): sourcing `~/.bashrc` again no longer adds
   their hook to `PROMPT_COMMAND` once more. With `PROMPT_COMMAND` set anew after the integration line, prompts are
   still marked.
-- bash 5.3: Ctrl+C during a slow prompt command no longer turns the last command that went well into "Exit code 130".
+- bash 5.3: Ctrl+C during a slow prompt command or precmd function (bash-preexec) no longer turns the last command
+  that went well into "Exit code 130".
+- bash: `mkdir d && cd "$_"` works again, the mark trap no longer spoils `$_`; loops typed at the prompt run 3–5 times
+  faster; sourcing `~/.bashrc` again with `PROMPT_COMMAND` set anew no longer takes the marks away.
 - bash with an exported `PROMPT_COMMAND`: shells started from a tab no longer say "_ferma_begin: command not found" at
   every prompt.
 
