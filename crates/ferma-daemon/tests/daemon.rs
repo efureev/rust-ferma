@@ -1627,14 +1627,79 @@ fn bash_keeps_its_marks_out_of_a_file_a_command_writes() {
         assert_eq!(std::fs::read_to_string(&f1).unwrap(), "1\n", "{bash}: for … > file");
         assert_eq!(std::fs::read_to_string(&f2).unwrap(), "hi\n", "{bash}: {{ …; }} > file");
         assert_eq!(std::fs::read_to_string(&f3).unwrap(), "a\nb\n", "{bash}: while … > file");
-        for line in &lines {
+        for (n, line) in lines.iter().enumerate() {
             let row = (0..m.rows).find(|&y| m.row_text(y).starts_with(&format!("$ {}", &line[..12]))).unwrap();
-            assert_eq!(
-                m.row_flags(row).intersection(ferma_core::RowFlags::MARKS),
-                p.union(done),
-                "{bash}: {line} has its start too"
-            );
+            assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "{bash}: {line}");
+            // Its start reached the terminal: a command without C has no time (u32::MAX).
+            let request = 20 + n as u32;
+            c.send(&Msg::CommandInfo { request, session: id, row: m.abs_row(row) }).unwrap();
+            let (exit, millis) = loop {
+                if let Msg::CommandIs { request: r, exit, millis } = c.recv().unwrap()
+                    && r == request
+                {
+                    break (exit, millis);
+                }
+            };
+            assert_eq!(exit, 0, "{bash}: {line}");
+            assert_ne!(millis, u32::MAX, "{bash}: {line} has its start too");
         }
+    }
+}
+
+/// A stand-in of starship 1.10 to 1.18 in bash before 4.4: it takes the first word of the DEBUG
+/// trap it finds (cut -f3) and calls it from its own trap; the lines on the trap are theirs.
+const STARSHIP_118: &str = "starship_preexec() { :; }\nstarship_precmd() {\n  STARSHIP_CMD_STATUS=$?\n  if [[ -n \"${STARSHIP_PROMPT_COMMAND-}\" ]]; then eval \"$STARSHIP_PROMPT_COMMAND\"; fi\n  PS1='S$ '\n}\ndbg_trap=\"$(trap -p DEBUG | cut -d' ' -f3 | tr -d \\')\"\nif [[ -z \"$dbg_trap\" ]]; then\n  trap 'starship_preexec \"$_\"' DEBUG\nelif [[ \"$dbg_trap\" != 'starship_preexec \"$_\"' && \"$dbg_trap\" != 'starship_preexec_all \"$_\"' ]]; then\n  starship_preexec_all() {\n    local PREV_LAST_ARG=$1 ; $dbg_trap; starship_preexec; : \"$PREV_LAST_ARG\";\n  }\n  trap 'starship_preexec_all \"$_\"' DEBUG\nfi\nif [[ -z \"${PROMPT_COMMAND-}\" ]]; then\n  PROMPT_COMMAND=\"starship_precmd\"\nelif [[ \"${PROMPT_COMMAND-}\" != *\"starship_precmd\"* ]]; then\n  STARSHIP_PROMPT_COMMAND=\"$PROMPT_COMMAND\"\n  PROMPT_COMMAND=\"starship_precmd\"\nfi\n";
+
+#[test]
+fn bash_marks_with_starship_1_18_after_us_a_ps1_made_read_only_below_and_a_spaced_semicolon() {
+    // FR-HIS-8, ADR-0016 (review): our trap started with [[, and starship 1.18 called that word
+    // alone: "[[: command not found" at every command, no marks; a PS1 made read-only below our
+    // line failed our assignment at every prompt in bash 3.2, with no marks either;
+    // "$PROMPT_COMMAND ; y" (autojump) left a piece of our last line behind.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let rc = format!("PS1='$ '\neval \"$(cat SCRIPT)\"\n{STARSHIP_118}");
+    let (text, rows) = bash_rows_in("/bin/bash", &rc);
+    let of = |t: &str| rows.iter().filter(|(r, _)| r.trim_start_matches('S') == t).map(|r| r.1).collect::<Vec<_>>();
+    assert!(!text.contains("not found"), "{text}");
+    assert_eq!(of("$ false"), [p.union(done).union(failed)], "{text}\n{rows:?}");
+    assert_eq!(of("$ true"), [p.union(done)], "{rows:?}");
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        // PS1 set anew below our line, without A, and made read-only.
+        let rc = "PS1='$ '\neval \"$(cat SCRIPT)\"\nPS1='$ '\nreadonly PS1\n";
+        let (text, rows) = bash_rows_in(bash, rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert!(!text.contains("readonly"), "{bash}\n{text}");
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
+    }
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(
+            &path,
+            format!("PS1='$ '\neval \"$(cat {script})\"\ny() {{ :; }}\nPROMPT_COMMAND=\"$PROMPT_COMMAND ; y\"\n"),
+        )
+        .unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        for n in 0..2 {
+            c.send(&Msg::Input { session: id, bytes: b":\r" }).unwrap();
+            prompts_until(&mut v, &mut m, n + 2);
+        }
+        c.send(&Msg::Input {
+            session: id,
+            bytes: b"echo \"passes=$(grep -o _ferma_pass <<<\"$PROMPT_COMMAND\" | wc -l | tr -d ' ')=\"\r",
+        })
+        .unwrap();
+        let text = screen_until(&mut v, &mut m, "\npasses=");
+        assert!(text.contains("\npasses=2="), "{bash}: only our own lines hold _ferma_pass\n{text}");
     }
 }
 
