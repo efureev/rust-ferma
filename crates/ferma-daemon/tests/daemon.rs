@@ -1088,10 +1088,12 @@ fn bash_marks_with_old_starship_after_us_a_ctrl_c_in_a_slow_prompt_command_and_a
         let d = Daemon::start(&[]);
         let path = d.dir.join("bashrc");
         let flag = d.dir.join("flag");
+        let started = d.dir.join("started");
         let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
         let rc = format!(
-            "PS1='$ '\nslow() {{ if [[ -e {f} ]]; then rm -f {f}; sleep 3; fi; }}\nexport PROMPT_COMMAND=slow\neval \"$(cat {script})\"\n",
-            f = flag.display()
+            "PS1='$ '\nslow() {{ if [[ -e {f} ]]; then rm -f {f}; touch {s}; sleep 3; fi; }}\nexport PROMPT_COMMAND=slow\neval \"$(cat {script})\"\n",
+            f = flag.display(),
+            s = started.display()
         );
         std::fs::write(&path, &rc).unwrap();
         let mut c = d.conn(ClientKind::Ctl);
@@ -1103,8 +1105,8 @@ fn bash_marks_with_old_starship_after_us_a_ctrl_c_in_a_slow_prompt_command_and_a
         // The command goes well; the prompt command after it sleeps 3 s and gets Ctrl+C.
         let touch = format!("touch {}\r", flag.display());
         c.send(&Msg::Input { session: id, bytes: touch.as_bytes() }).unwrap();
-        wait_for("the slow prompt command", Duration::from_secs(5), || !flag.exists());
-        std::thread::sleep(Duration::from_millis(300));
+        // The slow command marks its start: Ctrl+C now lands in it.
+        wait_for("the slow prompt command", Duration::from_secs(5), || started.exists());
         c.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
         // The terminal drops what came before Ctrl+C, not what comes after it.
         c.send(&Msg::Input { session: id, bytes: b"echo mid\r" }).unwrap();
@@ -1156,7 +1158,9 @@ fn bash_keeps_dollar_underscore_marks_after_sourcing_again_and_a_ctrl_c_in_a_slo
         }
         c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
         let text = screen_until(&mut v, &mut m, "\nend");
-        assert!(text.contains("/d1\n") && text.contains("\n[b2]"), "{bash}: $_ as it was\n{text}");
+        let d1 = format!("{}/d1", d.dir.display());
+        assert!((0..m.rows).any(|y| m.row_text(y).trim_end() == d1), "{bash}: cd \"$_\"\n{text}");
+        assert!((0..m.rows).any(|y| m.row_text(y).trim_end() == "[b2]"), "{bash}: $_ as it was\n{text}");
         let rows: Vec<_> = (0..m.rows)
             .map(|y| (m.row_text(y).trim_end().to_string(), m.row_flags(y).intersection(ferma_core::RowFlags::MARKS)))
             .collect();
@@ -1173,10 +1177,12 @@ fn bash_keeps_dollar_underscore_marks_after_sourcing_again_and_a_ctrl_c_in_a_slo
     let d = Daemon::start(&[]);
     let path = d.dir.join("bashrc");
     let flag = d.dir.join("flag");
+    let started = d.dir.join("started");
     let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
     let rc = format!(
-        "PS1='$ '\nsource {bp}\nslow() {{ if [[ -e {f} ]]; then rm -f {f}; sleep 3; fi; }}\nprecmd_functions+=(slow)\neval \"$(cat {script})\"\n",
-        f = flag.display()
+        "PS1='$ '\nsource {bp}\nslow() {{ if [[ -e {f} ]]; then rm -f {f}; touch {s}; sleep 3; fi; }}\nprecmd_functions+=(slow)\neval \"$(cat {script})\"\n",
+        f = flag.display(),
+        s = started.display()
     );
     std::fs::write(&path, &rc).unwrap();
     let mut c = d.conn(ClientKind::Ctl);
@@ -1189,13 +1195,32 @@ fn bash_keeps_dollar_underscore_marks_after_sourcing_again_and_a_ctrl_c_in_a_slo
     prompts_until(&mut v, &mut m, 2);
     let touch = format!("touch {}\r", flag.display());
     c.send(&Msg::Input { session: id, bytes: touch.as_bytes() }).unwrap();
-    wait_for("the slow precmd function", Duration::from_secs(5), || !flag.exists());
-    std::thread::sleep(Duration::from_millis(300));
+    // The slow function marks its start: Ctrl+C now lands in it.
+    wait_for("the slow precmd function", Duration::from_secs(5), || started.exists());
     c.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
     c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
     let text = screen_until(&mut v, &mut m, "\nend");
     let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ touch")).expect(&text);
     assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "touch went well\n{text}");
+    // bash-preexec sourced again leaves at once, and the file sets PROMPT_COMMAND anew: its
+    // hooks are gone, so ours take over and `source` ends instead of running for ever.
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    std::fs::write(&path, format!("PS1='$ '\nPROMPT_COMMAND='history -a'\nsource {bp}\neval \"$(cat {script})\"\n"))
+        .unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 80, rows: 30 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for (n, line) in [":".to_string(), format!("source {}", path.display()), "true".to_string()].iter().enumerate() {
+        c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+        prompts_until(&mut v, &mut m, n + 2);
+    }
+    let text = (0..m.rows).map(|y| m.row_text(y)).collect::<Vec<_>>().join("\n");
+    let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ source")).expect(&text);
+    assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "source ended\n{text}");
 }
 
 #[test]
