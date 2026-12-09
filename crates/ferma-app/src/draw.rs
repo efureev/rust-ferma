@@ -1122,6 +1122,41 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_message_of_a_topic_leaves_no_older_one_waiting() {
+        // ADR-0019, review round 2: a failed download went in front of the settings and left
+        // "Downloading…" waiting behind them, to come back once they were closed.
+        let mut b = Banners::default();
+        b.say(Banner::with(Topic::Settings, "Some settings are not used: line 1", &[BannerAction::OpenSettingsFile]));
+        b.say(Banner::with(Topic::Update, "Downloading Ferma 9.9…", &[]));
+        b.say(
+            Banner::with(Topic::Update, "The update failed: no network", &[BannerAction::ReleasePage])
+                .kind(Kind::Error),
+        );
+        assert_eq!(b.shown().map(|x| x.text.as_str()), Some("no network"));
+        b.close();
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Settings));
+        b.close();
+        assert!(b.shown().is_none(), "no Downloading… left: {:?}", b.shown().map(|x| x.whole()));
+    }
+
+    #[test]
+    fn an_error_read_once_gives_way_to_nothing_less() {
+        // ADR-0019, review round 2: an error with nothing to do (Topic::Info) was replaced by
+        // a mere copy to the clipboard and lost.
+        let mut b = Banners::default();
+        b.say(Banner::text("fermad: the session could not start").kind(Kind::Error));
+        b.say(Banner::text("Copied: 3 lines"));
+        assert_eq!(b.shown().map(|x| x.kind), Some(Kind::Error));
+        b.say(Banner::text("Another error: this one").kind(Kind::Error));
+        assert_eq!(b.shown().map(|x| x.title.as_str()), Some("Another error"), "as important replaces it");
+        // Pushed aside by fermad's state, it does not come back once that is over.
+        b.say(Banner::with(Topic::Connection, "fermad restarted; connecting to it again…", &[]));
+        b.say(Banner::with(Topic::Connection, "Connected to fermad again", &[]).kind(Kind::Done));
+        b.close();
+        assert!(b.shown().is_none(), "{:?}", b.shown().map(|x| x.whole()));
+    }
+
+    #[test]
     fn a_cut_label_leaves_the_last_cell_to_the_ellipsis() {
         // FR-TAB-8: "…" overlapped the last character shown.
         assert_eq!(fit_label(12, 5), (4, true));

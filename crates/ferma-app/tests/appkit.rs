@@ -2191,6 +2191,13 @@ fn a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program() -> 
             let (Some(c), Some((x, y))) = (card(), banner_button("Try the disk again")) else { return false };
             x > c.0 && x < c.0 + c.2 && y > c.1 && y < c.1 + c.3
         }),
+        // Narrower than a card (review round 2): the card is drawn anew to fit, none of it out.
+        act("the window narrowest", || app::set_content_size(wid(), 330.0, 400.0)),
+        until("the card inside it, its button too", || {
+            let (Some(c), (w, _)) = (card(), shown()[0].frame) else { return false };
+            let button = banner_button("Try the disk again").is_some_and(|(x, _)| x > c.0 && x < c.0 + c.2);
+            c.0 >= 0.0 && c.0 + c.2 <= w && button
+        }),
         // The window's frame is saved for the next run: the size the others expect.
         act("the usual size again", || app::set_content_size(wid(), 960.0, 620.0)),
     ]

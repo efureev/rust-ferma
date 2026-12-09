@@ -410,6 +410,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cmd_period_is_the_key_of_the_period_in_any_layout() {
+        // ADR-0019, review round 2: in Dvorak the key in the place of "." types V: Cmd+V there
+        // closed the message instead of pasting.
+        assert!(is_period(47, "."), "US");
+        assert!(is_period(47, "ю"), "Russian: the same key");
+        assert!(is_period(9, "."), "Dvorak: the key that types the period");
+        assert!(!is_period(47, "v"), "Dvorak: V");
+        assert!(!is_period(47, ""));
+    }
+
+    fn enc(key: Key, mods: Mods, m: Modes) -> String {
+        let mut out = Vec::new();
+        encode(key, mods, m, &mut out);
+        String::from_utf8(out).unwrap()
+    }
+
+    const NONE: Mods = Mods { shift: false, alt: false, ctrl: false };
+    const SHIFT: Mods = Mods { shift: true, alt: false, ctrl: false };
+    const CTRL: Mods = Mods { shift: false, alt: false, ctrl: true };
+    const ALT: Mods = Mods { shift: false, alt: true, ctrl: false };
+
+    #[test]
     fn cursor_keys_follow_application_mode_and_modifiers() {
         // FR-IN-1.
         assert_eq!(enc(Key::Up, NONE, Modes::default()), "\x1b[A");
