@@ -1904,6 +1904,19 @@ fn the_session_line_shows_the_folder_the_branch_and_the_commands() -> Vec<Step> 
             let w = &shown()[0];
             w.selected && !w.selecting
         }),
+        // Review: a prompt with no end before it (exec zsh, a lost D) left "●" running for ever,
+        // and the window's timer ticking in idle.
+        act("a command whose end is never told, then a prompt", || {
+            type_text("cd ~/proj-line/sub; printf '\\033]133;C\\007'; sleep 4; printf '\\033]133;A\\007'\n");
+        }),
+        until("it runs", || line().1.starts_with("● sleep")),
+        Step::Until("the prompt ends it".into(), Box::new(|| !line().1.contains('●')), Duration::from_secs(8)),
+        // Review: Finder makes folders in decomposed form (й as и and a breve).
+        act("a folder named in decomposed form", || {
+            std::fs::create_dir_all(home().join("Мои\u{306} проект")).unwrap();
+            type_text("cd ~/Мои*; printf '\\033]133;A\\007'\n");
+        }),
+        until("its name as the grid shows it", || line().0.contains("~/Мой проект")),
         // Security review: a program's output names the folder (OSC 7); a click must not start
         // an app or a script it names.
         act("output says the folder is a script, then an app", || {
