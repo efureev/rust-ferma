@@ -781,9 +781,29 @@ fn bash_rows(rc: &str) -> (String, Vec<(String, ferma_core::RowFlags)>) {
     bash_rows_in("/bin/bash", rc)
 }
 
-/// bash 5 of Homebrew, or None: the tests of bash 5 say so and stop where it is not installed.
+/// bash 5.1 or later of Homebrew, or None: the tests of bash 5 say so and stop where it is not
+/// installed (5.1 is where bash runs every element of a PROMPT_COMMAND array).
 fn bash5() -> Option<&'static str> {
-    ["/opt/homebrew/bin/bash", "/usr/local/bin/bash"].into_iter().find(|p| std::path::Path::new(p).exists())
+    ["/opt/homebrew/bin/bash", "/usr/local/bin/bash"].into_iter().find(|p| {
+        let v = Command::new(p).args(["-c", "echo ${BASH_VERSINFO[0]} ${BASH_VERSINFO[1]}"]).output();
+        let v = v.ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+        let mut n = v.split(' ').map(|x| x.parse::<u32>().unwrap_or(0));
+        let (major, minor) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+        major > 5 || (major == 5 && minor >= 1)
+    })
+}
+
+/// The real bash-preexec: $FERMA_TEST_BASH_PREEXEC, or the one of Homebrew
+/// (`brew install bash-preexec`); None where there is none.
+fn bash_preexec() -> Option<String> {
+    std::env::var("FERMA_TEST_BASH_PREEXEC")
+        .ok()
+        .into_iter()
+        .chain([
+            "/opt/homebrew/etc/profile.d/bash-preexec.sh".to_string(),
+            "/usr/local/etc/profile.d/bash-preexec.sh".to_string(),
+        ])
+        .find(|p| std::path::Path::new(p).exists())
 }
 
 /// As `bash_rows`, with this bash.
@@ -797,7 +817,9 @@ fn bash_rows_in(bash: &str, rc: &str) -> (String, Vec<(String, ferma_core::RowFl
     v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
     let mut m = Mirror::default();
     screen_until(&mut v, &mut m, "$");
-    for (keys, wait) in [(&b":\r"[..], "$ :"), (b"false\r", "$ false"), (b"\r", ""), (b"true\r", "$ true")] {
+    for (keys, wait) in
+        [(&b":\r"[..], "$ :"), (b"false\r", "$ false"), (b"\r", ""), (b"\x03", ""), (b"true\r", "$ true")]
+    {
         c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
         std::thread::sleep(Duration::from_millis(400));
         if !wait.is_empty() {
@@ -906,7 +928,43 @@ fn bash_5_marks_with_prompt_command_as_a_string_or_an_array() {
         let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
         assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rc}\n{text}\n{rows:?}");
         assert_eq!(of("$ true"), [p.union(done)], "{rc}\n{rows:?}");
-        assert!(of("$").iter().all(|&f| f == p), "an empty line ran nothing: {rc}\n{rows:?}");
+        assert!(
+            of("$").iter().chain(&of("$ ^C")).all(|&f| f == p),
+            "an empty line and Ctrl+C ran nothing: {rc}\n{rows:?}"
+        );
+    }
+}
+
+#[test]
+fn bash_5_marks_with_the_real_bash_preexec() {
+    // FR-HIS-8, ADR-0016 (review): bash-preexec makes PROMPT_COMMAND an array in bash 5.1 and
+    // later. Loaded before the eval, our prompt command never went into it, and a precmd
+    // function that sets PS1 after ours (starship) took A out of every prompt; loaded after
+    // it, an element appended later ran after ours and did the same.
+    let (Some(bash), Some(bp)) = (bash5(), bash_preexec()) else {
+        eprintln!("bash 5 or bash-preexec is not installed: their marks are not checked");
+        return;
+    };
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let eval = "eval \"$(cat SCRIPT)\"\n";
+    let source = format!("source {bp}\n");
+    let ps1 = "z() { PS1='$ '; }\n";
+    for rc in [
+        format!("PS1='$ '\n{source}{eval}"),
+        format!("PS1='$ '\n{eval}{source}"),
+        format!("PS1='$ '\n{source}{eval}{ps1}precmd_functions+=(z)\n"),
+        format!("PS1='$ '\n{source}{eval}{ps1}PROMPT_COMMAND+=(z)\n"),
+        format!("PS1='$ '\n{eval}{source}{ps1}PROMPT_COMMAND+=(z)\n"),
+        format!("PS1='$ '\ny() {{ :; }}\nPROMPT_COMMAND=(y)\n{eval}{source}"),
+    ] {
+        let (text, rows) = bash_rows_in(bash, &rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rc}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{rc}\n{rows:?}");
+        assert!(
+            of("$").iter().chain(&of("$ ^C")).all(|&f| f == p),
+            "an empty line and Ctrl+C ran nothing: {rc}\n{rows:?}"
+        );
     }
 }
 
