@@ -1386,6 +1386,83 @@ fn bash_marks_with_read_only_variables_odd_prompt_commands_posix_mode_and_a_logg
 }
 
 #[test]
+fn bash_keeps_a_debug_trap_of_the_user_when_sourced_and_its_lists_with_another_ifs() {
+    // FR-HIS-8, ADR-0016 (review): bash 4 and later take the DEBUG trap away while they read a
+    // file with source and keep a trap set inside it, so our line in ~/.bashrc, sourced from
+    // ~/.bash_profile, took the place of a trap of the user; a function sees no trap anyway
+    // without the trace attribute. With IFS of no space the lists of bash-preexec, checked
+    // through "${list[*]}", got our hooks again at every source.
+    let p = ferma_core::RowFlags::PROMPT;
+    let (done, failed) = (ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        for (trap, commands) in [("trap 'n=$((n+1))' DEBUG\n", false), ("", true)] {
+            let d = Daemon::start(&[]);
+            let inner = d.dir.join("inner");
+            let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+            std::fs::write(&inner, format!("PS1='$ '\neval \"$(cat {script})\"\n")).unwrap();
+            let path = d.dir.join("bashrc");
+            std::fs::write(&path, format!("{trap}source {}\n", inner.display())).unwrap();
+            let mut c = d.conn(ClientKind::Ctl);
+            let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+            let mut v = d.conn(ClientKind::Attach);
+            v.send(&Msg::Attach { session: id, cols: 80, rows: 30 }).unwrap();
+            let mut m = Mirror::default();
+            screen_until(&mut v, &mut m, "$");
+            for (n, line) in ["false", "true"].iter().enumerate() {
+                c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+                prompts_until(&mut v, &mut m, n + 2);
+            }
+            c.send(&Msg::Input { session: id, bytes: b"echo \"trap=[$(trap -p DEBUG)]\"\r" }).unwrap();
+            let text = screen_until(&mut v, &mut m, "\ntrap=[");
+            let rows: Vec<_> = (0..m.rows)
+                .map(|y| {
+                    (m.row_text(y).trim_end().to_string(), m.row_flags(y).intersection(ferma_core::RowFlags::MARKS))
+                })
+                .collect();
+            let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+            if commands {
+                // The first command of the tab too: the trap goes in at the first prompt.
+                assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
+                assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
+            } else {
+                assert!(
+                    text.contains("trap=[trap -- 'n=$((n+1))' DEBUG]"),
+                    "{bash}: the trap of the user stays\n{text}"
+                );
+                assert_eq!(of("$ false"), [p], "{bash}: prompts only, as with any trap of another program\n{rows:?}");
+            }
+        }
+    }
+    // IFS of no space, bash-preexec, the file sourced again: our hooks once each.
+    let Some(bp) = bash_preexec() else {
+        eprintln!("bash-preexec is not installed: its lists are not checked");
+        return;
+    };
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&path, format!("PS1='$ '\nIFS=$'\\n\\t'\nsource {bp}\nmyp() {{ :; }}\nprecmd_functions+=(myp)\neval \"$(cat {script})\"\n")).unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        for n in 0..2 {
+            c.send(&Msg::Input { session: id, bytes: format!("source {}\r", path.display()).as_bytes() }).unwrap();
+            prompts_until(&mut v, &mut m, n + 2);
+        }
+        let count = b"IFS=' '; echo \"ours=$(printf '%s\\n' \"${precmd_functions[@]}\" \"${preexec_functions[@]}\" | grep -c ^_ferma_)=\"\r";
+        c.send(&Msg::Input { session: id, bytes: count }).unwrap();
+        let text = screen_until(&mut v, &mut m, "\nours=");
+        assert!(text.contains("\nours=2="), "{bash}: _ferma_precmd and _ferma_preexec once each\n{text}");
+    }
+}
+
+#[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
     // ran our prompt command twice; a precmd function of bash-preexec added later (starship)
@@ -1406,11 +1483,11 @@ fn bash_marks_with_prompt_commands_added_in_every_way() {
 }
 
 /// A stand-in of bash-preexec as far as it matters here: installed at the first prompt by a
-/// line of PROMPT_COMMAND (a trap set in a sourced file goes when the file ends, in bash
-/// 3.2), which adds precmd and preexec to its lists and calls the precmd functions itself;
+/// line of PROMPT_COMMAND (in bash 3.2 a trap set in a sourced file goes when the file ends if
+/// there was one before it), which adds precmd and preexec to its lists and calls the precmd functions itself;
 /// its two prompt commands put back at the
 /// ends of PROMPT_COMMAND at every prompt; commands told only after its last one ran.
-const BASH_PREEXEC: &str = "bash_preexec_imported=defined\nprecmd_functions=()\npreexec_functions=()\n__bp_set() { return \"$1\"; }\n__bp_lines() {\n  local nl=$'\\n'\n  local rest=\"${PROMPT_COMMAND-}$nl\" line out=\"\"\n  while [[ -n \"$rest\" ]]; do\n    line=\"${rest%%\"$nl\"*}\"; rest=\"${rest#*\"$nl\"}\"\n    case \"$line\" in \"\"|__bp_precmd_invoke_cmd|__bp_interactive_mode|__bp_install) continue ;; esac\n    out=\"$out$line$nl\"\n  done\n  PROMPT_COMMAND=\"__bp_precmd_invoke_cmd$nl${out}__bp_interactive_mode\"\n}\n__bp_precmd_invoke_cmd() {\n  local s=$? f\n  __bp_ready=\n  for f in \"${precmd_functions[@]}\"; do\n    if builtin declare -F \"$f\" >/dev/null; then __bp_set $s; \"$f\"; fi\n  done\n  __bp_lines\n}\n__bp_interactive_mode() { __bp_ready=1; }\n__bp_preexec_invoke_exec() {\n  [[ -n \"${__bp_ready-}\" ]] || return 0\n  [[ \"$BASH_COMMAND\" == __bp_* || \"${FUNCNAME[1]-}\" == __bp_* ]] && return 0\n  __bp_ready=\n  local f\n  for f in \"${preexec_functions[@]}\"; do\n    if builtin declare -F \"$f\" >/dev/null; then \"$f\"; fi\n  done\n  return 0\n}\n# As bash-preexec: installed at the first prompt by a line of PROMPT_COMMAND (a trap set in a\n# sourced file goes when the file ends, in bash 3.2); it adds the functions precmd and\n# preexec to its lists, calls the precmd functions and turns its mode on itself.\n__bp_install() {\n  local s=$?\n  trap '__bp_preexec_invoke_exec' DEBUG\n  __bp_lines\n  precmd_functions+=(precmd)\n  preexec_functions+=(preexec)\n  __bp_set $s\n  __bp_precmd_invoke_cmd\n  __bp_interactive_mode\n}\ndeclare -ft __bp_install __bp_precmd_invoke_cmd\nPROMPT_COMMAND=\"${PROMPT_COMMAND:+$PROMPT_COMMAND$'\\n'}__bp_install\"\n";
+const BASH_PREEXEC: &str = "bash_preexec_imported=defined\nprecmd_functions=()\npreexec_functions=()\n__bp_set() { return \"$1\"; }\n__bp_lines() {\n  local nl=$'\\n'\n  local rest=\"${PROMPT_COMMAND-}$nl\" line out=\"\"\n  while [[ -n \"$rest\" ]]; do\n    line=\"${rest%%\"$nl\"*}\"; rest=\"${rest#*\"$nl\"}\"\n    case \"$line\" in \"\"|__bp_precmd_invoke_cmd|__bp_interactive_mode|__bp_install) continue ;; esac\n    out=\"$out$line$nl\"\n  done\n  PROMPT_COMMAND=\"__bp_precmd_invoke_cmd$nl${out}__bp_interactive_mode\"\n}\n__bp_precmd_invoke_cmd() {\n  local s=$? f\n  __bp_ready=\n  for f in \"${precmd_functions[@]}\"; do\n    if builtin declare -F \"$f\" >/dev/null; then __bp_set $s; \"$f\"; fi\n  done\n  __bp_lines\n}\n__bp_interactive_mode() { __bp_ready=1; }\n__bp_preexec_invoke_exec() {\n  [[ -n \"${__bp_ready-}\" ]] || return 0\n  [[ \"$BASH_COMMAND\" == __bp_* || \"${FUNCNAME[1]-}\" == __bp_* ]] && return 0\n  __bp_ready=\n  local f\n  for f in \"${preexec_functions[@]}\"; do\n    if builtin declare -F \"$f\" >/dev/null; then \"$f\"; fi\n  done\n  return 0\n}\n# As bash-preexec: installed at the first prompt by a line of PROMPT_COMMAND (in bash 3.2 a trap set in a\n# sourced file goes when the file ends if there was one before it); it adds the functions precmd and\n# preexec to its lists, calls the precmd functions and turns its mode on itself.\n__bp_install() {\n  local s=$?\n  trap '__bp_preexec_invoke_exec' DEBUG\n  __bp_lines\n  precmd_functions+=(precmd)\n  preexec_functions+=(preexec)\n  __bp_set $s\n  __bp_precmd_invoke_cmd\n  __bp_interactive_mode\n}\ndeclare -ft __bp_install __bp_precmd_invoke_cmd\nPROMPT_COMMAND=\"${PROMPT_COMMAND:+$PROMPT_COMMAND$'\\n'}__bp_install\"\n";
 
 #[test]
 fn bash_marks_with_set_u_names_like_ours_and_bash_preexec_loaded_after() {
