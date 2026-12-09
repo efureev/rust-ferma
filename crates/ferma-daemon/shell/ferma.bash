@@ -68,6 +68,14 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         _ferma_begin | _ferma_end | _ferma_ps1 | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
         "$_ferma_lb;"* | "$_ferma_le;"* | "$_ferma_lp;"*) line="${line#*;}" ;;
       esac
+      # Our last line after the commands of others on their line (_ferma_close).
+      case "$line" in
+        *";$_ferma_le") line="${line%";$_ferma_le"}" ;;
+        *"$_ferma_le") line="${line%"$_ferma_le"}" ;;
+      esac
+      case "$line" in
+        "" | " " | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
+      esac
       for tok in _ferma_begin _ferma_end _ferma_ps1; do
         s="$line"
         line=""
@@ -101,6 +109,35 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     done
     _ferma_joined="$_ferma_lb${t:+;$t}"
   }
+  # Our last line after the commands in _ferma_joined: on their line after a ; when that is
+  # one complete line, so that a hook put last there is followed by a ; as a program looking
+  # for ";hook;" (direnv, mise) expects; else on a line of its own. A line that may be open (a
+  # comment, a here document, a keyword or an operator at its end) gets a line break.
+  _ferma_close() {
+    local t="$_ferma_joined"
+    t="${t%"${t##*[![:space:]]}"}"
+    case "$t" in
+      *"$_ferma_nl"* | *"#"* | *"<<"* | *"&&" | *"||" | *"|" | *"\\" | *"{" | *"(" | *then | *do | *else | *elif | *in | *"!")
+        _ferma_joined="$t${_ferma_nl}$_ferma_le" ;;
+      *";") _ferma_joined="$t$_ferma_le" ;;
+      *"&") _ferma_joined="$t $_ferma_le" ;;
+      *) _ferma_joined="$t;$_ferma_le" ;;
+    esac
+  }
+  # Whether PROMPT_COMMAND as a string ends with our last line.
+  _ferma_ends() {
+    [[ "${1-}" == *"${_ferma_nl}$_ferma_le" || "${1-}" == *";$_ferma_le" || "${1-}" == *"& $_ferma_le" ]]
+  }
+  # An exported PROMPT_COMMAND would carry our commands into shells started from this one,
+  # which have not our functions: "command not found" at every prompt there. Asked when our
+  # lines are put in, which is seldom: declare -p is a subshell.
+  _ferma_unexport() {
+    local decl
+    decl="$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" || :
+    if [[ "${decl%% PROMPT_COMMAND*}" == *x* ]]; then
+      builtin export -n PROMPT_COMMAND
+    fi
+  }
   # Whether PROMPT_COMMAND starts with our first line.
   _ferma_starts() {
     [[ "${1-}" == "$_ferma_lb" || "${1-}" == "$_ferma_lb;"* || "${1-}" == "$_ferma_lb${_ferma_nl}"* ]]
@@ -109,7 +146,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # to install itself at the next prompt). Sourced again it leaves at once, and a PROMPT_COMMAND
   # set anew by the file has none of them: then our own lines.
   _ferma_bp_alive() {
-    [[ -n "${bash_preexec_imported-}" && ( "${PROMPT_COMMAND[*]-}" == *__bp_precmd_invoke_cmd* || "${PROMPT_COMMAND[*]-}" == *__bp_install* ) ]]
+    [[ -n "${bash_preexec_imported-}${__bp_imported-}" && ( "${PROMPT_COMMAND[*]-}" == *__bp_precmd_invoke_cmd* || "${PROMPT_COMMAND[*]-}" == *__bp_install* ) ]]
   }
   # Whether PROMPT_COMMAND is an array: without a subshell in bash 5.1 and later, where it
   # is asked at every prompt; with ${PROMPT_COMMAND+x} empty (unset, or an array without
@@ -183,15 +220,18 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         _ferma_ready=1
       else
         _ferma_to_array
+        _ferma_unexport
         _ferma_a
       fi
-    elif _ferma_starts "$pc" && [[ "$pc" == *"${_ferma_nl}$_ferma_le" ]]; then
+    elif _ferma_starts "$pc" && _ferma_ends "$pc"; then
       _ferma_a
       _ferma_ready=1
     else
       _ferma_others "$pc"
       _ferma_first "$_ferma_left"
-      PROMPT_COMMAND="$_ferma_joined${_ferma_nl}$_ferma_le"
+      _ferma_close
+      PROMPT_COMMAND="$_ferma_joined"
+      _ferma_unexport
       _ferma_a
     fi
     _ferma_ret $code
@@ -307,15 +347,22 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     _ferma_with_ps1
     _ferma_a
   }
+  # Our hooks in the lists of bash-preexec, once each: asked by what is in them, since a file
+  # sourced again may have set the lists anew (precmd_functions=(…)).
   _ferma_use_bp() {
-    if [[ -n "${_ferma_bp-}" ]]; then
+    _ferma_bp=1
+    if [[ " ${precmd_functions[*]-} " == *" _ferma_precmd "* ]]; then
+      if [[ " ${preexec_functions[*]-} " != *" _ferma_preexec "* ]]; then
+        preexec_functions+=(_ferma_preexec)
+      fi
       return 0
     fi
-    _ferma_bp=1
     # First: a slow precmd function before ours, cut by Ctrl+C, would leave the code to the pass
     # bash 5.3 makes again, where it is 130. bash-preexec sets $? again for each function.
     precmd_functions=(_ferma_precmd ${precmd_functions[@]+"${precmd_functions[@]}"})
-    preexec_functions+=(_ferma_preexec)
+    if [[ " ${preexec_functions[*]-} " != *" _ferma_preexec "* ]]; then
+      preexec_functions+=(_ferma_preexec)
+    fi
   }
   # Puts our commands in: at the eval, and again when the file that holds it is sourced anew
   # (source ~/.bashrc), which may have set PS1 and PROMPT_COMMAND anew and left no mark.
@@ -328,13 +375,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     if _ferma_is_array; then
       _ferma_array=1
     fi
-    # An exported PROMPT_COMMAND would carry our commands into shells started from this one,
-    # which have not our functions: "command not found" at every prompt there.
-    local decl
-    decl="$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" || :
-    if [[ "${decl%% PROMPT_COMMAND*}" == *x* ]]; then
-      builtin export -n PROMPT_COMMAND
-    fi
+    _ferma_unexport
     if _ferma_bp_alive; then
       _ferma_use_bp
     else
@@ -357,7 +398,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       else
         _ferma_others "${PROMPT_COMMAND-}"
         _ferma_first "$_ferma_left"
-        PROMPT_COMMAND="$_ferma_joined${_ferma_nl}$_ferma_le"
+        _ferma_close
+        PROMPT_COMMAND="$_ferma_joined"
       fi
     fi
     # A from the first prompt on, even if PROMPT_COMMAND is set anew after the eval and our

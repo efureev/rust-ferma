@@ -45,7 +45,8 @@ Ferma runs on Macs with Apple Silicon and macOS 14 or newer.
    `shasum -a 256 -c Ferma-<version>.zip.sha256`.
 3. `fermactl` (sessions from the command line, agent hooks, the bash line of command marks) is inside the app. In the
    tabs of Ferma it is found by name (versions after 0.1.9). To call it from other terminals, or in 0.1.9, add this
-   line to `~/.zshrc` (for bash, to `~/.bashrc`):
+   line to `~/.zshrc` (for bash, to `~/.bash_profile`: bash on macOS opens as a login shell and reads it, not
+   `~/.bashrc`):
 
    ```sh
    export PATH="$PATH:/Applications/Ferma.app/Contents/MacOS"

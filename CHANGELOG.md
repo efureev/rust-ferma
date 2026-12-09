@@ -31,8 +31,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - bash: `mkdir d && cd "$_"` works again, the mark trap no longer spoils `$_`; loops typed at the prompt run 3–5 times
   faster; sourcing `~/.bashrc` again with `PROMPT_COMMAND` set anew no longer takes the marks away nor leaves the `source`
   itself running for ever (with bash-preexec, which stops working when loaded again, bash 3.2 keeps marks on prompts).
-- bash with an exported `PROMPT_COMMAND`: shells started from a tab no longer say "_ferma_begin: command not found" at
-  every prompt.
+- bash with an exported `PROMPT_COMMAND` (before the integration line or after it): shells started from a tab no
+  longer say "_ferma_begin: command not found" at every prompt.
+- bash-preexec: sourcing `~/.bashrc` again with `precmd_functions` set anew no longer takes the marks away; version 0.4
+  is known, and its preexec in bash 3.2 runs before the command again. A direnv hook sourced before the integration
+  line is no longer doubled when the file is sourced again.
 
 ## [0.1.9] — 2026-12-09
 

@@ -45,7 +45,8 @@ Ferma работает на Mac с Apple Silicon и macOS 14 или новее.
    выполните `shasum -a 256 -c Ferma-<версия>.zip.sha256`.
 3. `fermactl` (сессии из командной строки, хуки агентов, строка меток команд для bash) лежит внутри приложения. Во
    вкладках Ferma он находится по имени (версии после 0.1.9). Чтобы вызывать его из других терминалов или в 0.1.9,
-   добавьте в `~/.zshrc` (для bash — в `~/.bashrc`) строку:
+   добавьте в `~/.zshrc` (для bash — в `~/.bash_profile`: bash в macOS открывается как login-шелл и читает его, а не
+   `~/.bashrc`) строку:
 
    ```sh
    export PATH="$PATH:/Applications/Ferma.app/Contents/MacOS"

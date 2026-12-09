@@ -53,7 +53,7 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   itself), else from a DEBUG trap of its own and two prompt commands on the first and last lines of
   `PROMPT_COMMAND`, between which the trap stays quiet; in bash 5.1 and later with an array, at the start of its first
   element and as its last one. Our first line is joined to the commands of others after it by `;`: programs that put
-  their hook first with a `;` (direnv, mise, starship) look for `;hook;` and would add it again at every source of
+  their hook first with a `;` (direnv, mise) look for `;hook;` and would add it again at every source of
   their file. If PROMPT_COMMAND is set anew after the integration line, none of our commands are in it, but A is in
   `PS1` from the integration on: prompts are marked. Our lines have the form `_ferma_begin && _ferma_pass`: the code of the command reaches the prompt
   commands after them, and an ERR trap of the user does not go off on the first command of an `&&` list (with a plain
@@ -81,7 +81,11 @@ empty line comes out as a "command that went well". C from `PS0` (bash 4.4 and l
 solve it; that is work of its own. In bash 3.2 the DEBUG trap spoils `PIPESTATUS`, as bash-preexec's does; prompt commands after our line, in any bash,
 see the `PIPESTATUS` of our line: `$?` is handed on, `PIPESTATUS` is not (it could go into `BP_PIPESTATUS`, which
 starship reads, but that name is someone else's). With no commands of bash-preexec in `PROMPT_COMMAND` (sourced again,
-it left at once, and the file set `PROMPT_COMMAND` anew) our own lines work. The trap checks
+it left at once, and the file set `PROMPT_COMMAND` anew) our own lines work. When the prompt commands of others are
+one complete line, our last command goes on it after a `;`, else a direnv hook sourced before the integration line
+would stand before a line break and not be found. The lists of bash-preexec are checked by what is in them: a file
+sourced again may have set them anew. bash-preexec 0.4 is known by `__bp_imported`. `PROMPT_COMMAND` set anew at the
+command line takes our commands out: that command gets no result, and only prompts are marked after it. The trap checks
 `_ferma_ready` in its own line and hands `$_` to the function: a loop typed at the prompt calls no function after its
 first command, and `$_` after the trap is what it was. A loop of 20,000 `:` commands in an interactive shell: bash 3.2
 0.09 s (0.46–0.62 s before, 0.015 s without Ferma), bash 5.3 0.10 s (0.35 s before). Sourcing the file with the

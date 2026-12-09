@@ -234,7 +234,8 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
   `[0]`, not `[1 0]`; prompt commands after our line (the pipestatus module of starship and the like) see, in any bash,
   the `PIPESTATUS` of our line, not of the typed command: we hand `$?` on, but `PIPESTATUS` cannot be handed on; after a
   file that loads bash-preexec is sourced again, bash-preexec itself stops working, and in bash 3.2 only prompts stay
-  marked; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
+  marked; `PROMPT_COMMAND` set anew at the command line takes our commands out: that command gets no result, and only
+  prompts are marked after it (sourcing the file with the integration line again helps); in bash before 5.1 with `PROMPT_COMMAND` as an array only the
   prompts are marked;
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked.
