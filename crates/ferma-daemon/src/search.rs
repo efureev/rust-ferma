@@ -23,6 +23,8 @@ enum Batch {
 
 pub struct Search {
     pub session: u32,
+    /// The window's number of the query; every answer carries it.
+    pub id: u32,
     stop: Arc<AtomicBool>,
     rx: mpsc::Receiver<Batch>,
     /// Newest first.
@@ -36,20 +38,22 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn start(session: u32, source: Source, needle: Needle, wake: Arc<dyn Fn() + Send + Sync>) -> Search {
+    pub fn start(session: u32, id: u32, source: Source, needle: Needle, wake: Arc<dyn Fn() + Send + Sync>) -> Search {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::channel();
         let flag = stop.clone();
         let spawned = std::thread::Builder::new().name("ferma-search".into()).spawn(move || {
-            let (mut acc, mut more, mut last) = (Vec::new(), 0u64, Instant::now());
+            // The first matches go at once (the newest rows, what the window shows): the view
+            // goes to the nearest without waiting for the whole history.
+            let (mut acc, mut more, mut last) = (Vec::new(), 0u64, None::<Instant>);
             source.scan(&needle, KEEP, &flag, &mut |hits, counted| {
                 // Newest first: blocks come newest first, their matches oldest first.
                 acc.extend(hits.iter().rev());
                 more += counted;
-                if last.elapsed() >= BATCH {
+                if last.is_none_or(|t| t.elapsed() >= BATCH) {
                     let _ = tx.send(Batch::Hits(std::mem::take(&mut acc), std::mem::take(&mut more)));
                     wake();
-                    last = Instant::now();
+                    last = Some(Instant::now());
                 }
             });
             if !acc.is_empty() || more > 0 {
@@ -59,7 +63,7 @@ impl Search {
             wake();
         });
         let done = spawned.is_err();
-        Search { session, stop, rx, hits: Vec::new(), total: 0, done, current: None, told: None, told_at: None }
+        Search { session, id, stop, rx, hits: Vec::new(), total: 0, done, current: None, told: None, told_at: None }
     }
 
     /// Takes what the thread found.
@@ -126,6 +130,7 @@ mod tests {
         let hits = rows.iter().map(|&row| Hit { row, col: 0, len: 1 }).collect();
         Search {
             session: 1,
+            id: 1,
             stop: Arc::new(AtomicBool::new(false)),
             rx,
             hits,

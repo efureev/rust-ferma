@@ -26,6 +26,9 @@ pub struct Needle {
 impl Needle {
     /// None for an empty query.
     pub fn new(query: &str) -> Option<Needle> {
+        // One line of text: control characters (a newline pasted in) are no part of it.
+        let query: String = query.chars().filter(|c| !c.is_control()).collect();
+        let query = query.as_str();
         if query.is_empty() {
             return None;
         }
@@ -72,6 +75,26 @@ impl Needle {
     /// a match, with no characters to compare.
     pub fn piece_is_all(&self) -> bool {
         self.piece().len() == self.chars.iter().map(|c| c.len_utf8()).sum::<usize>()
+    }
+
+    /// Every character a line can hold the query's first one as: the first character
+    /// itself, and when case is ignored every character whose lower case begins with its
+    /// lower case (ß and ẞ, å and the Ångström sign Å). Worked out on demand: a pass over the
+    /// code points that have case.
+    pub fn first_forms(&self) -> Vec<Vec<u8>> {
+        let mut out = self.firsts.clone();
+        if let (true, Some(&q)) = (self.fold, self.chars.first()) {
+            for c in (0u32..=0x1_e943).filter_map(char::from_u32) {
+                if c.to_lowercase().next() == Some(q) {
+                    let mut b = [0u8; 4];
+                    let s = c.encode_utf8(&mut b).as_bytes().to_vec();
+                    if !out.contains(&s) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The query as compared: lower case when case is ignored.
@@ -202,6 +225,9 @@ pub fn fold_bytes(bytes: &[u8], fold: bool, out: &mut Vec<u8>) {
 /// a frame hold rows) with their cells, appended to `out`.
 pub fn row_chars(bytes: &[u8], out: &mut Vec<(char, u8)>) {
     let mut i = 0;
+    // After a zero-width joiner the next character joins the cell before, as the terminal
+    // prints it (a family emoji is one cell of two columns).
+    let mut join = false;
     while i < bytes.len() {
         let b = bytes[i];
         if b == 0x1b && i + 1 < bytes.len() {
@@ -236,7 +262,10 @@ pub fn row_chars(bytes: &[u8], out: &mut Vec<(char, u8)>) {
         };
         let c = bytes.get(i..i + len).and_then(|s| std::str::from_utf8(s).ok()).and_then(|s| s.chars().next());
         match c {
-            Some(c) => out.push((c, cells(c))),
+            Some(c) => {
+                out.push((c, if join { 0 } else { cells(c) }));
+                join = c == '\u{200D}';
+            }
             None => {
                 i += 1;
                 continue;
@@ -296,6 +325,23 @@ mod tests {
         let mut out = Vec::new();
         fold_bytes("ПРИВЕТ Ёлка \x1b[31mWORLD\x1b[0m".as_bytes(), true, &mut out);
         assert_eq!(String::from_utf8(out).unwrap(), "привет ёлка world");
+    }
+
+    #[test]
+    fn every_case_of_the_first_character_is_looked_for() {
+        let forms = Needle::new("ß").unwrap().first_forms();
+        assert!(forms.contains(&"ẞ".as_bytes().to_vec()), "the capital sharp s");
+        let forms = Needle::new("å").unwrap().first_forms();
+        assert!(forms.contains(&"\u{212B}".as_bytes().to_vec()), "the Ångström sign");
+        assert!(Needle::new("a\nb").unwrap().chars() == ['a', 'b'], "no newline in a query");
+    }
+
+    #[test]
+    fn a_joined_emoji_takes_the_cells_of_its_first_character() {
+        let mut out = Vec::new();
+        row_chars("a👨\u{200D}👩\u{200D}👧b".as_bytes(), &mut out);
+        let cells: u32 = out.iter().map(|c| c.1 as u32).sum();
+        assert_eq!(cells, 4, "a, the family in two cells, b");
     }
 
     #[test]

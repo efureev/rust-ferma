@@ -223,7 +223,7 @@ pub fn seen() -> Vec<Seen> {
                         .map(|y| s.mirror.row_flags(y).intersection(ferma_core::RowFlags::MARKS).raw())
                         .collect(),
                     tip: a.view.as_ref().and_then(|v| v.toolTip()).map(|t| t.to_string()),
-                    find: a.find.as_ref().map(|f| (f.text.clone(), f.label(), f.focused)),
+                    find: a.find.as_ref().map(|f| (f.text.clone(), f.label.clone(), f.focused)),
                     found: a.find_spans.iter().map(|s| (s.y, s.from, s.to, s.current)).collect(),
                 }
             })
@@ -882,8 +882,9 @@ pub struct App {
     find: Option<crate::find::Find>,
     find_spans: Vec<crate::find::Span>,
     find_scratch: crate::find::Scratch,
-    find_label: String,
     find_last: String,
+    /// The number of the last query sent (Search carries it, answers too).
+    find_seq: u32,
     /// Paste bytes not sent yet (FR-IN-6).
     paste: keys::PasteQueue,
     /// Size of the mirror we last answered with a Resize (no storms).
@@ -1001,8 +1002,8 @@ impl App {
             find: None,
             find_spans: Vec::new(),
             find_scratch: crate::find::Scratch::default(),
-            find_label: String::new(),
             find_last: String::new(),
+            find_seq: 0,
             paste: keys::PasteQueue::default(),
             answered_size: None,
             settings: None,
@@ -1103,6 +1104,8 @@ impl App {
             self.sent_size = None;
             self.answered_size = None;
             self.send(&Msg::WindowAttach { window: self.window_id, adopt: 0, cols, rows });
+            // FR-HIS-6: a new fermad knows no search of this window: the query again.
+            self.find_again();
         } else if self.window.is_some() && self.window_id != 0 && self.tab_count() > 0 {
             // A hidden window binds its tab group again, without its screen: fermad tells it
             // the states of its tabs (FR-TAB-13, FR-AG-9), as before the connection broke.
@@ -1379,26 +1382,31 @@ impl App {
         let Some(layer) = self.layer.clone() else { return };
         // While blinking the cursor lives in its own layer (NFR-IDLE-2); IME text drawn
         // at the cursor keeps it in the frame.
-        let layered = self.blinking() && self.marked.is_empty();
+        // While typing goes into the find bar the terminal's cursor stands still in the frame.
+        let layered = self.blinking() && self.marked.is_empty() && !self.find.as_ref().is_some_and(|f| f.focused);
         let shared = std::sync::Arc::clone(&self.shared);
         let mut guard = shared.lock().unwrap();
         let owed = std::mem::take(&mut guard.screen_pending);
         let s = &*guard;
         // FR-HIS-6: the bar goes with the tab it searched; its marks are worked out here, only
         // while it is open.
-        if self.find.as_ref().is_some_and(|f| f.session != s.active) {
-            self.find = None;
+        if self.find.as_ref().is_some_and(|f| f.session != s.active)
+            && let Some(f) = self.find.take()
+        {
+            // fermad moved the tab (closed, to another window): the query is kept for Cmd+F.
+            self.find_last = f.text;
         }
         self.find_spans.clear();
-        if let Some(f) = &self.find {
-            if let Some(n) = &f.needle
-                && s.mirror.session == f.session
-            {
-                crate::find::visible(&s.mirror, n, f.current, &mut self.find_scratch, &mut self.find_spans);
-            }
-            self.find_label = f.label();
+        if let Some(f) = &self.find
+            && let Some(n) = &f.needle
+            && s.mirror.session == f.session
+        {
+            crate::find::visible(&s.mirror, n, f.current, &mut self.find_scratch, &mut self.find_spans);
         }
-        let find_marked = if self.find.as_ref().is_some_and(|f| f.focused) { self.marked.as_str() } else { "" };
+        // While typing goes into the bar, IME text shows there, and the terminal's cursor is
+        // drawn as in a window without focus.
+        let in_bar = self.find.as_ref().is_some_and(|f| f.focused);
+        let find_marked = if in_bar { self.marked.as_str() } else { "" };
         let frame = Frame {
             mirror: &s.mirror,
             theme: &self.theme,
@@ -1407,9 +1415,9 @@ impl App {
             active: s.active,
             hover_tab: self.hover_tab,
             selection: self.selection,
-            focused: self.focused,
+            focused: self.focused && !in_bar,
             cursor_on: !layered && !self.blink_off,
-            marked: &self.marked,
+            marked: if in_bar { "" } else { &self.marked },
             banner: self.banners.shown(),
             renaming: self.renaming.as_ref().map(|e| (e.id, e.text.as_str(), e.selected)),
             link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
@@ -1419,7 +1427,7 @@ impl App {
                 text: &f.text,
                 marked: find_marked,
                 focused: f.focused,
-                label: &self.find_label,
+                label: &f.label,
                 spans: &self.find_spans,
             }),
         };
@@ -1500,25 +1508,31 @@ impl App {
                     self.show_command_tip(exit, millis);
                 }
                 Note::CommandIs { .. } => {}
-                Note::SearchFound { session, total, done } => {
-                    if let Some(f) = self.find.as_mut().filter(|f| f.session == session && f.needle.is_some()) {
+                Note::SearchFound { session, id, total, done } => {
+                    if let Some(f) =
+                        self.find.as_mut().filter(|f| f.session == session && f.id == id && f.needle.is_some())
+                    {
                         f.total = total;
                         f.done = done;
+                        f.relabel();
                         // As you type: the view goes to the nearest match once.
                         let first = total > 0 && !f.stepped && f.current.is_none();
                         if first {
                             f.stepped = true;
-                            self.send(&Msg::SearchStep { session, up: true });
+                            self.send(&Msg::SearchStep { session, id, up: true });
                         }
                         visual = true;
                     }
                 }
-                Note::SearchHit { session, row, col, len, index, total } => {
-                    if let Some(f) = self.find.as_mut().filter(|f| f.session == session && f.needle.is_some()) {
+                Note::SearchHit { session, id, row, col, len, index, total } => {
+                    if let Some(f) =
+                        self.find.as_mut().filter(|f| f.session == session && f.id == id && f.needle.is_some())
+                    {
                         f.total = f.total.max(total);
                         if index > 0 {
                             f.current = Some(crate::find::Current { row, col, len, index });
                         }
+                        f.relabel();
                         visual = true;
                     }
                 }
@@ -1916,6 +1930,14 @@ impl App {
             return KeyOutcome::Handled;
         }
         let flags = modifier_flags(e);
+        // FR-HIS-6: Cmd+Backspace clears the find bar's query, as in a text field.
+        if flags.contains(NSEventModifierFlags::Command)
+            && e.keyCode() == 51
+            && self.find.as_ref().is_some_and(|f| f.focused)
+        {
+            self.find_set(String::new());
+            return KeyOutcome::Handled;
+        }
         if flags.contains(NSEventModifierFlags::Command) {
             // Cmd+Home/End and Cmd+PgUp/PgDn move through the history (FR-HIS-1).
             let page = self.layout.rows.saturating_sub(1).max(1) as i64;
@@ -3048,7 +3070,7 @@ impl App {
         // elsewhere leaves typing to the program and the marks on.
         if let Some(f) = self.find.as_mut() {
             let at = draw::find_layout(self.layout.cols);
-            if row == 0 && col >= at.x0 {
+            if let Some(at) = at.filter(|at| row == 0 && col >= at.x0) {
                 if kind == MouseKind::Down {
                     match col {
                         c if c == at.up => self.find_step(true),
@@ -3347,25 +3369,42 @@ impl App {
         match self.find.as_mut() {
             Some(f) if f.session == session => f.focused = true,
             _ => {
+                self.find = Some(crate::find::Find::new(session, String::new()));
                 let text = self.find_last.clone();
-                self.find = Some(crate::find::Find::new(session, text.clone()));
-                if !text.is_empty() {
-                    self.send(&Msg::Search { session, query: &text });
-                }
+                self.find_send(text);
             }
         }
         self.redraw(false);
     }
 
+    /// The query to fermad under a new number: what was found for the last one goes.
+    fn find_send(&mut self, text: String) {
+        self.find_seq = self.find_seq.wrapping_add(1);
+        let id = self.find_seq;
+        let Some(f) = self.find.as_mut() else { return };
+        let had = f.needle.is_some();
+        f.set_text(text);
+        f.id = id;
+        let (session, query) = (f.session, f.text.clone());
+        // An empty query after an empty one has nothing to end in fermad.
+        if had || !query.is_empty() {
+            self.send(&Msg::Search { session, id, query: &query });
+        }
+    }
+
+    /// After a reconnect: the open bar's query again (fermad may be a new one).
+    fn find_again(&mut self) {
+        if let Some(text) = self.find.as_ref().map(|f| f.text.clone()) {
+            self.find_send(text);
+        }
+    }
+
     /// A new query: fermad searches the whole history again (the last search stops).
     fn find_set(&mut self, text: String) {
-        let Some(f) = self.find.as_mut() else { return };
-        if f.text == text {
+        if self.find.as_ref().is_none_or(|f| f.text == text) {
             return;
         }
-        f.set_text(text);
-        let (session, query) = (f.session, f.text.clone());
-        self.send(&Msg::Search { session, query: &query });
+        self.find_send(text);
         self.redraw(false);
     }
 
@@ -3374,11 +3413,11 @@ impl App {
         match &self.find {
             None => self.find_open(),
             Some(f) if f.needle.is_some() => {
-                let session = f.session;
+                let (session, id) = (f.session, f.id);
                 if let Some(f) = self.find.as_mut() {
                     f.stepped = true;
                 }
-                self.send(&Msg::SearchStep { session, up });
+                self.send(&Msg::SearchStep { session, id, up });
             }
             Some(_) => {}
         }
@@ -3388,7 +3427,8 @@ impl App {
     pub fn find_close(&mut self) {
         let Some(f) = self.find.take() else { return };
         if !f.text.is_empty() {
-            self.send(&Msg::Search { session: f.session, query: "" });
+            self.find_seq = self.find_seq.wrapping_add(1);
+            self.send(&Msg::Search { session: f.session, id: self.find_seq, query: "" });
         }
         self.find_last = f.text;
         self.marked.clear();

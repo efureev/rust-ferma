@@ -150,7 +150,7 @@ pub struct FindBar<'a> {
 }
 
 /// Where the find bar is in the top row of a grid of `cols` cells: its first column and
-/// the columns of its buttons (previous match, next, close).
+/// the columns of its buttons (previous match, next, close); None in a window too narrow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FindLayout {
     pub x0: usize,
@@ -159,9 +159,13 @@ pub struct FindLayout {
     pub close: usize,
 }
 
-pub fn find_layout(cols: usize) -> FindLayout {
+pub fn find_layout(cols: usize) -> Option<FindLayout> {
+    // Narrower than this the bar does not fit: it is not drawn and takes no clicks.
+    if cols < 24 {
+        return None;
+    }
     let w = cols.min(48);
-    FindLayout { x0: cols - w, up: cols.saturating_sub(6), down: cols.saturating_sub(4), close: cols.saturating_sub(2) }
+    Some(FindLayout { x0: cols - w, up: cols - 6, down: cols - 4, close: cols - 2 })
 }
 
 /// FR-TAB-13: the sessions of hidden windows (kept in the background), at the right end
@@ -579,7 +583,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     // The row under a message is not drawn: its text would show through the message.
     let covered = f.banner.map(|_| l.rows.saturating_sub(1));
     // FR-HIS-6: the cells under the find bar are not drawn (it is drawn over them).
-    let bar_x0 = f.find.map_or(usize::MAX, |_| find_layout(l.cols).x0);
+    let bar_x0 = f.find.and_then(|_| find_layout(l.cols)).map_or(usize::MAX, |b| b.x0);
     let spans = f.find.map_or(&[][..], |b| b.spans);
     for y in 0..rows {
         if covered == Some(y) {
@@ -588,50 +592,38 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         let abs = m.abs_row(y);
         let row = m.row(y);
         let cols = if y == 0 { cols.min(bar_x0) } else { cols };
-        // Matches on this row: a binary search, then a look at a few spans per cell.
-        // Without a find bar nothing is looked at.
+        // Matches on this row: a binary search, then a look at a few spans per cell. A row
+        // without matches (every row while the find bar is closed) is drawn as before it.
         let found = if spans.is_empty() {
             spans
         } else {
             &spans[spans.partition_point(|s| s.y < y)..spans.partition_point(|s| s.y <= y)]
         };
-        let found_at = |x: usize| {
-            if found.is_empty() {
-                return None;
-            }
-            found.iter().find(|s| s.from <= x && x < s.to).map(|s| s.current)
+        let found_at = |x: usize| found.iter().find(|s| s.from <= x && x < s.to).map(|s| s.current);
+        let ground = |x: usize| {
+            let (_, bg) = t.cell_colors(&m.style(row[x]));
+            if f.selection.is_some_and(|s| s.contains(abs, x)) { t.selection } else { bg }
         };
-        // Backgrounds as runs of one colour.
-        let mut x = 0;
-        while x < cols {
-            let bg_at = |x: usize| {
-                let (_, bg) = t.cell_colors(&m.style(row[x]));
-                if f.selection.is_some_and(|s| s.contains(abs, x)) {
-                    t.selection
-                } else {
-                    match found_at(x) {
-                        Some(true) => t.found_current,
-                        Some(false) => t.found,
-                        None => bg,
-                    }
-                }
+        if found.is_empty() {
+            backgrounds(r, y, cols, ground, t.background);
+        } else {
+            let marked = |x: usize| match found_at(x) {
+                _ if f.selection.is_some_and(|s| s.contains(abs, x)) => t.selection,
+                Some(true) => t.found_current,
+                Some(false) => t.found,
+                None => ground(x),
             };
-            let bg = bg_at(x);
-            let start = x;
-            while x < cols && bg_at(x) == bg {
-                x += 1;
-            }
-            if bg != t.background {
-                r.fill_cells(start, y, x - start, bg);
-            }
+            backgrounds(r, y, cols, marked, t.background);
         }
-        for (x, &cell) in row.iter().enumerate().take(cols) {
-            if cell.kind() == CellKind::WideTail {
-                continue;
-            }
+        let marking = !found.is_empty();
+        // The text; the current match's cells take its colour. Rows without it (all but one or
+        // two) go through a loop with no look at the matches.
+        let current: Option<(usize, usize)> =
+            if marking { found.iter().find(|s| s.current).map(|s| (s.from, s.to)) } else { None };
+        let mut cell_text = |r: &mut Renderer, x: usize, cell: ferma_core::Cell, in_current: bool| {
             let st = m.style(cell);
             let (fg, _) = t.cell_colors(&st);
-            let fg = if found_at(x) == Some(true) { t.found_text } else { fg };
+            let fg = if in_current { t.found_text } else { fg };
             if !cell.is_empty() {
                 text.clear();
                 m.text(cell, &mut text);
@@ -650,6 +642,22 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
             }
             if st.attrs.contains(Attrs::STRIKE) {
                 r.line_cells(x, y, width, true, fg);
+            }
+        };
+        match current {
+            None => {
+                for (x, &cell) in row.iter().enumerate().take(cols) {
+                    if cell.kind() != CellKind::WideTail {
+                        cell_text(r, x, cell, false);
+                    }
+                }
+            }
+            Some((a, b)) => {
+                for (x, &cell) in row.iter().enumerate().take(cols) {
+                    if cell.kind() != CellKind::WideTail {
+                        cell_text(r, x, cell, x >= a && x < b);
+                    }
+                }
             }
         }
         // FR-IN-11: the link under the pointer while Cmd is held; rows without it pay one check.
@@ -745,57 +753,84 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     }
 }
 
+/// Cell backgrounds of row `y` as runs of one colour; `ground` (the window's) is not drawn.
+#[inline]
+fn backgrounds(r: &mut Renderer, y: usize, cols: usize, bg_at: impl Fn(usize) -> Rgba, ground: Rgba) {
+    let mut x = 0;
+    while x < cols {
+        let bg = bg_at(x);
+        let start = x;
+        while x < cols && bg_at(x) == bg {
+            x += 1;
+        }
+        if bg != ground {
+            r.fill_cells(start, y, x - start, bg);
+        }
+    }
+}
+
 /// FR-HIS-6: the find bar in the top right of the grid: the query (a bar cursor while typing
 /// goes into it), what was found, and the buttons previous, next and close.
 fn draw_find_bar(r: &mut Renderer, f: &Frame<'_>, bar: &FindBar<'_>) {
     let t = f.theme;
     let cols = f.layout.cols;
-    let at = find_layout(cols);
-    let w = cols - at.x0;
-    if w < 12 {
-        return;
-    }
-    r.fill_cells(at.x0, 0, w, t.bar_active);
+    let Some(at) = find_layout(cols) else { return };
+    r.fill_cells(at.x0, 0, cols - at.x0, t.bar_active);
     // A line down its left edge, as between tabs.
-    let (x, y) = (at.x0 as f32 * f.layout.cell_w, 0.0);
-    r.fill_px(x, y, 1.0, f.layout.cell_h, t.bar_dim);
+    r.fill_px(at.x0 as f32 * f.layout.cell_w, 0.0, 1.0, f.layout.cell_h, t.bar_dim);
     let mut b = [0u8; 4];
-    // The label and the buttons from the right; the query takes what is left.
-    let label_w = bar.label.chars().count();
-    let label_x = at.up.saturating_sub(1 + label_w);
-    for (i, ch) in bar.label.chars().enumerate() {
-        r.text(label_x + i, 0, ch.encode_utf8(&mut b), 0, t.bar_dim);
-    }
     for (x, mark) in [(at.up, "↑"), (at.down, "↓"), (at.close, "×")] {
         r.text(x, 0, mark, 0, t.bar_text);
     }
-    let room = label_x.saturating_sub(at.x0 + 2);
-    // Drawn character by character: no strings built per frame.
-    let typed = || bar.text.chars().chain(bar.marked.chars());
-    let (n_text, n) = (bar.text.chars().count(), typed().count());
-    if n == 0 && !bar.focused {
-        return;
-    }
-    if n == 0 {
-        for (i, ch) in "Find in history".chars().take(room).enumerate() {
-            r.text(at.x0 + 2 + i, 0, ch.encode_utf8(&mut b), 0, t.bar_dim);
+    // The label from the right, when the query keeps 8 cells; the query takes what is left.
+    let first = at.x0 + 1;
+    let label_w = bar.label.chars().count();
+    let label_x = at.up.saturating_sub(1 + label_w);
+    let with_label = label_x >= first + 8;
+    if with_label {
+        for (i, ch) in bar.label.chars().enumerate() {
+            r.text(label_x + i, 0, ch.encode_utf8(&mut b), 0, t.bar_dim);
         }
     }
-    // The end of a long query shows, as in a text field.
-    let skip = (n + 1).saturating_sub(room);
-    let mut x = at.x0 + 1;
-    for (i, ch) in typed().enumerate().skip(skip) {
-        if x >= at.x0 + 1 + room {
+    let end = if with_label { label_x - 1 } else { at.up - 1 };
+    let room = end.saturating_sub(first);
+    // Drawn character by character, wide ones in two cells: no strings built per frame.
+    let typed = || bar.text.chars().chain(bar.marked.chars());
+    let n_text = bar.text.chars().count();
+    let cells_of = |ch: char| ferma_core::find::cells(ch) as usize;
+    let total: usize = typed().map(cells_of).sum();
+    if total == 0 {
+        if bar.focused {
+            for (i, ch) in "Find in history".chars().take(room.saturating_sub(1)).enumerate() {
+                r.text(first + 1 + i, 0, ch.encode_utf8(&mut b), 0, t.bar_dim);
+            }
+            r.text(first, 0, "▏", 0, t.cursor);
+        }
+        return;
+    }
+    // The end of a long query shows, as in a text field: the cells before it are skipped.
+    let mut skip = (total + 1).saturating_sub(room);
+    let mut x = first;
+    for (i, ch) in typed().enumerate() {
+        let w = cells_of(ch);
+        if skip > 0 {
+            skip = skip.saturating_sub(w.max(1));
+            continue;
+        }
+        if w == 0 {
+            continue;
+        }
+        if x + w > end {
             break;
         }
         r.text(x, 0, ch.encode_utf8(&mut b), 0, t.bar_text);
         // IME composition, underlined.
         if i >= n_text {
-            r.line_cells(x, 0, 1, false, t.bar_text);
+            r.line_cells(x, 0, w, false, t.bar_text);
         }
-        x += 1;
+        x += w;
     }
-    if bar.focused && x < at.x0 + 1 + room + 1 {
+    if bar.focused && x < end {
         r.text(x, 0, "▏", 0, t.cursor);
     }
 }

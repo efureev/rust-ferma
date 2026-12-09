@@ -21,6 +21,8 @@ pub struct Current {
 #[derive(Clone, Debug)]
 pub struct Find {
     pub session: u32,
+    /// The number of the query sent to fermad; answers to older ones are dropped.
+    pub id: u32,
     pub text: String,
     /// Typing goes into the bar (else to the program, the marks staying).
     pub focused: bool,
@@ -30,12 +32,15 @@ pub struct Find {
     pub current: Option<Current>,
     /// The first step of this query was asked: the view goes to the nearest match once.
     pub stepped: bool,
+    /// What the bar says, made again when what it tells changes (not per frame).
+    pub label: String,
 }
 
 impl Find {
     pub fn new(session: u32, text: String) -> Find {
         let mut f = Find {
             session,
+            id: 0,
             text: String::new(),
             focused: true,
             needle: None,
@@ -43,6 +48,7 @@ impl Find {
             done: false,
             current: None,
             stepped: false,
+            label: String::new(),
         };
         f.set_text(text);
         f
@@ -56,10 +62,16 @@ impl Find {
         self.done = false;
         self.current = None;
         self.stepped = false;
+        self.relabel();
+    }
+
+    /// The label again, after the count or the current match changed.
+    pub fn relabel(&mut self) {
+        self.label = self.what();
     }
 
     /// What the bar says after the query.
-    pub fn label(&self) -> String {
+    fn what(&self) -> String {
         if self.needle.is_none() {
             return String::new();
         }
@@ -241,16 +253,19 @@ mod tests {
     #[test]
     fn the_bar_says_how_many_and_which() {
         let mut f = Find::new(1, "err".into());
-        assert_eq!(f.label(), "Searching…");
+        assert_eq!(f.label, "Searching…");
         f.total = 1234567;
-        assert_eq!(f.label(), "1,234,567+ found");
+        f.relabel();
+        assert_eq!(f.label, "1,234,567+ found");
         f.done = true;
         f.current = Some(Current { row: 1, col: 0, len: 3, index: 3 });
-        assert_eq!(f.label(), "3 of 1,234,567");
+        f.relabel();
+        assert_eq!(f.label, "3 of 1,234,567");
         f.set_text(String::new());
-        assert_eq!(f.label(), "");
+        assert_eq!(f.label, "");
         let mut f = Find::new(1, "x".into());
         f.done = true;
-        assert_eq!(f.label(), "No matches");
+        f.relabel();
+        assert_eq!(f.label, "No matches");
     }
 }

@@ -652,18 +652,22 @@ impl Daemon {
             let Some(s) = c.search.as_mut() else { continue };
             s.collect();
             if let Some((total, done)) = s.news(now) {
-                let session = s.session;
-                c.send(&Msg::SearchFound { session, total, done });
+                let (session, id) = (s.session, s.id);
+                c.send(&Msg::SearchFound { session, id, total, done });
             }
         }
     }
 
     /// FR-HIS-6: the next match of the window's search, older (`up`) or newer; the view
     /// moves so that it shows it, as Cmd+↑ does for a prompt.
-    fn search_step(&mut self, slot: usize, session: u32, up: bool) {
-        let Some((offset, seen, rows)) =
-            self.client(slot).filter(|c| c.view == Some(session)).map(|c| (c.offset, c.bottom, c.size.1.max(1)))
+    fn search_step(&mut self, slot: usize, session: u32, id: u32, up: bool) {
+        let none = Msg::SearchHit { session, id, row: 0, col: 0, len: 0, index: 0, total: 0 };
+        let Some((offset, seen, rows, cols)) = self
+            .client(slot)
+            .filter(|c| c.view == Some(session))
+            .map(|c| (c.offset, c.bottom, c.size.1.max(1), c.size.0))
         else {
+            self.reply(slot, &none);
             return;
         };
         let Some(s) = self.session(session) else { return };
@@ -674,18 +678,23 @@ impl Daemon {
         let offset = if offset > 0 { offset + bottom.saturating_sub(seen) as usize } else { 0 }.min(above);
         let top = bottom - offset as u64;
         let Some(c) = self.client(slot) else { return };
-        let Some(search) = c.search.as_mut().filter(|x| x.session == session) else { return };
+        // No search of this query (fermad restarted, the session changed): the window hears so.
+        let Some(search) = c.search.as_mut().filter(|x| x.session == session && x.id == id) else {
+            c.send(&none);
+            return;
+        };
         search.collect();
         let picked = search.step(up, top, top + rows as u64, oldest);
         let (total, current) = (search.total, search.current);
         let hit = current.map(|i| (i, search.hits[i]));
         let Some((i, hit)) = hit else {
-            c.send(&Msg::SearchHit { session, row: 0, col: 0, len: 0, index: 0, total });
+            c.send(&Msg::SearchHit { session, id, row: 0, col: 0, len: 0, index: 0, total });
             return;
         };
-        // Shown already: the view stays; else the match comes to a third of the way down. The
-        // top row does not count: the window's find bar may cover it.
-        let shown = hit.row > top && hit.row < top + rows as u64;
+        // Shown already: the view stays; else the match comes to a third of the way down. On the
+        // top row only left of the window's find bar (its 48 cells at the right).
+        let bar_x0 = cols.saturating_sub(48) as u32;
+        let shown = (hit.row > top || (hit.row == top && hit.col + hit.len <= bar_x0)) && hit.row < top + rows as u64;
         if picked.is_some() && !shown {
             let want_top = hit.row.saturating_sub(rows as u64 / 3);
             let next = if want_top >= bottom { 0 } else { ((bottom - want_top) as usize).min(above) };
@@ -695,7 +704,7 @@ impl Daemon {
         }
         let col = hit.col.min(u16::MAX as u32) as u16;
         let len = hit.len.min(u16::MAX as u32) as u16;
-        c.send(&Msg::SearchHit { session, row: hit.row, col, len, index: i as u64 + 1, total });
+        c.send(&Msg::SearchHit { session, id, row: hit.row, col, len, index: i as u64 + 1, total });
     }
 
     fn reply(&mut self, slot: usize, m: &Msg<'_>) {
@@ -992,7 +1001,7 @@ impl Daemon {
                 }
             }
             // FR-HIS-6: Cmd+F. A new query stops the last search of this window.
-            Msg::Search { session, query } => {
+            Msg::Search { session, id, query } => {
                 let Some(c) = self.client(slot) else { return };
                 c.search = None;
                 let needle = ferma_core::find::Needle::new(query);
@@ -1002,13 +1011,13 @@ impl Daemon {
                     let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
                         let _ = w.wake();
                     });
-                    let search = crate::search::Search::start(session, source, needle, wake);
+                    let search = crate::search::Search::start(session, id, source, needle, wake);
                     if let Some(c) = self.client(slot) {
                         c.search = Some(search);
                     }
                 }
             }
-            Msg::SearchStep { session, up } => self.search_step(slot, session, up),
+            Msg::SearchStep { session, id, up } => self.search_step(slot, session, id, up),
             Msg::CommandInfo { request, session, row } => {
                 let info = self.session(session).and_then(|s| command_info(s, row)).unwrap_or_default();
                 let exit = info.exit.unwrap_or(i32::MIN);

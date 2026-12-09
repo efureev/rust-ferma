@@ -232,8 +232,8 @@ is sent instead, so that the receiver does not drop the connection.
 | `Appearance { dark }` | The system appearance, for `theme = "system"` (section 6.7) |
 | `Upgrade { path }` | Hand every session over to the `fermad` at `path`; accepted before `Hello` (section 4.8) |
 | `PromptJump { session, up }` | Cmd+↑/↓: the view goes to the previous or next prompt row of any tier; past the last one it follows the output (FR-HIS-8, ADR-0016; protocol 13) |
-| `Search { session, query }` | Cmd+F: search the whole history of `session` for `query`, in place of the window's last search; an empty query ends it (FR-HIS-6, ADR-0017; protocol 14) |
-| `SearchStep { session, up }` | The next match older (`up`) or newer than the current one (than the view before any); the view moves to it |
+| `Search { session, id, query }` | Cmd+F: search the whole history of `session` for `query`, in place of the window's last search; an empty query ends it (FR-HIS-6, ADR-0017; protocol 14) |
+| `SearchStep { session, id, up }` | The next match older (`up`) or newer than the current one (than the view before any); the view moves to it; `id` is the window's number of the query, which every answer carries |
 | `CommandInfo { request, session, row }` | The exit code and duration of the command after the prompt at absolute row `row`, for the tooltip of its mark |
 | `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Other, including `fermactl` commands |
 
@@ -248,8 +248,8 @@ is sent instead, so that the receiver does not drop the connection.
 | `ConfirmClose { session, what }` | Closing the tab requires confirmation: something is running in it |
 | `ConfirmEnd { all, what }`, `Ended { all, kept }` | Answers to `End`: where work runs (nothing ended), or done (`kept`: work went on in the background) |
 | `NoSessions` | The user closed the last session: the window quits the application (FR-WIN-3) |
-| `SearchFound { session, total, done }` | Matches of the window's search so far (at most every 100 ms), and whether it reached the oldest row |
-| `SearchHit { session, row, col, len, index, total }` | The match a step went to: row, cells, its number from the newest (0: none that way) |
+| `SearchFound { session, id, total, done }` | Matches of the window's search so far (at most every 100 ms), and whether it reached the oldest row |
+| `SearchHit { session, id, row, col, len, index, total }` | The match a step went to: row, cells, its number from the newest (0: none that way) |
 | `CommandIs { request, exit, millis }` | Reply to `CommandInfo`; a running command has `i32::MIN` and the time so far; `u32::MAX` when unknown (not started, or its prompt left hot history) |
 | `Sessions`, `Counters`, `Created`, `Done`, `Error` | Replies to commands |
 

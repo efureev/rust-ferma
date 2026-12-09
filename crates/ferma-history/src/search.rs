@@ -151,6 +151,9 @@ impl Source {
         let mut done = Scanned::default();
         let piece = needle.piece();
         let finder = (!piece.is_empty()).then(|| Finder::new(&piece));
+        // Without a piece: the first character in every form it can take.
+        let forms_bytes = if finder.is_none() { needle.first_forms() } else { Vec::new() };
+        let forms: Vec<Finder<'_>> = forms_bytes.iter().map(Finder::new).collect();
         // The whole query a byte scan can find: its matches need no characters compared.
         let exact = needle.piece_is_all() && finder.is_some();
         for p in self.parts.iter().rev() {
@@ -179,7 +182,7 @@ impl Source {
                 continue;
             }
             let left = begin(&mut w);
-            scan_part(raw, p.first, needle, finder.as_ref().map(|f| (f, exact)), &mut carry, &mut w);
+            scan_part(raw, p.first, needle, finder.as_ref().map(|f| (f, exact)), &forms, &mut carry, &mut w);
             emit_kept(&mut w, left, out);
         }
         flush(&mut carry, needle, &mut w, out);
@@ -209,6 +212,8 @@ fn begin(w: &mut Work) -> usize {
 /// Hands a block's matches out: the newest `left` with their places, the rest counted.
 fn emit_kept(w: &mut Work, left: usize, out: &mut dyn FnMut(&[Hit], u64)) {
     if left > 0 {
+        // Oldest first: a long line's start, matched last (`bound`), is older than the rest.
+        w.hits.sort_unstable_by_key(|h| (h.row, h.col));
         let n = w.hits.len();
         if n > left {
             w.counted += (n - left) as u64;
@@ -293,11 +298,13 @@ fn block_rows(raw: &[u8], out: &mut Vec<(u32, u32, u8)>) {
 /// One block, newest rows of the scan so far just after it: its lines are matched, its
 /// first line is held over (a block before it may hold that line's start), and its last
 /// line takes the line held over from the newer block when it wraps into it.
+#[allow(clippy::too_many_arguments)]
 fn scan_part(
     raw: &[u8],
     first: u64,
     needle: &Needle,
     finder: Option<(&Finder<'_>, bool)>,
+    forms: &[Finder<'_>],
     carry: &mut Option<Carry>,
     w: &mut Work,
 ) {
@@ -314,6 +321,12 @@ fn scan_part(
     for r in &rows {
         w.row_at.push(w.text.len() as u32);
         fold_bytes(&raw[r.0 as usize..r.1 as usize], needle.folds(), &mut w.text);
+        // Lines apart: a byte match over the end of one into the next is no match, and would
+        // take the place of a true one at the start of the next (a query "--" after "a -").
+        // A query holds no newline (Needle drops control characters).
+        if r.2 & WRAPPED == 0 {
+            w.text.push(b'\n');
+        }
     }
     w.row_at.push(w.text.len() as u32);
     let mut cand = std::mem::take(&mut w.cand);
@@ -321,9 +334,9 @@ fn scan_part(
     match finder {
         Some((f, _)) => cand.extend(f.find_iter(&w.text).map(|i| i as u32)),
         None => {
-            // Only letters the byte fold does not know: the first one in each of its cases.
-            for v in needle.firsts() {
-                cand.extend(memchr::memmem::find_iter(&w.text, v).map(|i| i as u32));
+            // Only letters the byte fold does not know: the first one in each of its forms.
+            for f in forms {
+                cand.extend(f.find_iter(&w.text).map(|i| i as u32));
             }
             cand.sort_unstable();
         }

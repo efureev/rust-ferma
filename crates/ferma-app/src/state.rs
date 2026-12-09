@@ -67,12 +67,14 @@ pub enum Note {
     /// FR-HIS-6: matches of this window's search so far.
     SearchFound {
         session: u32,
+        id: u32,
         total: u64,
         done: bool,
     },
     /// FR-HIS-6: the match a step went to (index 0: none that way).
     SearchHit {
         session: u32,
+        id: u32,
         row: u64,
         col: u16,
         len: u16,
@@ -164,9 +166,9 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         }
         Msg::Text { request, utf8 } => s.notes.push(Note::Text { request, text: utf8.into() }),
         Msg::CommandIs { request, exit, millis } => s.notes.push(Note::CommandIs { request, exit, millis }),
-        Msg::SearchFound { session, total, done } => s.notes.push(Note::SearchFound { session, total, done }),
-        Msg::SearchHit { session, row, col, len, index, total } => {
-            s.notes.push(Note::SearchHit { session, row, col, len, index, total })
+        Msg::SearchFound { session, id, total, done } => s.notes.push(Note::SearchFound { session, id, total, done }),
+        Msg::SearchHit { session, id, row, col, len, index, total } => {
+            s.notes.push(Note::SearchHit { session, id, row, col, len, index, total })
         }
         Msg::ConfirmClose { session, what } => s.notes.push(Note::Confirm { session, what: what.into() }),
         Msg::ConfirmEnd { all, what } => {

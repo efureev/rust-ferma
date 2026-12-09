@@ -469,12 +469,15 @@ pub enum Msg<'a> {
     /// place of this window's last; an empty query ends it. Answered by `SearchFound`.
     Search {
         session: u32,
+        /// The window's number for this query: the answers carry it, older ones are dropped.
+        id: u32,
         query: &'a str,
     },
     /// The next match of this window's search, older (`up`) or newer than the current one
     /// (the view, before any): the view moves to it; answered by `SearchHit`.
     SearchStep {
         session: u32,
+        id: u32,
         up: bool,
     },
     TabNew {
@@ -560,6 +563,7 @@ pub enum Msg<'a> {
     /// oldest row (FR-HIS-6).
     SearchFound {
         session: u32,
+        id: u32,
         total: u64,
         done: bool,
     },
@@ -567,6 +571,7 @@ pub enum Msg<'a> {
     /// newest (1 the newest; 0 when there is none that way) and the matches found so far.
     SearchHit {
         session: u32,
+        id: u32,
         row: u64,
         col: u16,
         len: u16,
@@ -850,21 +855,25 @@ impl<'a> Msg<'a> {
                 put_u32(out, exit as u32);
                 put_u32(out, millis);
             }
-            Msg::Search { session, query } => {
+            Msg::Search { session, id, query } => {
                 put_u32(out, session);
+                put_u32(out, id);
                 put_str(out, query);
             }
-            Msg::SearchStep { session, up } => {
+            Msg::SearchStep { session, id, up } => {
                 put_u32(out, session);
+                put_u32(out, id);
                 put_u8(out, up as u8);
             }
-            Msg::SearchFound { session, total, done } => {
+            Msg::SearchFound { session, id, total, done } => {
                 put_u32(out, session);
+                put_u32(out, id);
                 put_u64(out, total);
                 put_u8(out, done as u8);
             }
-            Msg::SearchHit { session, row, col, len, index, total } => {
+            Msg::SearchHit { session, id, row, col, len, index, total } => {
                 put_u32(out, session);
+                put_u32(out, id);
                 put_u64(out, row);
                 put_u16(out, col);
                 put_u16(out, len);
@@ -961,11 +970,12 @@ impl<'a> Msg<'a> {
             SESSION_EVENT => Msg::SessionEvent { session: d.u32()?, event: Event::decode(d)? },
             TEXT => Msg::Text { request: d.u32()?, utf8: d.str()? },
             COMMAND_IS => Msg::CommandIs { request: d.u32()?, exit: d.u32()? as i32, millis: d.u32()? },
-            SEARCH => Msg::Search { session: d.u32()?, query: d.str()? },
-            SEARCH_STEP => Msg::SearchStep { session: d.u32()?, up: d.u8()? != 0 },
-            SEARCH_FOUND => Msg::SearchFound { session: d.u32()?, total: d.u64()?, done: d.u8()? != 0 },
+            SEARCH => Msg::Search { session: d.u32()?, id: d.u32()?, query: d.str()? },
+            SEARCH_STEP => Msg::SearchStep { session: d.u32()?, id: d.u32()?, up: d.u8()? != 0 },
+            SEARCH_FOUND => Msg::SearchFound { session: d.u32()?, id: d.u32()?, total: d.u64()?, done: d.u8()? != 0 },
             SEARCH_HIT => Msg::SearchHit {
                 session: d.u32()?,
+                id: d.u32()?,
                 row: d.u64()?,
                 col: d.u16()?,
                 len: d.u16()?,
