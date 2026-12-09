@@ -1608,7 +1608,7 @@ fn bash_keeps_its_marks_out_of_a_file_a_command_writes() {
         std::fs::write(&path, format!("PS1='$ '\neval \"$(cat {script})\"\n")).unwrap();
         let input = d.dir.join("in");
         std::fs::write(&input, "a\nb\n").unwrap();
-        let (f1, f2, f3) = (d.dir.join("f1"), d.dir.join("f2"), d.dir.join("f3"));
+        let (f1, f2, f3, f4) = (d.dir.join("f1"), d.dir.join("f2"), d.dir.join("f3"), d.dir.join("f4"));
         let mut c = d.conn(ClientKind::Ctl);
         let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
         let mut v = d.conn(ClientKind::Attach);
@@ -1619,6 +1619,8 @@ fn bash_keeps_its_marks_out_of_a_file_a_command_writes() {
             format!("for i in 1; do echo $i; done > {}", f1.display()),
             format!("{{ echo hi; }} > {}", f2.display()),
             format!("while read l; do echo \"$l\"; done < {} > {}", input.display(), f3.display()),
+            // stderr away too: C goes to the terminal itself.
+            format!("for i in 2; do echo $i; done > {} 2>/dev/null", f4.display()),
         ];
         for (n, line) in lines.iter().enumerate() {
             c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
@@ -1627,6 +1629,7 @@ fn bash_keeps_its_marks_out_of_a_file_a_command_writes() {
         assert_eq!(std::fs::read_to_string(&f1).unwrap(), "1\n", "{bash}: for … > file");
         assert_eq!(std::fs::read_to_string(&f2).unwrap(), "hi\n", "{bash}: {{ …; }} > file");
         assert_eq!(std::fs::read_to_string(&f3).unwrap(), "a\nb\n", "{bash}: while … > file");
+        assert_eq!(std::fs::read_to_string(&f4).unwrap(), "2\n", "{bash}: for … > file 2>/dev/null");
         for (n, line) in lines.iter().enumerate() {
             let row = (0..m.rows).find(|&y| m.row_text(y).starts_with(&format!("$ {}", &line[..12]))).unwrap();
             assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "{bash}: {line}");
@@ -1750,12 +1753,15 @@ fn bash_marks_after_a_ctrl_c_in_a_function_and_keeps_a_read_only_ps1_off_the_lin
     }
     // A read-only PS1 with bash-preexec: the precmd functions after ours print before the prompt.
     if let Some(bp) = bash_preexec() {
-        for bash in &bashes {
+        for (bash, after) in bashes.iter().flat_map(|b| [(b, false), (b, true)]) {
             let d = Daemon::start(&[]);
             let path = d.dir.join("bashrc");
             let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+            // bash-preexec before our line, or after it (its first prompt then runs our _ferma_end).
+            let (load, ours) = (format!("source {bp}\n"), format!("eval \"$(cat {script})\"\n"));
+            let (first, second) = if after { (ours, load) } else { (load, ours) };
             let rc = format!(
-                "PS1='$ '; readonly PS1\nsource {bp}\nprecmd() {{ echo PRECMD; }}\nprecmd_functions+=(precmd)\neval \"$(cat {script})\"\n"
+                "PS1='$ '; readonly PS1\n{first}{second}precmd() {{ echo PRECMD; }}\nprecmd_functions+=(precmd)\n"
             );
             std::fs::write(&path, rc).unwrap();
             let mut c = d.conn(ClientKind::Ctl);
@@ -1771,17 +1777,29 @@ fn bash_marks_after_a_ctrl_c_in_a_function_and_keeps_a_read_only_ps1_off_the_lin
             let text = screen_until(&mut v, &mut m, "\nend");
             prompts_until(&mut v, &mut m, 4);
             let precmd = (0..m.rows).filter(|&y| m.row_text(y).starts_with("PRECMD")).collect::<Vec<_>>();
-            assert!(precmd.len() >= 3, "{bash}\n{text}");
+            assert!(precmd.len() >= 3, "{bash} after={after}\n{text}");
             for y in precmd {
-                assert!(!m.row_flags(y).contains(p), "{bash}: the line of a precmd function is no prompt\n{text}");
+                assert!(
+                    !m.row_flags(y).contains(p),
+                    "{bash} after={after}: the line of a precmd function is no prompt\n{text}"
+                );
             }
             let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ false")).unwrap();
             assert_eq!(
                 m.row_flags(row).intersection(ferma_core::RowFlags::MARKS),
                 p.union(done).union(failed),
-                "{bash}\n{text}"
+                "{bash} after={after}\n{text}"
             );
         }
+        // bash 3.2 runs element 0 of an array alone: _ferma_ps1 goes there, also when bash-preexec
+        // sets PROMPT_COMMAND anew and a precmd function sets PS1.
+        let rc = format!(
+            "PROMPT_COMMAND=(x)\nx() {{ :; }}\nsource {bp}\neval \"$(cat SCRIPT)\"\nsp() {{ PS1='S$ '; }}\nprecmd_functions+=(sp)\n"
+        );
+        let (text, rows) = bash_rows_in("/bin/bash", &rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("S$ false"), [p.union(done).union(failed)], "{text}\n{rows:?}");
+        assert_eq!(of("S$ true"), [p.union(done)], "{text}\n{rows:?}");
     } else {
         eprintln!("bash-preexec is not installed: a read-only PS1 with it is not checked");
     }
@@ -1815,6 +1833,82 @@ fn bash_marks_after_a_ctrl_c_in_a_function_and_keeps_a_read_only_ps1_off_the_lin
             }
             assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), want, "{bash} {ro}\n{text}");
         }
+    }
+}
+
+#[test]
+fn bash_marks_in_a_tab_that_outlived_an_update_and_after_a_load_in_a_function_past_a_ctrl_c() {
+    // FR-HIS-8, ADR-0016 (review): a tab that outlived an update of Ferma (fermactl upgrade
+    // hands the sessions over) has the functions of the old script; sourcing the new one called
+    // _ferma_install, which 0.1.9 had not: "command not found", the ERR trap of the user went
+    // off, the old marks stayed. bash 3.2 keeps a function stopped by Ctrl+C in FUNCNAME, and
+    // the check of the trap, waiting for a call from the top level, waited for ever: the
+    // integration line in a function of the user marked no command again.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    // A stand-in of the script of 0.1.9: its marker, its trap and its lines.
+    let old = "_ferma_marks=1\n_ferma_debug() { :; }\n_ferma_begin() { :; }\n_ferma_end() { :; }\ntrap '_ferma_debug' DEBUG\nPROMPT_COMMAND=$'_ferma_begin\\n_ferma_end'\n";
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let (path, new) = (d.dir.join("bashrc"), d.dir.join("new"));
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&path, format!("PS1='$ '\ntrap 'echo ERR-TRAP' ERR\n{old}")).unwrap();
+        std::fs::write(&new, format!("eval \"$(cat {script})\"\n")).unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        // $_ after the trap of 0.1.9 left in place would be its own word.
+        let lines =
+            [format!("source {}", new.display()), "false".into(), "true".into(), "echo a b; echo \"[$_]\"".into()];
+        for (n, line) in lines.iter().enumerate() {
+            c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+            prompts_until(&mut v, &mut m, n + 2);
+        }
+        c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+        let text = screen_until(&mut v, &mut m, "\nend");
+        assert!(!text.contains("not found"), "{bash}\n{text}");
+        assert_eq!(text.matches("ERR-TRAP").count(), 1, "{bash}: only false sets it off\n{text}");
+        assert!(text.contains("\n[b]"), "{bash}: the trap of 0.1.9 is replaced, $_ is kept\n{text}");
+        let of = |t: &str| {
+            (0..m.rows)
+                .filter(|&y| m.row_text(y).trim_end() == t)
+                .map(|y| m.row_flags(y).intersection(ferma_core::RowFlags::MARKS))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}");
+        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{text}");
+    }
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(
+            &path,
+            format!("PS1='$ '\nh() {{ echo started; read x; }}\nload() {{ eval \"$(cat {script})\"; }}\n"),
+        )
+        .unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 60, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        c.send(&Msg::Input { session: id, bytes: b"h\r" }).unwrap();
+        screen_until(&mut v, &mut m, "\nstarted");
+        c.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+        prompts_until(&mut v, &mut m, 2);
+        // The check of the trap waits one prompt at most: the second command is marked.
+        for (n, line) in [&b"load\r"[..], b":\r", b"true\r"].into_iter().enumerate() {
+            c.send(&Msg::Input { session: id, bytes: line }).unwrap();
+            prompts_until(&mut v, &mut m, n + 3);
+        }
+        let text = (0..m.rows).map(|y| m.row_text(y).trim_end().to_string()).collect::<Vec<_>>().join("\n");
+        let row = (0..m.rows).find(|&y| m.row_text(y).trim_end() == "$ true").unwrap();
+        assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "{bash}\n{text}");
     }
 }
 
