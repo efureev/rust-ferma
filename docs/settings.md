@@ -230,7 +230,7 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
 - a command that printed so much that its prompt went to the warm history while it ran stays grey and gets no result;
 - in bash a command in a subshell, `( … )`, and a function defined at the command line (`f() { …; }`) get no bar; a
   signal trap of the user (`trap … WINCH`, `USR1`) that goes off at the prompt makes the next empty line a "command
-  that went well"; in bash 3.2 the DEBUG trap spoils `PIPESTATUS` (as bash-preexec's does): after `false | true` it is
+  that went well", and so does `${ …; }` or `${| …; }` in PS1 in bash 5.3; in bash 3.2 the DEBUG trap spoils `PIPESTATUS` (as bash-preexec's does): after `false | true` it is
   `[0]`, not `[1 0]`; prompt commands after our line (the pipestatus module of starship and the like) see, in any bash,
   the `PIPESTATUS` of our line, not of the typed command: we hand `$?` on, but `PIPESTATUS` cannot be handed on; after a
   file that loads bash-preexec is sourced again, bash-preexec itself stops working, and in bash 3.2 only prompts stay

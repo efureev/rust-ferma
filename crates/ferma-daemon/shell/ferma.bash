@@ -53,10 +53,23 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # leaves that prompt unmarked; ours runs last again from the next prompt on.
   _ferma_a() {
     if [[ "${PS1-}" != *"$_ferma_ps1"* ]]; then
+      # A read-only PS1 cannot take it: A is written at once then, as the last of the prompt
+      # commands does this; an assignment would end the prompt command with an error.
+      if _ferma_ps1_ro; then
+        builtin printf '\e]133;A\a'
+        return 0
+      fi
       PS1="$_ferma_ps1${PS1-}"
     fi
   }
-  # The prompt commands in $1 without our lines. Where a word of ours stands as a command among those of
+  # Whether PS1 is read-only: ${PS1@a} in bash 5.1 and later, as found at the eval in older ones.
+  _ferma_ps1_ro() {
+    if [[ -n "${_ferma_arrays-}" ]]; then
+      [[ -n "${PS1+x}" && "${PS1@a}" == *r* ]]
+      return
+    fi
+    [[ -n "${_ferma_ps1_ro-}" ]]
+  }  # The prompt commands in $1 without our lines. Where a word of ours stands as a command among those of
   # others (y;$PROMPT_COMMAND, a; _ferma_end; b), a command that hands the code on takes its
   # place; names that only contain ours are left alone.
   _ferma_others() {
@@ -66,8 +79,14 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       rest="${rest#*"$_ferma_nl"}"
       case "$line" in
         _ferma_begin | _ferma_end | _ferma_ps1 | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
-        "$_ferma_lb;"* | "$_ferma_le;"* | "$_ferma_lp;"*) line="${line#*;}" ;;
       esac
+      # Our lines at the start of a line, one after another ("_ferma_begin …;_ferma_end …; y").
+      while [[ "$line" == "$_ferma_lb;"* || "$line" == "$_ferma_le;"* || "$line" == "$_ferma_lp;"* ]]; do
+        line="${line#*;}"
+      done
+      # Our lines in the middle of a line (PROMPT_COMMAND="$PROMPT_COMMAND; …" sourced again).
+      line="${line//";$_ferma_le"/}"
+      line="${line//"$_ferma_lb;"/}"
       # Our last line after the commands of others on their line (_ferma_close).
       case "$line" in
         *";$_ferma_le") line="${line%";$_ferma_le"}" ;;
@@ -118,7 +137,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     local t="$_ferma_joined"
     t="${t%"${t##*[![:space:]]}"}"
     case "$t" in
-      *"$_ferma_nl"* | *"#"* | *"<<"* | *"&&" | *"||" | *"|" | *"\\" | *"{" | *"(" | *then | *do | *else | *elif | *in | *"!")
+      *"$_ferma_nl"* | *"#"* | *"<<"* | *"&&" | *"||" | *"|" | *"\\" | *"\\;" | *"\\&" | *"{" | *"(" | *then | *do | *else | *elif | *in | *"!")
         _ferma_joined="$t${_ferma_nl}${_ferma_nl}$_ferma_le" ;;
       *";") _ferma_joined="$t$_ferma_le" ;;
       *"&") _ferma_joined="$t $_ferma_le" ;;
@@ -316,9 +335,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # (bash 4 and later) and subshells are not commands, nor are our own functions under set -T.
   # Returns 0 always: with extdebug another code would skip the command.
   _ferma_debug() {
-    # Output not to the terminal: a command run while the prompt is drawn (${ …; } in PS1 runs
-    # in the shell itself in bash 5.3), as bash-preexec tells them.
-    if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 || ! -t 1 ]]; then
+    if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 ]]; then
       return 0
     fi
     if [[ "${BASH_COMMAND-}" == _ferma_* || -n "${_ferma_in_prompt-}" || "${FUNCNAME[1]-}" == _ferma_* ]]; then
@@ -381,6 +398,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # of element 0 (PS1 set after the eval would lose it). With bash-preexec its hooks. Returns
   # 0: it runs at the top of the user's file, where another code would set off an ERR trap.
   _ferma_install() {
+    local ps1
+    ps1="$(builtin declare -p PS1 2>/dev/null)" || :
+    ps1="${ps1#declare }"
+    _ferma_ps1_ro=
+    if [[ "${ps1%% *}" == *r* ]]; then
+      _ferma_ps1_ro=1
+    fi
     _ferma_array=
     if _ferma_is_array; then
       _ferma_array=1
@@ -407,7 +431,10 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       # The check of _ferma_ready in the trap itself: a loop typed at the prompt runs no
       # function per command once its first one started. "$_" is handed in, so that $_ after
       # the trap is what it was (mkdir d && cd "$_").
-      if [[ -z "$(builtin trap -p DEBUG)" ]]; then
+      # No trap of another program: none, or "trap -- - DEBUG", as bash 5.3 in POSIX mode says.
+      local trap
+      trap="$(builtin trap -p DEBUG)"
+      if [[ -z "$trap" || "$trap" == "trap -- - DEBUG" ]]; then
         builtin trap '[[ -z ${_ferma_ready-} ]] || _ferma_debug "$_"' DEBUG
       fi
       if [[ -n "${_ferma_array-}" ]]; then

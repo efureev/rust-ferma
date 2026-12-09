@@ -36,9 +36,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - bash-preexec: sourcing `~/.bashrc` again with `precmd_functions` set anew no longer takes the marks away; version 0.4
   is known, and its preexec in bash 3.2 runs before the command again. A direnv hook sourced before the integration
   line is no longer doubled when the file is sourced again.
-- bash 5.3 with `${ …; }` in PS1: an empty line is no longer marked as a command. A read-only `PROMPT_COMMAND` no
-  longer gives an error in every tab (prompts are marked), a `PROMPT_COMMAND` ending in a backslash no longer breaks the
-  marks, and `shopt -s nocasematch` with `set -E` no longer hides the code of the command from prompt commands.
+- bash: a read-only `PROMPT_COMMAND` or `PS1` no longer gives an error in every tab; a `PROMPT_COMMAND` ending in a
+  backslash or `\;` no longer breaks the marks; `shopt -s nocasematch` with `set -E` no longer hides the code of the
+  command from prompt commands; bash 5.3 in POSIX mode (`set -o posix`) marks commands again.
 
 ## [0.1.9] — 2026-12-09
 
