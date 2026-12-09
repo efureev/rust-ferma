@@ -296,8 +296,8 @@ impl BannerAction {
 /// What a message is about: a newer message on the same topic replaces it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Topic {
-    /// Something to read once (a copy to the clipboard, an error): any key closes it, and
-    /// any other message replaces it.
+    /// Something to read once (a copy to the clipboard, an error): it goes by itself (or by
+    /// its ×), and a message as important or more replaces it.
     Info,
     /// The connection to fermad.
     Connection,
@@ -356,7 +356,7 @@ pub struct Banner {
 }
 
 impl Banner {
-    /// A message with nothing to do but read it (any key closes it).
+    /// A message with nothing to do but read it (it goes by itself).
     pub fn text(text: impl Into<String>) -> Banner {
         let (title, text, sep) = split_message(&text.into());
         Banner { title, text, sep, actions: Vec::new(), topic: Topic::Info, kind: Kind::Info }
@@ -446,14 +446,23 @@ impl Banners {
             self.shown = Some(b);
             return;
         };
-        if cur.topic == b.topic || cur.topic == Topic::Info {
+        // A newer message on the same topic replaces the one in front; something to read once
+        // gives way to anything as important or more (an error read once stays for a mere copy).
+        let replaces = if cur.topic == Topic::Info { b.kind <= cur.kind } else { cur.topic == b.topic };
+        if replaces {
             self.shown = Some(b);
         } else if b.topic == Topic::Connection || b.kind < cur.kind {
             // Without fermad nothing else can be done: it goes in front, the rest waits; so
-            // does anything more important than the message in front (ADR-0019).
+            // does anything more important than the message in front (ADR-0019). An older
+            // message on its topic waits no longer.
             if let Some(cur) = self.shown.replace(b) {
-                self.waiting.retain(|w| w.topic != cur.topic);
-                self.waiting.insert(0, cur);
+                let topic = self.shown.as_ref().map(|s| s.topic);
+                self.waiting.retain(|w| w.topic != cur.topic && Some(w.topic) != topic);
+                // Something read once does not wait: the message that took its place says
+                // what holds now ("connection lost" gives way to "connecting again…").
+                if cur.topic != Topic::Info {
+                    self.waiting.insert(0, cur);
+                }
             }
         } else if b.topic != Topic::Info {
             self.waiting.retain(|w| w.topic != b.topic);
@@ -461,7 +470,7 @@ impl Banners {
         }
     }
 
-    /// The message in front is closed (×, Esc-like keys for Info, its button was used).
+    /// The message in front is closed (its ×, Cmd+., its button was used, it went by itself).
     pub fn close(&mut self) {
         self.version += 1;
         // The most important waiting one comes to the front.

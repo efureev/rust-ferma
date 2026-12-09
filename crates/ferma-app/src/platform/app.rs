@@ -1350,9 +1350,10 @@ impl App {
             layer.setDrawableSize(CGSize { width: w as f64, height: h as f64 });
         }
         self.place_line();
-        // ADR-0019: the cards follow the edge of the window and the session line.
-        if let Some(place) = self.notice_place() {
-            self.notices.place(&place, false);
+        // ADR-0019: the cards follow the edge of the window and the session line, drawn again
+        // when the window gets narrower than a card.
+        if self.notices.any() {
+            self.notices_sync();
         }
     }
 
@@ -1563,7 +1564,6 @@ impl App {
             draw::draw(&mut self.renderer, &frame, &mut self.hits);
             self.renderer.take_atlas_reset();
         }
-        // No cursor over the message at the bottom: the row under it is not drawn.
         let cursor = if layered { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
         let active = s.active;
         drop(guard);
@@ -2024,7 +2024,13 @@ impl App {
         let only_cmd = mods.contains(NSEventModifierFlags::Command)
             && !mods
                 .intersects(NSEventModifierFlags::Shift | NSEventModifierFlags::Control | NSEventModifierFlags::Option);
-        if only_cmd && e.keyCode() == 47 && self.notice_cancel() {
+        if only_cmd
+            && crate::keys::is_period(
+                e.keyCode(),
+                &e.charactersIgnoringModifiers().map(|s| s.to_string()).unwrap_or_default(),
+            )
+            && self.notice_cancel()
+        {
             return true;
         }
         // Typing into a field (a tab's name, the find bar) is the field's: Shift+Enter steps,

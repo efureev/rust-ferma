@@ -398,20 +398,16 @@ pub fn shell_quote(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
 
+/// ADR-0019: the key of Cmd+. — the key that types "." in the layout, or, in a layout whose
+/// letters are not Latin (Russian: "ю"), the key in the place of "." on US keyboards (47).
+/// Never another Latin key there (Dvorak's V).
+pub fn is_period(code: u16, chars: &str) -> bool {
+    chars == "." || (code == 47 && !chars.is_empty() && !chars.is_ascii())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn enc(key: Key, mods: Mods, m: Modes) -> String {
-        let mut out = Vec::new();
-        encode(key, mods, m, &mut out);
-        String::from_utf8(out).unwrap()
-    }
-
-    const NONE: Mods = Mods { shift: false, alt: false, ctrl: false };
-    const SHIFT: Mods = Mods { shift: true, alt: false, ctrl: false };
-    const CTRL: Mods = Mods { shift: false, alt: false, ctrl: true };
-    const ALT: Mods = Mods { shift: false, alt: true, ctrl: false };
 
     #[test]
     fn cursor_keys_follow_application_mode_and_modifiers() {

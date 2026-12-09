@@ -96,10 +96,10 @@ pub struct Notices {
     flipped: bool,
     /// The look the cards were drawn in: another one (a theme, the appearance, the pixels of a
     /// point) draws them again.
-    look: Option<(bool, [Rgba; 10], u64)>,
+    look: Option<(bool, [Rgba; 10], u64, u64)>,
 }
 
-/// What `drawn` asks the window for: a card that goes by itself, after this long.
+/// What `drawn` and `sync` ask the window for: the card in front goes by itself, after this long.
 pub struct Lasts {
     pub banner: Banner,
     pub after: Duration,
@@ -209,7 +209,9 @@ impl Notices {
         ten[1] = place.title;
         ten[2] = place.text;
         ten[3..].copy_from_slice(&place.colors);
-        let look = (place.dark, ten, place.scale.to_bits());
+        // The width a card may take is part of the look: a narrower window draws them anew.
+        let room = (place.width - 2.0 * MARGIN).clamp(200.0, WIDE);
+        let look = (place.dark, ten, place.scale.to_bits(), room.to_bits());
         if self.look != Some(look) {
             self.look = Some(look);
             for c in &mut self.cards {
