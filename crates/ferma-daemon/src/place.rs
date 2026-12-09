@@ -20,11 +20,12 @@ impl Place {
     /// by default), and only regular files are read, opened without waiting (a FIFO named
     /// HEAD would hang the loop otherwise).
     pub fn at(dir: &Path) -> Place {
-        let mounts = ferma_pty::network_mounts();
-        let remote = |p: &Path| {
-            p.starts_with("/net")
-                || p.starts_with("/Network")
-                || mounts.iter().any(|(m, _)| p.starts_with(m) && m != Path::new("/"))
+        // Not local (MNT_LOCAL off): network disks and automounts (autofs), by device.
+        let devs: Vec<u64> = ferma_pty::network_mounts().into_iter().map(|(_, d)| d).collect();
+        let remote = |p: &Path, dev: u64| {
+            // The names too, in any case (APFS by default does not tell /NET from /net).
+            let low = p.to_string_lossy().to_lowercase();
+            devs.contains(&dev) || low == "/net" || low.starts_with("/net/") || low.starts_with("/network")
         };
         let head = resolve(dir, &remote).and_then(|real| find_head(&real, &remote));
         let branch = head.as_deref().map(branch_of).unwrap_or_default();
@@ -46,11 +47,14 @@ impl Place {
 /// (`.git` a file: "gitdir: <path>") the HEAD of the git dir it names.
 /// `path` with its `.`, `..` and symlinks resolved a component at a time, each step checked
 /// by `remote` before anything is looked at there: a realpath that never looks at a network
-/// disk or an automount (a look at /net/host mounts it). None when the path is not absolute,
-/// reaches a remote place, or does not resolve.
-fn resolve(path: &Path, remote: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+/// disk or into an automount (a look at /net/host mounts it). `remote` gets the path about to
+/// be looked at and the device of the folder it is in, already looked at: a folder on a
+/// device that is not local is never looked into, however its name is spelled. None when the
+/// path is not absolute, reaches a remote place, or does not resolve.
+fn resolve(path: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf> {
     use std::collections::VecDeque;
     use std::ffi::OsString;
+    use std::os::unix::fs::MetadataExt;
     use std::path::Component;
     let parts = |p: &Path| -> Option<VecDeque<OsString>> {
         p.components()
@@ -65,21 +69,27 @@ fn resolve(path: &Path, remote: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
+    let root_dev = std::fs::symlink_metadata("/").ok()?.dev();
     let mut out = PathBuf::from("/");
+    // Devices of the folders in `out`, from the root: the one `out` is on is the last.
+    let mut devs = vec![root_dev];
     let mut rest = parts(path)?;
     let mut links = 0;
     while let Some(name) = rest.pop_front() {
         if name == ".." {
-            out.pop();
+            if out.pop() {
+                devs.pop();
+            }
             continue;
         }
         let next = out.join(&name);
-        if remote(&next) {
+        if remote(&next, *devs.last()?) {
             return None;
         }
         let meta = std::fs::symlink_metadata(&next).ok()?;
         if !meta.file_type().is_symlink() {
             out = next;
+            devs.push(meta.dev());
             continue;
         }
         links += 1;
@@ -89,6 +99,7 @@ fn resolve(path: &Path, remote: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
         let target = std::fs::read_link(&next).ok()?;
         if target.is_absolute() {
             out = PathBuf::from("/");
+            devs.truncate(1);
         }
         for p in parts(&target)?.into_iter().rev() {
             rest.push_front(p);
@@ -98,7 +109,7 @@ fn resolve(path: &Path, remote: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
 }
 
 /// The HEAD of the repository holding `dir` (resolved: no symlinks in it).
-fn find_head(dir: &Path, remote: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+fn find_head(dir: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let disk = std::fs::metadata(dir).ok()?.dev();
     for d in dir.ancestors() {
@@ -228,14 +239,31 @@ mod tests {
         std::os::unix::fs::symlink(root.join("far"), root.join("link")).unwrap();
         std::fs::write(root.join("a/.git"), format!("gitdir: {}\n", root.join("far/x/.git").display())).unwrap();
         let far = std::fs::canonicalize(root.join("far")).unwrap();
-        let remote = |p: &Path| p.starts_with(&far);
+        let remote = |p: &Path, _dev: u64| p.starts_with(&far);
         assert_eq!(resolve(&root.join("link/x"), &remote), None, "through a symlink");
         assert_eq!(resolve(&root.join("a/../far/x"), &remote), None, "through ..");
         let a = resolve(&root.join("a"), &remote).unwrap();
         assert!(find_head(&a, &remote).is_none(), "through a gitdir");
         assert_eq!(resolve(Path::new("relative/path"), &remote), None);
         // Nothing stands in the way: the real path.
-        assert_eq!(resolve(&root.join("a/./../link/x"), &|_| false), std::fs::canonicalize(root.join("far/x")).ok());
+        assert_eq!(resolve(&root.join("a/./../link/x"), &|_, _| false), std::fs::canonicalize(root.join("far/x")).ok());
+        // Each look is asked about with the device of the folder it is in (through a symlink
+        // and a `..` too): that is what tells a network disk or an automount, whatever its name.
+        use std::os::unix::fs::MetadataExt;
+        let asked = std::cell::RefCell::new(Vec::new());
+        let record = |p: &Path, dev: u64| {
+            asked.borrow_mut().push((p.to_path_buf(), dev));
+            false
+        };
+        // /dev is a file system of its own: its device differs from the one above it.
+        std::os::unix::fs::symlink("/dev", root.join("devlink")).unwrap();
+        assert!(resolve(&root.join("a/../link/x"), &record).is_some());
+        assert!(resolve(&root.join("devlink/null"), &record).is_some());
+        let asked = asked.into_inner();
+        assert!(asked.len() > 3);
+        for (p, dev) in asked {
+            assert_eq!(dev, std::fs::metadata(p.parent().unwrap()).unwrap().dev(), "{}", p.display());
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -264,7 +292,7 @@ mod tests {
         let mut p = Place::at(&d);
         // The temp folder may itself sit in a repository on some machines; only "none" is
         // checked where there is no .git above.
-        if find_head(&d, &|_| false).is_none() {
+        if find_head(&d, &|_, _| false).is_none() {
             assert_eq!(p.branch, "");
             assert!(!p.reread());
         }
