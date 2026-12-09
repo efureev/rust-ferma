@@ -1063,6 +1063,64 @@ fn bash_marks_prompts_when_prompt_command_is_set_anew_or_an_array_is_not_run() {
     }
 }
 
+/// A stand-in of starship 1.27 and older without bash-preexec: it moves the PROMPT_COMMAND it
+/// finds into STARSHIP_PROMPT_COMMAND, runs it from starship_precmd and then sets PS1.
+const STARSHIP_OLD: &str = "_starship_set_return() { return \"${1:-0}\"; }\nstarship_preexec() { :; }\nif [[ \"${BASH_VERSINFO[0]}\" -gt 4 || ( \"${BASH_VERSINFO[0]}\" -eq 4 && \"${BASH_VERSINFO[1]}\" -ge 4 ) ]]; then\n  starship_preexec_ps0() { echo 0; }\n  PS0='${STARSHIP_START_TIME:$((STARSHIP_START_TIME=\"$(starship_preexec_ps0)\",STARSHIP_PREEXEC_READY=0,0)):0}'\"${PS0-}\"\nelse\n  eval \"STARSHIP_DEBUG_TRAP=($(trap -p DEBUG))\"\n  STARSHIP_DEBUG_TRAP=(\"${STARSHIP_DEBUG_TRAP[2]}\")\n  if [[ -z \"$STARSHIP_DEBUG_TRAP\" ]]; then trap 'starship_preexec \"$_\"' DEBUG\n  else starship_preexec_all() { local PREV_LAST_ARG=$1 ; eval -- \"$STARSHIP_DEBUG_TRAP\"; starship_preexec; : \"$PREV_LAST_ARG\"; }\n       trap 'starship_preexec_all \"$_\"' DEBUG; fi\nfi\nstarship_precmd() {\n  STARSHIP_CMD_STATUS=$?\n  _starship_set_return \"$STARSHIP_CMD_STATUS\"\n  if [[ -n \"${STARSHIP_PROMPT_COMMAND-}\" ]]; then eval \"$STARSHIP_PROMPT_COMMAND\"; fi\n  PS1='S$ '\n}\nif [[ -z \"${PROMPT_COMMAND-}\" ]]; then PROMPT_COMMAND=\"starship_precmd\"\nelif [[ \"$PROMPT_COMMAND\" != *\"starship_precmd\"* ]]; then STARSHIP_PROMPT_COMMAND=\"$PROMPT_COMMAND\"; PROMPT_COMMAND=\"starship_precmd\"; fi\n";
+
+#[test]
+fn bash_marks_with_old_starship_after_us_a_ctrl_c_in_a_slow_prompt_command_and_an_export() {
+    // FR-HIS-8, ADR-0016 (review): starship 1.27 sourced after our line ran our last prompt
+    // command inside its own, then set PS1, and ours did not put A back: no prompt of the tab
+    // was marked; bash 5.3 runs PROMPT_COMMAND again after a Ctrl+C in it, with $? 130, and a
+    // command that went well came out failed; an exported PROMPT_COMMAND carried our commands
+    // into nested shells, which said "command not found" at every prompt.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        let rc = format!("PS1='$ '\neval \"$(cat SCRIPT)\"\n{STARSHIP_OLD}\n");
+        let (text, rows) = bash_rows_in(bash, &rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r.trim_start_matches('S') == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
+    }
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let flag = d.dir.join("flag");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        let rc = format!(
+            "PS1='$ '\nslow() {{ if [[ -e {f} ]]; then rm -f {f}; sleep 3; fi; }}\nexport PROMPT_COMMAND=slow\neval \"$(cat {script})\"\n",
+            f = flag.display()
+        );
+        std::fs::write(&path, &rc).unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 60, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        // The command goes well; the prompt command after it sleeps 3 s and gets Ctrl+C.
+        let touch = format!("touch {}\r", flag.display());
+        c.send(&Msg::Input { session: id, bytes: touch.as_bytes() }).unwrap();
+        wait_for("the slow prompt command", Duration::from_secs(5), || !flag.exists());
+        std::thread::sleep(Duration::from_millis(300));
+        c.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+        // The terminal drops what came before Ctrl+C, not what comes after it.
+        c.send(&Msg::Input { session: id, bytes: b"echo mid\r" }).unwrap();
+        screen_until(&mut v, &mut m, "\nmid");
+        // A nested shell gets no PROMPT_COMMAND of ours.
+        c.send(&Msg::Input { session: id, bytes: b"bash --norc -i\r" }).unwrap();
+        c.send(&Msg::Input { session: id, bytes: b"exit\r" }).unwrap();
+        c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+        let text = screen_until(&mut v, &mut m, "\nend");
+        let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ touch")).expect(&text);
+        let marks = m.row_flags(row).intersection(ferma_core::RowFlags::MARKS);
+        assert_eq!(marks, p.union(done), "{bash}: touch went well\n{text}");
+        assert!(!text.contains("not found"), "{bash}\n{text}");
+    }
+}
+
 #[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
