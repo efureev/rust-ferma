@@ -9,6 +9,14 @@
 
 ## [Unreleased]
 
+## [0.1.12] — 2026-12-09
+
+### Исправлено
+
+- Щелчок по папке на строке сессии (FR-WIN-6) больше не подключает папки хоста, которого назвала программа: папка может
+  прийти из вывода программы (OSC 7), и `/net/<хост>`, путь туда через `..` или символьную ссылку, сетевой диск или
+  файл в iCloud больше не открываются (сигнал отказа). Copy Path работает как прежде.
+
 ## [0.1.11] — 2026-12-09
 
 ### Добавлено
@@ -203,7 +211,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.11...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.12...HEAD
+[0.1.12]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.12
 [0.1.11]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.11
 [0.1.10]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.10
 [0.1.9]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.9

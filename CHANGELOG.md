@@ -9,6 +9,14 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.12] — 2026-12-09
+
+### Fixed
+
+- A click on the folder of the session line (FR-WIN-6) no longer mounts the shares of a host a program named: the
+  folder may come from a program's output (OSC 7), and `/net/<host>`, a path that leads there through `..` or a
+  symlink, a network disk or a file in iCloud is no longer opened (a beep). Copy Path works as before.
+
 ## [0.1.11] — 2026-12-09
 
 ### Added
@@ -203,7 +211,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.11...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.12...HEAD
+[0.1.12]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.12
 [0.1.11]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.11
 [0.1.10]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.10
 [0.1.9]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.9
