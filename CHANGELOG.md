@@ -43,8 +43,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   `{ …; } > file`): it goes to the screen, and the row gets it.
 - bash 4 and later: the integration line in a `~/.bashrc` read by `~/.bash_profile` no longer puts its own DEBUG trap in
   place of the user's.
-- bash with `set -T` and a DEBUG trap of another program that calls ours (starship in bash 3.2): no extra mark of a
-  command start before every prompt any more, and empty lines are no longer marked as failed.
+- bash with `set -T` and a DEBUG trap of another program that calls ours: no extra mark of a command start before every
+  prompt any more, and empty lines are no longer marked as failed (except with starship 1.27 and older loaded after
+  the integration line, which runs our prompt commands inside a function of its own).
 
 ## [0.1.9] — 2026-12-09
 

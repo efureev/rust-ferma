@@ -52,7 +52,9 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # commands ran, and after whatever they print. Never at once: a command that runs after
   # ours may print, and A would mark the row above the prompt. One that sets PS1 after ours
   # leaves that prompt unmarked; ours runs last again from the next prompt on.
-  # With an argument (at install): no A written at once, the line printed next is no prompt.
+  # With an argument (at install, in a precmd function): no A written at once with a read-only
+  # PS1; the line printed next (by the startup file, by the precmd functions after ours) is no
+  # prompt. Our line _ferma_ps1 writes it then, the last before the prompt.
   _ferma_a() {
     if [[ "${PS1-}" != *"$_ferma_ps1"* ]]; then
       # A read-only PS1 cannot take it: A is written at once then, as the last of the prompt
@@ -324,15 +326,6 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       _ferma_ret $code
       return
     fi
-    # Inside a function of another program that runs our lines among its own (starship 1.27 and
-    # older runs the PROMPT_COMMAND it found from starship_precmd): when our last line runs at the
-    # top level after it, that one ends the prompt. Ending it here would make the commands left
-    # in that function look typed under set -T.
-    if [[ ${#FUNCNAME[@]} -gt 1 && "${FUNCNAME[1]}" != main && "${FUNCNAME[1]}" != source ]] && _ferma_ours_top; then
-      _ferma_a
-      _ferma_ret $code
-      return
-    fi
     _ferma_in_prompt=
     _ferma_done $code
     if _ferma_bp_alive; then
@@ -412,14 +405,6 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     [[ "$pc" == *"${_ferma_nl}$_ferma_lp" || "$pc" == "$_ferma_lp" || "$pc" == *"${_ferma_nl}$_ferma_lp${_ferma_nl}$bp" || "$pc" == "$_ferma_lp${_ferma_nl}$bp" ]]
   }
   # The last command of PROMPT_COMMAND with bash-preexec (or the one before its own last one).
-  # Whether our first and last lines are at the ends of PROMPT_COMMAND.
-  _ferma_ours_top() {
-    if _ferma_runs_array; then
-      _ferma_array_ok
-      return
-    fi
-    _ferma_starts "${PROMPT_COMMAND-}" && _ferma_ends "${PROMPT_COMMAND-}"
-  }
   _ferma_ps1() {
     local code=$?
     if ! _ferma_ps1_last; then
@@ -487,20 +472,20 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     _ferma_done
     _ferma_ready=1
     if [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
-      _ferma_a
+      _ferma_a quiet
       return 0
     fi
     local e
     for e in "${PROMPT_COMMAND[@]}"; do
       case "${_ferma_nl}$e${_ferma_nl}" in
         *"${_ferma_nl}$_ferma_lp${_ferma_nl}"*)
-          _ferma_a
+          _ferma_a quiet
           return 0
           ;;
       esac
     done
     _ferma_with_ps1
-    _ferma_a
+    _ferma_a quiet
   }
   # Our hooks in the lists of bash-preexec, once each: asked by what is in them, since a file
   # sourced again may have set the lists anew (precmd_functions=(…)).
@@ -541,7 +526,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     # PS1, commands are not.
     _ferma_pc_flags
     if [[ "$_ferma_flags" == *r* ]]; then
-      _ferma_a install
+      _ferma_a quiet
       return 0
     fi
     _ferma_unexport
@@ -582,7 +567,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     fi
     # A from the first prompt on, even if PROMPT_COMMAND is set anew after the eval and our
     # lines are gone: then prompts are still marked.
-    _ferma_a install
+    _ferma_a quiet
     return 0
   }
   _ferma_install

@@ -97,8 +97,8 @@ logged through `tee`. C from `PS0` solves it. For a compound command with a redi
 `{ …; } > file`) the trap goes off with the redirection in place: C then goes to stderr when that is the terminal
 (else the mark would land in the user's file); a session sent through `tee` as a whole goes the old way. What is left:
 `{ …; } > file 2>&1`, where C lands in the file. A read-only `PS1`: A is
-written at once by our last prompt command (not at the integration: the line the startup file prints next is no
-prompt; with a read-only `PROMPT_COMMAND` as well there are no marks at all); PS1 changes through `printf -v`, which does not end the prompt command
+written at once by our last prompt command (not at the integration nor in our precmd function: the line the startup file or the precmd functions after ours
+print next is no prompt; with bash-preexec the line `_ferma_ps1` writes it; with a read-only `PROMPT_COMMAND` as well there are no marks at all); PS1 changes through `printf -v`, which does not end the prompt command
 for such a variable, so a PS1 made `readonly` below the integration line in bash before 5.1 (no `${PS1@a}` there) is
 seen at the first prompt. bash 5.3 in POSIX mode answers `trap -p DEBUG` with no trap as
 `trap -- - DEBUG`: that is no trap of another program. Only a function with the trace attribute called from the top
@@ -109,8 +109,10 @@ user (a lazy loader) the first command of the first prompt, which then takes its
 a program loaded below the integration line that wraps the DEBUG trap already there into its own does not see ours,
 and then only prompts are marked (none is known on macOS with bash 5: starship for bash 4.4 and later uses `PS0`). In bash 3.2 a program loaded below
 the integration line by `source` inside a function of its own that sets a DEBUG trap as it loads loses it: bash 3.2
-puts ours back when `source` ends (so it was before too; starship today loads through `eval`). Our functions are
-looked for in the whole `FUNCNAME`: with `set -T` the trap goes off inside them too, also when a wrapper of another
+puts ours back when `source` ends (so it was before too; starship today loads through `eval`). After Ctrl+C in a function on a
+builtin bash 3.2 keeps it in `FUNCNAME` for the rest of the tab, and a stale entry looks like a real one: so
+`_ferma_end` does not check whether another function called it, and `set -T` with starship 1.27 or older loaded after
+the integration line is a limitation. Our functions are looked for in the whole `FUNCNAME`: with `set -T` the trap goes off inside them too, also when a wrapper of another
 program calls it. bash 3.2 puts back the trap from before `source` when it ends, so there ours goes in at once. The
 lists of bash-preexec are checked item by item, not through `${list[*]}`, which joins them by the first character of
 `IFS`. Our last line, on a line of its own, comes after two line

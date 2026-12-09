@@ -233,6 +233,10 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
   at the end of `PROMPT_COMMAND`: a trap that writes `$BASH_COMMAND` into the title shows `_ferma_pass` at the prompt,
   and a command timer counts the time at the prompt; skipping our commands in the trap itself helps —
   `trap '[[ $BASH_COMMAND == _ferma_* ]] || timer_start' DEBUG`;
+- in bash with `set -T` and starship 1.27 or older loaded after the integration line, empty lines and Ctrl+C get the
+  result of the last command: starship runs our prompt commands inside a function of its own (the integration line
+  at the very end of the file helps); `set -x` at the prompt prints the trace of our functions too, at every prompt
+  and command;
 - in bash a command in a subshell, `( … )`, and a function defined at the command line (`f() { …; }`) get no bar; a
   signal trap of the user (`trap … WINCH`, `USR1`) that goes off at the prompt makes the next empty line a "command
   that went well", and so does `${ …; }` or `${| …; }` in PS1 in bash 5.3; in bash 3.2 the DEBUG trap spoils `PIPESTATUS` (as bash-preexec's does): after `false | true` it is
