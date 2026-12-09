@@ -40,16 +40,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       _ferma_ran=
     fi
   }
-  # A for this prompt. $1: last says no prompt command comes after (PS1 is final), so A goes
-  # into PS1, written after the job notices bash prints once the prompt commands ran. Else
-  # one may set PS1 yet: A goes out at once.
+  # A for this prompt, in PS1: written after the job notices bash prints once the prompt
+  # commands ran, and after whatever they print. Never at once: a command that runs after
+  # ours may print, and A would mark the row above the prompt. One that sets PS1 after ours
+  # leaves that prompt unmarked; ours runs last again from the next prompt on.
   _ferma_a() {
-    if [[ "${1-}" == last ]]; then
-      if [[ "${PS1-}" != *"$_ferma_ps1"* ]]; then
-        PS1="$_ferma_ps1${PS1-}"
-      fi
-    elif [[ "${PS1-}" != *"$_ferma_ps1"* ]]; then
-      builtin printf '\e]133;A\a'
+    if [[ "${PS1-}" != *"$_ferma_ps1"* ]]; then
+      PS1="$_ferma_ps1${PS1-}"
     fi
   }
   # PROMPT_COMMAND without our lines. Where a word of ours stands as a command among those of
@@ -94,7 +91,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       _ferma_use_bp
       _ferma_a
     elif [[ "$pc" == "_ferma_begin${_ferma_nl}"* && "$pc" == *"${_ferma_nl}_ferma_end" ]]; then
-      _ferma_a last
+      _ferma_a
       _ferma_ready=1
     else
       _ferma_others
@@ -120,7 +117,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   _ferma_ps1() {
     local code=$? pc="${PROMPT_COMMAND-}"
     if [[ "$pc" == *"${_ferma_nl}_ferma_ps1" || "$pc" == _ferma_ps1 || "$pc" == *"${_ferma_nl}_ferma_ps1${_ferma_nl}__bp_interactive_mode" || "$pc" == "_ferma_ps1${_ferma_nl}__bp_interactive_mode" ]]; then
-      _ferma_a last
+      _ferma_a
     else
       _ferma_with_ps1
       _ferma_a
@@ -153,9 +150,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # into PROMPT_COMMAND from here (bash-preexec calls this at its installing prompt too, its
   # own lines in place): added at the eval, it would run after the installing line and end
   # the mode in which bash-preexec tells the command typed. Added now, it runs from the next
-  # prompt on. A for this prompt: into PS1 when a precmd function runs after this one (it
-  # may print, and A printed now would be on a row above the prompt; one that sets PS1, as
-  # starship does, leaves the first prompt unmarked), else at once.
+  # prompt on.
   _ferma_precmd() {
     _ferma_status=$?
     _ferma_done
@@ -165,29 +160,12 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         *"${_ferma_nl}_ferma_ps1${_ferma_nl}"*) ;;
         *)
           _ferma_with_ps1
-          if _ferma_precmd_after; then
-            _ferma_a last
-          else
-            _ferma_a
-          fi
+          _ferma_a
           ;;
       esac
     else
-      _ferma_a last
+      _ferma_a
     fi
-  }
-  # Whether a precmd function of others runs after ours.
-  _ferma_precmd_after() {
-    local f seen=""
-    for f in "${precmd_functions[@]}"; do
-      if [[ -n "$seen" ]] && builtin declare -F "$f" >/dev/null; then
-        return 0
-      fi
-      if [[ "$f" == _ferma_precmd ]]; then
-        seen=1
-      fi
-    done
-    return 1
   }
   _ferma_use_bp() {
     _ferma_bp=1
@@ -201,7 +179,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   if [[ -n "${bash_preexec_imported-}" ]]; then
     _ferma_use_bp
   elif [[ -n "${_ferma_array-}" ]]; then
-    _ferma_a last
+    _ferma_a
   else
     if [[ -z "$(builtin trap -p DEBUG)" ]]; then
       builtin trap '_ferma_debug' DEBUG

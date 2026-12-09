@@ -47,8 +47,9 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   from the first prompt on; our line goes into its `PROMPT_COMMAND` from our precmd function, after it installed
   itself), else from a DEBUG trap of its own and two prompt commands on the first and last lines of
   `PROMPT_COMMAND`, between which the trap stays quiet. A is in `PS1`, since bash writes its job notices after the
-  prompt commands; our last prompt command puts it there (with bash-preexec, a line of ours before its last one). When
-  a prompt command was added after ours, that prompt gets A at once and ours go back to the ends; the text of the other
+  prompt commands; our last prompt command puts it there (with bash-preexec, a line of ours before its last one). A is
+  never printed at once: a command that runs after ours may print, and A would mark the row above the prompt. When
+  a prompt command was added after ours, ours go back to the ends; the text of the other
   prompt commands stays as it is (where a word of ours stood among them, a command that passes the code on), and the
   code of the command reaches them as it was (0 under `set -e`, where another code would end the shell). Every
   variable is read with a default for `set -u`. With a DEBUG trap of another program bash marks prompts only. The
@@ -65,7 +66,7 @@ line. A `ZDOTDIR` set in `/etc/zshenv` wins: zsh then reads the user's files onl
 itself. A prompt theme that empties `precmd_functions` loses the marks, as in other terminals; it can source the
 script again. In bash a command in a subshell of its own, `( … )`, gets no mark: the DEBUG trap does not see it. In bash 3.2 a
 key bound with `bind -x` looks like a command to the trap (bash 4 tells it by `READLINE_POINT`): the empty line
-after such a key gets a mark. With bash-preexec loaded before the eval, a
-precmd function that runs after ours and sets PS1 (starship) leaves the first prompt of a session unmarked: A in PS1
-is gone, and A printed at once would land above a precmd function that prints. `PROMPT_COMMAND` as an array (bash 5.1 and later) is left as it is: without
+after such a key gets a mark. On a prompt where ours is not the last prompt
+command yet (bash-preexec installing itself, before the eval or after it; a prompt command added after the eval), one
+that runs after ours and sets PS1 (starship) takes A out of it: that prompt stays unmarked, the next ones are marked. `PROMPT_COMMAND` as an array (bash 5.1 and later) is left as it is: without
 bash-preexec bash then marks prompts only (checked on bash 3.2, the one of macOS).
