@@ -69,7 +69,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       return
     fi
     [[ -n "${_ferma_ps1_ro-}" ]]
-  }  # The prompt commands in $1 without our lines. Where a word of ours stands as a command among those of
+  }
+  # The prompt commands in $1 without our lines. Where a word of ours stands as a command among those of
   # others (y;$PROMPT_COMMAND, a; _ferma_end; b), a command that hands the code on takes its
   # place; names that only contain ours are left alone.
   _ferma_others() {
@@ -78,7 +79,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       line="${rest%%"$_ferma_nl"*}"
       rest="${rest#*"$_ferma_nl"}"
       case "$line" in
-        _ferma_begin | _ferma_end | _ferma_ps1 | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
+        _ferma_begin | _ferma_end | _ferma_ps1 | _ferma_trapcheck | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
       esac
       # Our lines at the start of a line, one after another ("_ferma_begin …;_ferma_end …; y").
       while [[ "$line" == "$_ferma_lb;"* || "$line" == "$_ferma_le;"* || "$line" == "$_ferma_lp;"* ]]; do
@@ -86,6 +87,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       done
       # Our lines in the middle of a line (PROMPT_COMMAND="$PROMPT_COMMAND; …" sourced again).
       line="${line//";$_ferma_le"/}"
+      line="${line//_ferma_trapcheck;/}"
+      line="${line//;_ferma_trapcheck/}"
       line="${line//"$_ferma_lb;"/}"
       # Our last line after the commands of others on their line (_ferma_close).
       case "$line" in
@@ -93,7 +96,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         *"$_ferma_le") line="${line%"$_ferma_le"}" ;;
       esac
       case "$line" in
-        "" | " " | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
+        "" | " " | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp" | _ferma_trapcheck) continue ;;
       esac
       for tok in _ferma_begin _ferma_end _ferma_ps1; do
         s="$line"
@@ -126,7 +129,11 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     while [[ "$t" == [\;\ $'\t']* ]]; do
       t="${t:1}"
     done
-    _ferma_joined="$_ferma_lb${t:+;$t}"
+    if [[ -n "${_ferma_check_later-}" ]]; then
+      _ferma_joined="$_ferma_lb;_ferma_trapcheck${t:+;$t}"
+    else
+      _ferma_joined="$_ferma_lb${t:+;$t}"
+    fi
   }
   # Our last line after the commands in _ferma_joined: on their line after a ; when that is
   # one complete line, so that a hook put last there is followed by a ; as a program looking
@@ -169,6 +176,50 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   _ferma_starts() {
     [[ "${1-}" == "$_ferma_lb" || "${1-}" == "$_ferma_lb;"* || "${1-}" == "$_ferma_lb${_ferma_nl}"* ]]
   }
+  # Whether $1 is one of the words after it (not by "${list[*]}": that joins by the first
+  # character of IFS, which may be no space).
+  _ferma_has() {
+    local f="$1" e
+    shift
+    for e in "$@"; do
+      if [[ "$e" == "$f" ]]; then
+        return 0
+      fi
+    done
+    return 1
+  }
+  # Our DEBUG trap, unless another program has one: none, or "trap -- - DEBUG" as bash 5.3 in
+  # POSIX mode says. A function sees the trap only with the trace attribute and called from the
+  # top level, and not inside source (bash takes the trap away while it reads a file): so this
+  # runs from the top of the eval, or, inside source, as a command of the first prompt, which
+  # it then takes out of PROMPT_COMMAND.
+  _ferma_trapcheck() {
+    local t rest
+    # Called from another function (a program that runs our PROMPT_COMMAND inside its own, as
+    # starship 1.27 does) it sees no trap: left for a prompt where it runs at the top level.
+    if [[ ${#FUNCNAME[@]} -gt 1 && "${FUNCNAME[1]}" != main && "${FUNCNAME[1]}" != source ]]; then
+      return 0
+    fi
+    t="$(builtin trap -p DEBUG)"
+    if [[ -z "$t" || "$t" == "trap -- - DEBUG" ]]; then
+      builtin trap '[[ -z ${_ferma_ready-} ]] || _ferma_debug "$_"' DEBUG
+    fi
+    _ferma_check_trap=
+    if [[ -n "${_ferma_check_later-}" ]]; then
+      _ferma_check_later=
+      rest="${PROMPT_COMMAND[0]-}"
+      if [[ "$rest" == "$_ferma_lb;_ferma_trapcheck"* ]]; then
+        rest="${rest#"$_ferma_lb;_ferma_trapcheck"}"
+        # By index only an array: PROMPT_COMMAND[0]=… would make a string one.
+        if _ferma_is_array; then
+          PROMPT_COMMAND[0]="$_ferma_lb$rest"
+        else
+          PROMPT_COMMAND="$_ferma_lb$rest"
+        fi
+      fi
+    fi
+  }
+  declare -ft _ferma_trapcheck
   # Whether bash-preexec works: loaded, and its commands in PROMPT_COMMAND (installed, or still
   # to install itself at the next prompt). Sourced again it leaves at once, and a PROMPT_COMMAND
   # set anew by the file has none of them: then our own lines.
@@ -378,8 +429,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # sourced again may have set the lists anew (precmd_functions=(…)).
   _ferma_use_bp() {
     _ferma_bp=1
-    if [[ " ${precmd_functions[*]-} " == *" _ferma_precmd "* ]]; then
-      if [[ " ${preexec_functions[*]-} " != *" _ferma_preexec "* ]]; then
+    if _ferma_has _ferma_precmd ${precmd_functions[@]+"${precmd_functions[@]}"}; then
+      if ! _ferma_has _ferma_preexec ${preexec_functions[@]+"${preexec_functions[@]}"}; then
         preexec_functions+=(_ferma_preexec)
       fi
       return 0
@@ -387,7 +438,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     # First: a slow precmd function before ours, cut by Ctrl+C, would leave the code to the pass
     # bash 5.3 makes again, where it is 130. bash-preexec sets $? again for each function.
     precmd_functions=(_ferma_precmd ${precmd_functions[@]+"${precmd_functions[@]}"})
-    if [[ " ${preexec_functions[*]-} " != *" _ferma_preexec "* ]]; then
+    if ! _ferma_has _ferma_preexec ${preexec_functions[@]+"${preexec_functions[@]}"}; then
       preexec_functions+=(_ferma_preexec)
     fi
   }
@@ -431,11 +482,14 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       # The check of _ferma_ready in the trap itself: a loop typed at the prompt runs no
       # function per command once its first one started. "$_" is handed in, so that $_ after
       # the trap is what it was (mkdir d && cd "$_").
-      # No trap of another program: none, or "trap -- - DEBUG", as bash 5.3 in POSIX mode says.
-      local trap
-      trap="$(builtin trap -p DEBUG)"
-      if [[ -z "$trap" || "$trap" == "trap -- - DEBUG" ]]; then
-        builtin trap '[[ -z ${_ferma_ready-} ]] || _ferma_debug "$_"' DEBUG
+      # The DEBUG trap: decided by _ferma_trapcheck from the top level (below), or at the first
+      # prompt when this runs inside source, where the trap of another program is hidden.
+      _ferma_check_trap=1
+      _ferma_check_later=
+      # bash 4 and later keep a trap set inside source and drop the one it hid; bash 3.2 puts the
+      # one from before source back when it ends, so there ours can go in at once.
+      if ((BASH_VERSINFO[0] >= 4)) && ! [[ -o functrace ]] && _ferma_has source ${FUNCNAME[@]+"${FUNCNAME[@]}"}; then
+        _ferma_check_later=1
       fi
       if [[ -n "${_ferma_array-}" ]]; then
         _ferma_to_array
@@ -452,6 +506,12 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     return 0
   }
   _ferma_install
+  if [[ -n "${_ferma_check_trap-}" && -z "${_ferma_check_later-}" ]]; then
+    _ferma_trapcheck
+  fi
 elif [[ $- == *i* ]]; then
   _ferma_install
+  if [[ -n "${_ferma_check_trap-}" && -z "${_ferma_check_later-}" ]]; then
+    _ferma_trapcheck
+  fi
 fi
