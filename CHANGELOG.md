@@ -9,6 +9,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- `fermactl shell-integration fish` in fish 4 no longer marks every command a second time: fish 4 marks by itself, the
+  line is needed in fish 3 only (docs/settings.md, "Shell integration").
+
 ## [0.1.9] — 2026-12-09
 
 ### Added

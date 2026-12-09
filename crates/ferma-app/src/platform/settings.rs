@@ -438,7 +438,7 @@ impl SettingsWindow {
         let idle_after = r.field("A tab is idle after:", 56.0, "seconds");
         r.note("Silence after which a tab without agent hooks counts as idle.");
         let shell_integration = r.checkbox("Shell integration:", "Mark commands for Cmd+↑ and Cmd+↓ (zsh)");
-        r.note("Applies to new tabs. bash and fish: fermactl shell-integration bash.");
+        r.note("Applies to new tabs. bash: fermactl shell-integration bash; fish 4 marks itself.");
         let shell = r;
 
         let mut r = panes.next().unwrap();

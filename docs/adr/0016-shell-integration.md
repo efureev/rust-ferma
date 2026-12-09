@@ -5,8 +5,8 @@
 Status: accepted, 2026-12-08. Refines FR-HIS-8.
 
 ## Context
-FR-HIS-8 asks for jumps between prompts by OSC 133 marks. A shell prints them only when told to: zsh, bash and fish
-print none by themselves (fish 4 marks its prompt only). The marks must cost no memory beyond the history budget,
+FR-HIS-8 asks for jumps between prompts by OSC 133 marks. zsh and bash print them only when told to; fish 4
+prints A, C and D by itself. The marks must cost no memory beyond the history budget,
 reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR-SES-10), and wake nothing.
 
 ## Decision
@@ -42,7 +42,11 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   `.zshrc` and `.zlogin` of the user as always. The folder is checked and written again for every new session: a
   `ZDOTDIR` without its `.zshenv` would make zsh skip the user's files. It is not in the temporary folder, whose
   files macOS deletes after three days. Hooks go through `add-zsh-hook`. `shell_integration = false` turns this off.
-- **bash and fish** add the marks by hand (`fermactl shell-integration bash|fish`). bash has no hook before a
+- **fish 4** marks by itself: A with `click_events=1`, C with `cmdline_url=…`, D with the code, ST at the end. The core
+  reads only the first letter, so the parameters are no trouble. The fish script (`fermactl shell-integration fish`)
+  then stays quiet, or every command would be marked twice, and works only in fish 3 or with fish's marks turned off
+  (`no-mark-prompt`): hooks `fish_prompt`, `fish_preexec`, `fish_postexec`.
+- **bash** adds the marks by hand (`fermactl shell-integration bash`). bash has no hook before a
   command (3.2 of macOS), so C comes from the hooks of bash-preexec when it is loaded (before the eval, or after it
   from the first prompt on; our line goes into its `PROMPT_COMMAND` from our precmd function, after it installed
   itself), else from a DEBUG trap of its own and two prompt commands on the first and last lines of
@@ -69,5 +73,5 @@ key bound with `bind -x` looks like a command to the trap (bash 4 tells it by `R
 after such a key gets a mark. On a prompt where ours is not the last prompt
 command yet (bash-preexec installing itself, before the eval or after it; a prompt command added after the eval), one
 that runs after ours and sets PS1 (starship) takes A out of it: that prompt stays unmarked, the next ones are marked. `PROMPT_COMMAND` as an array (bash 5.1 and later) is left as it is: without
-bash-preexec bash then marks prompts only (checked on bash 3.2, the one of macOS). The fish script has never been
-run: there is no fish on the development machine, and no test covers it.
+bash-preexec bash then marks prompts only (checked on bash 3.2, the one of macOS). fish is checked on 4.9: its own
+marks and our script with `no-mark-prompt` (the way it is meant to work in fish 3, which marks nothing); fish 3 itself has not been run.

@@ -1,7 +1,16 @@
-# Ferma shell integration for fish: OSC 133 marks (FR-HIS-8). Not added by itself (fish 4
-# marks its prompts on its own); in ~/.config/fish/config.fish:
+# Ferma shell integration for fish: OSC 133 marks (FR-HIS-8). fish 4 marks prompts, commands
+# and their ends by itself, so this is for fish 3, or for fish 4 with its marks turned off
+# (no-mark-prompt); in ~/.config/fish/config.fish:
 #   fermactl shell-integration fish | source
 status is-interactive; or exit
+# fish 4 marks by itself unless no-mark-prompt is set (status 1; 2: a fish 4 without the flag,
+# which always marks). Ours too would mark every command twice.
+if test (string replace -r '\..*' '' -- $version) -ge 4
+    status test-feature mark-prompt
+    if test $status -ne 1
+        exit
+    end
+end
 if set -q __ferma_marks
     exit
 end

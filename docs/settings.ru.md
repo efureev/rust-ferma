@@ -199,13 +199,14 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 
 zsh новой вкладки получает метки сам и как обычно читает ваши `.zshenv`, `.zprofile`, `.zshrc` и `.zlogin`
 (собственный старт Ferma для zsh лежит в `~/Library/Application Support/Ferma/shell-<версия>`).
-`shell_integration = false` (Settings → Shell) это выключает. Для bash, для fish или для шелла на другой машине (ssh),
-где `fermactl` есть в PATH, добавьте одну строку в его файл запуска:
+`shell_integration = false` (Settings → Shell) это выключает. fish 4 ставит метки сам, ничего добавлять не нужно. Для
+bash, для fish 3 (или fish 4 с `no-mark-prompt`) или для шелла на другой машине (ssh), где `fermactl` есть в PATH,
+добавьте одну строку в его файл запуска:
 
 ```sh
 eval "$(fermactl shell-integration bash)"     # ~/.bashrc
 eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, если shell_integration = false
-fermactl shell-integration fish | source      # ~/.config/fish/config.fish
+fermactl shell-integration fish | source      # ~/.config/fish/config.fish; в fish 4 строка ничего не делает
 ```
 
 Подсказка на полоске: «Done · 0.4 s», «Exit code 2 · 12.3 s», у идущей команды — «Running · 1 min 01 s», сколько она
@@ -229,8 +230,7 @@ fermactl shell-integration fish | source      # ~/.config/fish/config.fish
   на котором устанавливается bash-preexec или после строки подключения дописали команду промпта; следующие
   отмечаются;
 - тема zsh, которая очищает `precmd_functions`, убирает и метки; `ZDOTDIR`, заданный в `/etc/zshenv`, отключает
-  метки zsh от Ferma. В обоих случаях помогает строка для zsh в конце своего `.zshrc`;
-- скрипт для fish ещё ни разу не запускался: fish на машине разработки нет.
+  метки zsh от Ferma. В обоих случаях помогает строка для zsh в конце своего `.zshrc`.
 
 ## Сочетания клавиш
 

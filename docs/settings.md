@@ -198,13 +198,14 @@ command ran.
 
 zsh of a new tab gets the marks by itself and reads your own `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` as always
 (Ferma's own start for zsh is in `~/Library/Application Support/Ferma/shell-<version>`).
-`shell_integration = false` (Settings → Shell) turns that off. For bash, for fish, or for a shell on another machine
-(ssh) with `fermactl` on its PATH, add one line to its startup file:
+`shell_integration = false` (Settings → Shell) turns that off. fish 4 marks by itself: nothing to add. For bash, for
+fish 3 (or fish 4 with `no-mark-prompt`), or for a shell on another machine (ssh) with `fermactl` on its PATH, add one
+line to its startup file:
 
 ```sh
 eval "$(fermactl shell-integration bash)"     # ~/.bashrc
 eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, when shell_integration = false
-fermactl shell-integration fish | source      # ~/.config/fish/config.fish
+fermactl shell-integration fish | source      # ~/.config/fish/config.fish; does nothing in fish 4
 ```
 
 The tooltip of a bar: "Done · 0.4 s", "Exit code 2 · 12.3 s", for a running command "Running · 1 min 01 s", how long
@@ -227,8 +228,7 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked;
 - a zsh theme that empties `precmd_functions` takes the marks away too; a `ZDOTDIR` set in `/etc/zshenv` turns off
-  Ferma's marks for zsh. Either way the zsh line at the end of your own `.zshrc` helps;
-- the fish script has never been run yet: there is no fish on the development machine.
+  Ferma's marks for zsh. Either way the zsh line at the end of your own `.zshrc` helps.
 
 ## Shortcuts
 
