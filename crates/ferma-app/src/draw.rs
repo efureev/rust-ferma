@@ -1102,6 +1102,17 @@ mod tests {
     }
 
     #[test]
+    fn the_more_important_message_goes_in_front() {
+        // ADR-0019, review round 1: a full disk waited behind an offer of a new version.
+        let mut b = Banners::default();
+        b.say(Banner::with(Topic::Update, "Ferma 9.9 is out", &[BannerAction::Update]));
+        b.say(Banner::with(Topic::History, "The disk is full: tab 1", &[BannerAction::RetryDisk]));
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::History));
+        b.close();
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Update), "the offer comes back");
+    }
+
+    #[test]
     fn a_cut_label_leaves_the_last_cell_to_the_ellipsis() {
         // FR-TAB-8: "…" overlapped the last character shown.
         assert_eq!(fit_label(12, 5), (4, true));

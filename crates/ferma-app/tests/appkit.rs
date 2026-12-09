@@ -251,6 +251,16 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_message_is_a_card_that_draws_no_frame_and_goes_by_itself,
     },
     Scenario {
+        name: "a_card_lights_its_button_and_turns_its_spinner_where_they_are",
+        config: "",
+        steps: a_card_lights_its_button_and_turns_its_spinner_where_they_are,
+    },
+    Scenario {
+        name: "a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program",
+        config: "",
+        steps: a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program,
+    },
+    Scenario {
         name: "the_session_line_can_be_turned_off",
         config: "status_line = false\n",
         steps: the_session_line_can_be_turned_off,
@@ -2071,6 +2081,118 @@ fn a_message_is_a_card_that_draws_no_frame_and_goes_by_itself() -> Vec<Step> {
         until("its card", || banner_button("Open the file").is_some()),
         act("Cmd+.", || press("cmd+.")),
         until("closed by it", || banner().is_none()),
+    ]
+}
+
+fn a_card_lights_its_button_and_turns_its_spinner_where_they_are() -> Vec<Step> {
+    // ADR-0019, the owner: the light of the button under the pointer showed elsewhere, the
+    // spinner turned on another circle. Where Core Animation has them (its own geometry,
+    // flips and all) against the button's centre and the icon's round (12 points in, 28 across).
+    use ferma_app::draw::{Banner, BannerAction, Topic};
+    fn rects() -> [Option<(f32, f32, f32, f32)>; 3] {
+        shown()[0].notice_rects
+    }
+    vec![
+        until("the shell", prompt),
+        act("something going on", || {
+            // With a text under its title: the card is taller than its icon, which sits at its top.
+            let b = Banner::with(Topic::Update, "Downloading Ferma 9.9.9: 12 of 19 MB, about 5 s left.", &[]);
+            app::with_window(wid(), |a| a.say(b));
+        }),
+        until("its card and spinner", || rects()[0].is_some() && rects()[2].is_some()),
+        check("the spinner on the icon's round", || {
+            let [Some(card), _, Some(spin)] = rects() else { return false };
+            // Pixels a point: the card is 380 points wide.
+            let pt = card.2 / 380.0;
+            let want = (card.0 + 12.0 * pt + 14.0 * pt, card.1 + 12.0 * pt + 14.0 * pt);
+            let got = (spin.0 + spin.2 / 2.0, spin.1 + spin.3 / 2.0);
+            eprintln!("spinner centre {got:?}, icon centre {want:?}");
+            (got.0 - want.0).abs() <= 1.0 && (got.1 - want.1).abs() <= 1.0 && (spin.2 - 28.0 * pt).abs() <= 1.0
+        }),
+        act("one with a button, the pointer on it", || {
+            let b = Banner::with(
+                Topic::History,
+                "The disk is full: tab 1 keeps its history in memory.",
+                &[BannerAction::RetryDisk],
+            );
+            app::with_window(wid(), |a| a.say(b));
+        }),
+        until("its button", || banner_button("Try the disk again").is_some()),
+        act("the pointer on the button", || {
+            let (x, y) = banner_button("Try the disk again").unwrap();
+            hover(wid(), x, y);
+        }),
+        until("the light, around the button's centre", || {
+            let Some(light) = rects()[1] else { return false };
+            let (x, y) = banner_button("Try the disk again").unwrap();
+            let c = (light.0 + light.2 / 2.0, light.1 + light.3 / 2.0);
+            eprintln!("light centre {c:?}, button centre {:?}", (x, y));
+            (c.0 - x).abs() <= 1.0 && (c.1 - y).abs() <= 1.0
+        }),
+    ]
+}
+
+fn a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program() -> Vec<Step> {
+    // ADR-0019, review round 1: the card stays in the window when it is resized; a card that
+    // goes by itself still goes after another message has come and gone; keys (Esc too) are
+    // the program's and close no card; the light of a button goes with the pointer.
+    use ferma_app::draw::{Banner, BannerAction, Kind, Topic};
+    fn card() -> Option<(f32, f32, f32, f32)> {
+        shown()[0].notice_rects[0]
+    }
+    vec![
+        until("the shell", prompt),
+        act("a big window", || app::set_content_size(wid(), 1000.0, 640.0)),
+        until("big", || shown()[0].frame.0 > 1500.0),
+        act("something done", || {
+            let b =
+                Banner::with(Topic::Connection, "Connected to fermad again: the tabs went on.", &[]).kind(Kind::Done);
+            app::with_window(wid(), |a| a.say(b));
+        }),
+        until("its card", || card().is_some()),
+        act("Esc and a letter", || {
+            press("escape");
+            press("x");
+        }),
+        pause(300),
+        check("the keys closed no card", || banner().is_some()),
+        act("a more important one in front, taken back at once", || {
+            let b =
+                Banner::with(Topic::Settings, "Some settings are not used: line 1.", &[BannerAction::OpenSettingsFile]);
+            app::with_window(wid(), |a| a.say(b));
+            app::with_window(wid(), |a| a.unsay(Topic::Settings));
+        }),
+        Step::Until("the first still goes by itself".into(), Box::new(|| banner().is_none()), Duration::from_secs(9)),
+        act("one that waits", || {
+            let b = Banner::with(
+                Topic::History,
+                "The disk is full: tab 1 keeps its history in memory.",
+                &[BannerAction::RetryDisk],
+            );
+            app::with_window(wid(), |a| a.say(b));
+        }),
+        until("its button", || banner_button("Try the disk again").is_some()),
+        act("the pointer on the button, then away", || {
+            let (x, y) = banner_button("Try the disk again").unwrap();
+            hover(wid(), x, y);
+        }),
+        until("lit", || shown()[0].notice_rects[1].is_some()),
+        act("another message, the pointer on the terminal", || {
+            app::with_window(wid(), |a| a.say(Banner::text("Copied: 3 lines.")));
+            hover(wid(), 60.0, 120.0);
+        }),
+        until("the light is off", || shown()[0].notice_rects[1].is_none()),
+        act("the window smaller", || app::set_content_size(wid(), 640.0, 400.0)),
+        until("the card inside the window", || {
+            let (Some(c), (w, h)) = (card(), shown()[0].frame) else { return false };
+            c.0 >= 0.0 && c.0 + c.2 <= w && c.1 + c.3 <= h && c.1 >= 0.0
+        }),
+        check("its button where the card is (a click lands on it)", || {
+            let (Some(c), Some((x, y))) = (card(), banner_button("Try the disk again")) else { return false };
+            x > c.0 && x < c.0 + c.2 && y > c.1 && y < c.1 + c.3
+        }),
+        // The window's frame is saved for the next run: the size the others expect.
+        act("the usual size again", || app::set_content_size(wid(), 960.0, 620.0)),
     ]
 }
 
