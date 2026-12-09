@@ -3125,8 +3125,11 @@ fn a_disk_failure_with_no_window_is_told_to_the_next_window() {
     let mut r = d.conn(ClientKind::Window);
     r.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     r.send(&Msg::RetryDisk).unwrap();
+    // fermad reads the messages of a client in order: the answer to List comes after the retry
+    // is done (a sleep of 300 ms lost this race under load now and then).
+    r.send(&Msg::List).unwrap();
+    while !matches!(r.recv().unwrap(), Msg::Sessions(_)) {}
     drop(r);
-    std::thread::sleep(Duration::from_millis(300));
     let (_w, _, notice_at) = window(&d);
     assert!(notice_at.is_none(), "told again after the retry");
 }
