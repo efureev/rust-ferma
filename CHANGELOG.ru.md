@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.9] — 2026-12-09
+
 ### Добавлено
 
 - **Что идёт в фоне** (FR-TAB-13): об окне, оставленном в фоне, говорит метка в правом конце полосы вкладок —
@@ -20,6 +22,7 @@
   (Settings → Shell).
 - **Меню значка Dock перечисляет сессии, которые работают и ждут**, во всех окнах (FR-AG-9); щелчок показывает сессию.
   Тот же список может быть в строке меню: `menu_bar_icon = true` (Settings → Notifications).
+- **Все сочетания клавиш и действия мышью на одной странице**: [docs/hotkeys.ru.md](docs/hotkeys.ru.md).
 
 ### Исправлено
 
@@ -143,7 +146,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.9
 [0.1.8]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.8
 [0.1.7]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.7
 [0.1.6]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.6

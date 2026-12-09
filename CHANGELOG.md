@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.9] — 2026-12-09
+
 ### Added
 
 - **What goes on in the background** (FR-TAB-13): a window kept in the background is told at the right end of the tab
@@ -20,6 +22,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   (Settings → Shell).
 - **The Dock menu lists working and waiting sessions** of every window (FR-AG-9); a click shows the session. The same
   list can be in the menu bar: `menu_bar_icon = true` (Settings → Notifications).
+- **Every shortcut and mouse action on one page**: [docs/hotkeys.md](docs/hotkeys.md).
 
 ### Fixed
 
@@ -144,7 +147,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.9
 [0.1.8]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.8
 [0.1.7]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.7
 [0.1.6]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.6
