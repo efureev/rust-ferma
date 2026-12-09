@@ -1841,11 +1841,30 @@ fn the_session_line_shows_the_folder_the_branch_and_the_commands() -> Vec<Step> 
         act("frames so far", || FRAMES_AT.with(|f| f.set(shown()[0].frames))),
         until("a second later", || line().1 == "● sleep 4 s "),
         check("the time drew no frame", || FRAMES_AT.with(|f| f.get()) == shown()[0].frames),
+        // Six seconds and a tenth or two of a busy machine: the tenths are not the point.
         Step::Until(
             "how it ended".into(),
-            Box::new(|| line().1 == "✗ 3 sleep 6.0 s " || line().1 == "✗ 3 sleep 6.1 s "),
+            Box::new(|| line().1.starts_with("✗ 3 sleep 6.") && line().1.ends_with(" s ")),
             Duration::from_secs(4),
         ),
+        act("the pointer on the folder, then on the terminal", || {
+            let w = &shown()[0];
+            let (a, b) = w.line_path.unwrap();
+            let h = w.line_frames[0].unwrap().3;
+            hover(wid(), (a + b) / 2.0, w.frame.1 - h / 2.0);
+        }),
+        until("a hand over the folder", app::cursor_is_hand),
+        act("then on the terminal", || hover(wid(), cell_px(5, 5).0, cell_px(5, 5).1)),
+        until("no hand over the terminal", || !app::cursor_is_hand()),
+        act("a drag from the folder to the terminal", || {
+            app::OPENED.lock().unwrap().clear();
+            let w = &shown()[0];
+            let (a, b) = w.line_path.unwrap();
+            let h = w.line_frames[0].unwrap().3;
+            drag(wid(), ((a + b) / 2.0, w.frame.1 - h / 2.0), cell_px(5, 3));
+        }),
+        pause(300),
+        check("opens nothing: a folder opens on a release over it", || app::OPENED.lock().unwrap().is_empty()),
         act("a click on the folder", || {
             let w = &shown()[0];
             let (a, b) = w.line_path.unwrap();
@@ -1861,13 +1880,29 @@ fn the_session_line_shows_the_folder_the_branch_and_the_commands() -> Vec<Step> 
                     && std::fs::canonicalize(&a[3]).ok() == std::fs::canonicalize(&want).ok()
             })
         }),
-        act("Copy Path from its menu", || {
-            app::with_window(wid(), |a| a.copy_line_folder());
+        act("a right click on the line: its menu", || {
+            ferma_app::platform::overview::hold_menus();
+            let w = &shown()[0];
+            let h = w.line_frames[0].unwrap().3;
+            let none = objc2_app_kit::NSEventModifierFlags::empty();
+            let right = objc2_app_kit::NSEventType::RightMouseDown;
+            ferma_app::platform::testing::mouse(wid(), w.frame.0 / 2.0, w.frame.1 - h / 2.0, right, 1, none);
         }),
+        until("Copy Path and Show in Finder", || {
+            ferma_app::platform::overview::last_menu() == ["Copy Path", "Show in Finder"]
+        }),
+        act("Copy Path", || ferma_app::platform::overview::choose(0)),
         until("the folder on the pasteboard", || {
             clipboard().is_some_and(|t| {
                 std::fs::canonicalize(t).ok() == std::fs::canonicalize(home().join("proj-line/sub")).ok()
             })
+        }),
+        // Review: the menu keeps the right release; the next drag in the terminal selected
+        // nothing and stayed "selecting" with the button up.
+        act("a drag over the output after the menu", || drag(wid(), cell_px(0, 0), cell_px(6, 0))),
+        until("a selection, ended", || {
+            let w = &shown()[0];
+            w.selected && !w.selecting
         }),
         // Security review: a program's output names the folder (OSC 7); a click must not start
         // an app or a script it names.
@@ -1914,9 +1949,11 @@ fn the_session_line_can_be_turned_off() -> Vec<Step> {
     // FR-WIN-6: status_line = false: no line, and its rows go to the grid.
     vec![
         until("the shell", prompt),
-        check("no line", || {
+        check("no line, and its rows are the grid's", || {
             let w = &shown()[0];
-            w.line.is_none() && w.line_frames == [None, None]
+            // What is left under the grid is less than a row and the padding: no line there.
+            let left = w.frame.1 - w.bar_h - w.screen.len() as f32 * w.cell.1;
+            w.line.is_none() && w.line_frames == [None, None] && left < w.cell.1 + 2.0 * w.grid.0
         }),
     ]
 }
