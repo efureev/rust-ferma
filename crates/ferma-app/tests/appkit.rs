@@ -239,6 +239,13 @@ const SCENARIOS: &[Scenario] = &[
         steps: the_session_line_shows_the_folder_the_branch_and_the_commands,
     },
     Scenario {
+        name: "the_session_line_keeps_the_folder_of_a_pipeline_whose_first_command_ended",
+        // An interactive zsh: job control gives the pipeline its own group. [x] takes BASE's
+        // command line.
+        config: "command = [\"/bin/zsh\", \"-i\"]\n[x]\n",
+        steps: the_session_line_keeps_the_folder_of_a_pipeline_whose_first_command_ended,
+    },
+    Scenario {
         name: "the_session_line_can_be_turned_off",
         config: "status_line = false\n",
         steps: the_session_line_can_be_turned_off,
@@ -1897,6 +1904,17 @@ fn the_session_line_shows_the_folder_the_branch_and_the_commands() -> Vec<Step> 
                 std::fs::canonicalize(t).ok() == std::fs::canonicalize(home().join("proj-line/sub")).ok()
             })
         }),
+        act("Control+click on the line", || {
+            ferma_app::platform::overview::forget_menu();
+            let w = &shown()[0];
+            let h = w.line_frames[0].unwrap().3;
+            let ctrl = objc2_app_kit::NSEventModifierFlags::Control;
+            let down = objc2_app_kit::NSEventType::LeftMouseDown;
+            ferma_app::platform::testing::mouse(wid(), w.frame.0 / 2.0, w.frame.1 - h / 2.0, down, 1, ctrl);
+        }),
+        until("the same menu, as a right click gives", || {
+            ferma_app::platform::overview::last_menu() == ["Copy Path", "Show in Finder"]
+        }),
         // Review: the menu keeps the right release; the next drag in the terminal selected
         // nothing and stayed "selecting" with the button up.
         act("a drag over the output after the menu", || drag(wid(), cell_px(0, 0), cell_px(6, 0))),
@@ -1967,6 +1985,36 @@ fn the_session_line_can_be_turned_off() -> Vec<Step> {
             // What is left under the grid is less than a row and the padding: no line there.
             let left = w.frame.1 - w.bar_h - w.screen.len() as f32 * w.cell.1;
             w.line.is_none() && w.line_frames == [None, None] && left < w.cell.1 + 2.0 * w.grid.0
+        }),
+    ]
+}
+
+fn the_session_line_keeps_the_folder_of_a_pipeline_whose_first_command_ended() -> Vec<Step> {
+    // Review: in an interactive shell a pipeline runs as a group named after its first
+    // process; when that one ended first (true | sleep, echo x | fzf) its folder and name were
+    // gone, and the line showed the folder the session started in, with no branch or name.
+    fn home() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+    }
+    vec![
+        Step::Until("zsh".into(), Box::new(|| screen().iter().any(|r| !r.trim().is_empty())), Duration::from_secs(10)),
+        pause(500),
+        act("a repository, cd into it, a prompt", || {
+            let repo = home().join("pipe-repo");
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/piped\n").unwrap();
+            type_text("cd ~/pipe-repo; printf '\\033]133;A\\007'\n");
+        }),
+        until("the folder and the branch", || line().0.contains("pipe-repo") && line().0.contains("piped")),
+        act("a pipeline whose first command ends at once", || {
+            type_text("printf '\\033]133;C\\007'; true | sleep 7; printf '\\033]133;D;0\\007\\033]133;A\\007'\n");
+        }),
+        until("it runs, by the name of a process still running", || line().1.starts_with("● sleep")),
+        // A window state comes when the tab goes idle (5 s without output): the folder told then.
+        pause(5800),
+        check("still the folder and the branch", || {
+            eprintln!("line {:?}", line());
+            line().0.contains("pipe-repo") && line().0.contains("piped") && line().1.starts_with("● sleep")
         }),
     ]
 }
