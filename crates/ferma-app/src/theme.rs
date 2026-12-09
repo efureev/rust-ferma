@@ -17,6 +17,10 @@ pub struct Theme {
     pub bar_active: Rgba,
     pub bar_text: Rgba,
     pub bar_dim: Rgba,
+    /// FR-HIS-6: matches of the find bar on the screen, the current one, and its text.
+    pub found: Rgba,
+    pub found_current: Rgba,
+    pub found_text: Rgba,
 }
 
 fn rgb(c: [u8; 3]) -> Rgba {
@@ -29,6 +33,19 @@ fn scale(c: [u8; 3], k: f32) -> [u8; 3] {
 
 fn toward_white(c: [u8; 3], t: f32) -> [u8; 3] {
     c.map(|v| (v as f32 + (255.0 - v as f32) * t).round() as u8)
+}
+
+/// WCAG contrast ratio of two colours.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let lum = |c: [u8; 3]| {
+        let ch = |v: u8| {
+            let v = v as f32 / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+    };
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 /// `a` weighted by `t`, `b` by 1 - t.
@@ -72,6 +89,15 @@ impl Theme {
             bar_active: rgb(bar_active),
             bar_text: rgb(blend(t.foreground, t.background, 0.95)),
             bar_dim: rgb(blend(t.foreground, t.background, 0.55)),
+            // The theme's yellow: half way to the background for every match, bright for the
+            // current one, its text whichever of the two theme colours stands out more.
+            found: rgb(blend(t.palette[3], t.background, 0.45)),
+            found_current: rgb(t.palette[11]),
+            found_text: rgb(if contrast(t.palette[11], t.background) >= contrast(t.palette[11], t.foreground) {
+                t.background
+            } else {
+                t.foreground
+            }),
         }
     }
 

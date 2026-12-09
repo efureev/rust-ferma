@@ -9,6 +9,14 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **History search** (FR-HIS-6, ADR-0017): Cmd+F searches the whole history of the tab, the cold tier on disk included,
+  as you type: matches on the screen are marked, the current one brighter, the bar says "3 of 120"; Enter and Cmd+G go
+  to older matches, Shift+Enter and Cmd+Shift+G to newer ones, Esc closes. Without a capital letter the case does not
+  matter (Cyrillic too); a word broken by the edge of the window is found. 1 GB of history in 0.7–1.1 s, `fermad`
+  keeps its loop meanwhile ([hotkeys.md](docs/hotkeys.md#find-bar)).
+
 ## [0.1.10] — 2026-12-09
 
 ### Added

@@ -208,6 +208,10 @@ pub enum KeyAction {
     Settings,
     MoveTabToNewWindow,
     MergeWindows,
+    /// FR-HIS-6: the find bar, the next match (older) and the previous (newer).
+    Find,
+    FindNext,
+    FindPrevious,
     /// The shortcut does nothing, not even what the menu gives it.
     Nothing,
     /// These bytes go to the program ("text:" in the file; \e is Escape).
@@ -236,6 +240,9 @@ impl KeyAction {
             "settings" => KeyAction::Settings,
             "move_tab_to_new_window" => KeyAction::MoveTabToNewWindow,
             "merge_windows" => KeyAction::MergeWindows,
+            "find" => KeyAction::Find,
+            "find_next" => KeyAction::FindNext,
+            "find_previous" => KeyAction::FindPrevious,
             "none" => KeyAction::Nothing,
             t => match t.strip_prefix("tab_").and_then(|n| n.parse::<u8>().ok()) {
                 Some(n) if (1..=9).contains(&n) => KeyAction::Tab(n),

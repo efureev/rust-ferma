@@ -93,6 +93,11 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
             item(mtm, "Copy", Some(sel!(copy:)), "c", cmd),
             item(mtm, "Paste", Some(sel!(paste:)), "v", cmd),
             item(mtm, "Select All", Some(sel!(selectAll:)), "a", cmd),
+            sep(),
+            // FR-HIS-6: search the whole history of the tab.
+            item(mtm, "Find…", Some(sel!(findInHistory:)), "f", cmd),
+            item(mtm, "Find Next", Some(sel!(findNext:)), "g", cmd),
+            item(mtm, "Find Previous", Some(sel!(findPrevious:)), "g", cmd | NSEventModifierFlags::Shift),
         ],
     );
     submenu(
@@ -446,6 +451,10 @@ fn debug_hooks(mtm: MainThreadMarker) {
                     // FR-HIS-8: Cmd+↑ and Cmd+↓.
                     "prompt_up" => app::later(|a| a.prompt_jump(true)),
                     "prompt_down" => app::later(|a| a.prompt_jump(false)),
+                    // FR-HIS-6: Cmd+F, Cmd+G, Shift+Cmd+G.
+                    "find" => app::later(|a| a.find_open()),
+                    "find_next" => app::later(|a| a.find_step(true)),
+                    "find_previous" => app::later(|a| a.find_step(false)),
                     // Ferma → Quit Ferma, as Cmd+Q (FR-WIN-3).
                     "quit" => {
                         if let Some(mtm) = MainThreadMarker::new() {

@@ -1,6 +1,8 @@
 //! Renders a recorded byte stream as the window would show it:
 //! cargo run -p ferma-app --example frame -- <recording> <out.png> [COLSxROWS]
+//! FERMA_FRAME_FIND=<query>: with the find bar open (FR-HIS-6), its first match current.
 use ferma_app::draw::{Frame, Layout, SelectMode, Selection, Tab, draw};
+// FERMA_FRAME_FIND uses ferma_app::find and ferma_core::find by path.
 use ferma_app::theme::Theme;
 use ferma_core::{Config, NoScrollback, Terminal};
 use ferma_proto::{FrameReader, Mirror, Msg, Status, TableMark, ViewInfo, encode_screen};
@@ -45,6 +47,20 @@ fn main() {
         rect: false,
         mode: SelectMode::Char,
     };
+    // FR-HIS-6: the find bar and its marks, the first match the current one.
+    let query = std::env::var("FERMA_FRAME_FIND").ok();
+    let needle = query.as_deref().and_then(ferma_core::find::Needle::new);
+    let mut spans = Vec::new();
+    if let Some(n) = &needle {
+        let mut s = ferma_app::find::Scratch::default();
+        ferma_app::find::visible(&mirror, n, None, &mut s, &mut spans);
+        if let Some(first) = spans.first().copied() {
+            let current =
+                ferma_app::find::Current { row: mirror.abs_row(first.y), col: first.from as u16, len: 0, index: 1 };
+            ferma_app::find::visible(&mirror, n, Some(current), &mut s, &mut spans);
+        }
+    }
+    let label = format!("1 of {}", spans.len());
     let frame = Frame {
         mirror: &mirror,
         theme: &theme,
@@ -52,7 +68,7 @@ fn main() {
         tabs: &tabs,
         active: 1,
         hover_tab: Some(3),
-        selection: Some(sel),
+        selection: if query.is_some() { None } else { Some(sel) },
         focused: true,
         cursor_on: true,
         marked: "",
@@ -61,6 +77,13 @@ fn main() {
         link: None,
         flash: &[],
         chip_cells: 0,
+        find: query.as_deref().map(|q| ferma_app::draw::FindBar {
+            text: q,
+            marked: "",
+            focused: true,
+            label: &label,
+            spans: &spans,
+        }),
     };
     draw(&mut r, &frame, &mut Vec::new());
     let rgba = r.render_to_rgba().unwrap();

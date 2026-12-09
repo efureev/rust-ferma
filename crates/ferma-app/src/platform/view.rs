@@ -173,6 +173,21 @@ define_class!(
             app::with_window(*self.ivars(), |a| a.move_tab_to_new_window());
         }
 
+        #[unsafe(method(findInHistory:))]
+        fn find_in_history(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.find_open());
+        }
+
+        #[unsafe(method(findNext:))]
+        fn find_next(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.find_step(true));
+        }
+
+        #[unsafe(method(findPrevious:))]
+        fn find_previous(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.find_step(false));
+        }
+
         #[unsafe(method(nextWaiting:))]
         fn next_waiting(&self, _sender: Option<&AnyObject>) {
             app::with_window(*self.ivars(), |a| a.next_waiting());

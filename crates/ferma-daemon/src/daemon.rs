@@ -683,8 +683,9 @@ impl Daemon {
             c.send(&Msg::SearchHit { session, row: 0, col: 0, len: 0, index: 0, total });
             return;
         };
-        // Shown already: the view stays; else the match comes to a third of the way down.
-        let shown = hit.row >= top && hit.row < top + rows as u64;
+        // Shown already: the view stays; else the match comes to a third of the way down. The
+        // top row does not count: the window's find bar may cover it.
+        let shown = hit.row > top && hit.row < top + rows as u64;
         if picked.is_some() && !shown {
             let want_top = hit.row.saturating_sub(rows as u64 / 3);
             let next = if want_top >= bottom { 0 } else { ((bottom - want_top) as usize).min(above) };

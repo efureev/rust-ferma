@@ -2,6 +2,7 @@
 //! tested as plain functions; `platform` is the AppKit layer.
 
 pub mod draw;
+pub mod find;
 pub mod keys;
 pub mod links;
 #[allow(unsafe_code)]

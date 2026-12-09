@@ -129,6 +129,10 @@ pub struct Seen {
     pub offset: usize,
     pub marks: Vec<u8>,
     pub tip: Option<String>,
+    /// FR-HIS-6: the find bar (its text, what it says, whether typing goes into it) and the
+    /// matches marked on the screen (view row, first cell, one past the last, current).
+    pub find: Option<(String, String, bool)>,
+    pub found: Vec<(usize, usize, usize, bool)>,
 }
 
 /// Sets the size of the content of window `wid` in points, as dragging its edge does (tests).
@@ -219,6 +223,8 @@ pub fn seen() -> Vec<Seen> {
                         .map(|y| s.mirror.row_flags(y).intersection(ferma_core::RowFlags::MARKS).raw())
                         .collect(),
                     tip: a.view.as_ref().and_then(|v| v.toolTip()).map(|t| t.to_string()),
+                    find: a.find.as_ref().map(|f| (f.text.clone(), f.label(), f.focused)),
+                    found: a.find_spans.iter().map(|s| (s.y, s.from, s.to, s.current)).collect(),
                 }
             })
             .collect()
@@ -871,6 +877,13 @@ pub struct App {
     connected: bool,
     /// Tab being renamed (FR-TAB-6) and the name typed so far.
     renaming: Option<state::NameEdit>,
+    /// FR-HIS-6: the find bar, the matches it marks on the screen, what it says, and the
+    /// query it had when closed (Cmd+F opens it with that).
+    find: Option<crate::find::Find>,
+    find_spans: Vec<crate::find::Span>,
+    find_scratch: crate::find::Scratch,
+    find_label: String,
+    find_last: String,
     /// Paste bytes not sent yet (FR-IN-6).
     paste: keys::PasteQueue,
     /// Size of the mirror we last answered with a Resize (no storms).
@@ -985,6 +998,11 @@ impl App {
             mouse_button: None,
             connected: true,
             renaming: None,
+            find: None,
+            find_spans: Vec::new(),
+            find_scratch: crate::find::Scratch::default(),
+            find_label: String::new(),
+            find_last: String::new(),
             paste: keys::PasteQueue::default(),
             answered_size: None,
             settings: None,
@@ -1366,6 +1384,21 @@ impl App {
         let mut guard = shared.lock().unwrap();
         let owed = std::mem::take(&mut guard.screen_pending);
         let s = &*guard;
+        // FR-HIS-6: the bar goes with the tab it searched; its marks are worked out here, only
+        // while it is open.
+        if self.find.as_ref().is_some_and(|f| f.session != s.active) {
+            self.find = None;
+        }
+        self.find_spans.clear();
+        if let Some(f) = &self.find {
+            if let Some(n) = &f.needle
+                && s.mirror.session == f.session
+            {
+                crate::find::visible(&s.mirror, n, f.current, &mut self.find_scratch, &mut self.find_spans);
+            }
+            self.find_label = f.label();
+        }
+        let find_marked = if self.find.as_ref().is_some_and(|f| f.focused) { self.marked.as_str() } else { "" };
         let frame = Frame {
             mirror: &s.mirror,
             theme: &self.theme,
@@ -1382,6 +1415,13 @@ impl App {
             link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
             flash: &self.bell_flash,
             chip_cells: self.chip.as_ref().map_or(0, |c| c.cells() + 1),
+            find: self.find.as_ref().map(|f| draw::FindBar {
+                text: &f.text,
+                marked: find_marked,
+                focused: f.focused,
+                label: &self.find_label,
+                spans: &self.find_spans,
+            }),
         };
         draw::draw(&mut self.renderer, &frame, &mut self.hits);
         if self.renderer.take_atlas_reset() {
@@ -1434,6 +1474,8 @@ impl App {
             | Note::PasteTaken(_)
             | Note::Text { .. }
             | Note::CommandIs { .. }
+            | Note::SearchFound { .. }
+            | Note::SearchHit { .. }
             | Note::Bell(_)
             | Note::Closed(_) => true,
             Note::Notice { session, kind, .. } => {
@@ -1458,6 +1500,28 @@ impl App {
                     self.show_command_tip(exit, millis);
                 }
                 Note::CommandIs { .. } => {}
+                Note::SearchFound { session, total, done } => {
+                    if let Some(f) = self.find.as_mut().filter(|f| f.session == session && f.needle.is_some()) {
+                        f.total = total;
+                        f.done = done;
+                        // As you type: the view goes to the nearest match once.
+                        let first = total > 0 && !f.stepped && f.current.is_none();
+                        if first {
+                            f.stepped = true;
+                            self.send(&Msg::SearchStep { session, up: true });
+                        }
+                        visual = true;
+                    }
+                }
+                Note::SearchHit { session, row, col, len, index, total } => {
+                    if let Some(f) = self.find.as_mut().filter(|f| f.session == session && f.needle.is_some()) {
+                        f.total = f.total.max(total);
+                        if index > 0 {
+                            f.current = Some(crate::find::Current { row, col, len, index });
+                        }
+                        visual = true;
+                    }
+                }
                 Note::Clipboard { session, data } => {
                     // OSC 52 write (FR-VT-7): allowed with a notice, and only from the
                     // tab in front of the user; background tabs cannot replace it.
@@ -1837,6 +1901,9 @@ impl App {
             A::Settings => later_settings(|a| a.show_settings(None)),
             A::MoveTabToNewWindow => self.move_tab_to_new_window(),
             A::MergeWindows => merge_all(),
+            A::Find => self.find_open(),
+            A::FindNext => self.find_step(true),
+            A::FindPrevious => self.find_step(false),
             A::Nothing => {}
             A::Text(t) => self.input(t.as_bytes()),
         }
@@ -1881,6 +1948,29 @@ impl App {
                 _ => return KeyOutcome::Interpret,
             }
             self.redraw(false);
+            return KeyOutcome::Handled;
+        }
+        // FR-HIS-6: typing goes into the find bar while it has the focus.
+        if self.find.as_ref().is_some_and(|f| f.focused) && self.marked.is_empty() {
+            match e.keyCode() {
+                36 | 76 => self.find_step(!flags.contains(NSEventModifierFlags::Shift)),
+                53 => self.find_close(),
+                51 => {
+                    let mut text = self.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+                    // Option+Backspace takes the last word, as in a text field.
+                    if flags.contains(NSEventModifierFlags::Option) {
+                        let t = text.trim_end_matches(' ').len();
+                        let cut = text[..t].rfind(' ').map_or(0, |i| i + 1);
+                        text.truncate(cut);
+                    } else {
+                        text.pop();
+                    }
+                    self.find_set(text);
+                }
+                // Keys of the program (arrows, Tab) do nothing here.
+                48 | 115..=126 => {}
+                _ => return KeyOutcome::Interpret,
+            }
             return KeyOutcome::Handled;
         }
         if !self.marked.is_empty() {
@@ -1983,6 +2073,15 @@ impl App {
             self.redraw(false);
             return;
         }
+        if let Some(f) = self.find.as_ref().filter(|f| f.focused) {
+            self.marked.clear();
+            // One line: a newline in typed or pasted text ends it.
+            let line = text.split(['\n', '\r']).next().unwrap_or("");
+            let mut t = f.text.clone();
+            t.push_str(line);
+            self.find_set(t);
+            return;
+        }
         let had_marked = !self.marked.is_empty();
         self.marked.clear();
         if !text.is_empty() {
@@ -2002,6 +2101,20 @@ impl App {
             if selector.starts_with("move") {
                 edit.deselect();
                 self.redraw(false);
+            }
+            return;
+        }
+        // FR-HIS-6: the find bar keeps editing commands an input method passes on.
+        if self.find.as_ref().is_some_and(|f| f.focused) {
+            match selector {
+                "insertNewline:" | "insertLineBreak:" => self.find_step(true),
+                "cancelOperation:" => self.find_close(),
+                "deleteBackward:" => {
+                    let mut t = self.find.as_ref().map(|f| f.text.clone()).unwrap_or_default();
+                    t.pop();
+                    self.find_set(t);
+                }
+                _ => {}
             }
             return;
         }
@@ -2097,6 +2210,11 @@ impl App {
         let pb = NSPasteboard::generalPasteboard();
         // SAFETY: a standard pasteboard type constant.
         let Some(text) = pb.stringForType(unsafe { NSPasteboardTypeString }) else { return };
+        // FR-HIS-6: into the find bar while it has the focus (its first line).
+        if self.find.as_ref().is_some_and(|f| f.focused) {
+            self.insert_text(&text.to_string());
+            return;
+        }
         let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
         let bytes = keys::paste_bytes(&text.to_string(), bracketed);
         self.start_paste(&bytes);
@@ -2744,6 +2862,10 @@ impl App {
 
     fn activate(&mut self, id: u32) {
         self.selection = None;
+        // FR-HIS-6: a search goes with its tab (fermad ends it when the view changes).
+        if self.find.as_ref().is_some_and(|f| f.session != id) {
+            self.find_close();
+        }
         self.marked.clear();
         self.sent_size = None;
         self.send(&Msg::TabActivate { session: id });
@@ -2921,6 +3043,29 @@ impl App {
                 self.redraw(false);
             }
             return;
+        }
+        // FR-HIS-6: the find bar in the top right: its buttons, or the focus for typing; a press
+        // elsewhere leaves typing to the program and the marks on.
+        if let Some(f) = self.find.as_mut() {
+            let at = draw::find_layout(self.layout.cols);
+            if row == 0 && col >= at.x0 {
+                if kind == MouseKind::Down {
+                    match col {
+                        c if c == at.up => self.find_step(true),
+                        c if c == at.down => self.find_step(false),
+                        c if c == at.close => self.find_close(),
+                        _ => {
+                            f.focused = true;
+                            self.redraw(false);
+                        }
+                    }
+                }
+                return;
+            }
+            if kind == MouseKind::Down && f.focused {
+                f.focused = false;
+                self.redraw(false);
+            }
         }
         if self.banner_press && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp) {
             self.banner_press = kind == MouseKind::Drag;
@@ -3192,6 +3337,64 @@ impl App {
     }
 
     /// Cmd+↑ / Cmd+↓ (FR-HIS-8).
+    /// FR-HIS-6: Cmd+F opens the find bar over the tab in front, with the last query, or
+    /// gives it the focus again.
+    pub fn find_open(&mut self) {
+        let session = self.active();
+        if session == 0 {
+            return;
+        }
+        match self.find.as_mut() {
+            Some(f) if f.session == session => f.focused = true,
+            _ => {
+                let text = self.find_last.clone();
+                self.find = Some(crate::find::Find::new(session, text.clone()));
+                if !text.is_empty() {
+                    self.send(&Msg::Search { session, query: &text });
+                }
+            }
+        }
+        self.redraw(false);
+    }
+
+    /// A new query: fermad searches the whole history again (the last search stops).
+    fn find_set(&mut self, text: String) {
+        let Some(f) = self.find.as_mut() else { return };
+        if f.text == text {
+            return;
+        }
+        f.set_text(text);
+        let (session, query) = (f.session, f.text.clone());
+        self.send(&Msg::Search { session, query: &query });
+        self.redraw(false);
+    }
+
+    /// Enter and Cmd+G go to the next match, older (`up`); Shift to the newer one.
+    pub fn find_step(&mut self, up: bool) {
+        match &self.find {
+            None => self.find_open(),
+            Some(f) if f.needle.is_some() => {
+                let session = f.session;
+                if let Some(f) = self.find.as_mut() {
+                    f.stepped = true;
+                }
+                self.send(&Msg::SearchStep { session, up });
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// Esc: the bar closes, its marks go, and fermad's search ends.
+    pub fn find_close(&mut self) {
+        let Some(f) = self.find.take() else { return };
+        if !f.text.is_empty() {
+            self.send(&Msg::Search { session: f.session, query: "" });
+        }
+        self.find_last = f.text;
+        self.marked.clear();
+        self.redraw(false);
+    }
+
     pub fn prompt_jump(&mut self, up: bool) {
         let session = self.active();
         self.send(&Msg::PromptJump { session, up });

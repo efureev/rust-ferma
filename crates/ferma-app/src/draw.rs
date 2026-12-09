@@ -132,6 +132,36 @@ pub struct Frame<'a> {
     pub flash: &'a [u32],
     /// FR-TAB-13: cells kept free at the right end of the bar for the chip's layer.
     pub chip_cells: usize,
+    /// FR-HIS-6: the find bar, when open, and the matches on the screen.
+    pub find: Option<FindBar<'a>>,
+}
+
+/// FR-HIS-6: what the find bar shows.
+#[derive(Clone, Copy, Debug)]
+pub struct FindBar<'a> {
+    pub text: &'a str,
+    /// IME composition after the text.
+    pub marked: &'a str,
+    pub focused: bool,
+    /// "3 of 120", "No matches".
+    pub label: &'a str,
+    /// Matches on the screen by row (`crate::find::visible`).
+    pub spans: &'a [crate::find::Span],
+}
+
+/// Where the find bar is in the top row of a grid of `cols` cells: its first column and
+/// the columns of its buttons (previous match, next, close).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindLayout {
+    pub x0: usize,
+    pub up: usize,
+    pub down: usize,
+    pub close: usize,
+}
+
+pub fn find_layout(cols: usize) -> FindLayout {
+    let w = cols.min(48);
+    FindLayout { x0: cols - w, up: cols.saturating_sub(6), down: cols.saturating_sub(4), close: cols.saturating_sub(2) }
 }
 
 /// FR-TAB-13: the sessions of hidden windows (kept in the background), at the right end
@@ -548,18 +578,43 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     let cols = m.cols.min(l.cols);
     // The row under a message is not drawn: its text would show through the message.
     let covered = f.banner.map(|_| l.rows.saturating_sub(1));
+    // FR-HIS-6: the cells under the find bar are not drawn (it is drawn over them).
+    let bar_x0 = f.find.map_or(usize::MAX, |_| find_layout(l.cols).x0);
+    let spans = f.find.map_or(&[][..], |b| b.spans);
     for y in 0..rows {
         if covered == Some(y) {
             continue;
         }
         let abs = m.abs_row(y);
         let row = m.row(y);
+        let cols = if y == 0 { cols.min(bar_x0) } else { cols };
+        // Matches on this row: a binary search, then a look at a few spans per cell.
+        // Without a find bar nothing is looked at.
+        let found = if spans.is_empty() {
+            spans
+        } else {
+            &spans[spans.partition_point(|s| s.y < y)..spans.partition_point(|s| s.y <= y)]
+        };
+        let found_at = |x: usize| {
+            if found.is_empty() {
+                return None;
+            }
+            found.iter().find(|s| s.from <= x && x < s.to).map(|s| s.current)
+        };
         // Backgrounds as runs of one colour.
         let mut x = 0;
         while x < cols {
             let bg_at = |x: usize| {
                 let (_, bg) = t.cell_colors(&m.style(row[x]));
-                if f.selection.is_some_and(|s| s.contains(abs, x)) { t.selection } else { bg }
+                if f.selection.is_some_and(|s| s.contains(abs, x)) {
+                    t.selection
+                } else {
+                    match found_at(x) {
+                        Some(true) => t.found_current,
+                        Some(false) => t.found,
+                        None => bg,
+                    }
+                }
             };
             let bg = bg_at(x);
             let start = x;
@@ -576,6 +631,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
             }
             let st = m.style(cell);
             let (fg, _) = t.cell_colors(&st);
+            let fg = if found_at(x) == Some(true) { t.found_text } else { fg };
             if !cell.is_empty() {
                 text.clear();
                 m.text(cell, &mut text);
@@ -618,7 +674,8 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     }
     // Cursor.
     let c = m.cursor;
-    if c.visible && f.cursor_on && c.y < rows && c.x < cols && covered != Some(c.y) {
+    let under_bar = c.y == 0 && c.x >= bar_x0;
+    if c.visible && f.cursor_on && c.y < rows && c.x < cols && covered != Some(c.y) && !under_bar {
         let (x, y) = (ox + c.x as f32 * l.cell_w, oy + c.y as f32 * l.cell_h);
         let cell = m.row(c.y)[c.x];
         let wide = if cell.kind() == CellKind::Wide { 2.0 } else { 1.0 };
@@ -661,6 +718,9 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         }
         r.line_cells(c.x, c.y, x - c.x, false, t.foreground);
     }
+    if let Some(bar) = f.find {
+        draw_find_bar(r, f, &bar);
+    }
     if let Some(banner) = f.banner {
         // Over the window's grid, not the mirror's: visible even without a screen.
         let (cols, y) = (l.cols, l.rows.saturating_sub(1));
@@ -682,6 +742,61 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
                 r.text(x0 + 1 + i, y, ch.encode_utf8(&mut b), BOLD, white);
             }
         }
+    }
+}
+
+/// FR-HIS-6: the find bar in the top right of the grid: the query (a bar cursor while typing
+/// goes into it), what was found, and the buttons previous, next and close.
+fn draw_find_bar(r: &mut Renderer, f: &Frame<'_>, bar: &FindBar<'_>) {
+    let t = f.theme;
+    let cols = f.layout.cols;
+    let at = find_layout(cols);
+    let w = cols - at.x0;
+    if w < 12 {
+        return;
+    }
+    r.fill_cells(at.x0, 0, w, t.bar_active);
+    // A line down its left edge, as between tabs.
+    let (x, y) = (at.x0 as f32 * f.layout.cell_w, 0.0);
+    r.fill_px(x, y, 1.0, f.layout.cell_h, t.bar_dim);
+    let mut b = [0u8; 4];
+    // The label and the buttons from the right; the query takes what is left.
+    let label_w = bar.label.chars().count();
+    let label_x = at.up.saturating_sub(1 + label_w);
+    for (i, ch) in bar.label.chars().enumerate() {
+        r.text(label_x + i, 0, ch.encode_utf8(&mut b), 0, t.bar_dim);
+    }
+    for (x, mark) in [(at.up, "↑"), (at.down, "↓"), (at.close, "×")] {
+        r.text(x, 0, mark, 0, t.bar_text);
+    }
+    let room = label_x.saturating_sub(at.x0 + 2);
+    // Drawn character by character: no strings built per frame.
+    let typed = || bar.text.chars().chain(bar.marked.chars());
+    let (n_text, n) = (bar.text.chars().count(), typed().count());
+    if n == 0 && !bar.focused {
+        return;
+    }
+    if n == 0 {
+        for (i, ch) in "Find in history".chars().take(room).enumerate() {
+            r.text(at.x0 + 2 + i, 0, ch.encode_utf8(&mut b), 0, t.bar_dim);
+        }
+    }
+    // The end of a long query shows, as in a text field.
+    let skip = (n + 1).saturating_sub(room);
+    let mut x = at.x0 + 1;
+    for (i, ch) in typed().enumerate().skip(skip) {
+        if x >= at.x0 + 1 + room {
+            break;
+        }
+        r.text(x, 0, ch.encode_utf8(&mut b), 0, t.bar_text);
+        // IME composition, underlined.
+        if i >= n_text {
+            r.line_cells(x, 0, 1, false, t.bar_text);
+        }
+        x += 1;
+    }
+    if bar.focused && x < at.x0 + 1 + room + 1 {
+        r.text(x, 0, "▏", 0, t.cursor);
     }
 }
 

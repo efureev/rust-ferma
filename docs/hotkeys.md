@@ -36,6 +36,9 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+PageUp, Cmd+PageDown | History a page up and down, always | — |
 | Cmd+Home, Cmd+End | To the start of the history and back to the output, always | — |
 | Wheel, trackpad | Scroll the history; a full-screen program without mouse support gets up and down arrows | — |
+| Cmd+F | Find in the whole history ([the find bar](#find-bar)); again: back into the bar | `find` |
+| Cmd+G | To the next match, older | `find_next` |
+| Cmd+Shift+G | To the previous match, newer | `find_previous` |
 | Cmd+K | Clear the screen and the history | `clear_history` |
 | Cmd+= | Bigger font | `bigger` |
 | Cmd+- | Smaller font | `smaller` |
@@ -49,6 +52,22 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+V | Paste; a long paste goes to the program in pieces | `paste` |
 | Cmd+A | Select all | `select_all` |
 | Cmd+X, Cmd+Z, Cmd+Shift+Z | Cut, undo, redo — in the fields of the Settings window | — |
+
+## Find bar
+
+Cmd+F opens it at the right of the top row; it searches the whole history of the tab, the cold tier included
+(FR-HIS-6). Without a capital letter the case does not matter; with one it matches as typed.
+
+| Key or action | What it does |
+|---|---|
+| Typing, Cmd+V | The query: the search runs as you type, the view goes to the nearest match, the bar says "3 of 120" |
+| Enter, Cmd+G | The next match, older |
+| Shift+Enter, Cmd+Shift+G | The previous match, newer |
+| Backspace, Option+Backspace | Erase a character, a word |
+| Esc | Close the bar, its marks go; Cmd+F opens it again with the last query |
+| Click ↑, ↓ | The older, the newer match |
+| Click × | Close the bar |
+| Click in the terminal | Typing goes to the program again, the marks stay; Cmd+F or a click on the bar brings it back |
 
 ## Input to the program
 
