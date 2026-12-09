@@ -1123,6 +1123,12 @@ fn wakeups(c: &mut Conn) -> u64 {
     }
 }
 
+/// A `pids_of` pattern for the program run as `marker` itself, not for the shell whose
+/// script mentions it: that shell is there before the script's `trap` has run.
+fn program(marker: &str) -> String {
+    format!("^{marker}$")
+}
+
 fn pids_of(pattern: &str) -> Vec<i32> {
     let out = Command::new("pgrep").args(["-f", pattern]).output().unwrap();
     String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse().ok()).collect()
@@ -1164,7 +1170,7 @@ fn kill_reaches_background_jobs_in_the_leader_group() {
     let marker = format!("sleep 1001.{}", std::process::id());
     let script = format!("(trap '' HUP; exec {marker}) & sleep 2002");
     let id = new_session(&mut c, &["sh", "-c", &script]);
-    wait_for("the background job", Duration::from_secs(5), || !pids_of(&marker).is_empty());
+    wait_for("the background job", Duration::from_secs(5), || !pids_of(&program(&marker)).is_empty());
     c.send(&Msg::Kill { session: id }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
     wait_for("the background job to die", Duration::from_secs(5), || pids_of(&marker).is_empty());
@@ -1178,7 +1184,7 @@ fn shutdown_stops_programs_that_ignore_hangup() {
     let marker = format!("sleep 1002.{}", std::process::id());
     let script = format!("trap '' HUP TERM; {marker}; sleep 5");
     new_session(&mut c, &["sh", "-c", &script]);
-    wait_for("the program", Duration::from_secs(5), || !pids_of(&marker).is_empty());
+    wait_for("the program", Duration::from_secs(5), || !pids_of(&program(&marker)).is_empty());
     c.send(&Msg::Shutdown).unwrap();
     wait_for("everything to stop", Duration::from_secs(5), || pids_of(&marker).is_empty());
 }
@@ -2365,7 +2371,7 @@ fn no_hand_over_while_stopping() {
     let marker = format!("sleep 1003.{}", std::process::id());
     let script = format!("trap '' HUP TERM; {marker}; sleep 5");
     new_session(&mut c, &["sh", "-c", &script]);
-    wait_for("the program", Duration::from_secs(5), || !pids_of(&marker).is_empty());
+    wait_for("the program", Duration::from_secs(5), || !pids_of(&program(&marker)).is_empty());
     c.send(&Msg::Shutdown).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     let err = ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).unwrap_err();
