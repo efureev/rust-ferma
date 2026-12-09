@@ -38,11 +38,12 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
   foreground process, looked for at the mark and, as the shell prints C before it forks, 50 ms and 500 ms later (a
   deadline of the loop, not a timer). A change marks the window state dirty: the window hears it in the next
   `WindowState`, as titles; `SessionInfo` carries `branch`, `running`, `running_ms`, `last`, `last_exit`,
-  `last_ms` (protocol 15; `fermactl list` has them too).
+  `last_ms` (protocol 15).
 - **The running time.** The window computes it from when the command started; one timer, set for the next change of
   the text (each second for the first minute, then each minute), and only while a command runs and the window can be
   seen. No command, no timer.
-- **Mouse.** A click on the folder shows it in Finder; a right click offers Copy Path and Show in Finder. The folder may
+- **Mouse.** The folder under the pointer takes the theme's bright blue and the hand; a click on it (on the release,
+  as a button) shows it in Finder; a right click offers Copy Path and Show in Finder. The folder may
   come from a program's output (OSC 7): only a real folder is opened in Finder, and anything else (a file, an app or
   another package) is only shown in its folder (`open -R`), never opened. Presses and moves on the line never reach the program; a
   drag begun in the terminal ends there as usual (a selection, a program's mouse report).
@@ -56,7 +57,11 @@ the line's height × 4 bytes: about 100–300 KB for the two.
 ## Limits
 
 - The name of a command is that of its process: `cargo`, not `cargo test`. A command run without job control (`sh
-  -c`) has no process group of its own and no name.
+  -c`) has no process group of its own and no name; nor has one that ends before its process is seen (under 50 ms:
+  `ls`), which shows as "✓ 3 ms".
+- Marks of a shell inside the command (ssh to a host with integration, a nested shell) are taken as the outer
+  shell's: the running time starts again at the inner command, and its end ends the outer one on the line.
+- After an update of `fermad` the line knows no command running or ended until the next one.
 - The number of changed files is not shown: `git status` is a process per prompt; a later version may offer it.
 - Without the shell's marks (a shell without integration) there is no command on the right; the folder is read when
   the window state is sent.

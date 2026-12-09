@@ -131,7 +131,12 @@ pub fn last_anchor() -> bool {
     LAST_ANCHOR.with(Cell::get)
 }
 
-fn hold(menu: &NSMenu) {
+/// The tests look at menus instead of having them track the mouse (`hold_menus`).
+pub(crate) fn holding() -> bool {
+    HOLD_MENUS.load(Ordering::Relaxed)
+}
+
+pub(crate) fn hold(menu: &NSMenu) {
     LAST_MENU.with(|m| *m.borrow_mut() = titles(menu));
     LAST_MENU_OBJ.with(|m| *m.borrow_mut() = Some(menu.retain()));
 }

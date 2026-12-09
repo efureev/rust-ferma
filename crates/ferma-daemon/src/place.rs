@@ -20,12 +20,20 @@ impl Place {
     /// by default), and only regular files are read, opened without waiting (a FIFO named
     /// HEAD would hang the loop otherwise).
     pub fn at(dir: &Path) -> Place {
-        // Not local (MNT_LOCAL off): network disks and automounts (autofs), by device.
-        let devs: Vec<u64> = ferma_pty::network_mounts().into_iter().map(|(_, d)| d).collect();
+        // Not local (MNT_LOCAL off): network disks and automounts (autofs). A folder on one is
+        // never looked into (by its device), and its mount point never looked at (by its path,
+        // in any case: APFS by default does not tell /NET from /net), nor /net and /Network.
+        let mounts = ferma_pty::network_mounts();
+        let devs: Vec<u64> = mounts.iter().map(|(_, d)| *d).collect();
+        let points: Vec<String> = mounts
+            .iter()
+            .map(|(m, _)| m.to_string_lossy().to_lowercase())
+            .filter(|m| m != "/")
+            .chain(["/net".to_string(), "/network".to_string()])
+            .collect();
         let remote = |p: &Path, dev: u64| {
-            // The names too, in any case (APFS by default does not tell /NET from /net).
             let low = p.to_string_lossy().to_lowercase();
-            devs.contains(&dev) || low == "/net" || low.starts_with("/net/") || low.starts_with("/network")
+            devs.contains(&dev) || points.iter().any(|m| low == *m || low.starts_with(&format!("{m}/")))
         };
         let head = resolve(dir, &remote).and_then(|real| find_head(&real, &remote));
         let branch = head.as_deref().map(branch_of).unwrap_or_default();
@@ -34,6 +42,13 @@ impl Place {
 
     /// Reads the branch again (a checkout between prompts); true when it changed.
     pub fn reread(&mut self) -> bool {
+        // Not in a repository yet: one may have been made here (git init) since.
+        if self.head.is_none() {
+            let again = Place::at(&self.dir);
+            let changed = again.branch != self.branch;
+            *self = again;
+            return changed;
+        }
         let branch = self.head.as_deref().map(branch_of).unwrap_or_default();
         if branch == self.branch {
             return false;
@@ -275,6 +290,20 @@ mod tests {
         std::os::unix::fs::symlink(repo.join("elsewhere"), repo.join(".git/HEAD")).unwrap();
         assert_eq!(Place::at(&repo).branch, "");
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn a_repository_made_in_the_folder_is_seen_at_the_next_prompt() {
+        let d = temp("init");
+        let mut p = Place::at(&d);
+        if find_head(&d, &|_, _| false).is_none() {
+            assert_eq!(p.branch, "");
+            std::fs::create_dir_all(d.join(".git")).unwrap();
+            std::fs::write(d.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            assert!(p.reread(), "git init in the folder");
+            assert_eq!(p.branch, "main");
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

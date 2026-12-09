@@ -101,9 +101,18 @@ pub fn line(tab: &Tab, home: &str, cols: usize, now: Instant, c: &Colors, hover:
     if out.left.len() + GAP + out.right.len() > cols {
         out.right.clear();
         out.left.truncate(cols);
+        // Not half of a wide character: its right half (NUL) is gone with the cut.
+        if out.left.len() == cols && cols > 0 && left_wide_at(&out.left, cols - 1) {
+            out.left.pop();
+        }
         out.path = out.path.map(|(a, b)| (a.min(cols), b.min(cols)));
     }
     out
+}
+
+/// The cell `i` holds the left half of a wide character whose right half was cut away.
+fn left_wide_at(cells: &Cells, i: usize) -> bool {
+    ferma_core::find::cells(cells[i].0) == 2
 }
 
 #[derive(Clone, Copy)]
@@ -271,6 +280,14 @@ mod tests {
         assert_eq!(took(3_900_000), "1 h 05 min");
         assert_eq!(shown_path("/Users/u", "/Users/u"), "~");
         assert_eq!(shown_path("/Users/uu/x", "/Users/u"), "/Users/uu/x", "not a folder of home");
+    }
+
+    #[test]
+    fn a_cut_never_leaves_half_a_wide_character() {
+        let l = line(&tab("/tmp/世界世界世界"), "", 4, Instant::now(), &C, false);
+        // " 世界世界世界" cut to 4 cells: " 世" and the left half of 界 would be 4; it goes.
+        assert_eq!(l.left.len(), 3);
+        assert_eq!(text(&l.left), " 世");
     }
 
     #[test]

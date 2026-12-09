@@ -857,6 +857,8 @@ pub struct App {
     line_hover: bool,
     /// A press on the line: its drag and release are the line's too.
     line_press: bool,
+    /// That press was on the folder: its release there opens it.
+    line_press_path: bool,
     /// Ticks of an older running time end on their own.
     line_gen: u64,
     /// What the cursor picture shows; it is made again only when this changes.
@@ -1001,6 +1003,7 @@ impl App {
             line_path: None,
             line_hover: false,
             line_press: false,
+            line_press_path: false,
             line_gen: 0,
             cursor_key: None,
             renderer,
@@ -2893,7 +2896,8 @@ impl App {
         let colors = crate::status::Colors {
             text: t.bar_text,
             dim: t.bar_dim,
-            hover: t.foreground,
+            // The theme's bright blue, as a link: the folder can be clicked.
+            hover: t.palette[12],
             run: t.palette[4],
             ok: t.palette[2],
             bad: t.palette[1],
@@ -2991,7 +2995,7 @@ impl App {
                 }
                 if on_path { NSCursor::pointingHandCursor() } else { NSCursor::arrowCursor() }.set();
             }
-            MouseKind::Down if on_path => self.show_line_folder(),
+            MouseKind::Down => self.line_press_path = on_path,
             MouseKind::RightDown => {
                 let wid = self.wid;
                 let s = self.scale();
@@ -3011,16 +3015,20 @@ impl App {
     /// The folder of the tab in front in Finder. The folder may come from a program's output
     /// (OSC 7): only a real folder is opened, in Finder; anything else that exists (a file, an
     /// app or another package) is only shown in its folder (`open -R`), never opened.
+    ///
+    /// The look at the path is off the main thread: a folder on a network disk that stopped
+    /// answering would otherwise stop the window.
     pub fn show_line_folder(&mut self) {
         let Some(dir) = self.line_folder() else { return };
-        let Ok(real) = std::fs::canonicalize(&dir) else { return };
-        let path = real.to_string_lossy().into_owned();
-        let package = objc2_app_kit::NSWorkspace::sharedWorkspace().isFilePackageAtPath(&NSString::from_str(&path));
-        if real.is_dir() && !package {
-            run(vec!["/usr/bin/open".into(), "-a".into(), "Finder".into(), path]);
-        } else {
-            run(vec!["/usr/bin/open".into(), "-R".into(), path]);
-        }
+        let _ = std::thread::Builder::new().name("ferma-folder".into()).spawn(move || {
+            let Ok(real) = std::fs::canonicalize(&dir) else { return };
+            let path = real.to_string_lossy().into_owned();
+            if real.is_dir() && !is_package(&real) {
+                run(vec!["/usr/bin/open".into(), "-a".into(), "Finder".into(), path]);
+            } else {
+                run(vec!["/usr/bin/open".into(), "-R".into(), path]);
+            }
+        });
     }
 
     pub fn copy_line_folder(&mut self) {
@@ -3262,6 +3270,9 @@ impl App {
         // A new press starts afresh, whatever became of the last one's release.
         if matches!(kind, MouseKind::Down | MouseKind::RightDown) {
             self.banner_press = false;
+            // A right press on the line opens a menu that keeps its release (FR-WIN-6).
+            self.line_press = false;
+            self.line_press_path = false;
         }
         if y < self.layout.bar_h && !self.selecting {
             if self.clear_link() {
@@ -3274,6 +3285,11 @@ impl App {
         // of a press on it; a drag begun in the terminal ends there as usual.
         if self.line_press && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp) {
             self.line_press = kind == MouseKind::Drag;
+            // The folder opens on the release over it, as a button does.
+            let over = y >= self.layout.line_top() && self.line_path.is_some_and(|(a, b)| x >= a && x < b);
+            if kind == MouseKind::Up && std::mem::take(&mut self.line_press_path) && over {
+                self.show_line_folder();
+            }
             return;
         }
         if self.layout.line_h > 0.0
@@ -3287,6 +3303,7 @@ impl App {
         if self.line_hover && kind == MouseKind::Move {
             self.line_hover = false;
             self.place_line();
+            NSCursor::arrowCursor().set();
         }
         // Selecting past the grid scrolls the history and keeps the selection at
         // the edge row (FR-IN-8).
@@ -4082,15 +4099,49 @@ fn pop_line_menu(wid: usize, at: NSPoint) {
     {
         let item = objc2_app_kit::NSMenuItem::new(mtm);
         item.setTitle(&NSString::from_str(title));
-        // SAFETY: the view answers the selector; no target: it goes to the view (first responder).
-        unsafe { item.setAction(Some(sel)) };
+        // SAFETY: the view answers the selector and outlives the menu (the window holds it); the
+        // item goes to this window's view, also when another window is key.
+        unsafe {
+            item.setAction(Some(sel));
+            item.setTarget(Some(&view));
+        }
         menu.addItem(&item);
+    }
+    if super::overview::holding() {
+        super::overview::hold(&menu);
+        return;
     }
     let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
 }
 
 /// The home folder as the session's folder spells it: a process reports its folder with
 /// symlinks resolved (/private/var/… for /var/…), so the real path of HOME when they differ.
+/// A folder Finder opens as a document (an app, a bundle, a package), by what makes one: an
+/// extension and a Contents folder, or an extension of the kinds macOS always takes as one.
+fn is_package(p: &Path) -> bool {
+    let Some(ext) = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) else { return false };
+    const KINDS: [&str; 12] = [
+        "app",
+        "bundle",
+        "framework",
+        "plugin",
+        "kext",
+        "pkg",
+        "mpkg",
+        "xpc",
+        "appex",
+        "prefpane",
+        "qlgenerator",
+        "saver",
+    ];
+    KINDS.contains(&ext.as_str()) || p.join("Contents").is_dir()
+}
+
+/// For the tests: the pointer is the hand (over the session line's folder).
+pub fn cursor_is_hand() -> bool {
+    NSCursor::currentCursor() == NSCursor::pointingHandCursor()
+}
+
 fn ferma_pty_home(cwd: &str) -> String {
     static REAL: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     let (home, real) = REAL.get_or_init(|| {
