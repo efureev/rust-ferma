@@ -65,6 +65,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       rest="${rest#*"$_ferma_nl"}"
       case "$line" in
         _ferma_begin | _ferma_end | _ferma_ps1 | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
+        "$_ferma_lb;"* | "$_ferma_le;"* | "$_ferma_lp;"*) line="${line#*;}" ;;
       esac
       for tok in _ferma_begin _ferma_end _ferma_ps1; do
         s="$line"
@@ -89,6 +90,20 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
     _ferma_arrays=1
   fi
+  # Our first line with the prompt commands of others in $1 after it, joined by ; on its line:
+  # programs that put their hook first with a ; (direnv, mise, starship) look for ";hook;" in
+  # PROMPT_COMMAND and would add it again at every source of their file after a line break.
+  _ferma_first() {
+    local t="${1-}"
+    while [[ "$t" == [\;\ $'\t']* ]]; do
+      t="${t:1}"
+    done
+    _ferma_joined="$_ferma_lb${t:+;$t}"
+  }
+  # Whether PROMPT_COMMAND starts with our first line.
+  _ferma_starts() {
+    [[ "${1-}" == "$_ferma_lb" || "${1-}" == "$_ferma_lb;"* || "${1-}" == "$_ferma_lb${_ferma_nl}"* ]]
+  }
   # Whether PROMPT_COMMAND is an array: without a subshell in bash 5.1 and later, where it
   # is asked at every prompt (a sparse one without element 0 is asked the slow way).
   _ferma_is_array() {
@@ -111,7 +126,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     for e in "${PROMPT_COMMAND[@]}"; do
       _ferma_others "$e"
       if [[ -n "$first" ]]; then
-        out+=("$_ferma_lb${_ferma_left:+${_ferma_nl}$_ferma_left}")
+        _ferma_first "$_ferma_left"
+        out+=("$_ferma_joined")
         first=
       elif [[ -n "$_ferma_left" ]]; then
         out+=("$_ferma_left")
@@ -129,7 +145,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     local idx=("${!PROMPT_COMMAND[@]}") n first
     n=${#idx[@]}
     first="${PROMPT_COMMAND[0]-}"
-    [[ $n -ge 2 && ${idx[n-1]} == $((n - 1)) && ( "$first" == "$_ferma_lb" || "$first" == "$_ferma_lb${_ferma_nl}"* ) && "${PROMPT_COMMAND[n-1]}" == "$_ferma_le" ]]
+    [[ $n -ge 2 && ${idx[n-1]} == $((n - 1)) && "${PROMPT_COMMAND[n-1]}" == "$_ferma_le" ]] && _ferma_starts "$first"
   }
   # The last line of PROMPT_COMMAND without bash-preexec (its last element, as an array).
   # Prompt commands added after the eval:
@@ -140,7 +156,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     # Once a prompt: called again after our own last line (our word in the middle of a line of
     # others) while PROMPT_COMMAND starts with our first line, it is not the end of the prompt
     # commands. Without that line it puts PROMPT_COMMAND back in order.
-    if [[ -z "${_ferma_in_prompt-}" && ( "${PROMPT_COMMAND[0]-}" == "$_ferma_lb" || "${PROMPT_COMMAND[0]-}" == "$_ferma_lb${_ferma_nl}"* ) ]]; then
+    if [[ -z "${_ferma_in_prompt-}" ]] && _ferma_starts "${PROMPT_COMMAND[0]-}"; then
       _ferma_ret $code
       return
     fi
@@ -158,12 +174,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         _ferma_to_array
         _ferma_a
       fi
-    elif [[ "$pc" == "$_ferma_lb${_ferma_nl}"* && "$pc" == *"${_ferma_nl}$_ferma_le" ]]; then
+    elif _ferma_starts "$pc" && [[ "$pc" == *"${_ferma_nl}$_ferma_le" ]]; then
       _ferma_a
       _ferma_ready=1
     else
       _ferma_others "$pc"
-      PROMPT_COMMAND="$_ferma_lb${_ferma_nl}${_ferma_left:+$_ferma_left${_ferma_nl}}$_ferma_le"
+      _ferma_first "$_ferma_left"
+      PROMPT_COMMAND="$_ferma_joined${_ferma_nl}$_ferma_le"
       _ferma_a
     fi
     _ferma_ret $code
@@ -283,13 +300,15 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     preexec_functions+=(_ferma_preexec)
   }
   # PROMPT_COMMAND as an array: our elements at its ends in bash 5.1 and later. Older ones run
-  # its first element only, so there A only, in PS1, with bash-preexec or without.
+  # its first element only, so there prompts only: A in PS1, put back by our line at the end
+  # of element 0 (PS1 set after the eval would lose it). With bash-preexec its hooks.
   if _ferma_is_array; then
     _ferma_array=1
   fi
   if [[ -n "${bash_preexec_imported-}" ]]; then
     _ferma_use_bp
   elif [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
+    PROMPT_COMMAND[0]="${PROMPT_COMMAND[0]-}${PROMPT_COMMAND[0]:+$_ferma_nl}$_ferma_lp"
     _ferma_a
   else
     if [[ -z "$(builtin trap -p DEBUG)" ]]; then
@@ -298,7 +317,11 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     if [[ -n "${_ferma_array-}" ]]; then
       _ferma_to_array
     else
-      PROMPT_COMMAND="$_ferma_lb${_ferma_nl}${PROMPT_COMMAND:+$PROMPT_COMMAND${_ferma_nl}}$_ferma_le"
+      _ferma_first "${PROMPT_COMMAND-}"
+      PROMPT_COMMAND="$_ferma_joined${_ferma_nl}$_ferma_le"
     fi
+    # A from the first prompt on, even if PROMPT_COMMAND is set anew after the eval and our
+    # lines are gone: then prompts are still marked.
+    _ferma_a
   fi
 fi

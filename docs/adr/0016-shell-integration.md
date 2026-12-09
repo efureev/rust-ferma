@@ -51,8 +51,11 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   command (3.2 of macOS), so C comes from the hooks of bash-preexec when it is loaded (before the eval, or after it
   from the first prompt on; our line goes into its `PROMPT_COMMAND` from our precmd function, after it installed
   itself), else from a DEBUG trap of its own and two prompt commands on the first and last lines of
-  `PROMPT_COMMAND`, between which the trap stays quiet; in bash 5.1 and later with an array, its first and last
-  elements. Our lines have the form `_ferma_begin && _ferma_pass`: the code of the command reaches the prompt
+  `PROMPT_COMMAND`, between which the trap stays quiet; in bash 5.1 and later with an array, at the start of its first
+  element and as its last one. Our first line is joined to the commands of others after it by `;`: programs that put
+  their hook first with a `;` (direnv, mise, starship) look for `;hook;` and would add it again at every source of
+  their file. If PROMPT_COMMAND is set anew after the integration line, none of our commands are in it, but A is in
+  `PS1` from the integration on: prompts are marked. Our lines have the form `_ferma_begin && _ferma_pass`: the code of the command reaches the prompt
   commands after them, and an ERR trap of the user does not go off on the first command of an `&&` list (with a plain
   call it would after every failed command, and what it prints would pass for a typed command). A is in `PS1`, since bash writes its job notices after the
   prompt commands; our last prompt command puts it there (with bash-preexec, a line of ours before its last one). A is
@@ -80,8 +83,9 @@ that runs after ours and sets PS1 (starship) takes A out of it: that prompt stay
 the prompt where ours go back to the ends no command is marked: the commands of others still run after our last one,
 and the trap could not tell them from a typed one. When the startup file adds a prompt command after the integration
 line (direnv), that is the first prompt of every tab. In a `PROMPT_COMMAND` array
-(bash 5.1 and later run all its elements) our commands are the first and the last element, those of others stay
-between them; an element added after the eval puts ours back at the ends, as a line does. bash before 5.1 runs the
-first element of an array only, so there prompts only are marked with an array. Checked on bash 3.2 (the one of
+(bash 5.1 and later run all its elements) our first line is at the start of the first element and our last one is the last element, the commands of
+others stay where they were; an element added after the eval puts ours back at the ends, as a line does. bash before 5.1 runs the
+first element of an array only, so there prompts only are marked with an array: our command at the end of the first
+element puts A back in `PS1`. Checked on bash 3.2 (the one of
 macOS) and 5.3, with the real bash-preexec and without. fish is checked on 4.9: its own
 marks and our script with `no-mark-prompt` (the way it is meant to work in fish 3, which marks nothing); fish 3 itself has not been run.

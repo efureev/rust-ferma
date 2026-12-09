@@ -204,7 +204,7 @@ bash, для fish 3 (или fish 4.0.6 и новее с `no-mark-prompt`) или
 добавьте одну строку в его файл запуска:
 
 ```sh
-eval "$(fermactl shell-integration bash)"     # ~/.bashrc
+eval "$(fermactl shell-integration bash)"     # в конце ~/.bashrc
 eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, если shell_integration = false
 fermactl shell-integration fish | source      # ~/.config/fish/config.fish; в fish 4 без no-mark-prompt ничего не делает
 ```

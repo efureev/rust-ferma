@@ -203,7 +203,7 @@ fish 3 (or fish 4.0.6 and later with `no-mark-prompt`), or for a shell on anothe
 line to its startup file:
 
 ```sh
-eval "$(fermactl shell-integration bash)"     # ~/.bashrc
+eval "$(fermactl shell-integration bash)"     # at the end of ~/.bashrc
 eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, when shell_integration = false
 fermactl shell-integration fish | source      # ~/.config/fish/config.fish; does nothing in fish 4 without no-mark-prompt
 ```

@@ -23,6 +23,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   and starship (or another command that sets PS1) in bash 5.1 and later prompts get their mark again.
 - bash with an ERR trap: after a failed command it no longer goes off again at every prompt, and an empty line is no
   longer marked as a failed command.
+- bash with direnv (mise, starship and others that put their hook first): sourcing `~/.bashrc` again no longer adds
+  their hook to `PROMPT_COMMAND` once more. With `PROMPT_COMMAND` set anew after the integration line, prompts are
+  still marked.
 
 ## [0.1.9] — 2026-12-09
 
