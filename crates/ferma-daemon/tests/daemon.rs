@@ -2861,14 +2861,18 @@ fn a_shutdown_does_not_tell_the_windows_to_quit() {
 fn a_prompt_helper_is_not_work() {
     // FR-TAB-3 (review): powerlevel10k keeps gitstatusd beside the shell under the name
     // gitstatusd-darwin-arm64; an idle shell with it closes without a question.
+    use std::io::Write as _;
     let d = Daemon::start(&[]);
+    // Built here rather than copied from /bin/sleep: system programs are arm64e, and macOS 15
+    // does not run an arm64e copy signed again ad hoc, so the helper never started in CI.
+    // A link does not do either: the process is named after the program it points to.
     let helper = d.dir.join("gitstatusd-darwin-arm64");
-    std::fs::copy("/bin/sleep", &helper).unwrap();
-    // A copy of a system program runs only signed again (ad hoc).
-    let signed = Command::new("codesign").args(["-f", "-s", "-"]).arg(&helper).stderr(Stdio::null()).status();
-    assert!(signed.unwrap().success());
+    let mut cc =
+        Command::new("cc").args(["-x", "c", "-o"]).arg(&helper).arg("-").stdin(Stdio::piped()).spawn().unwrap();
+    cc.stdin.take().unwrap().write_all(b"#include <unistd.h>\nint main(void) { sleep(30); return 0; }\n").unwrap();
+    assert!(cc.wait().unwrap().success(), "cc did not build the helper");
     let (mut w, (_, id, _, _)) = attach(&d, 0);
-    let line = format!("{} 30 &\r", helper.display());
+    let line = format!("{} &\r", helper.display());
     w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
     let pattern = helper.display().to_string();
     wait_for("the helper to run", Duration::from_secs(5), || !pids_of(&pattern).is_empty());
