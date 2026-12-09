@@ -693,7 +693,8 @@ impl Daemon {
         };
         // Shown already: the view stays; else the match comes to a third of the way down. On the
         // top row only left of the window's find bar (its 48 cells at the right).
-        let bar_x0 = cols.saturating_sub(48) as u32;
+        // Under 24 columns the window has no bar (draw::find_layout): the whole row shows.
+        let bar_x0 = if cols < 24 { cols as u32 } else { cols.saturating_sub(48) as u32 };
         let shown = (hit.row > top || (hit.row == top && hit.col + hit.len <= bar_x0)) && hit.row < top + rows as u64;
         if picked.is_some() && !shown {
             let want_top = hit.row.saturating_sub(rows as u64 / 3);
@@ -1006,6 +1007,11 @@ impl Daemon {
                 c.search = None;
                 let needle = ferma_core::find::Needle::new(query);
                 let source = needle.as_ref().and_then(|_| self.session(session)).map(|s| s.search_source());
+                if needle.is_some() && source.is_none() {
+                    // No such session (its tab closed while typing): the window hears there is
+                    // nothing, instead of searching for ever.
+                    self.reply(slot, &Msg::SearchFound { session, id, total: 0, done: true });
+                }
                 if let (Some(needle), Some(source)) = (needle, source) {
                     let w = std::sync::Arc::clone(&self.waker);
                     let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {

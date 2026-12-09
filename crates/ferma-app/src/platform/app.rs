@@ -1312,7 +1312,9 @@ impl App {
     fn blinking(&self) -> bool {
         // A program that asked for a steady cursor gets one (DECSCUSR 2/4/6, ESC[?12l).
         let steady = self.shared.lock().unwrap().mirror.modes.contains(Modes::CURSOR_STEADY);
-        self.config.cursor_blink && !steady && self.focused && self.visible && self.window_shown
+        // While typing goes into the find bar the terminal's cursor stands still: no blink frames.
+        let in_bar = self.find.as_ref().is_some_and(|f| f.focused);
+        self.config.cursor_blink && !steady && self.focused && self.visible && self.window_shown && !in_bar
     }
 
     /// Shows the cursor and starts blinking over (after a key, a focus change).
@@ -1393,8 +1395,10 @@ impl App {
         if self.find.as_ref().is_some_and(|f| f.session != s.active)
             && let Some(f) = self.find.take()
         {
-            // fermad moved the tab (closed, to another window): the query is kept for Cmd+F.
+            // fermad moved the tab (closed, to another window): the query is kept for Cmd+F, and
+            // the cursor blinks again (after this frame: blink_restart draws the cursor).
             self.find_last = f.text;
+            later_window(self.wid, |a| a.blink_restart());
         }
         self.find_spans.clear();
         if let Some(f) = &self.find
@@ -3078,6 +3082,7 @@ impl App {
                         c if c == at.close => self.find_close(),
                         _ => {
                             f.focused = true;
+                            self.blink_restart();
                             self.redraw(false);
                         }
                     }
@@ -3086,6 +3091,7 @@ impl App {
             }
             if kind == MouseKind::Down && f.focused {
                 f.focused = false;
+                self.blink_restart();
                 self.redraw(false);
             }
         }
@@ -3374,6 +3380,8 @@ impl App {
                 self.find_send(text);
             }
         }
+        // The terminal's cursor stops blinking while typing goes into the bar.
+        self.blink_restart();
         self.redraw(false);
     }
 
@@ -3412,6 +3420,9 @@ impl App {
     pub fn find_step(&mut self, up: bool) {
         match &self.find {
             None => self.find_open(),
+            // Nothing found yet: the first matches step there by themselves (Enter typed at once
+            // after the query is not lost to an answer of "none so far").
+            Some(f) if f.needle.is_some() && f.total == 0 && !f.done => {}
             Some(f) if f.needle.is_some() => {
                 let (session, id) = (f.session, f.id);
                 if let Some(f) = self.find.as_mut() {
@@ -3432,6 +3443,7 @@ impl App {
         }
         self.find_last = f.text;
         self.marked.clear();
+        self.blink_restart();
         self.redraw(false);
     }
 

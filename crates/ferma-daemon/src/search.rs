@@ -50,7 +50,8 @@ impl Search {
                 // Newest first: blocks come newest first, their matches oldest first.
                 acc.extend(hits.iter().rev());
                 more += counted;
-                if last.is_none_or(|t| t.elapsed() >= BATCH) {
+                // Called after every block, those without matches too: what is held goes on time.
+                if (!acc.is_empty() || more > 0) && last.is_none_or(|t| t.elapsed() >= BATCH) {
                     let _ = tx.send(Batch::Hits(std::mem::take(&mut acc), std::mem::take(&mut more)));
                     wake();
                     last = Some(Instant::now());

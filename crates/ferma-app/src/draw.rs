@@ -814,7 +814,7 @@ fn draw_find_bar(r: &mut Renderer, f: &Frame<'_>, bar: &FindBar<'_>) {
     for (i, ch) in typed().enumerate() {
         let w = cells_of(ch);
         if skip > 0 {
-            skip = skip.saturating_sub(w.max(1));
+            skip = skip.saturating_sub(w);
             continue;
         }
         if w == 0 {

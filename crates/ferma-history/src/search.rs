@@ -137,8 +137,8 @@ impl Source {
         self.parts.iter().map(|p| p.rows as u64).sum()
     }
 
-    /// Matches from the newest rows to the oldest: `out` takes each block's, in order
-    /// within the block, and how many more it counted without their places: after `keep`
+    /// Matches from the newest rows to the oldest: `out` takes each block's (empty ones too),
+    /// in order within the block, and how many more it counted without their places: after `keep`
     /// matches with places only the count goes on (a window shows "3 of 120,000" and steps
     /// through the newest). Stops when `stop` is set.
     pub fn scan(&self, needle: &Needle, keep: usize, stop: &AtomicBool, out: &mut dyn FnMut(&[Hit], u64)) -> Scanned {
@@ -224,13 +224,12 @@ fn emit_kept(w: &mut Work, left: usize, out: &mut dyn FnMut(&[Hit], u64)) {
     emit(w, out);
 }
 
-/// Hands a block's matches out.
+/// Hands a block's matches out; after a block without any too (an empty call), so that
+/// the taker can send on what it holds on time while the scan goes through blocks with none.
 fn emit(w: &mut Work, out: &mut dyn FnMut(&[Hit], u64)) {
-    if !w.hits.is_empty() || w.counted > 0 {
-        out(&w.hits, w.counted);
-        w.hits.clear();
-        w.counted = 0;
-    }
+    out(&w.hits, w.counted);
+    w.hits.clear();
+    w.counted = 0;
 }
 
 /// Reads and decompresses a cold block into `raw`, keeping its segment open for the next.
@@ -427,8 +426,8 @@ fn exact_line(f: &Finder<'_>, first: u64, start: usize, a: u32, b: u32, w: &mut 
             if s.is_ascii() {
                 s.len() as u32
             } else {
-                std::str::from_utf8(s)
-                    .map_or(s.len() as u32, |t| t.chars().map(|c| ferma_core::find::cells(c) as u32).sum())
+                // As row_chars counts them: a character after a zero-width joiner adds none.
+                std::str::from_utf8(s).map_or(s.len() as u32, ferma_core::find::text_cells)
             }
         };
         let col = cells_of(&text[row0..pos as usize]);

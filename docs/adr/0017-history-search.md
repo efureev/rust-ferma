@@ -17,7 +17,8 @@ screen of the tab in front only (invariant 5); the history lives in `fermad`, in
   buffers are `Arc`, shared, not copied) and the block being built (under 64 KiB, copied); `fermad` adds the hot tier and
   the screen, encoded as a block is. A thread per search scans from the newest rows to the oldest; a new query (or the
   window closing the bar, or its tab changing) sets the old one's stop flag, checked per block. The thread hands matches
-  over in batches at most every 50 ms, the first at once (the newest rows: the view goes to the nearest match without
+  over in batches at most every 50 ms (it is called after every block, those without matches too, so what it holds goes
+  on time), the first at once (the newest rows: the view goes to the nearest match without
   waiting for the whole history), and wakes the loop through its `mio::Waker`; the window hears the count at most every
   100 ms and the end at once. Every query has the window's number, and every answer carries it: answers to an older
   query are dropped.
@@ -38,13 +39,14 @@ screen of the tab in front only (invariant 5); the history lives in `fermad`, in
 - **Stepping.** `SearchStep` goes to the next older match (Enter, Cmd+G) or newer (Shift+Enter, Shift+Cmd+G) from the
   current one, from the view before any; the view moves as Cmd+↑ does for a prompt, the match a third of the way down
   unless it is shown already (the top row does not count: the bar may cover it). The first count with matches steps
-  once by itself: as you type, the view goes to the nearest match.
+  once by itself: as you type, the view goes to the nearest match; Enter typed before anything is found waits for it.
 - **The window marks what it shows.** It matches the rows of its mirror itself, by the same rules, only while the bar is
   open, into spans sorted by row: one binary search per row in the loop that already fills cell backgrounds, no message
   per frame. The current match is the theme's bright yellow with the text colour of more contrast, the others its yellow
   half way to the background.
 - **The bar is drawn in the frame**, at the right of the top row of the grid, as the rename field of a tab is: the query
-  with a bar cursor, "3 of 120", ↑ ↓ ×. Typing, Backspace (Option+Backspace a word), Cmd+V and IME go into it while it
+  with a bar cursor, "3 of 120", ↑ ↓ ×; while typing goes into it the terminal's cursor is hollow and does not blink, so an
+  idle window draws no frame. Typing, Backspace (Option+Backspace a word), Cmd+V and IME go into it while it
   has the focus; a click in the terminal leaves typing to the program and the marks on; Esc closes it; Cmd+F opens it
   again with the last query. The cells under it are not drawn.
 - **Protocol 14:** `Search`, `SearchStep` from the window; `SearchFound`, `SearchHit` from `fermad`; each with the

@@ -15,6 +15,19 @@ pub fn cells(c: char) -> u8 {
     unicode_width::UnicodeWidthChar::width(c).unwrap_or(0).min(2) as u8
 }
 
+/// Cells a run of text takes as the terminal prints it: a character after a zero-width
+/// joiner joins the cell before (a family emoji is one cell of two columns).
+pub fn text_cells(s: &str) -> u32 {
+    let (mut n, mut join) = (0u32, false);
+    for c in s.chars() {
+        if !join {
+            n += cells(c) as u32;
+        }
+        join = c == '\u{200D}';
+    }
+    n
+}
+
 /// A query ready to match.
 #[derive(Clone, Debug)]
 pub struct Needle {
@@ -342,6 +355,7 @@ mod tests {
         row_chars("a👨\u{200D}👩\u{200D}👧b".as_bytes(), &mut out);
         let cells: u32 = out.iter().map(|c| c.1 as u32).sum();
         assert_eq!(cells, 4, "a, the family in two cells, b");
+        assert_eq!(text_cells("a👨\u{200D}👩\u{200D}👧b"), 4, "the same counted over a text");
     }
 
     #[test]
