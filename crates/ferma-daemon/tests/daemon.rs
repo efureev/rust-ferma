@@ -1947,6 +1947,22 @@ fn a_paste_piece_is_answered_once_the_program_has_it() {
 }
 
 #[test]
+fn a_session_finds_the_programs_of_ferma_by_name() {
+    // FR-SES-3: the folder of fermad (in Ferma.app, the one of fermactl) ends the PATH of a
+    // session, so agent hooks and the bash line of command marks call fermactl by name in
+    // any tab without the user adding it.
+    let d = Daemon::start(&[]);
+    let dir = std::path::Path::new(env!("CARGO_BIN_EXE_fermad")).parent().unwrap().to_str().unwrap().to_string();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/sh", "-c", "echo \"last=${PATH##*:}=\"; sleep 30"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 300, rows: 6 }).unwrap();
+    let mut m = Mirror::default();
+    let text = screen_until(&mut v, &mut m, "last=");
+    assert!(text.contains(&format!("last={dir}=")), "{dir}\n{text}");
+}
+
+#[test]
 fn new_session_names_lose_control_characters() {
     // Review: `fermactl new --name` stored the name as is, unlike rename.
     let d = Daemon::start(&[]);
