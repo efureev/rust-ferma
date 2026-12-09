@@ -78,7 +78,10 @@ itself. A prompt theme that empties `precmd_functions` loses the marks, as in ot
 script again. In bash a command in a subshell of its own, `( … )`, gets no mark: the DEBUG trap does not see it; nor does it see a function defined at the command line. A signal trap of the user
 (WINCH, USR1) that goes off at the prompt runs as a command, and the DEBUG trap takes it for a typed one: the next
 empty line comes out as a "command that went well". C from `PS0` (bash 4.4 and later) in place of the DEBUG trap would
-solve it; that is work of its own. In bash 3.2 the DEBUG trap spoils `PIPESTATUS`, as bash-preexec's does. The trap checks
+solve it; that is work of its own. In bash 3.2 the DEBUG trap spoils `PIPESTATUS`, as bash-preexec's does; prompt commands after our line, in any bash,
+see the `PIPESTATUS` of our line: `$?` is handed on, `PIPESTATUS` is not (it could go into `BP_PIPESTATUS`, which
+starship reads, but that name is someone else's). With no commands of bash-preexec in `PROMPT_COMMAND` (sourced again,
+it left at once, and the file set `PROMPT_COMMAND` anew) our own lines work. The trap checks
 `_ferma_ready` in its own line and hands `$_` to the function: a loop typed at the prompt calls no function after its
 first command, and `$_` after the trap is what it was. A loop of 20,000 `:` commands in an interactive shell: bash 3.2
 0.09 s (0.46–0.62 s before, 0.015 s without Ferma), bash 5.3 0.10 s (0.35 s before). Sourcing the file with the

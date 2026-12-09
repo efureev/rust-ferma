@@ -231,7 +231,10 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
 - in bash a command in a subshell, `( … )`, and a function defined at the command line (`f() { …; }`) get no bar; a
   signal trap of the user (`trap … WINCH`, `USR1`) that goes off at the prompt makes the next empty line a "command
   that went well"; in bash 3.2 the DEBUG trap spoils `PIPESTATUS` (as bash-preexec's does): after `false | true` it is
-  `[0]`, not `[1 0]`; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
+  `[0]`, not `[1 0]`; prompt commands after our line (the pipestatus module of starship and the like) see, in any bash,
+  the `PIPESTATUS` of our line, not of the typed command: we hand `$?` on, but `PIPESTATUS` cannot be handed on; after a
+  file that loads bash-preexec is sourced again, bash-preexec itself stops working, and in bash 3.2 only prompts stay
+  marked; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
   prompts are marked;
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked.

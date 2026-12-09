@@ -105,6 +105,12 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   _ferma_starts() {
     [[ "${1-}" == "$_ferma_lb" || "${1-}" == "$_ferma_lb;"* || "${1-}" == "$_ferma_lb${_ferma_nl}"* ]]
   }
+  # Whether bash-preexec works: loaded, and its commands in PROMPT_COMMAND (installed, or still
+  # to install itself at the next prompt). Sourced again it leaves at once, and a PROMPT_COMMAND
+  # set anew by the file has none of them: then our own lines.
+  _ferma_bp_alive() {
+    [[ -n "${bash_preexec_imported-}" && ( "${PROMPT_COMMAND[*]-}" == *__bp_precmd_invoke_cmd* || "${PROMPT_COMMAND[*]-}" == *__bp_install* ) ]]
+  }
   # Whether PROMPT_COMMAND is an array: without a subshell in bash 5.1 and later, where it
   # is asked at every prompt; with ${PROMPT_COMMAND+x} empty (unset, or an array without
   # element 0) through declare -p.
@@ -167,7 +173,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     fi
     _ferma_in_prompt=
     _ferma_done $code
-    if [[ -n "${bash_preexec_imported-}" ]]; then
+    if _ferma_bp_alive; then
       _ferma_with_ps1
       _ferma_use_bp
       _ferma_a
@@ -329,8 +335,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     if [[ "${decl%% PROMPT_COMMAND*}" == *x* ]]; then
       builtin export -n PROMPT_COMMAND
     fi
-    if [[ -n "${bash_preexec_imported-}" ]]; then
+    if _ferma_bp_alive; then
       _ferma_use_bp
+    else
+      _ferma_bp=
+    fi
+    if [[ -n "${_ferma_bp-}" ]]; then
+      :
     elif [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
       _ferma_others "${PROMPT_COMMAND[0]-}"
       PROMPT_COMMAND[0]="$_ferma_left${_ferma_left:+$_ferma_nl}$_ferma_lp"
