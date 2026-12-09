@@ -1608,7 +1608,8 @@ fn bash_keeps_its_marks_out_of_a_file_a_command_writes() {
         std::fs::write(&path, format!("PS1='$ '\neval \"$(cat {script})\"\n")).unwrap();
         let input = d.dir.join("in");
         std::fs::write(&input, "a\nb\n").unwrap();
-        let (f1, f2, f3, f4) = (d.dir.join("f1"), d.dir.join("f2"), d.dir.join("f3"), d.dir.join("f4"));
+        let (f1, f2, f3, f4, f5) =
+            (d.dir.join("f1"), d.dir.join("f2"), d.dir.join("f3"), d.dir.join("f4"), d.dir.join("f5"));
         let mut c = d.conn(ClientKind::Ctl);
         let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
         let mut v = d.conn(ClientKind::Attach);
@@ -1621,6 +1622,8 @@ fn bash_keeps_its_marks_out_of_a_file_a_command_writes() {
             format!("while read l; do echo \"$l\"; done < {} > {}", input.display(), f3.display()),
             // stderr away too: C goes to the terminal itself.
             format!("for i in 2; do echo $i; done > {} 2>/dev/null", f4.display()),
+            // Into a pipe of its own: no session through tee, C goes to the terminal.
+            format!("for i in 3; do echo $i; done > >(cat > {})", f5.display()),
         ];
         for (n, line) in lines.iter().enumerate() {
             c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
@@ -1630,6 +1633,11 @@ fn bash_keeps_its_marks_out_of_a_file_a_command_writes() {
         assert_eq!(std::fs::read_to_string(&f2).unwrap(), "hi\n", "{bash}: {{ …; }} > file");
         assert_eq!(std::fs::read_to_string(&f3).unwrap(), "a\nb\n", "{bash}: while … > file");
         assert_eq!(std::fs::read_to_string(&f4).unwrap(), "2\n", "{bash}: for … > file 2>/dev/null");
+        // cat writes after the command ended: wait for its line, which C would come before.
+        wait_for("the output of > >(cat)", Duration::from_secs(5), || {
+            std::fs::read_to_string(&f5).is_ok_and(|s| s.ends_with("3\n"))
+        });
+        assert_eq!(std::fs::read_to_string(&f5).unwrap(), "3\n", "{bash}: for … > >(cat > file)");
         for (n, line) in lines.iter().enumerate() {
             let row = (0..m.rows).find(|&y| m.row_text(y).starts_with(&format!("$ {}", &line[..12]))).unwrap();
             assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "{bash}: {line}");
@@ -1909,6 +1917,61 @@ fn bash_marks_in_a_tab_that_outlived_an_update_and_after_a_load_in_a_function_pa
         let text = (0..m.rows).map(|y| m.row_text(y).trim_end().to_string()).collect::<Vec<_>>().join("\n");
         let row = (0..m.rows).find(|&y| m.row_text(y).trim_end() == "$ true").unwrap();
         assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "{bash}\n{text}");
+    }
+    // bash-preexec after our line: our trapcheck does not run, the trap of 0.1.9 calls
+    // _ferma_debug, which puts ours in its place (bash 5; bash 3.2 has bash-preexec take it).
+    match (bash5(), bash_preexec()) {
+        (Some(bash), Some(bp)) => {
+            let d = Daemon::start(&[]);
+            let (path, new) = (d.dir.join("bashrc"), d.dir.join("new"));
+            let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+            std::fs::write(&path, format!("PS1='$ '\n{old}source {bp}\n")).unwrap();
+            std::fs::write(&new, format!("eval \"$(cat {script})\"\nsource {bp}\n")).unwrap();
+            let mut c = d.conn(ClientKind::Ctl);
+            let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+            let mut v = d.conn(ClientKind::Attach);
+            v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+            let mut m = Mirror::default();
+            screen_until(&mut v, &mut m, "$");
+            let lines = [format!("source {}", new.display()), "false".into(), "echo a b; echo \"[$_]\"".into()];
+            for (n, line) in lines.iter().enumerate() {
+                c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+                prompts_until(&mut v, &mut m, n + 2);
+            }
+            c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+            let text = screen_until(&mut v, &mut m, "\nend");
+            assert!(text.contains("\n[b]"), "with bash-preexec too\n{text}");
+        }
+        _ => eprintln!("bash 5 or bash-preexec is not installed: an update with bash-preexec is not checked"),
+    }
+    // Sourced again with starship 1.27 after our line: the count of waits of the check of the
+    // trap starts anew, and the DEBUG trap of the user stays.
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(
+            &path,
+            format!(
+                "PS1='$ '\ntrap ': user' DEBUG\nPROMPT_COMMAND='history -a'\neval \"$(cat {script})\"\n{STARSHIP_OLD}\n"
+            ),
+        )
+        .unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        let lines =
+            ["true".to_string(), "true".into(), format!("source {}", path.display()), "true".into(), "true".into()];
+        for (n, line) in lines.iter().enumerate() {
+            c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+            prompts_until(&mut v, &mut m, n + 2);
+        }
+        c.send(&Msg::Input { session: id, bytes: b"trap -p DEBUG; echo end\r" }).unwrap();
+        let text = screen_until(&mut v, &mut m, "\nend");
+        assert!(!text.contains("_ferma_trap"), "{bash}: the trap of the user stays\n{text}");
     }
 }
 
