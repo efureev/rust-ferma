@@ -1976,6 +1976,69 @@ fn bash_marks_in_a_tab_that_outlived_an_update_and_after_a_load_in_a_function_pa
 }
 
 #[test]
+fn bash_marks_commands_with_an_array_in_bash_3_2_and_keeps_c_out_of_a_pipe_of_its_own_in_a_tee_session() {
+    // FR-HIS-8, ADR-0016 (review): bash before 5.1 runs element 0 of a PROMPT_COMMAND array alone;
+    // our install put only _ferma_ps1 there, so with an array only prompts were marked, and a
+    // tab that marked commands while PROMPT_COMMAND was a string lost them at a second source,
+    // with the source itself running for ever. In a session sent through tee as a whole, a
+    // command sending its output to a pipe of its own got C in that pipe.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    std::fs::write(&path, format!("PS1='$ '\neval \"$(cat {script})\"\nPROMPT_COMMAND+=('history -a')\n")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/bash", "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    let lines = ["true".to_string(), format!("source {}", path.display()), "false".into(), "true".into()];
+    for (n, line) in lines.iter().enumerate() {
+        c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+        prompts_until(&mut v, &mut m, n + 2);
+    }
+    let text = (0..m.rows).map(|y| m.row_text(y).trim_end().to_string()).collect::<Vec<_>>().join("\n");
+    let of = |t: &str| {
+        (0..m.rows)
+            .filter(|&y| m.row_text(y).trim_end() == t)
+            .map(|y| m.row_flags(y).intersection(ferma_core::RowFlags::MARKS))
+            .collect::<Vec<_>>()
+    };
+    assert!(of(&format!("$ source {}", path.display()))[0].contains(done), "the source ended\n{text}");
+    assert_eq!(of("$ false"), [p.union(done).union(failed)], "{text}");
+    assert_eq!(of("$ true"), [p.union(done), p.union(done)], "{text}");
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let out = d.dir.join("out");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&path, format!("PS1='$ '\nexec > >(cat) 2>&1\neval \"$(cat {script})\"\n")).unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        let lines =
+            [":".to_string(), format!("for i in 4; do echo $i; done > >(cat > {})", out.display()), "false".into()];
+        for (n, line) in lines.iter().enumerate() {
+            c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+            prompts_until(&mut v, &mut m, n + 2);
+        }
+        wait_for("the output of > >(cat)", Duration::from_secs(5), || {
+            std::fs::read_to_string(&out).is_ok_and(|s| s.ends_with("4\n"))
+        });
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "4\n", "{bash}: no mark in the pipe of the command");
+        // C of the session itself still goes the way of the rest.
+        let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ false")).unwrap();
+        assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done).union(failed), "{bash}");
+    }
+}
+
+#[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
     // ran our prompt command twice; a precmd function of bash-preexec added later (starship)
