@@ -145,7 +145,12 @@ fn screen_until(c: &mut Conn, m: &mut Mirror, needle: &str) -> String {
     loop {
         assert!(Instant::now() < end, "screen never showed {needle:?}");
         let mut got = false;
-        if let Msg::Screen(u) = c.recv().unwrap() {
+        // A read that times out says what the screen showed.
+        let msg = c.recv().unwrap_or_else(|e| {
+            let text: Vec<String> = (0..m.rows).map(|y| m.row_text(y)).collect();
+            panic!("screen never showed {needle:?} ({e}):\n{}", text.join("\n"))
+        });
+        if let Msg::Screen(u) = msg {
             m.apply(&u).unwrap();
             got = true;
         }
@@ -168,7 +173,11 @@ fn prompts_until(c: &mut Conn, m: &mut Mirror, n: usize) {
         |m: &Mirror| (0..m.rows).filter(|&y| m.row_text(y).starts_with('$') || m.row_text(y).starts_with("S$")).count();
     while count(m) < n {
         assert!(Instant::now() < end, "the screen never showed {n} prompts");
-        if let Msg::Screen(u) = c.recv().unwrap() {
+        let msg = c.recv().unwrap_or_else(|e| {
+            let text: Vec<String> = (0..m.rows).map(|y| m.row_text(y)).collect();
+            panic!("the screen never showed {n} prompts ({e}):\n{}", text.join("\n"))
+        });
+        if let Msg::Screen(u) = msg {
             m.apply(&u).unwrap();
             c.send(&Msg::FrameReady).unwrap();
         }
@@ -855,7 +864,7 @@ fn fish() -> Option<String> {
         .map(str::to_string)
 }
 
-/// The prompt rows of a fish session that ran `false`, an empty line, Ctrl+C, `true`, with
+/// The prompt rows of a fish session that ran `false`, an empty line and `true`, with
 /// `fish_features` as given and `init` run after the start (SCRIPT: our script); the screen too.
 fn fish_rows(fish: &str, features: &str, init: &str) -> (String, Vec<(String, ferma_core::RowFlags)>) {
     let d = Daemon::start(&[]);
@@ -876,9 +885,10 @@ fn fish_rows(fish: &str, features: &str, init: &str) -> (String, Vec<(String, fe
         c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
         prompts_until(&mut v, &mut m, n + 2);
     }
-    // Ctrl+C at the prompt: fish draws the prompt again on its row, with no new one to wait
-    // for; true comes in the same write, so it is read after it.
-    c.send(&Msg::Input { session: id, bytes: b"\x03true\r" }).unwrap();
+    // No Ctrl+C here: under load (8 at once) fish read nothing more after a Ctrl+C at its
+    // prompt in 3 runs of 48, even in 40 s; whether the cause is fish or the replies of the
+    // terminal to the queries fish sends after it is open. Ctrl+C at a bash prompt is checked.
+    c.send(&Msg::Input { session: id, bytes: b"true\r" }).unwrap();
     screen_until(&mut v, &mut m, "$ true");
     c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
     let text = screen_until(&mut v, &mut m, "\nend");
@@ -910,7 +920,7 @@ fn fish_marks_commands_by_itself_or_with_our_script_never_twice() {
         let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
         assert_eq!(of("$ false"), [p.union(done).union(failed)], "{features} {init}\n{text}\n{rows:?}");
         assert_eq!(of("$ true"), [p.union(done)], "{features} {init}\n{rows:?}");
-        assert!(of("$").iter().all(|&f| f == p), "an empty line and Ctrl+C ran nothing: {features}\n{rows:?}");
+        assert!(of("$").iter().all(|&f| f == p), "an empty line ran nothing: {features}\n{rows:?}");
     }
     // The case above is ours only if no-mark-prompt really keeps fish quiet.
     let (text, rows) = fish_rows(&fish, "no-mark-prompt", "");
@@ -1292,6 +1302,43 @@ fn bash_marks_with_bash_preexec_lists_set_anew_bash_preexec_0_4_and_an_export_af
 }
 
 #[test]
+fn bash_marks_with_a_funsub_in_ps1_a_read_only_or_backslashed_prompt_command_and_nocasematch() {
+    // FR-HIS-8, ADR-0016 (review): ${ …; } in PS1 runs in the shell itself in bash 5.3, so the
+    // DEBUG trap went off as the prompt was drawn and every empty line came out a command that
+    // went well; a read-only PROMPT_COMMAND (audit settings) cut the eval short with an error
+    // and left no mark; a PROMPT_COMMAND ending in a backslash took our last command as its
+    // argument; with nocasematch and set -E our check of set -e saw E and handed on 0.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let mut runs = vec![
+        ("/bin/bash", "PS1='$ '\nPROMPT_COMMAND='echo pc \\'\neval \"$(cat SCRIPT)\"\n", true),
+        (
+            "/bin/bash",
+            "PS1='$ '\nshopt -s nocasematch\nset -E\ny() { echo \"sees=$?=\"; }\nPROMPT_COMMAND=y\neval \"$(cat SCRIPT)\"\n",
+            true,
+        ),
+        ("/bin/bash", "PS1='$ '\nPROMPT_COMMAND=:\nreadonly PROMPT_COMMAND\neval \"$(cat SCRIPT)\"\n", false),
+    ];
+    if let Some(bash) = bash5() {
+        runs.push((bash, "PS1='${ :; }$ '\neval \"$(cat SCRIPT)\"\n", true));
+    }
+    for (bash, rc, commands) in runs {
+        let (text, rows) = bash_rows_in(bash, rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert!(!text.contains("readonly") && !text.contains("_ferma"), "{rc}\n{text}");
+        if commands {
+            assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rc}\n{text}\n{rows:?}");
+            assert_eq!(of("$ true"), [p.union(done)], "{rc}\n{rows:?}");
+        } else {
+            assert_eq!(of("$ false"), [p], "prompts only: {rc}\n{text}\n{rows:?}");
+        }
+        assert!(of("$").iter().chain(&of("$ ^C")).all(|&f| f == p), "{rc}\n{rows:?}");
+        if rc.contains("sees") {
+            assert!(text.contains("sees=1="), "the code of false reaches y\n{text}");
+        }
+    }
+}
+
+#[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
     // ran our prompt command twice; a precmd function of bash-preexec added later (starship)
@@ -1352,9 +1399,9 @@ fn bash_marks_with_set_u_names_like_ours_and_bash_preexec_loaded_after() {
     screen_until(&mut v, &mut m, "$");
     let mut lengths = Vec::new();
     for round in 0..2 {
+        // Input comes in order: nothing to wait for between the lines.
         for _ in 0..4 {
             c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
-            std::thread::sleep(Duration::from_millis(150));
         }
         c.send(&Msg::Input { session: id, bytes: format!("echo L{round}=${{#PROMPT_COMMAND}}\r").as_bytes() }).unwrap();
         let text = screen_until(&mut v, &mut m, &format!("\nL{round}="));
@@ -1394,7 +1441,6 @@ fn bash_marks_with_our_words_in_the_middle_a_ps1_line_after_bash_preexec_and_set
     let mut m = Mirror::default();
     screen_until(&mut v, &mut m, "$");
     c.send(&Msg::Input { session: id, bytes: b"false && true\r" }).unwrap();
-    std::thread::sleep(Duration::from_millis(400));
     c.send(&Msg::Input { session: id, bytes: b"echo ali${x}ve\r" }).unwrap();
     screen_until(&mut v, &mut m, "\nalive");
 }
