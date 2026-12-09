@@ -24,8 +24,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - bash with an ERR trap: after a failed command it no longer goes off again at every prompt, and an empty line is no
   longer marked as a failed command.
 - bash with direnv (mise and others that put their hook first): sourcing `~/.bashrc` again no longer adds
-  their hook to `PROMPT_COMMAND` once more. With `PROMPT_COMMAND` set anew after the integration line, prompts are
-  still marked.
+  their hook to `PROMPT_COMMAND` once more. With `PROMPT_COMMAND` set anew after the integration line by a command
+  that leaves PS1 alone, prompts are still marked.
 - bash 5.3: Ctrl+C during a slow prompt command or precmd function (bash-preexec) no longer turns the last command
   that went well into "Exit code 130".
 - bash: `mkdir d && cd "$_"` works again, the mark trap no longer spoils `$_`; loops typed at the prompt run 3–5 times

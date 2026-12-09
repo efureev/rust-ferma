@@ -15,6 +15,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   _ferma_lb='_ferma_begin && _ferma_pass'
   _ferma_le='_ferma_end && _ferma_pass'
   _ferma_lp='_ferma_ps1 && _ferma_pass'
+  _ferma_lt='_ferma_trapcheck && _ferma_pass'
   # The code of the command goes on to the prompt commands after ours; with set -e a code
   # other than 0 would end the shell, so then 0.
   _ferma_ret() {
@@ -79,25 +80,28 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       line="${rest%%"$_ferma_nl"*}"
       rest="${rest#*"$_ferma_nl"}"
       case "$line" in
-        _ferma_begin | _ferma_end | _ferma_ps1 | _ferma_trapcheck | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
+        _ferma_begin | _ferma_end | _ferma_ps1 | _ferma_trapcheck | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp" | "$_ferma_lt") continue ;;
       esac
       # Our lines at the start of a line, one after another ("_ferma_begin …;_ferma_end …; y").
-      while [[ "$line" == "$_ferma_lb;"* || "$line" == "$_ferma_le;"* || "$line" == "$_ferma_lp;"* ]]; do
+      while [[ "$line" == "$_ferma_lb;"* || "$line" == "$_ferma_le;"* || "$line" == "$_ferma_lp;"* || "$line" == "$_ferma_lt;"* ]]; do
         line="${line#*;}"
       done
       # Our lines in the middle of a line (PROMPT_COMMAND="$PROMPT_COMMAND; …" sourced again).
       line="${line//";$_ferma_le"/}"
+      line="${line//"$_ferma_lt;"/}"
+      line="${line//";$_ferma_lt"/}"
       line="${line//_ferma_trapcheck;/}"
       line="${line//;_ferma_trapcheck/}"
       line="${line//"$_ferma_lb;"/}"
       line="${line//";$_ferma_lb"/}"
+      line="${line//"; $_ferma_lb"/}"
       # Our last line after the commands of others on their line (_ferma_close).
       case "$line" in
         *";$_ferma_le") line="${line%";$_ferma_le"}" ;;
         *"$_ferma_le") line="${line%"$_ferma_le"}" ;;
       esac
       case "$line" in
-        "" | " " | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp" | _ferma_trapcheck) continue ;;
+        "" | " " | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp" | "$_ferma_lt" | _ferma_trapcheck) continue ;;
       esac
       for tok in _ferma_begin _ferma_end _ferma_ps1; do
         s="$line"
@@ -131,7 +135,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       t="${t:1}"
     done
     if [[ -n "${_ferma_check_later-}" ]]; then
-      _ferma_joined="$_ferma_lb;_ferma_trapcheck${t:+;$t}"
+      _ferma_joined="$_ferma_lb;$_ferma_lt${t:+;$t}"
     else
       _ferma_joined="$_ferma_lb${t:+;$t}"
     fi
@@ -195,11 +199,17 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # runs from the top of the eval, or, inside source, as a command of the first prompt, which
   # it then takes out of PROMPT_COMMAND.
   _ferma_trapcheck() {
-    local t rest
+    local code=$? t rest
+    # Decided already (a read-only PROMPT_COMMAND keeps this line): nothing to do.
+    if [[ -z "${_ferma_check_trap-}" ]]; then
+      _ferma_ret $code
+      return
+    fi
     # Called from another function (a program that runs our PROMPT_COMMAND inside its own, as
     # starship 1.27 does) it sees no trap: left for a prompt where it runs at the top level.
     if [[ ${#FUNCNAME[@]} -gt 1 && "${FUNCNAME[1]}" != main && "${FUNCNAME[1]}" != source ]]; then
-      return 0
+      _ferma_ret $code
+      return
     fi
     t="$(builtin trap -p DEBUG)"
     if [[ -z "$t" || "$t" == "trap -- - DEBUG" ]]; then
@@ -209,8 +219,10 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     if [[ -n "${_ferma_check_later-}" ]]; then
       _ferma_check_later=
       rest="${PROMPT_COMMAND[0]-}"
-      if [[ "$rest" == "$_ferma_lb;_ferma_trapcheck"* ]]; then
-        rest="${rest#"$_ferma_lb;_ferma_trapcheck"}"
+      _ferma_pc_flags
+      # Read-only (set below our line): the line stays, and returns at once from now on.
+      if [[ "$rest" == "$_ferma_lb;$_ferma_lt"* && "$_ferma_flags" != *r* ]]; then
+        rest="${rest#"$_ferma_lb;$_ferma_lt"}"
         # By index only an array: PROMPT_COMMAND[0]=… would make a string one.
         if _ferma_is_array; then
           PROMPT_COMMAND[0]="$_ferma_lb$rest"
@@ -219,6 +231,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         fi
       fi
     fi
+    # The code of the command for the prompt commands after this one.
+    _ferma_ret $code
   }
   declare -ft _ferma_trapcheck
   # Whether bash-preexec works: loaded, and its commands in PROMPT_COMMAND (installed, or still

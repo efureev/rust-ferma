@@ -237,12 +237,14 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
   the `PIPESTATUS` of our line, not of the typed command: we hand `$?` on, but `PIPESTATUS` cannot be handed on; after a
   file that loads bash-preexec is sourced again, bash-preexec itself stops working, and in bash 3.2 only prompts stay
   marked; `PROMPT_COMMAND` set anew at the command line takes our commands out: that command gets no result, and only
-  prompts are marked after it (sourcing the file with the integration line again helps); a read-only `PROMPT_COMMAND` (`readonly`, as audit settings
+  prompts are marked after it, or none at all if the new command sets PS1 itself (`__git_ps1` with two arguments)
+  (sourcing the file with the integration line again helps); a read-only `PROMPT_COMMAND` (`readonly`, as audit settings
   have it) is left alone: only prompts are marked; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
   prompts are marked;
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked.
-  When the startup file adds a prompt command after the integration line (direnv does, for one), that is the first
+  When the startup file adds a prompt command after the integration line (direnv does, and so does the
+  common `PROMPT_COMMAND="history -a; $PROMPT_COMMAND"`), that is the first
   prompt of every new tab: the first command there gets no result;
 - a zsh theme that empties `precmd_functions` takes the marks away too; a `ZDOTDIR` set in `/etc/zshenv` turns off
   Ferma's marks for zsh. Either way the zsh line at the end of your own `.zshrc` helps.

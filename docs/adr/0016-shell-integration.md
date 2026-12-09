@@ -55,7 +55,8 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   element and as its last one. Our first line is joined to the commands of others after it by `;`: programs that put
   their hook first with a `;` (direnv, mise) look for `;hook;` and would add it again at every source of
   their file. If PROMPT_COMMAND is set anew after the integration line, none of our commands are in it, but A is in
-  `PS1` from the integration on: prompts are marked. Our lines have the form `_ferma_begin && _ferma_pass`: the code of the command reaches the prompt
+  `PS1` from the integration on: prompts are marked, unless the new command sets `PS1` itself (`__git_ps1` with two
+  arguments does); then there are no marks at all. Our lines have the form `_ferma_begin && _ferma_pass`: the code of the command reaches the prompt
   commands after them, and an ERR trap of the user does not go off on the first command of an `&&` list (with a plain
   call it would after every failed command, and what it prints would pass for a typed command). A is in `PS1`, since bash writes its job notices after the
   prompt commands; our last prompt command puts it there (with bash-preexec, a line of ours before its last one). A is
