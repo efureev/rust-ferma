@@ -20,22 +20,8 @@ impl Place {
     /// by default), and only regular files are read, opened without waiting (a FIFO named
     /// HEAD would hang the loop otherwise).
     pub fn at(dir: &Path) -> Place {
-        // Not local (MNT_LOCAL off): network disks and automounts (autofs). A folder on one is
-        // never looked into (by its device), and its mount point never looked at (by its path,
-        // in any case: APFS by default does not tell /NET from /net), nor /net and /Network.
-        let mounts = ferma_pty::network_mounts();
-        let devs: Vec<u64> = mounts.iter().map(|(_, d)| *d).collect();
-        let points: Vec<String> = mounts
-            .iter()
-            .map(|(m, _)| m.to_string_lossy().to_lowercase())
-            .filter(|m| m != "/")
-            .chain(["/net".to_string(), "/network".to_string()])
-            .collect();
-        let remote = |p: &Path, dev: u64| {
-            let low = p.to_string_lossy().to_lowercase();
-            devs.contains(&dev) || points.iter().any(|m| low == *m || low.starts_with(&format!("{m}/")))
-        };
-        let head = resolve(dir, &remote).and_then(|real| find_head(&real, &remote));
+        let remote = ferma_pty::not_local();
+        let head = ferma_pty::resolve(dir, &remote).and_then(|real| find_head(&real, &remote));
         let branch = head.as_deref().map(branch_of).unwrap_or_default();
         Place { dir: dir.to_path_buf(), head, branch }
     }
@@ -51,74 +37,6 @@ impl Place {
     }
 }
 
-/// The HEAD of the repository holding `dir`: `.git/HEAD`, or for a worktree or a submodule
-/// (`.git` a file: "gitdir: <path>") the HEAD of the git dir it names.
-/// `path` with its `.`, `..` and symlinks resolved a component at a time, each step checked
-/// by `remote` before anything is looked at there: a realpath that never looks at a network
-/// disk or into an automount (a look at /net/host mounts it). `remote` gets the path about to
-/// be looked at and the device of the folder it is in, already looked at: a folder on a
-/// device that is not local is never looked into, however its name is spelled. None when the
-/// path is not absolute, reaches a remote place, or does not resolve.
-fn resolve(path: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf> {
-    use std::collections::VecDeque;
-    use std::ffi::OsString;
-    use std::os::unix::fs::MetadataExt;
-    use std::path::Component;
-    let parts = |p: &Path| -> Option<VecDeque<OsString>> {
-        p.components()
-            .filter(|c| !matches!(c, Component::RootDir | Component::CurDir))
-            .map(|c| match c {
-                Component::ParentDir => Some(OsString::from("..")),
-                Component::Normal(n) => Some(n.to_os_string()),
-                _ => None,
-            })
-            .collect()
-    };
-    if !path.is_absolute() {
-        return None;
-    }
-    let root_dev = std::fs::symlink_metadata("/").ok()?.dev();
-    let mut out = PathBuf::from("/");
-    // Devices of the folders in `out`, from the root: the one `out` is on is the last.
-    let mut devs = vec![root_dev];
-    let mut rest = parts(path)?;
-    let mut links = 0;
-    while let Some(name) = rest.pop_front() {
-        if name == ".." {
-            if out.pop() {
-                devs.pop();
-            }
-            continue;
-        }
-        let next = out.join(&name);
-        if remote(&next, *devs.last()?) {
-            return None;
-        }
-        let meta = std::fs::symlink_metadata(&next).ok()?;
-        if dataless(&meta) {
-            return None;
-        }
-        if !meta.file_type().is_symlink() {
-            out = next;
-            devs.push(meta.dev());
-            continue;
-        }
-        links += 1;
-        if links > 32 {
-            return None;
-        }
-        let target = std::fs::read_link(&next).ok()?;
-        if target.is_absolute() {
-            out = PathBuf::from("/");
-            devs.truncate(1);
-        }
-        for p in parts(&target)?.into_iter().rev() {
-            rest.push_front(p);
-        }
-    }
-    Some(out)
-}
-
 /// The HEAD of the repository holding `dir` (resolved: no symlinks in it).
 fn find_head(dir: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
@@ -130,7 +48,7 @@ fn find_head(dir: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf>
         }
         let git = d.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&git) else { continue };
-        if dataless(&meta) {
+        if ferma_pty::is_dataless(&meta) {
             return None;
         }
         if meta.is_dir() {
@@ -138,7 +56,7 @@ fn find_head(dir: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf>
         }
         // A symlink to the git folder (repo, a moved .git): where it leads is checked first.
         if meta.file_type().is_symlink() {
-            let real = resolve(&git, remote)?;
+            let real = ferma_pty::resolve(&git, remote)?;
             return std::fs::metadata(&real).ok().filter(|m| m.is_dir()).map(|_| real.join("HEAD"));
         }
         if !meta.is_file() {
@@ -148,18 +66,10 @@ fn find_head(dir: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf>
         let to = text.lines().next()?.strip_prefix("gitdir:")?.trim();
         // Where it points is checked before it is looked at; it may be on another local disk
         // (git worktree add /Volumes/other/wt).
-        let gitdir = resolve(&d.join(to), remote)?;
+        let gitdir = ferma_pty::resolve(&d.join(to), remote)?;
         return std::fs::metadata(&gitdir).ok().filter(|m| m.is_dir()).map(|_| gitdir.join("HEAD"));
     }
     None
-}
-
-/// A file or folder whose data is in the cloud (iCloud Drive with "Optimise Mac Storage",
-/// SF_DATALESS): opening it or looking into it waits for the download, so it is left alone.
-fn dataless(m: &std::fs::Metadata) -> bool {
-    use std::os::macos::fs::MetadataExt;
-    const SF_DATALESS: u32 = 0x4000_0000;
-    m.st_flags() & SF_DATALESS != 0
 }
 
 /// "ref: refs/heads/main" → "main"; a detached HEAD → its first 7 hex digits.
@@ -184,7 +94,7 @@ fn read_small(path: &Path) -> Option<String> {
     use std::os::unix::fs::OpenOptionsExt;
     // Not a file of iCloud Drive whose data is in the cloud: opening it waits for the download.
     let m = std::fs::symlink_metadata(path).ok()?;
-    if !m.is_file() || dataless(&m) {
+    if !m.is_file() || ferma_pty::is_dataless(&m) {
         return None;
     }
     // O_NONBLOCK and O_NOFOLLOW of macOS (sys/fcntl.h): no wait, and a symlink in place of the
@@ -272,13 +182,16 @@ mod tests {
         std::fs::write(root.join("a/.git"), format!("gitdir: {}\n", root.join("far/x/.git").display())).unwrap();
         let far = std::fs::canonicalize(root.join("far")).unwrap();
         let remote = |p: &Path, _dev: u64| p.starts_with(&far);
-        assert_eq!(resolve(&root.join("link/x"), &remote), None, "through a symlink");
-        assert_eq!(resolve(&root.join("a/../far/x"), &remote), None, "through ..");
-        let a = resolve(&root.join("a"), &remote).unwrap();
+        assert_eq!(ferma_pty::resolve(&root.join("link/x"), &remote), None, "through a symlink");
+        assert_eq!(ferma_pty::resolve(&root.join("a/../far/x"), &remote), None, "through ..");
+        let a = ferma_pty::resolve(&root.join("a"), &remote).unwrap();
         assert!(find_head(&a, &remote).is_none(), "through a gitdir");
-        assert_eq!(resolve(Path::new("relative/path"), &remote), None);
+        assert_eq!(ferma_pty::resolve(Path::new("relative/path"), &remote), None);
         // Nothing stands in the way: the real path.
-        assert_eq!(resolve(&root.join("a/./../link/x"), &|_, _| false), std::fs::canonicalize(root.join("far/x")).ok());
+        assert_eq!(
+            ferma_pty::resolve(&root.join("a/./../link/x"), &|_, _| false),
+            std::fs::canonicalize(root.join("far/x")).ok()
+        );
         // Each look is asked about with the device of the folder it is in (through a symlink
         // and a `..` too): that is what tells a network disk or an automount, whatever its name.
         use std::os::unix::fs::MetadataExt;
@@ -289,8 +202,8 @@ mod tests {
         };
         // /dev is a file system of its own: its device differs from the one above it.
         std::os::unix::fs::symlink("/dev", root.join("devlink")).unwrap();
-        assert!(resolve(&root.join("a/../link/x"), &record).is_some());
-        assert!(resolve(&root.join("devlink/null"), &record).is_some());
+        assert!(ferma_pty::resolve(&root.join("a/../link/x"), &record).is_some());
+        assert!(ferma_pty::resolve(&root.join("devlink/null"), &record).is_some());
         let asked = asked.into_inner();
         assert!(asked.len() > 3);
         for (p, dev) in asked {

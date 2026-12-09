@@ -391,6 +391,105 @@ pub fn network_mounts() -> Vec<(PathBuf, u64)> {
     }
 }
 
+/// A file or folder whose data is in the cloud (iCloud Drive with "Optimise Mac Storage",
+/// SF_DATALESS): opening it or looking into it waits for the download.
+pub fn is_dataless(m: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    m.st_flags() & SF_DATALESS != 0
+}
+
+/// What `resolve` must not look at or into: a folder of a file system that is not local
+/// (MNT_LOCAL off: network disks and automounts, by device), their mount points and /net and
+/// /Network (by path, in any case: APFS by default does not tell /NET from /net).
+pub fn not_local() -> impl Fn(&Path, u64) -> bool {
+    let mounts = network_mounts();
+    let devs: Vec<u64> = mounts.iter().map(|(_, d)| *d).collect();
+    let points: Vec<String> = mounts
+        .iter()
+        .map(|(m, _)| m.to_string_lossy().to_lowercase())
+        .filter(|m| m != "/")
+        .chain(["/net".to_string(), "/network".to_string()])
+        .collect();
+    move |p: &Path, dev: u64| {
+        let low = p.to_string_lossy().to_lowercase();
+        devs.contains(&dev) || points.iter().any(|m| low == *m || low.starts_with(&format!("{m}/")))
+    }
+}
+
+/// The real path of `path` when it is local all the way: no look at a network disk, an
+/// automount (a look at /net/host mounts it) or a file whose data is in the cloud, however the
+/// path gets there (`..`, symlinks). None otherwise.
+pub fn local_path(path: &Path) -> Option<PathBuf> {
+    resolve(path, &not_local())
+}
+
+/// `path` with its `.`, `..` and symlinks resolved a component at a time, each step checked
+/// by `remote` before anything is looked at there: a realpath that never looks at a network
+/// disk or into an automount (a look at /net/host mounts it). `remote` gets the path about to
+/// be looked at and the device of the folder it is in, already looked at: a folder on a
+/// device that is not local is never looked into, however its name is spelled. None when the
+/// path is not absolute, reaches a remote place, or does not resolve.
+pub fn resolve(path: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::os::unix::fs::MetadataExt;
+    use std::path::Component;
+    let parts = |p: &Path| -> Option<VecDeque<OsString>> {
+        p.components()
+            .filter(|c| !matches!(c, Component::RootDir | Component::CurDir))
+            .map(|c| match c {
+                Component::ParentDir => Some(OsString::from("..")),
+                Component::Normal(n) => Some(n.to_os_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    let root_dev = std::fs::symlink_metadata("/").ok()?.dev();
+    let mut out = PathBuf::from("/");
+    // Devices of the folders in `out`, from the root: the one `out` is on is the last.
+    let mut devs = vec![root_dev];
+    let mut rest = parts(path)?;
+    let mut links = 0;
+    while let Some(name) = rest.pop_front() {
+        if name == ".." {
+            if out.pop() {
+                devs.pop();
+            }
+            continue;
+        }
+        let next = out.join(&name);
+        if remote(&next, *devs.last()?) {
+            return None;
+        }
+        let meta = std::fs::symlink_metadata(&next).ok()?;
+        if is_dataless(&meta) {
+            return None;
+        }
+        if !meta.file_type().is_symlink() {
+            out = next;
+            devs.push(meta.dev());
+            continue;
+        }
+        links += 1;
+        if links > 32 {
+            return None;
+        }
+        let target = std::fs::read_link(&next).ok()?;
+        if target.is_absolute() {
+            out = PathBuf::from("/");
+            devs.truncate(1);
+        }
+        for p in parts(&target)?.into_iter().rev() {
+            rest.push_front(p);
+        }
+    }
+    Some(out)
+}
+
 /// Current directory of a process (macOS `proc_pidinfo`).
 pub fn process_cwd(pid: i32) -> Option<PathBuf> {
     // SAFETY: the struct is plain data; proc_pidinfo writes at most its size.
@@ -598,6 +697,33 @@ pub fn self_footprint() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_local_path_never_reaches_net_however_it_is_spelled() {
+        // Security review: /net/<host> named straight, in another case, through .. or a
+        // symlink is refused before anything there is looked at; a local path resolves.
+        let d = std::env::temp_dir().join(format!("ferma-local-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        std::os::unix::fs::symlink("/net/ferma-no-such-host", d.join("link")).unwrap();
+        // The check `resolve` asks before each look (a real /net is not looked at here: a look
+        // would mount it): by name in any case, and by the device of a network mount.
+        use std::os::unix::fs::MetadataExt;
+        let stop = super::not_local();
+        let here = std::fs::metadata(&d).unwrap().dev();
+        for p in ["/net", "/NET/host", "/Network/Servers", "/net/host/x"] {
+            assert!(stop(Path::new(p), here), "{p}");
+        }
+        assert!(!stop(&d.join("a"), here), "a local folder");
+        for (m, dev) in super::network_mounts() {
+            assert!(stop(&m.join("x"), dev), "{}", m.display());
+        }
+        for p in [d.join("link/x"), PathBuf::from("/tmp/../net/ferma-no-such-host"), PathBuf::from("relative")] {
+            assert_eq!(super::local_path(&p), None, "{}", p.display());
+        }
+        assert_eq!(super::local_path(&d.join("a/../a")), std::fs::canonicalize(d.join("a")).ok());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn network_mounts_are_the_mounts_not_on_this_mac() {
         // FR-IN-11: what the window must not look into while the pointer passes over a path.

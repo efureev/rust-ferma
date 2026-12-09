@@ -3044,13 +3044,16 @@ impl App {
     /// answering would otherwise stop the window.
     pub fn show_line_folder(&mut self) {
         let Some(dir) = self.line_folder() else { return };
-        // A program may name /net/<host> (OSC 7): a look there mounts that host's shares.
-        if automounted(&dir) {
-            NSBeep();
-            return;
-        }
+        let wid = self.wid;
         let _ = std::thread::Builder::new().name("ferma-folder".into()).spawn(move || {
-            let Ok(real) = std::fs::canonicalize(&dir) else { return };
+            // A program may name the folder (OSC 7), /net/<host> too, or a path that leads
+            // there (.., a symlink): a look there mounts that host's shares. It is resolved a
+            // step at a time, each checked before it is looked at; one that is not local all the
+            // way (a network disk, an automount, a file in the cloud) is not opened.
+            let Some(real) = ferma_pty::local_path(Path::new(&dir)) else {
+                dispatch2::DispatchQueue::main().exec_async(move || later_window(wid, |_| NSBeep()));
+                return;
+            };
             let path = real.to_string_lossy().into_owned();
             if real.is_dir() && !is_package(&real) {
                 run(vec!["/usr/bin/open".into(), "-a".into(), "Finder".into(), path]);
@@ -4164,13 +4167,6 @@ fn is_package(p: &Path) -> bool {
     objc2_app_kit::NSWorkspace::sharedWorkspace().isFilePackageAtPath(&NSString::from_str(&p.to_string_lossy()))
 }
 
-/// A path in the automounted folders that reach any host (/net/<host>, /Network), in any
-/// case (APFS by default does not tell /NET from /net): a look there mounts the host's shares.
-fn automounted(path: &str) -> bool {
-    let low = path.to_lowercase();
-    ["/net", "/network"].iter().any(|m| low == *m || low.starts_with(&format!("{m}/")))
-}
-
 /// For the tests: the pointer is the hand (over the session line's folder).
 pub fn cursor_is_hand() -> bool {
     NSCursor::currentCursor() == NSCursor::pointingHandCursor()
@@ -4200,17 +4196,6 @@ fn reap(mut child: std::process::Child) {
 #[cfg(test)]
 mod signature_tests {
     use super::*;
-
-    #[test]
-    fn a_folder_of_an_automount_is_not_opened() {
-        // Security review: a click on the session line's folder must not mount a host.
-        for p in ["/net/host/x", "/NET/host", "/Network/Servers/a", "/net"] {
-            assert!(automounted(p), "{p}");
-        }
-        for p in ["/Users/u/net/x", "/network-tools", "/Volumes/dev"] {
-            assert!(!automounted(p), "{p}");
-        }
-    }
 
     #[test]
     fn an_app_is_known_by_its_signature_not_by_its_plist() {
