@@ -544,6 +544,72 @@ fn cmd_up_and_down_walk_the_prompts_in_every_tier() {
 }
 
 #[test]
+fn cmd_f_finds_matches_in_every_tier_and_steps_to_them() {
+    // FR-HIS-6: 30,000 rows and 100 of hot history, most of them in the warm tier. The window
+    // searches, hears the count, and steps from the newest match up and back down; the view
+    // shows each.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "awk 'BEGIN { for (i = 0; i < 30000; i++) { if (i % 5000 == 7) print \"Needle at \" i; print \"row\" i } \
+                  print \"done\" }'; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "done");
+    v.send(&Msg::Search { session: id, query: "needle" }).unwrap();
+    // The count: all six, the search over.
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(Instant::now() < end, "the search ends");
+        match v.recv().unwrap() {
+            Msg::SearchFound { session, total, done } => {
+                assert_eq!(session, id);
+                if done {
+                    assert_eq!(total, 6);
+                    break;
+                }
+            }
+            Msg::Screen(u) => {
+                m.apply(&u).unwrap();
+                v.send(&Msg::FrameReady).unwrap();
+            }
+            _ => {}
+        }
+    }
+    let step = |v: &mut Conn, m: &mut Mirror, up: bool| -> (u64, u64, u16, u16) {
+        v.send(&Msg::SearchStep { session: id, up }).unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(Instant::now() < end, "an answer to the step");
+            match v.recv().unwrap() {
+                Msg::SearchHit { index, total, col, len, .. } => return (index, total, col, len),
+                Msg::Screen(u) => {
+                    m.apply(&u).unwrap();
+                    v.send(&Msg::FrameReady).unwrap();
+                }
+                _ => {}
+            }
+        }
+    };
+    for (up, want, index) in [
+        (true, "Needle at 25007", 1),
+        (true, "Needle at 20007", 2),
+        (true, "Needle at 15007", 3),
+        (false, "Needle at 20007", 2),
+    ] {
+        assert_eq!(step(&mut v, &mut m, up), (index, 6, 0, 6), "{want}");
+        screen_until(&mut v, &mut m, want);
+    }
+    assert!(m.offset > 9000, "Needle at 20007 is in the warm tier: {}", m.offset);
+    // An empty query ends the search: a step finds nothing.
+    v.send(&Msg::Search { session: id, query: "" }).unwrap();
+    v.send(&Msg::SearchStep { session: id, up: true }).unwrap();
+    v.send(&Msg::Search { session: id, query: "zzz-none" }).unwrap();
+    assert_eq!(step(&mut v, &mut m, true).0, 0, "no match: index 0");
+}
+
+#[test]
 fn cmd_up_lands_on_the_prompt_while_frames_are_held_back() {
     // Review: rows that came after the last frame sent (the window had no credit) were added
     // to the jump's offset a second time, so Cmd+Up showed rows far above the prompt.
