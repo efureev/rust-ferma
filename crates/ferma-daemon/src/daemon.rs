@@ -1960,7 +1960,11 @@ impl Daemon {
             }
             // FR-WIN-6: at a prompt or a reported folder, the place again: a cd, a checkout.
             if prompted || cwd.is_some() {
-                let dir = s.current_dir();
+                // A folder reported in this pass is taken below; it is the folder now.
+                let dir = match &cwd {
+                    Some(p) => std::path::PathBuf::from(printable(p, 4096)),
+                    None => s.current_dir(),
+                };
                 if dir != s.line.place.dir {
                     s.line.place = crate::place::Place::at(&dir);
                     line_changed = true;

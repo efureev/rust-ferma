@@ -3008,11 +3008,18 @@ impl App {
         s.tabs.iter().find(|t| t.id == s.active).map(|t| t.cwd.clone()).filter(|c| !c.is_empty())
     }
 
-    /// The folder of the tab in front in Finder. `open -a Finder`: a folder that is an app
-    /// (Some.app) is shown, not started.
+    /// The folder of the tab in front in Finder. The folder may come from a program's output
+    /// (OSC 7): only a real folder is opened, in Finder; anything else that exists (a file, an
+    /// app or another package) is only shown in its folder (`open -R`), never opened.
     pub fn show_line_folder(&mut self) {
-        if let Some(dir) = self.line_folder() {
-            run(vec!["/usr/bin/open".into(), "-a".into(), "Finder".into(), dir]);
+        let Some(dir) = self.line_folder() else { return };
+        let Ok(real) = std::fs::canonicalize(&dir) else { return };
+        let path = real.to_string_lossy().into_owned();
+        let package = objc2_app_kit::NSWorkspace::sharedWorkspace().isFilePackageAtPath(&NSString::from_str(&path));
+        if real.is_dir() && !package {
+            run(vec!["/usr/bin/open".into(), "-a".into(), "Finder".into(), path]);
+        } else {
+            run(vec!["/usr/bin/open".into(), "-R".into(), path]);
         }
     }
 

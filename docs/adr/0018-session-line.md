@@ -29,8 +29,10 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
   folder, a command starting or its time changing draw no frame, and a frame costs what it cost.
 - **News, not polling.** `fermad` keeps per session its place (folder, the repository's HEAD file, the branch), the
   command running and the last one ended. At a prompt it reads the folder of the shell (0.5 µs) and the HEAD again (8–9
-  µs: a checkout); a new folder looks for `.git` upwards (17–31 µs; a worktree's `.git` file is followed; not on a
-  network disk, where a look could hang the loop). OSC 133 C starts a command, D ends it. The command's name is the
+  µs: a checkout); a new folder looks for `.git` upwards (17–31 µs; a worktree's `.git` file is followed). The folder may come
+  from a program's output and a `.git` file from a cloned repository, and this runs on the loop: no look on a network
+  disk or under /net, none past the disk the folder is on, and only regular files are read, opened without waiting (a
+  FIFO named HEAD would hang the loop); a branch is one line of printable text. OSC 133 C starts a command, D ends it. The command's name is the
   foreground process, looked for at the mark and, as the shell prints C before it forks, 50 ms and 500 ms later (a
   deadline of the loop, not a timer). A change marks the window state dirty: the window hears it in the next
   `WindowState`, as titles; `SessionInfo` carries `branch`, `running`, `running_ms`, `last`, `last_exit`,
@@ -38,8 +40,9 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
 - **The running time.** The window computes it from when the command started; one timer, set for the next change of
   the text (each second for the first minute, then each minute), and only while a command runs and the window can be
   seen. No command, no timer.
-- **Mouse.** A click on the folder shows it in Finder (`open -a Finder`: a folder that is an app is shown, not
-  started); a right click offers Copy Path and Show in Finder. Presses and moves on the line never reach the program; a
+- **Mouse.** A click on the folder shows it in Finder; a right click offers Copy Path and Show in Finder. The folder may
+  come from a program's output (OSC 7): only a real folder is opened in Finder, and anything else (a file, an app or
+  another package) is only shown in its folder (`open -R`), never opened. Presses and moves on the line never reach the program; a
   drag begun in the terminal ends there as usual (a selection, a program's mouse report).
 
 ## Numbers
