@@ -338,6 +338,10 @@ impl Config {
         for (p, o) in t.palette.iter_mut().zip(o.palette) {
             *p = o.unwrap_or(*p);
         }
+        // Colours of its own over a theme: its messages are made from them (ADR-0019).
+        if o.foreground.is_some() || o.background.is_some() || o.palette.iter().any(Option::is_some) {
+            t.notice = None;
+        }
         t
     }
 

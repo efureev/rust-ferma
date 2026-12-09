@@ -5,6 +5,7 @@
 
 mod boxes;
 mod font;
+pub mod notice;
 pub mod png;
 
 use std::collections::HashMap;

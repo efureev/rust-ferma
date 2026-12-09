@@ -144,8 +144,6 @@ pub struct Frame<'a> {
     pub cursor_on: bool,
     /// IME composition shown at the cursor.
     pub marked: &'a str,
-    /// A message over the bottom of the screen (settings warnings, errors) and what it offers.
-    pub banner: Option<&'a Banner>,
     /// A tab being renamed and the name typed so far (FR-TAB-6).
     /// The tab being renamed, its name so far, and whether that name is selected.
     pub renaming: Option<(u32, &'a str, bool)>,
@@ -314,22 +312,93 @@ pub enum Topic {
     Update,
 }
 
-/// A message over the bottom row of the window: what happened, and what to do about it.
+/// What kind of news a message is (ADR-0019): its colour, its icon, how long it stays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Kind {
+    /// Something broke and waits for a decision.
+    Error,
+    /// Something needs attention and waits for a decision.
+    Warning,
+    /// Something a program did that the user must know of (the clipboard).
+    Security,
+    /// Something offered (a new release).
+    Offer,
+    /// Something goes on (a download, a connection).
+    Progress,
+    /// Something done: goes by itself.
+    Done,
+    /// Something to read once: goes by itself.
+    Info,
+}
+
+impl Kind {
+    /// How long a message of this kind stays on its own; None: until it is answered.
+    pub fn lasts(self) -> Option<std::time::Duration> {
+        match self {
+            Kind::Done => Some(std::time::Duration::from_millis(3500)),
+            Kind::Info => Some(std::time::Duration::from_secs(6)),
+            _ => None,
+        }
+    }
+}
+
+/// A message of the window, on a card over the terminal (ADR-0019): what happened (the
+/// title), what it means (the text), and what to do about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Banner {
+    pub title: String,
     pub text: String,
+    /// What stood between the title and the text in the message (": " or "; ").
+    pub sep: &'static str,
     pub actions: Vec<BannerAction>,
     pub topic: Topic,
+    pub kind: Kind,
 }
 
 impl Banner {
     /// A message with nothing to do but read it (any key closes it).
     pub fn text(text: impl Into<String>) -> Banner {
-        Banner { text: text.into(), actions: Vec::new(), topic: Topic::Info }
+        let (title, text, sep) = split_message(&text.into());
+        Banner { title, text, sep, actions: Vec::new(), topic: Topic::Info, kind: Kind::Info }
     }
 
+    /// A message of `topic`: its kind follows from the topic and what it offers.
     pub fn with(topic: Topic, text: impl Into<String>, actions: &[BannerAction]) -> Banner {
-        Banner { text: text.into(), actions: actions.to_vec(), topic }
+        let kind = match topic {
+            Topic::Info => Kind::Info,
+            Topic::Connection if actions.is_empty() => Kind::Progress,
+            Topic::Connection => Kind::Error,
+            Topic::History | Topic::Settings => Kind::Warning,
+            Topic::Clipboard => Kind::Security,
+            Topic::Update if actions.contains(&BannerAction::Update) => Kind::Offer,
+            Topic::Update if actions.contains(&BannerAction::ReleasePage) => Kind::Error,
+            Topic::Update => Kind::Progress,
+        };
+        let (title, text, sep) = split_message(&text.into());
+        Banner { title, text, sep, actions: actions.to_vec(), topic, kind }
+    }
+
+    pub fn kind(mut self, kind: Kind) -> Banner {
+        self.kind = kind;
+        self
+    }
+
+    /// The whole message in one line: the title, then the text.
+    pub fn whole(&self) -> String {
+        if self.text.is_empty() { self.title.clone() } else { format!("{}{}{}", self.title, self.sep, self.text) }
+    }
+}
+
+/// A message's title and text: up to its first ": " or "; " (what happened), and the rest
+/// (what it means), as written (the card makes its first letter capital). One part when there
+/// is no such break, or the title would be too long for a line.
+pub fn split_message(m: &str) -> (String, String, &'static str) {
+    let at = [": ", "; "].iter().filter_map(|s| m.find(s).map(|i| (i, *s))).min();
+    match at {
+        Some((i, sep)) if i > 0 && m[..i].chars().count() <= 60 => {
+            (m[..i].to_string(), m[i + sep.len()..].to_string(), sep)
+        }
+        _ => (m.to_string(), String::new(), ""),
     }
 }
 
@@ -340,6 +409,8 @@ impl Banner {
 pub struct Banners {
     shown: Option<Banner>,
     waiting: Vec<Banner>,
+    /// Counts changes: the cards follow it (no work while it stays).
+    version: u64,
 }
 
 impl Banners {
@@ -347,7 +418,30 @@ impl Banners {
         self.shown.as_ref()
     }
 
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The cards to show: the message in front, then up to two waiting ones, the most
+    /// important first (they peek out under it).
+    pub fn visible(&self) -> Vec<&Banner> {
+        let mut rest: Vec<&Banner> = self.waiting.iter().collect();
+        rest.sort_by_key(|b| b.kind);
+        self.shown.iter().chain(rest.into_iter().take(2)).collect()
+    }
+
+    /// `b` goes, shown or waiting (a message that went by itself).
+    pub fn close_this(&mut self, b: &Banner) {
+        if self.shown.as_ref() == Some(b) {
+            self.close();
+        } else if let Some(i) = self.waiting.iter().position(|w| w == b) {
+            self.waiting.remove(i);
+            self.version += 1;
+        }
+    }
+
     pub fn say(&mut self, b: Banner) {
+        self.version += 1;
         let Some(cur) = &self.shown else {
             self.shown = Some(b);
             return;
@@ -368,36 +462,20 @@ impl Banners {
 
     /// The message in front is closed (×, Esc-like keys for Info, its button was used).
     pub fn close(&mut self) {
-        self.shown = (!self.waiting.is_empty()).then(|| self.waiting.remove(0));
+        self.version += 1;
+        // The most important waiting one comes to the front.
+        let next = self.waiting.iter().enumerate().min_by_key(|(_, w)| w.kind).map(|(i, _)| i);
+        self.shown = next.map(|i| self.waiting.remove(i));
     }
 
     /// Whatever is said about `topic` no longer holds (fermad is back, the settings are fine).
     pub fn clear(&mut self, topic: Topic) {
+        self.version += 1;
         self.waiting.retain(|w| w.topic != topic);
         if self.shown.as_ref().is_some_and(|b| b.topic == topic) {
             self.close();
         }
     }
-}
-
-/// Where the buttons of a banner are in a row of `cols` cells: first and one-past-last column
-/// of each, right to left from the close button (None) at the end. An action that would leave
-/// the text less than ten cells is left out.
-pub fn banner_buttons(cols: usize, b: &Banner) -> impl Iterator<Item = (usize, usize, Option<BannerAction>)> + '_ {
-    // Buttons leave the text this much room at least; the close button always fits. Drawn
-    // every frame while a message shows: nothing is allocated.
-    const TEXT_ROOM: usize = 10;
-    let mut end = Some(cols);
-    std::iter::once(None).chain(b.actions.iter().rev().copied().map(Some)).map_while(move |a| {
-        let e = end?;
-        let w = a.map_or(1, |a| a.label().chars().count()) + 2;
-        if e < w + 1 + if a.is_some() { TEXT_ROOM } else { 0 } {
-            end = None;
-            return None;
-        }
-        end = Some(e - w - 1);
-        Some((e - w, e, a))
-    })
 }
 
 /// Cells from the first to the last, each as (absolute row, column).
@@ -516,11 +594,10 @@ fn draw_marks(r: &mut Renderer, f: &Frame<'_>) {
     let (ox, oy) = l.grid_origin();
     let w = (ox * 0.4).round().max(2.0);
     let x = ((ox - w) / 2.0).round();
-    let covered = f.banner.map(|_| l.rows.saturating_sub(1));
     for y in 0..m.rows.min(l.rows) {
         let flags = m.row_flags(y);
         // A prompt still waiting for a command has no mark: there is nothing to tell yet.
-        let color = if !flags.contains(RowFlags::PROMPT) || covered == Some(y) {
+        let color = if !flags.contains(RowFlags::PROMPT) {
             continue;
         } else if flags.contains(RowFlags::FAILED) {
             Rgba::rgb(0xe0, 0x6c, 0x75)
@@ -611,15 +688,10 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     let mut text = String::new();
     let rows = m.rows.min(l.rows);
     let cols = m.cols.min(l.cols);
-    // The row under a message is not drawn: its text would show through the message.
-    let covered = f.banner.map(|_| l.rows.saturating_sub(1));
     // FR-HIS-6: the cells under the find bar are not drawn (it is drawn over them).
     let bar_x0 = f.find.and_then(|_| find_layout(l.cols)).map_or(usize::MAX, |b| b.x0);
     let spans = f.find.map_or(&[][..], |b| b.spans);
     for y in 0..rows {
-        if covered == Some(y) {
-            continue;
-        }
         let abs = m.abs_row(y);
         let row = m.row(y);
         // In the top row the cells under the find bar are not drawn, nor a wide character whose
@@ -741,7 +813,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     // Cursor.
     let c = m.cursor;
     let under_bar = c.y == 0 && c.x >= bar_x0;
-    if c.visible && f.cursor_on && c.y < rows && c.x < cols && covered != Some(c.y) && !under_bar {
+    if c.visible && f.cursor_on && c.y < rows && c.x < cols && !under_bar {
         let (x, y) = (ox + c.x as f32 * l.cell_w, oy + c.y as f32 * l.cell_h);
         let cell = m.row(c.y)[c.x];
         let wide = if cell.kind() == CellKind::Wide { 2.0 } else { 1.0 };
@@ -768,7 +840,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         }
     }
     // IME composition over the cursor (FR-IN-3); wide characters take two cells.
-    if !f.marked.is_empty() && c.y < rows && covered != Some(c.y) {
+    if !f.marked.is_empty() && c.y < rows {
         use unicode_width::UnicodeWidthChar;
         let n: usize = f.marked.chars().map(|ch| ch.width().unwrap_or(1).max(1)).sum();
         r.fill_cells(c.x, c.y, n.min(cols.saturating_sub(c.x)), t.background);
@@ -786,28 +858,6 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     }
     if let Some(bar) = f.find {
         draw_find_bar(r, f, &bar);
-    }
-    if let Some(banner) = f.banner {
-        // Over the window's grid, not the mirror's: visible even without a screen.
-        let (cols, y) = (l.cols, l.rows.saturating_sub(1));
-        let white = Rgba::rgb(0xff, 0xff, 0xff);
-        r.fill_cells(0, y, cols, Rgba::rgb(0x5a, 0x1e, 0x1e));
-        let room = banner_buttons(cols, banner).map(|b| b.0).min().map_or(cols, |x0| x0.saturating_sub(1));
-        let (shown, cut) = fit_label(banner.text.chars().count(), room);
-        let mut b = [0u8; 4];
-        for (i, ch) in banner.text.chars().take(shown).enumerate() {
-            r.text(i, y, ch.encode_utf8(&mut b), 0, white);
-        }
-        if cut && room > 0 {
-            r.text(room - 1, y, "…", 0, white);
-        }
-        for (x0, x1, action) in banner_buttons(cols, banner) {
-            r.fill_cells(x0, y, x1 - x0, Rgba::rgb(0x8a, 0x3a, 0x3a));
-            let label = action.map_or("×", BannerAction::label);
-            for (i, ch) in label.chars().enumerate() {
-                r.text(x0 + 1 + i, y, ch.encode_utf8(&mut b), BOLD, white);
-            }
-        }
     }
 }
 
@@ -1035,7 +1085,7 @@ mod tests {
         b.say(Banner::with(Topic::Clipboard, "copied 5 bytes", &[]));
         assert_eq!(b.shown().map(|x| x.topic), Some(Topic::History));
         b.close();
-        assert_eq!(b.shown().map(|x| x.text.as_str()), Some("copied 5 bytes"));
+        assert_eq!(b.shown().map(|x| x.title.as_str()), Some("copied 5 bytes"));
     }
 
     #[test]
@@ -1048,20 +1098,6 @@ mod tests {
         assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Connection));
         b.clear(Topic::Connection);
         assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Settings), "the other one comes back");
-    }
-
-    #[test]
-    fn banner_buttons_line_up_from_the_right() {
-        // Clear messages: the close button last, the actions before it, a cell between.
-        let b = Banner::with(Topic::History, "x", &[BannerAction::StorageSettings, BannerAction::RetryDisk]);
-        let buttons = |cols| banner_buttons(cols, &b).collect::<Vec<_>>();
-        assert_eq!(
-            buttons(80),
-            [(77, 80, None), (56, 76, Some(BannerAction::RetryDisk)), (45, 55, Some(BannerAction::StorageSettings))]
-        );
-        // What does not fit is left out; the close button stays.
-        assert_eq!(buttons(25), [(22, 25, None)]);
-        assert_eq!(buttons(2), []);
     }
 
     #[test]

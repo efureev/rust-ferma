@@ -72,7 +72,6 @@ fn main() {
         focused: true,
         cursor_on: true,
         marked: "",
-        banner: None,
         renaming: None,
         link: None,
         flash: &[],

@@ -18,8 +18,8 @@ use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::CAMetalLayer;
 
 use crate::draw::{
-    self, Banner, BannerAction, Banners, CellSpan, CursorKey, CursorSpot, Frame, Layout, SelectMode, Selection, TabHit,
-    cursor_spot,
+    self, Banner, BannerAction, Banners, CellSpan, CursorKey, CursorSpot, Frame, Kind, Layout, SelectMode, Selection,
+    TabHit, cursor_spot,
 };
 use crate::keys::{self, Key, Mods};
 use crate::links;
@@ -178,17 +178,11 @@ pub fn seen() -> Vec<Seen> {
                     background: a.theme.background.0,
                     cursor_hidden: a.cursor_layer.as_ref().map(|l| l.isHidden()),
                     settings_open: a.settings.is_some(),
-                    banner: a.banners.shown().map(|b| b.text.clone()),
-                    banner_buttons: a.banners.shown().map_or_else(Vec::new, |b| {
-                        let (ox, oy) = a.layout.grid_origin();
-                        let y = oy + (a.layout.rows.saturating_sub(1) as f32 + 0.5) * a.layout.cell_h;
-                        draw::banner_buttons(a.layout.cols, b)
-                            .map(|(x0, x1, act)| {
-                                let x = ox + (x0 + x1) as f32 / 2.0 * a.layout.cell_w;
-                                (act.map_or("×", BannerAction::label).to_string(), x, y)
-                            })
-                            .collect()
-                    }),
+                    banner: a.banners.shown().map(Banner::whole),
+                    banner_buttons: {
+                        let s = f64::from(a.scale());
+                        a.notices.buttons().into_iter().map(|(l, x, y)| (l, (x * s) as f32, (y * s) as f32)).collect()
+                    },
                     screen: (0..s.mirror.rows).map(|y| s.mirror.row_text(y)).collect(),
                     grid: a.layout.grid_origin(),
                     cell: (a.layout.cell_w, a.layout.cell_h),
@@ -445,7 +439,7 @@ pub fn open_new_window(adopt: u32) {
             Ok(c) => c,
             Err(e) => {
                 with(|a| {
-                    a.banners.say(Banner::text(format!("A new window could not reach fermad: {e}.")));
+                    a.banners.say(Banner::text(format!("A new window could not reach fermad: {e}.")).kind(Kind::Error));
                     a.redraw(false);
                 });
                 return;
@@ -861,6 +855,8 @@ pub struct App {
     line_press_path: bool,
     /// Ticks of an older running time end on their own; when the one timer is due.
     line_gen: u64,
+    /// ADR-0019: the messages of the window as cards on layers of their own.
+    notices: super::notices::Notices,
     line_due: Option<Instant>,
     /// What the cursor picture shows; it is made again only when this changes.
     cursor_key: Option<CursorKey>,
@@ -1006,6 +1002,7 @@ impl App {
             line_press: false,
             line_press_path: false,
             line_gen: 0,
+            notices: Default::default(),
             line_due: None,
             cursor_key: None,
             renderer,
@@ -1133,9 +1130,10 @@ impl App {
                 // fermad answers but refuses this window: another protocol version (NFR-REL-7).
                 Some(why) => Banner::with(
                     draw::Topic::Connection,
-                    format!("fermad answers with another version ({why}); its sessions keep running. Quit Ferma and open it again to reach them."),
+                    format!("fermad answers with another version: {why}; its sessions keep running. Quit Ferma and open it again to reach them."),
                     &[],
-                ),
+                )
+                .kind(Kind::Error),
                 None => fermad_gone(),
             });
             self.redraw(false);
@@ -1154,7 +1152,20 @@ impl App {
             }
             set_badge(apps);
         });
-        self.banners.clear(draw::Topic::Connection);
+        // ADR-0019: what was said about the connection turns to "connected again", which goes
+        // by itself; a window that said nothing says nothing.
+        if self.banners.visible().iter().any(|b| b.topic == draw::Topic::Connection) {
+            self.banners.say(
+                Banner::with(
+                    draw::Topic::Connection,
+                    "Connected to fermad again: the tabs and their programs went on.",
+                    &[],
+                )
+                .kind(Kind::Done),
+            );
+        } else {
+            self.banners.clear(draw::Topic::Connection);
+        }
         self.send(&Msg::Appearance { dark: self.system_dark });
         if self.window_shown {
             self.update_layout();
@@ -1387,6 +1398,13 @@ impl App {
         self.config.cursor_blink && !steady && self.focused && self.visible && self.window_shown && !in_bar
     }
 
+    /// For the AppKit tests: a message, as the window would say it.
+    #[cfg(feature = "appkit-tests")]
+    pub fn say(&mut self, b: Banner) {
+        self.banners.say(b);
+        self.notices_sync();
+    }
+
     /// Shows the cursor and starts blinking over (after a key, a focus change).
     fn blink_restart(&mut self) {
         self.blink_off = false;
@@ -1448,6 +1466,10 @@ impl App {
 
     /// Draws the frame when the window can be seen; returns a frame credit owed to fermad.
     fn redraw(&mut self, network: bool) {
+        // ADR-0019: the cards follow the messages; no frame is needed for them.
+        if self.notices.seen() != Some(self.banners.version()) {
+            self.notices_sync();
+        }
         // A covered window draws nothing (NFR-IDLE-3); a debug snapshot draws anyway.
         let debug = std::env::var_os("FERMA_DEBUG_SNAPSHOT").is_some();
         if !self.window_shown || (!self.visible && !debug) {
@@ -1494,7 +1516,6 @@ impl App {
             focused: self.focused && !in_bar,
             cursor_on: !layered && !self.blink_off,
             marked: if in_bar { "" } else { &self.marked },
-            banner: self.banners.shown(),
             renaming: self.renaming.as_ref().map(|e| (e.id, e.text.as_str(), e.selected)),
             link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
             flash: &self.bell_flash,
@@ -1621,7 +1642,7 @@ impl App {
                             self.shared.lock().unwrap().tabs.iter().position(|t| t.id == session).map_or(0, |i| i + 1);
                         self.banners.say(Banner::with(
                             draw::Topic::Clipboard,
-                            format!("The program in tab {n} copied {} bytes to the clipboard.", data.len()),
+                            format!("A program copied to the clipboard: the one in tab {n}, {} bytes. Paste them only if you expect them.", data.len()),
                             &[],
                         ));
                     }
@@ -1651,7 +1672,7 @@ impl App {
                         }
                     }
                 }
-                Note::Error(e) => self.banners.say(Banner::text(e)),
+                Note::Error(e) => self.banners.say(Banner::text(e).kind(Kind::Error)),
                 Note::Notice { session, kind, detail } => self.history_notice(session, kind, &detail),
                 Note::Disconnected => {
                     self.connected = false;
@@ -1786,19 +1807,19 @@ impl App {
             Notice::HistoryDiskFull => Banner::with(
                 draw::Topic::History,
                 format!(
-                    "{who}: the disk is full; history stays in memory (up to {mb} MB, oldest rows dropped). Free some space, then try again."
+                    "The disk is full: {who} keeps its history in memory (up to {mb} MB, oldest rows dropped). Free some space, then try again."
                 ),
                 &[BannerAction::StorageSettings, BannerAction::RetryDisk],
             ),
             Notice::HistoryDiskFailed => Banner::with(
                 draw::Topic::History,
                 format!(
-                    "{who}: history can't be written to disk ({detail}); it stays in memory (up to {mb} MB, oldest rows dropped)."
+                    "History can't be written to disk: {who}, {detail}. It stays in memory (up to {mb} MB, oldest rows dropped)."
                 ),
                 &[BannerAction::RetryDisk],
             ),
             Notice::HistoryDropped => {
-                Banner::text(format!("{who}: the disk is too slow for this output; the oldest history was dropped."))
+                Banner::text(format!("The disk is too slow for this output: {who} lost its oldest history."))
             }
             // Answered above.
             Notice::HistoryDiskRetried => return,
@@ -1852,12 +1873,13 @@ impl App {
     pub fn say_update(&mut self, text: &str, ask: bool) {
         let actions: &[BannerAction] = if ask { &[BannerAction::Update, BannerAction::SkipUpdate] } else { &[] };
         self.banners.say(Banner::with(draw::Topic::Update, text.to_string(), actions));
-        self.redraw(false);
+        // A card of its own: no frame of the terminal (ADR-0019).
+        self.notices_sync();
     }
 
     pub fn say_update_failed(&mut self, text: &str) {
         self.banners.say(Banner::with(draw::Topic::Update, text.to_string(), &[BannerAction::ReleasePage]));
-        self.redraw(false);
+        self.notices_sync();
     }
 
     /// `updates.check` of the settings (FR-UPD-1).
@@ -2609,11 +2631,14 @@ impl App {
         }
         // Only what the window changed: an edit made meanwhile in an editor stays.
         if let Err(e) = ferma_config::save(&self.config, &c) {
-            self.banners.say(Banner::with(
-                draw::Topic::Settings,
-                format!("The settings could not be saved to {}: {e}.", ferma_config::path().display()),
-                &[BannerAction::OpenSettingsFile],
-            ));
+            self.banners.say(
+                Banner::with(
+                    draw::Topic::Settings,
+                    format!("The settings could not be saved: {}, {e}.", ferma_config::path().display()),
+                    &[BannerAction::OpenSettingsFile],
+                )
+                .kind(Kind::Error),
+            );
             self.redraw(false);
             return;
         }
@@ -2751,10 +2776,15 @@ impl App {
         let Some(path) = std::env::var_os("FERMA_DEBUG_SNAPSHOT") else { return };
         let Some(mut rgba) = self.renderer.render_to_rgba() else { return };
         let (w, h) = (self.layout.width as usize, self.layout.height as usize);
+        // No frame of this size yet (a card came before the first frame, or the window rests).
+        if rgba.len() < w * h * 4 {
+            return;
+        }
         // The layers over the frame: the blinking cursor, the chip (FR-TAB-13).
         if (self.cursor_key.is_some() && !self.blink_off)
             || self.chip_key.is_some()
             || self.line_keys.iter().any(Option::is_some)
+            || self.notices.any()
         {
             self.layers_over(&mut rgba, w, h);
         }
@@ -2868,6 +2898,141 @@ impl App {
             self.place_chip();
         }
         reflow
+    }
+
+    // ---- notices (ADR-0019) ----
+
+    /// Where the cards go and how they look, as the window is now.
+    fn notice_place(&self) -> Option<super::notices::Place> {
+        let layer = self.layer.clone()?;
+        let s = f64::from(self.scale());
+        let l = self.layout;
+        let bottom_px = if l.line_h > 0.0 { l.line_top() } else { l.height - l.pad };
+        let t = &self.theme;
+        Some(super::notices::Place {
+            height: layer.bounds().size.height,
+            flipped: layer.isGeometryFlipped(),
+            parent: Retained::into_super(layer),
+            scale: s,
+            width: f64::from(l.width) / s,
+            bottom: f64::from(bottom_px) / s - 16.0,
+            grid: objc2_core_foundation::CGRect::new(
+                objc2_core_foundation::CGPoint::new(0.0, f64::from(l.bar_h) / s),
+                CGSize::new(f64::from(l.width) / s, f64::from(bottom_px - l.bar_h) / s),
+            ),
+            dark: t.dark,
+            reduce_motion: objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion(),
+            colors: t.notice_kinds,
+            card: t.notice_card,
+            title: t.notice_title,
+            text: t.notice_text,
+        })
+    }
+
+    /// The cards follow the messages: new ones are drawn off the main thread.
+    fn notices_sync(&mut self) {
+        let Some(place) = self.notice_place() else { return };
+        let visible: Vec<Banner> = self.banners.visible().into_iter().cloned().collect();
+        let refs: Vec<&Banner> = visible.iter().collect();
+        let wid = self.wid;
+        self.notices.sync(&refs, self.banners.version(), &place, &mut |job, spec| {
+            super::notices::draw_off_main(spec, move |drawn| {
+                dispatch2::DispatchQueue::main()
+                    .exec_async(move || later_window(wid, move |a| a.notice_drawn(job, drawn)));
+            });
+        });
+        // Cards that left go once their animation has run.
+        if let Ok(t) = dispatch2::DispatchTime::try_from(Duration::from_millis(260)) {
+            let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, |a| a.notices.reap()));
+        }
+        // A new card in front restarts the timer of one that goes by itself (`notice_drawn`).
+        self.notices.timer = self.notices.timer.wrapping_add(1);
+        self.write_snapshot();
+    }
+
+    pub fn notice_drawn(
+        &mut self,
+        job: u64,
+        drawn: Option<(
+            ferma_render::notice::NoticePicture,
+            Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>>,
+        )>,
+    ) {
+        let (Some((pic, spinner)), Some(place)) = (drawn, self.notice_place()) else { return };
+        if let Some(l) = self.notices.drawn(job, pic, spinner, &place) {
+            // One timer: the card in front that goes by itself.
+            self.notices.timer = self.notices.timer.wrapping_add(1);
+            let (tick, wid, banner) = (self.notices.timer, self.wid, l.banner);
+            if let Ok(t) = dispatch2::DispatchTime::try_from(l.after) {
+                let _ = dispatch2::DispatchQueue::main()
+                    .after(t, move || later_window(wid, move |a| a.notice_timeout(tick, &banner)));
+            }
+        }
+        self.write_snapshot();
+    }
+
+    fn notice_timeout(&mut self, tick: u64, banner: &Banner) {
+        if tick == self.notices.timer {
+            self.banners.close_this(banner);
+            self.notices_sync();
+        }
+    }
+
+    /// Cmd+.: the message in front goes, when there is one; true when one went.
+    pub fn notice_cancel(&mut self) -> bool {
+        let any = self.banners.shown().is_some();
+        if any {
+            self.notice_close_front();
+        }
+        any
+    }
+
+    /// The message in front goes (its ×, Cmd+.); an update offer goes in every window.
+    fn notice_close_front(&mut self) {
+        if self.banners.shown().is_some_and(|b| b.topic == draw::Topic::Update) {
+            super::update::dismissed();
+        } else {
+            self.banners.close();
+        }
+        self.notices_sync();
+    }
+
+    /// The mouse on the cards (pixels from the top left); true when it was theirs.
+    fn notice_mouse(&mut self, x: f32, y: f32, kind: MouseKind) -> bool {
+        let s = f64::from(self.scale());
+        let (px, py) = (f64::from(x) / s, f64::from(y) / s);
+        if self.notices.press && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp) {
+            self.notices.press = kind == MouseKind::Drag;
+            return true;
+        }
+        match kind {
+            MouseKind::Move => {
+                let on = self.notices.hit(px, py).is_some();
+                let button = self.notices.hover(Some((px, py)));
+                if on {
+                    if button { NSCursor::pointingHandCursor() } else { NSCursor::arrowCursor() }.set();
+                }
+                on
+            }
+            MouseKind::Down | MouseKind::RightDown => {
+                let Some((i, hit)) = self.notices.hit(px, py) else { return false };
+                self.notices.press = true;
+                if kind == MouseKind::Down && i == 0 {
+                    match hit {
+                        super::notices::Hit::Button(b) => {
+                            if let Some(a) = self.notices.banner(0).and_then(|n| n.actions.get(b).copied()) {
+                                self.banner_action(a);
+                            }
+                            self.notices_sync();
+                        }
+                        super::notices::Hit::Close => self.notice_close_front(),
+                        super::notices::Hit::Card => {}
+                    }
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// FR-WIN-6: the session line of the tab in front on its two layers. A side's picture is
@@ -3299,6 +3464,10 @@ impl App {
                 return;
             }
         }
+        // ADR-0019: a press on a card is the card's, with its drag and release.
+        if self.notice_mouse(x, y, kind) {
+            return;
+        }
         // A new press starts afresh, whatever became of the last one's release.
         if matches!(kind, MouseKind::Down | MouseKind::RightDown) {
             self.banner_press = false;
@@ -3374,29 +3543,6 @@ impl App {
             return;
         }
         let Some((col, row)) = self.layout.cell_at(x, y) else { return };
-        // The message at the bottom covers the last row: a press there is its own, and so is
-        // the release of that press. A drag or release that comes from elsewhere goes on as
-        // usual (a selection dragged below the grid ends on this row).
-        if matches!(kind, MouseKind::Down | MouseKind::RightDown)
-            && row + 1 == self.layout.rows
-            && let Some(b) = self.banners.shown()
-        {
-            self.banner_press = true;
-            let topic = b.topic;
-            let hit = draw::banner_buttons(self.layout.cols, b).find(|(x0, x1, _)| col >= *x0 && col < *x1);
-            if kind == MouseKind::Down
-                && let Some((_, _, act)) = hit
-            {
-                match act {
-                    // FR-UPD-1: an update message closed is closed in every window.
-                    None if topic == draw::Topic::Update => super::update::dismissed(),
-                    None => self.banners.close(),
-                    Some(a) => self.banner_action(a),
-                }
-                self.redraw(false);
-            }
-            return;
-        }
         // FR-HIS-6: the find bar in the top right: its buttons, or the focus for typing; a press
         // elsewhere leaves typing to the program and the marks on.
         // Its press's drag and release are the bar's; a drag or release coming from the terminal
@@ -3983,7 +4129,7 @@ fn open_url(uri: &str) {
 fn fermad_gone() -> Banner {
     Banner::with(
         draw::Topic::Connection,
-        "fermad has stopped and its sessions have ended. Start it again to go on.",
+        "fermad has stopped: its sessions have ended. Start it again to go on.",
         &[BannerAction::StartFermad],
     )
 }
@@ -3992,7 +4138,7 @@ fn fermad_gone() -> Banner {
 fn settings_banner(warnings: &[String]) -> Banner {
     Banner::with(
         draw::Topic::Settings,
-        format!("Some lines of the settings file cannot be used, so their defaults apply: {}.", warnings.join("; ")),
+        format!("Some settings are not used: their defaults apply for {}.", warnings.join("; ")),
         &[BannerAction::OpenSettingsFile],
     )
 }

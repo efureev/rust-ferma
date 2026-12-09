@@ -6,6 +6,17 @@ use std::path::{Path, PathBuf};
 
 /// The colours of a theme: text, background, cursor, selection and the 16 colours of
 /// the palette that programs ask for by number.
+/// ADR-0019: the colours of the window's messages in a theme: the card, its title and text,
+/// and one a kind of message, in the order of `ferma_app::draw::Kind` (error, warning,
+/// security, offer, progress, done, info).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticeColors {
+    pub card: [u8; 3],
+    pub title: [u8; 3],
+    pub text: [u8; 3],
+    pub kinds: [[u8; 3]; 7],
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThemeColors {
     /// What the settings window shows.
@@ -16,6 +27,8 @@ pub struct ThemeColors {
     pub cursor: [u8; 3],
     pub selection: [u8; 3],
     pub palette: [[u8; 3]; 16],
+    /// Chosen for a theme of Ferma; None: made from the palette (`notice_colors`).
+    pub notice: Option<NoticeColors>,
 }
 
 struct Builtin {
@@ -27,6 +40,8 @@ struct Builtin {
     cursor: u32,
     selection: u32,
     palette: [u32; 16],
+    /// ADR-0019: the colours of messages, chosen for this theme (`NoticeColors`, in its order).
+    notice: [u32; 10],
 }
 
 /// The gallery, in the order the settings window lists it. Text on the background keeps
@@ -45,6 +60,7 @@ const BUILTIN: &[Builtin] = &[
             0x1e1e1e, 0xe06c75, 0x98c379, 0xe5c07b, 0x61afef, 0xc678dd, 0x56b6c2, 0xd8d8d8, 0x5c6370, 0xf08a92,
             0xb5e090, 0xf5d495, 0x86c4f7, 0xd99cea, 0x7cd0db, 0xffffff,
         ],
+        notice: [0x313131, 0xd8d8d8, 0xa6a6a6, 0xf08a92, 0xf8b364, 0xf5d495, 0x86c4f7, 0x86c4f7, 0xb5e090, 0x8d8d8d],
     },
     Builtin {
         id: "light",
@@ -58,6 +74,7 @@ const BUILTIN: &[Builtin] = &[
             0x383a42, 0xca1243, 0x40a02b, 0xc18401, 0x4078f2, 0xa626a4, 0x0184bc, 0xa0a1a7, 0x696c77, 0xe45649,
             0x50a14f, 0xc18401, 0x526fff, 0xb83bc8, 0x0e97a5, 0xfafafa,
         ],
+        notice: [0xfdfdfd, 0x383a42, 0x707177, 0xca1243, 0xd87711, 0xc18401, 0x4b80f3, 0x4b80f3, 0x40a02b, 0x919296],
     },
     // The palette of xterm: mc, dialog and other programs that paint backgrounds with the
     // basic colours look as they were made to.
@@ -73,6 +90,7 @@ const BUILTIN: &[Builtin] = &[
             0x000000, 0xcd0000, 0x00cd00, 0xcdcd00, 0x0000ee, 0xcd00cd, 0x00cdcd, 0xe5e5e5, 0x7f7f7f, 0xff0000,
             0x00ff00, 0xffff00, 0x5c5cff, 0xff00ff, 0x00ffff, 0xffffff,
         ],
+        notice: [0x171717, 0xe5e5e5, 0xa7a7a7, 0xe80000, 0xffac04, 0xffff00, 0x5c5cff, 0x5c5cff, 0x00ff00, 0x888888],
     },
     Builtin {
         id: "solarized-dark",
@@ -86,6 +104,7 @@ const BUILTIN: &[Builtin] = &[
             0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x002b36, 0xcb4b16,
             0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
         ],
+        notice: [0x0d3640, 0xb7c1c2, 0x8b9da1, 0xd46a3e, 0xd38508, 0xb58900, 0x268bd2, 0x268bd2, 0x859900, 0x768b90],
     },
     Builtin {
         id: "solarized-light",
@@ -99,6 +118,7 @@ const BUILTIN: &[Builtin] = &[
             0x073642, 0xdc322f, 0x859900, 0xb58900, 0x268bd2, 0xd33682, 0x2aa198, 0xeee8d5, 0x002b36, 0xcb4b16,
             0x586e75, 0x657b83, 0x839496, 0x6c71c4, 0x93a1a1, 0xfdf6e3,
         ],
+        notice: [0xfefcf5, 0x46575c, 0x6a7476, 0xdc322f, 0xd07c0c, 0xb58900, 0x268bd2, 0x268bd2, 0x859900, 0x868f8f],
     },
     Builtin {
         id: "dracula",
@@ -112,6 +132,7 @@ const BUILTIN: &[Builtin] = &[
             0x21222c, 0xff5555, 0x50fa7b, 0xf1fa8c, 0xbd93f9, 0xff79c6, 0x8be9fd, 0xf8f8f2, 0x6272a4, 0xff6e6e,
             0x69ff94, 0xffffa5, 0xd6acff, 0xff92df, 0xa4ffff, 0xffffff,
         ],
+        notice: [0x3d3f49, 0xf8f8f2, 0xc0c0bf, 0xff6e6e, 0xffc164, 0xffffa5, 0xbd93f9, 0xbd93f9, 0x69ff94, 0xa4a5a6],
     },
     Builtin {
         id: "nord",
@@ -125,6 +146,7 @@ const BUILTIN: &[Builtin] = &[
             0x3b4252, 0xbf616a, 0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x88c0d0, 0xe5e9f0, 0x4c566a, 0xbf616a,
             0xa3be8c, 0xebcb8b, 0x81a1c1, 0xb48ead, 0x8fbcbb, 0xeceff4,
         ],
+        notice: [0x3f4551, 0xd8dee9, 0xafb5bf, 0xcb7d85, 0xe9a757, 0xebcb8b, 0x81a1c1, 0x81a1c1, 0xa3be8c, 0x9399a5],
     },
     Builtin {
         id: "gruvbox-dark",
@@ -138,6 +160,7 @@ const BUILTIN: &[Builtin] = &[
             0x282828, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0xa89984, 0x928374, 0xfb4934,
             0xb8bb26, 0xfabd2f, 0x83a598, 0xd3869b, 0x8ec07c, 0xebdbb2,
         ],
+        notice: [0x3c3a36, 0xebdbb2, 0xb6ab8d, 0xfb4934, 0xfc9c23, 0xfabd2f, 0x569093, 0x569093, 0xb8bb26, 0x9c937a],
     },
     Builtin {
         id: "gruvbox-light",
@@ -151,6 +174,7 @@ const BUILTIN: &[Builtin] = &[
             0xfbf1c7, 0xcc241d, 0x98971a, 0xd79921, 0x458588, 0xb16286, 0x689d6a, 0x7c6f64, 0x928374, 0x9d0006,
             0x79740e, 0xb57614, 0x076678, 0x8f3f71, 0x427b58, 0x3c3836,
         ],
+        notice: [0xfefaeb, 0x3c3836, 0x736f69, 0xcc241d, 0xce7816, 0xb7821c, 0x417d80, 0x417d80, 0x939219, 0x938f88],
     },
     Builtin {
         id: "tokyo-night",
@@ -164,6 +188,7 @@ const BUILTIN: &[Builtin] = &[
             0x15161e, 0xf7768e, 0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xa9b1d6, 0x414868, 0xf7768e,
             0x9ece6a, 0xe0af68, 0x7aa2f7, 0xbb9af7, 0x7dcfff, 0xc0caf5,
         ],
+        notice: [0x2b2d3b, 0xc0caf5, 0x939bbd, 0xf7768e, 0xe0af68, 0xecc53e, 0x7aa2f7, 0x7aa2f7, 0x9ece6a, 0x8187a4],
     },
     Builtin {
         id: "catppuccin-mocha",
@@ -177,6 +202,7 @@ const BUILTIN: &[Builtin] = &[
             0x45475a, 0xf38ba8, 0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xbac2de, 0x585b70, 0xf38ba8,
             0xa6e3a1, 0xf9e2af, 0x89b4fa, 0xf5c2e7, 0x94e2d5, 0xa6adc8,
         ],
+        notice: [0x303042, 0xcdd6f4, 0x9ea4bf, 0xf38ba8, 0xfaba74, 0xf9e2af, 0x89b4fa, 0x89b4fa, 0xa6e3a1, 0x868ba4],
     },
     Builtin {
         id: "catppuccin-latte",
@@ -190,6 +216,7 @@ const BUILTIN: &[Builtin] = &[
             0x5c5f77, 0xd20f39, 0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xacb0be, 0x6c6f85, 0xd20f39,
             0x40a02b, 0xdf8e1d, 0x1e66f5, 0xea76cb, 0x179299, 0xbcc0cc,
         ],
+        notice: [0xf9fafc, 0x4c4f69, 0x6d6f7f, 0xd20f39, 0xc47d1a, 0xb3870d, 0x1e66f5, 0x1e66f5, 0x40a02b, 0x8c8e9c],
     },
 ];
 
@@ -207,6 +234,12 @@ impl Builtin {
             cursor: rgb(self.cursor),
             selection: rgb(self.selection),
             palette: self.palette.map(rgb),
+            notice: Some(NoticeColors {
+                card: rgb(self.notice[0]),
+                title: rgb(self.notice[1]),
+                text: rgb(self.notice[2]),
+                kinds: [3, 4, 5, 6, 7, 8, 9].map(|i| rgb(self.notice[i])),
+            }),
         }
     }
 }
@@ -431,7 +464,89 @@ impl Parts {
             cursor: self.cursor.unwrap_or(foreground),
             selection: self.selection.unwrap_or_else(|| mix(foreground, background, 0.3)),
             palette,
+            notice: None,
         })
+    }
+}
+
+/// ADR-0019: the colours of messages made from a theme's palette, as the themes of Ferma were
+/// chosen: red, green, blue and yellow of the palette (the bright ones in a dark theme, when
+/// they are colours), the yellow turned to orange for a warning; each moved in lightness until
+/// it stands out from the card by 3:1, the text of a button on it by 4.5:1.
+pub fn notice_colors(t: &ThemeColors) -> NoticeColors {
+    let f = |c: [u8; 3]| c.map(f64::from);
+    let back = |c: [f64; 3]| c.map(|v| v.round().clamp(0.0, 255.0) as u8);
+    let mixf = |a: [f64; 3], b: [f64; 3], k: f64| [0, 1, 2].map(|i| a[i] * (1.0 - k) + b[i] * k);
+    let lum = |c: [f64; 3]| {
+        let ch = |v: f64| {
+            let v = v / 255.0;
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+    };
+    let contrast = |a: [f64; 3], b: [f64; 3]| {
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    };
+    let sat = |c: [f64; 3]| {
+        let (mx, mn) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+        if mx == 0.0 { 0.0 } else { (mx - mn) / mx }
+    };
+    let hue = |c: [f64; 3]| {
+        let [r, g, b] = c.map(|v| v / 255.0);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        if mx == mn {
+            return -1.0;
+        }
+        let h = if mx == r {
+            ((g - b) / (mx - mn)).rem_euclid(6.0)
+        } else if mx == g {
+            (b - r) / (mx - mn) + 2.0
+        } else {
+            (r - g) / (mx - mn) + 4.0
+        };
+        h * 60.0
+    };
+    let (white, ink) = ([255.0; 3], [28.0, 28.0, 30.0]);
+    let (fg, bg, p) = (f(t.foreground), f(t.background), t.palette.map(f));
+    let card = if t.dark { mixf(bg, fg, 0.10) } else { mixf(bg, white, 0.65) };
+    let fit = |c: [f64; 3], min: f64| {
+        let to = if t.dark { white } else { [0.0; 3] };
+        let (mut x, mut k) = (c, 0.0);
+        while contrast(x, card) < min && k < 1.0 {
+            k += 0.03;
+            x = mixf(c, to, k);
+        }
+        x
+    };
+    let label = |c: [f64; 3]| contrast(white, c).max(contrast(ink, c));
+    let button = |c: [f64; 3]| {
+        // A little over each bound: the colour is rounded to bytes after.
+        if label(c) >= 4.6 {
+            return c;
+        }
+        for step in 1..=20 {
+            for to in [[0.0; 3], white] {
+                let x = mixf(c, to, f64::from(step) * 0.03);
+                if label(x) >= 4.6 && contrast(x, card) >= 3.05 {
+                    return x;
+                }
+            }
+        }
+        c
+    };
+    let pick = |n: usize, b: usize| if t.dark && sat(p[b]) >= 0.35 { p[b] } else { p[n] };
+    let (yellow, red) = (pick(3, 11), pick(1, 9));
+    let orange_already = (22.0..=36.0).contains(&hue(yellow));
+    let warning = if orange_already { yellow } else { mixf(mixf(yellow, red, 0.3), [255.0, 159.0, 10.0], 0.35) };
+    let security = if orange_already { mixf(yellow, [255.0, 230.0, 0.0], 0.4) } else { yellow };
+    let kinds = [red, warning, security, pick(4, 12), pick(4, 12), pick(2, 10), mixf(fg, card, 0.45)];
+    let title = fit(fg, 7.05);
+    NoticeColors {
+        card: back(card),
+        title: back(title),
+        text: back(fit(mixf(title, card, 0.3), 4.6)),
+        kinds: kinds.map(|c| back(button(fit(c, 3.05)))),
     }
 }
 
@@ -623,6 +738,38 @@ fn alacritty_color(value: &str) -> Option<[u8; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WCAG contrast of two colours.
+    fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+        let lum = |c: [u8; 3]| {
+            let ch = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(c[0]) + 0.7152 * ch(c[1]) + 0.0722 * ch(c[2])
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn the_colours_of_messages_read_in_every_theme() {
+        // ADR-0019: in each theme of Ferma, chosen and made from its palette alike: a status
+        // stands out from the card by 3:1, the text on its button by 4.5:1, the text of a
+        // message by 4.5:1, its title by 7:1.
+        for b in BUILTIN {
+            let t = b.colors();
+            for (what, n) in [("chosen", t.notice.unwrap()), ("made", notice_colors(&t))] {
+                assert!(contrast(n.title, n.card) >= 7.0, "{} {what}: title", b.id);
+                assert!(contrast(n.text, n.card) >= 4.5, "{} {what}: text", b.id);
+                for (i, k) in n.kinds.iter().enumerate() {
+                    assert!(contrast(*k, n.card) >= 3.0, "{} {what}: kind {i}", b.id);
+                    let label = contrast([255; 3], *k).max(contrast([28, 28, 30], *k));
+                    assert!(label >= 4.5, "{} {what}: the button of kind {i}", b.id);
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_built_in_theme_keeps_text_readable() {

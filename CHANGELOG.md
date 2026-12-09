@@ -9,6 +9,14 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- **Messages are cards** (ADR-0019) over the terminal, above the session line, in place of the red bar over its last
+  row: an icon and a colour for what kind of news it is (error, warning, security, offer, progress, done, info), a title,
+  a text and buttons in the system font; they rise in and fade out by Core Animation, drawn off the main thread, with no
+  frame of the terminal. Done and info go by themselves; Cmd+. closes the one in front. Each theme has its own colours
+  for them. New: "Connected to fermad again" after a reconnection.
+
 ## [0.1.12] — 2026-12-09
 
 ### Fixed

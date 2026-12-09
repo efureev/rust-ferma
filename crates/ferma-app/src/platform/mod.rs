@@ -4,6 +4,7 @@
 pub mod about;
 pub mod app;
 mod net;
+mod notices;
 pub mod notify;
 pub mod overview;
 pub mod settings;

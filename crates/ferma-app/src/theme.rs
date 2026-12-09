@@ -19,6 +19,13 @@ pub struct Theme {
     pub bar_dim: Rgba,
     /// FR-WIN-6: the hairline over the session line.
     pub rule: Rgba,
+    /// ADR-0019: the theme is dark; the colours of its message cards: the card, its title and
+    /// text, and one a kind (`draw::Kind as usize`).
+    pub dark: bool,
+    pub notice_card: Rgba,
+    pub notice_title: Rgba,
+    pub notice_text: Rgba,
+    pub notice_kinds: [Rgba; 7],
     /// FR-HIS-6: matches of the find bar on the screen, the current one, and its text.
     pub found: Rgba,
     pub found_current: Rgba,
@@ -81,7 +88,14 @@ impl Theme {
             let v = (8 + n * 10) as u8;
             *p = Rgba::rgb(v, v, v);
         }
+        // Chosen for a theme of Ferma, else made from the palette.
+        let n = t.notice.unwrap_or_else(|| ferma_config::themes::notice_colors(&t));
         Theme {
+            dark: t.dark,
+            notice_card: rgb(n.card),
+            notice_title: rgb(n.title),
+            notice_text: rgb(n.text),
+            notice_kinds: n.kinds.map(rgb),
             foreground: rgb(t.foreground),
             background: rgb(t.background),
             cursor: rgb(t.cursor),

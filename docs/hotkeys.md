@@ -91,6 +91,13 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Cmd+click | Open a link or a path ([settings.md](settings.md), "Links and paths") |
 | Pointer on a bar in the left padding | The exit code and the time of the command |
 
+## Messages
+
+| Action | What it does |
+|---|---|
+| Cmd+. | Close the message in front |
+| Click its ×, its button | Close it, do what the button says |
+
 ## Session line
 
 | Action | What it does |
