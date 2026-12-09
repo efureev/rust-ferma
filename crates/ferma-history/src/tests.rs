@@ -817,3 +817,31 @@ fn search_keeps_the_places_of_the_newest_matches_and_counts_the_rest() {
         assert!(kept.iter().all(|x| x.row + 200 >= end), "{q}");
     }
 }
+
+#[test]
+fn search_keeps_a_line_without_end_within_bounds_and_finds_all_of_it() {
+    // A line of 800,000 characters (output without a newline) spans many blocks; held over
+    // whole it would take as much memory as the history. Matched in parts as it grows: every
+    // match once, also those over the places where it is cut.
+    let mut h = History::new(1, temp_dir("search-long"), Budgets::default(), None);
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    let n = 800_000usize;
+    let line: String = "abcdefghij".repeat(n / 10);
+    t.advance(line.as_bytes(), &mut h);
+    t.advance(b"\r\nend\r\n", &mut h);
+    assert!(h.warm.len() > 4, "the line spans many blocks");
+    // "jab" stands over every edge of a row (40 cells: four times the pattern).
+    let (batches, _) = search_all(&h, "jab");
+    let hits: Vec<_> = batches.concat();
+    let mut seen: Vec<_> = hits.iter().map(|x| (x.row, x.col)).collect();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), hits.len(), "no match told twice");
+    // Every row of the history is the line's; its end is still on the screen, out of this search.
+    let (first, end) = h.range();
+    let cells = (end - first) as usize * 40;
+    let want = (9..n.min(cells) - 2).step_by(10).count();
+    assert_eq!(hits.len(), want);
+    assert!(hits.iter().all(|x| x.col % 10 == 9 && x.len == 3));
+    assert!(hits.iter().filter(|x| x.col == 39).count() >= want / 4 - 1, "over the edges of rows too");
+}
