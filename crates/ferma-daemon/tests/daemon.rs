@@ -803,6 +803,72 @@ fn bash_rows(rc: &str) -> (String, Vec<(String, ferma_core::RowFlags)>) {
     (text, rows)
 }
 
+/// fish of the machine, or None: the fish tests say so and stop where it is not installed.
+fn fish() -> Option<String> {
+    ["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .map(str::to_string)
+}
+
+/// The prompt rows of a fish session that ran `false`, an empty line, Ctrl+C, `true`, with
+/// `fish_features` as given and `init` run after the start (SCRIPT: our script); the screen too.
+fn fish_rows(fish: &str, features: &str, init: &str) -> (String, Vec<(String, ferma_core::RowFlags)>) {
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("init.fish");
+    let init = init.replace("SCRIPT", &format!("{}/shell/ferma.fish", env!("CARGO_MANIFEST_DIR")));
+    std::fs::write(&path, format!("function fish_prompt; echo -n '$ '; end\n{init}\n")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let source = format!("source {}", path.display());
+    // fermad passes only some variables of its own: the features go through env.
+    let features = format!("fish_features={features}");
+    let id = new_session(&mut c, &["/usr/bin/env", &features, fish, "-i", "--no-config", "-C", &source]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 14 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for (keys, wait) in [(&b"false\r"[..], "$ false"), (b"\r", ""), (b"\x03", ""), (b"true\r", "$ true")] {
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(400));
+        if !wait.is_empty() {
+            screen_until(&mut v, &mut m, wait);
+        }
+    }
+    c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+    let text = screen_until(&mut v, &mut m, "\nend");
+    let rows = (0..m.rows)
+        .map(|y| (m.row_text(y).trim_end().to_string(), m.row_flags(y).intersection(ferma_core::RowFlags::MARKS)))
+        .filter(|(t, _)| t.starts_with('$'))
+        .collect();
+    (text, rows)
+}
+
+#[test]
+fn fish_marks_commands_by_itself_or_with_our_script_never_twice() {
+    // FR-HIS-8, ADR-0016: fish 4 marks prompts, commands and their ends itself (A with
+    // click_events, C with cmdline_url, ST at the end); our script adds marks only where fish
+    // does not (fish 3, or no-mark-prompt), and the user's file goes on after it.
+    let Some(fish) = fish() else {
+        eprintln!("fish is not installed: its marks are not checked");
+        return;
+    };
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let line = "cat SCRIPT | source\necho after-$(functions -q __ferma_prompt; and echo hooked; or echo quiet)";
+    for (features, init, hooked) in [("", "", None), ("", line, Some("after-quiet")), ("no-mark-prompt", line, Some("after-hooked"))] {
+        let (text, rows) = fish_rows(&fish, features, init);
+        if let Some(h) = hooked {
+            assert!(text.contains(h), "{features} {init}: {h}\n{text}");
+        }
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{features} {init}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{features} {init}\n{rows:?}");
+        assert!(of("$").iter().all(|&f| f == p), "an empty line and Ctrl+C ran nothing: {features}\n{rows:?}");
+    }
+    // The case above is ours only if no-mark-prompt really keeps fish quiet.
+    let (text, rows) = fish_rows(&fish, "no-mark-prompt", "");
+    assert!(rows.iter().all(|r| r.1 == ferma_core::RowFlags::default()), "fish marked by itself with no-mark-prompt\n{text}\n{rows:?}");
+}
+
 #[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
