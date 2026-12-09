@@ -16,6 +16,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ### Fixed
 
+- bash before 5.1 (bash 3.2 of macOS) with `PROMPT_COMMAND` as an array marks commands too, not only prompts; sourcing
+  `~/.bashrc` again in such a tab no longer leaves the `source` running for ever.
 - `fermactl shell-integration fish` in fish 4 no longer marks every command a second time: fish 4 marks by itself, the
   line is needed in fish 3 only (docs/settings.md, "Shell integration").
 - bash 5.1 and later with `PROMPT_COMMAND` as an array: commands are marked, not prompts only; an element added to the

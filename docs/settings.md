@@ -237,6 +237,9 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
   result of the last command: starship runs our prompt commands inside a function of its own (the integration line
   at the very end of the file helps); `set -x` at the prompt prints the trace of our functions too, at every prompt
   and command;
+- in bash in a session sent through `tee`: when only stdout goes through it (`exec > >(tee log)`), the result of a
+  command now and then lands on the next row; when everything does (`exec > >(tee log) 2>&1`), a command with
+  `> >(…) 2>&1` or `2> >(…)` gets the mark of the command start in its own pipe;
 - in bash a command in a subshell, `( … )`, a compound command in the background (`{ …; } > f &`, `coproc`) and a function defined at the command line (`f() { …; }`) get no bar; a
   signal trap of the user (`trap … WINCH`, `USR1`) that goes off at the prompt makes the next empty line a "command
   that went well", and so does `${ …; }` or `${| …; }` in PS1 in bash 5.3; in bash 3.2 the DEBUG trap spoils `PIPESTATUS` (as bash-preexec's does): after `false | true` it is

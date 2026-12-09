@@ -98,7 +98,11 @@ logged through `tee`. C from `PS0` solves it. For a compound command with a redi
 terminal, or the pipe stderr goes to as well while the shell's own output at the prompt is a pipe (a session sent
 through `tee` as a whole; a pipe of the command's own, `> >(…)` or a FIFO, is not); else to stderr when that is the
 terminal or the pipe of such a session; else to
-`/dev/tty`: the mark never lands in the user's file. `_ferma_marks` holds the version of the script: a tab that
+`/dev/tty`: the mark does not land in the user's file. Except in a session sent through `tee` as a whole, when the
+command sends both stdout and stderr (`> >(…) 2>&1`), or stderr alone, to a pipe of its own: the script does not know
+which pipe the session's own is (only a duplicate of the descriptor, bash 4.1+, could remember it), and C goes there.
+D goes to stdout: in a session that sends only stdout through `tee` while bash prints PS1 to stderr, the A of the next
+prompt can overtake D, and the result lands on the wrong row (so it was in 0.1.9 too). `_ferma_marks` holds the version of the script: a tab that
 outlived an update of Ferma defines the functions anew when it sources the new script, and replaces the trap of 0.1.9
 (`_ferma_debug`) with ours at the first prompt (bash 3.2 would put it back after `source`); with bash-preexec
 `_ferma_debug` itself does it when the trap of 0.1.9 calls it directly (bash 4 and later). The deferred check of the

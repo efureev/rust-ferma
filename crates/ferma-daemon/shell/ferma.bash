@@ -321,8 +321,10 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
         out+=("$_ferma_left")
       fi
     done
+    # An empty array: our first line all the same, with the check of the trap when it waits.
     if [[ -n "$first" ]]; then
-      out+=("$_ferma_lb")
+      _ferma_first ""
+      out+=("$_ferma_joined")
     fi
     out+=("$_ferma_le")
     PROMPT_COMMAND=("${out[@]}")
