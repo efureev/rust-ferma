@@ -218,6 +218,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: the_cursor_blinks_as_a_layer,
     },
     Scenario { name: "typing_reaches_the_program", config: "", steps: typing_reaches_the_program },
+    Scenario {
+        name: "cmd_f_finds_and_steps_through_the_history",
+        config: "",
+        steps: cmd_f_finds_and_steps_through_the_history,
+    },
     Scenario { name: "mouse_selection_and_copy", config: "", steps: mouse_selection_and_copy },
     Scenario { name: "paste_reaches_the_program", config: "", steps: paste_reaches_the_program },
     Scenario { name: "tab_bar_click_rename_and_close", config: "", steps: tab_bar_click_rename_and_close },
@@ -1581,6 +1586,64 @@ fn the_cursor_blinks_as_a_layer() -> Vec<Step> {
         act("the window takes the focus", || app::later(|a| a.make_key())),
         until("the cursor layer hides", move || hidden() == Some(true)),
         until("and shows again", move || hidden() == Some(false)),
+    ]
+}
+
+fn find_label() -> String {
+    shown().first().and_then(|w| w.find.as_ref().map(|f| f.1.clone())).unwrap_or_default()
+}
+
+/// The text of the current match's first row on the screen, if one is marked.
+fn current_row() -> Option<String> {
+    let w = shown().into_iter().next()?;
+    let y = w.found.iter().find(|s| s.3)?.0;
+    w.screen.get(y).cloned()
+}
+
+fn cmd_f_finds_and_steps_through_the_history() -> Vec<Step> {
+    // FR-HIS-6: three matches, the oldest 3000 rows up (past the hot tier of 2000). Cmd+F and
+    // typing find them all and show the nearest; Cmd+G steps to older ones, Shift+Cmd+G back;
+    // Esc closes the bar, Cmd+F opens it again with the last query; another tab ends it.
+    vec![
+        until("the shell", prompt),
+        act("output with three matches", || {
+            // The word is put together by printf: the command line itself holds none.
+            type_text(
+                "printf 'nee%s A\\n' dle; seq 1 3000; printf 'Nee%s B\\n' dle; seq 1 40; \
+                 printf 'NEE%s C\\n' DLE; seq 1 40\n",
+            )
+        }),
+        until("it ran", || prompt_below("40")),
+        act("Cmd+F", || press("cmd+f")),
+        until("the bar is open, typing into it", || {
+            shown().first().and_then(|w| w.find.clone()).is_some_and(|f| f.0.is_empty() && f.2)
+        }),
+        act("type needle", || type_text("needle")),
+        until("three found, the nearest shown", || {
+            find_label() == "1 of 3" && current_row().is_some_and(|r| r == "NEEDLE C")
+        }),
+        check("every match on the screen is marked", || shown()[0].found.iter().all(|s| s.2 > s.1)),
+        act("Cmd+G", || press("cmd+g")),
+        until("the next older one", || find_label() == "2 of 3" && current_row().as_deref() == Some("Needle B")),
+        act("Cmd+G", || press("cmd+g")),
+        until("the oldest, in the warm tier", || {
+            find_label() == "3 of 3" && current_row().as_deref() == Some("needle A") && shown()[0].offset > 2000
+        }),
+        act("Cmd+G past the oldest", || press("cmd+g")),
+        pause(300),
+        check("stays on the oldest", || find_label() == "3 of 3"),
+        act("Shift+Cmd+G", || press("cmd+shift+g")),
+        until("back to the newer one", || find_label() == "2 of 3"),
+        act("type ' b'", || type_text(" b")),
+        until("one match for 'needle b'", || find_label() == "1 of 1"),
+        act("Esc", || press("escape")),
+        until("the bar and its marks go", || shown().first().is_some_and(|w| w.find.is_none() && w.found.is_empty())),
+        act("Cmd+F again", || press("cmd+f")),
+        until("the last query again, found", || {
+            shown().first().and_then(|w| w.find.clone()).is_some_and(|f| f.0 == "needle b") && find_label() == "1 of 1"
+        }),
+        act("a new tab", || press("cmd+t")),
+        until("the search went with its tab", || tabs().len() == 2 && shown()[0].find.is_none()),
     ]
 }
 
