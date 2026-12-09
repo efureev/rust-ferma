@@ -557,13 +557,13 @@ fn cmd_f_finds_matches_in_every_tier_and_steps_to_them() {
     v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
     let mut m = Mirror::default();
     screen_until(&mut v, &mut m, "done");
-    v.send(&Msg::Search { session: id, query: "needle" }).unwrap();
+    v.send(&Msg::Search { session: id, id: 1, query: "needle" }).unwrap();
     // The count: all six, the search over.
     let end = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(Instant::now() < end, "the search ends");
         match v.recv().unwrap() {
-            Msg::SearchFound { session, total, done } => {
+            Msg::SearchFound { session, total, done, .. } => {
                 assert_eq!(session, id);
                 if done {
                     assert_eq!(total, 6);
@@ -577,8 +577,8 @@ fn cmd_f_finds_matches_in_every_tier_and_steps_to_them() {
             _ => {}
         }
     }
-    let step = |v: &mut Conn, m: &mut Mirror, up: bool| -> (u64, u64, u16, u16) {
-        v.send(&Msg::SearchStep { session: id, up }).unwrap();
+    let step = |v: &mut Conn, m: &mut Mirror, q: u32, up: bool| -> (u64, u64, u16, u16) {
+        v.send(&Msg::SearchStep { session: id, id: q, up }).unwrap();
         let end = Instant::now() + Duration::from_secs(10);
         loop {
             assert!(Instant::now() < end, "an answer to the step");
@@ -598,15 +598,17 @@ fn cmd_f_finds_matches_in_every_tier_and_steps_to_them() {
         (true, "Needle at 15007", 3),
         (false, "Needle at 20007", 2),
     ] {
-        assert_eq!(step(&mut v, &mut m, up), (index, 6, 0, 6), "{want}");
+        assert_eq!(step(&mut v, &mut m, 1, up), (index, 6, 0, 6), "{want}");
         screen_until(&mut v, &mut m, want);
     }
     assert!(m.offset > 9000, "Needle at 20007 is in the warm tier: {}", m.offset);
-    // An empty query ends the search: a step finds nothing.
-    v.send(&Msg::Search { session: id, query: "" }).unwrap();
-    v.send(&Msg::SearchStep { session: id, up: true }).unwrap();
-    v.send(&Msg::Search { session: id, query: "zzz-none" }).unwrap();
-    assert_eq!(step(&mut v, &mut m, true).0, 0, "no match: index 0");
+    // An empty query ends the search: a step finds nothing. A step of an older query is
+    // answered as none (the window drops it by its number).
+    v.send(&Msg::Search { session: id, id: 2, query: "" }).unwrap();
+    assert_eq!(step(&mut v, &mut m, 2, true).0, 0, "no search: index 0");
+    v.send(&Msg::Search { session: id, id: 3, query: "zzz-none" }).unwrap();
+    assert_eq!(step(&mut v, &mut m, 3, true).0, 0, "no match: index 0");
+    assert_eq!(step(&mut v, &mut m, 1, true).0, 0, "an older query: index 0");
 }
 
 #[test]

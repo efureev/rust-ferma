@@ -1622,7 +1622,14 @@ fn cmd_f_finds_and_steps_through_the_history() -> Vec<Step> {
         until("three found, the nearest shown", || {
             find_label() == "1 of 3" && current_row().is_some_and(|r| r == "NEEDLE C")
         }),
-        check("every match on the screen is marked", || shown()[0].found.iter().all(|s| s.2 > s.1)),
+        check("every mark on the screen covers the word, in any case", || {
+            let w = &shown()[0];
+            !w.found.is_empty()
+                && w.found.iter().all(|&(y, from, to, _)| {
+                    let row: Vec<char> = w.screen[y].chars().collect();
+                    to <= row.len() && row[from..to].iter().collect::<String>().to_lowercase() == "needle"
+                })
+        }),
         act("Cmd+G", || press("cmd+g")),
         until("the next older one", || find_label() == "2 of 3" && current_row().as_deref() == Some("Needle B")),
         act("Cmd+G", || press("cmd+g")),

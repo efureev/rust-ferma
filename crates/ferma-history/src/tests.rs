@@ -845,3 +845,42 @@ fn search_keeps_a_line_without_end_within_bounds_and_finds_all_of_it() {
     assert!(hits.iter().all(|x| x.col % 10 == 9 && x.len == 3));
     assert!(hits.iter().filter(|x| x.col == 39).count() >= want / 4 - 1, "over the edges of rows too");
 }
+
+#[test]
+fn search_finds_a_match_at_the_start_of_a_line_after_one_ending_like_the_query() {
+    // Review: the byte scan ran over the text of a whole block, and a match over the end of
+    // one line into the next took the place of the true one: "a -" then "-- b" found no "--".
+    let mut h = History::new(1, temp_dir("search-straddle"), Budgets::default(), None);
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    t.advance(b"a -\r\n-- b\r\nxe\r\nee\r\nend\r\n\r\n", &mut h);
+    for (q, row, col) in [("--", 1u64, 0u32), ("ee", 3, 0)] {
+        let (batches, _) = search_all(&h, q);
+        let hits: Vec<_> = batches.concat();
+        assert_eq!(hits.iter().map(|x| (x.row, x.col)).collect::<Vec<_>>(), [(row, col)], "{q}");
+    }
+}
+
+#[test]
+fn search_keeps_the_newest_places_of_a_long_line_in_a_narrow_window() {
+    // Review: in 20 columns a line longer than 1024 rows was matched in parts, its start last,
+    // after the newer lines of its block, and the places kept were not the newest. Lengths
+    // and newer lines vary: where the edges of blocks fall decides which block holds what.
+    for (tens, newer) in [(30_000, 5), (31_234, 2), (33_333, 40), (29_111, 1), (34_567, 12)] {
+        let mut h = History::new(1, temp_dir("search-keep-long"), Budgets::default(), None);
+        let mut t = Terminal::new(20, 2, Config { max_history: 1, ..Config::default() });
+        t.advance("abcdefghij".repeat(tens).as_bytes(), &mut h);
+        for _ in 0..newer {
+            t.advance(b"\r\njab x", &mut h);
+        }
+        t.advance(b"\r\nend\r\n", &mut h);
+        let needle = ferma_core::find::Needle::new("jab").unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let mut all = Vec::new();
+        h.search_source().scan(&needle, usize::MAX, &stop, &mut |hits, _| all.extend_from_slice(hits));
+        let mut kept = Vec::new();
+        h.search_source().scan(&needle, 400, &stop, &mut |hits, _| kept.extend_from_slice(hits));
+        all.sort_by_key(|x| std::cmp::Reverse((x.row, x.col)));
+        kept.sort_by_key(|x| std::cmp::Reverse((x.row, x.col)));
+        assert_eq!(kept, all[..400], "the 400 newest ({tens}, {newer})");
+    }
+}
