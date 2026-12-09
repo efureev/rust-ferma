@@ -1011,29 +1011,56 @@ fn bash_marks_with_an_err_trap_hooks_sourced_again_and_our_word_in_an_element() 
             assert_eq!(text.matches("ERR").count(), 1, "ERR once, for false itself\n{text}");
         }
     }
-    // The hook sourced again and again stays one (bash 5, PROMPT_COMMAND an array).
-    let Some(bash) = bash5() else { return };
-    let d = Daemon::start(&[]);
-    let path = d.dir.join("bashrc");
-    let tool_path = d.dir.join("tool.sh");
-    std::fs::write(&tool_path, tool).unwrap();
-    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
-    std::fs::write(&path, format!("PS1='$ '\ny() {{ :; }}\neval \"$(cat {script})\"\nPROMPT_COMMAND+=(y)\n")).unwrap();
-    let mut c = d.conn(ClientKind::Ctl);
-    let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
-    let mut v = d.conn(ClientKind::Attach);
-    v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
-    let mut m = Mirror::default();
-    screen_until(&mut v, &mut m, "$");
-    for n in 0..3 {
-        let line = format!("source {}\r", tool_path.display());
-        c.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
-        prompts_until(&mut v, &mut m, n + 2);
+    // A hook sourced again and again stays one: put first with a ; and looked for as ";hook;"
+    // (direnv, mise, starship) with PROMPT_COMMAND a string, and looked for anywhere (zoxide)
+    // with it an array in bash 5. Without Ferma direnv adds its hook again to an array itself.
+    let direnv = "hook() { :; }\n[[ \";${PROMPT_COMMAND[*]:-};\" != *\";hook;\"* ]] && PROMPT_COMMAND=\"hook${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"\n";
+    let mut runs = vec![("/bin/bash", direnv, "")];
+    if let Some(bash) = bash5() {
+        runs.push((bash, direnv, ""));
+        runs.push((bash, tool, "y() { :; }\nPROMPT_COMMAND+=(y)\n"));
     }
-    let count = b"echo \"hooks=$(grep -o 'hook;' <<<\"${PROMPT_COMMAND[*]}\" | wc -l | tr -d ' ')=\"\r";
-    c.send(&Msg::Input { session: id, bytes: count }).unwrap();
-    let text = screen_until(&mut v, &mut m, "\nhooks=");
-    assert!(text.contains("\nhooks=1="), "{text}");
+    for (bash, tool, after) in runs {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let tool_path = d.dir.join("tool.sh");
+        std::fs::write(&tool_path, tool).unwrap();
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        let rc = format!("PS1='$ '\neval \"$(cat {script})\"\n{after}source {}\n", tool_path.display());
+        std::fs::write(&path, &rc).unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 60, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        for n in 0..3 {
+            let line = format!("source {}\r", tool_path.display());
+            c.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+            prompts_until(&mut v, &mut m, n + 2);
+        }
+        let count = b"echo \"hooks=$(grep -o 'hook;' <<<\"${PROMPT_COMMAND[*]}\" | wc -l | tr -d ' ')=\"\r";
+        c.send(&Msg::Input { session: id, bytes: count }).unwrap();
+        let text = screen_until(&mut v, &mut m, "\nhooks=");
+        assert!(text.contains("\nhooks=1="), "{bash}\n{rc}\n{text}");
+    }
+}
+
+#[test]
+fn bash_marks_prompts_when_prompt_command_is_set_anew_or_an_array_is_not_run() {
+    // FR-HIS-8, ADR-0016 (review): PROMPT_COMMAND set anew after the eval (history -a), and in
+    // bash before 5.1 a PROMPT_COMMAND array with PS1 set after the eval, left no mark at all,
+    // not even on prompts. Now prompts are marked there; commands are not: none of our lines run.
+    let p = ferma_core::RowFlags::PROMPT;
+    for rc in [
+        "PS1='$ '\neval \"$(cat SCRIPT)\"\nPROMPT_COMMAND='history -a'\n",
+        "y() { :; }\nPROMPT_COMMAND=(y)\neval \"$(cat SCRIPT)\"\nPS1='$ '\n",
+    ] {
+        let (text, rows) = bash_rows_in("/bin/bash", rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p], "{rc}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p], "{rc}\n{rows:?}");
+    }
 }
 
 #[test]
