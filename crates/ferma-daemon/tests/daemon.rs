@@ -1560,6 +1560,11 @@ fn bash_hands_the_code_on_through_the_check_of_the_trap_and_a_read_only_prompt_c
         assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
         assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
     }
+    // bash 5, where the check of the trap waits in PROMPT_COMMAND for the first prompt.
+    let Some(bash) = bash5() else {
+        eprintln!("bash 5 is not installed: \"history -a; $PROMPT_COMMAND\" is not checked");
+        return;
+    };
     let d = Daemon::start(&[]);
     let path = d.dir.join("bashrc");
     let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
@@ -1569,7 +1574,7 @@ fn bash_hands_the_code_on_through_the_check_of_the_trap_and_a_read_only_prompt_c
     )
     .unwrap();
     let mut c = d.conn(ClientKind::Ctl);
-    let id = new_session(&mut c, &[bash5().unwrap_or("/bin/bash"), "--rcfile", path.to_str().unwrap(), "-i"]);
+    let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
     let mut v = d.conn(ClientKind::Attach);
     v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
     let mut m = Mirror::default();
@@ -1585,6 +1590,52 @@ fn bash_hands_the_code_on_through_the_check_of_the_trap_and_a_read_only_prompt_c
     .unwrap();
     let text = screen_until(&mut v, &mut m, "\npasses=");
     assert!(text.contains("\npasses=2="), "only our own lines hold _ferma_pass\n{text}");
+}
+
+#[test]
+fn bash_keeps_its_marks_out_of_a_file_a_command_writes() {
+    // FR-HIS-8, ADR-0016 (review): the DEBUG trap goes off on the first simple command inside a
+    // for, while, if or { …; } whose output goes to a file, with the redirection already in
+    // place, and C went into the user's file (since 0.1.9). C goes to stderr then, when that is
+    // the terminal; a session sent through tee as a whole keeps C on its way.
+    let (p, done) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE);
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&path, format!("PS1='$ '\neval \"$(cat {script})\"\n")).unwrap();
+        let input = d.dir.join("in");
+        std::fs::write(&input, "a\nb\n").unwrap();
+        let (f1, f2, f3) = (d.dir.join("f1"), d.dir.join("f2"), d.dir.join("f3"));
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 200, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        let lines = [
+            format!("for i in 1; do echo $i; done > {}", f1.display()),
+            format!("{{ echo hi; }} > {}", f2.display()),
+            format!("while read l; do echo \"$l\"; done < {} > {}", input.display(), f3.display()),
+        ];
+        for (n, line) in lines.iter().enumerate() {
+            c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+            prompts_until(&mut v, &mut m, n + 2);
+        }
+        assert_eq!(std::fs::read_to_string(&f1).unwrap(), "1\n", "{bash}: for … > file");
+        assert_eq!(std::fs::read_to_string(&f2).unwrap(), "hi\n", "{bash}: {{ …; }} > file");
+        assert_eq!(std::fs::read_to_string(&f3).unwrap(), "a\nb\n", "{bash}: while … > file");
+        for line in &lines {
+            let row = (0..m.rows).find(|&y| m.row_text(y).starts_with(&format!("$ {}", &line[..12]))).unwrap();
+            assert_eq!(
+                m.row_flags(row).intersection(ferma_core::RowFlags::MARKS),
+                p.union(done),
+                "{bash}: {line} has its start too"
+            );
+        }
+    }
 }
 
 #[test]
