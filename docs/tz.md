@@ -94,7 +94,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-SES-2 (M).** The default command is the user's login shell (`$SHELL`, `argv[0]` prefixed with "-").
   Another command (for example, `claude`) can be set in the settings or in `fermactl new`.
 - **FR-SES-3 (M).** Session environment: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Ferma`,
-  `TERM_PROGRAM_VERSION`, `FERMA_SESSION=<id>`, `FERMA_SOCKET=<path>`. The rest of the environment is set up by
+  `TERM_PROGRAM_VERSION`, `FERMA_SESSION=<id>`, `FERMA_SOCKET=<path>`; `PATH` ends with the folder of `fermad`
+  (in Ferma.app, the one of `fermactl` too), so `fermactl` is called by name. The rest of the environment is set up by
   the login shell.
 - **FR-SES-4 (M).** Session termination: close the PTY (SIGHUP to the foreground group), after 3 s SIGTERM to all
   process groups of the session, after another 3 s SIGKILL. Timeouts are configurable.

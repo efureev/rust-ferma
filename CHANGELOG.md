@@ -9,6 +9,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- `fermactl` is found by name in every tab of Ferma: the folder of Ferma's programs ends the `PATH` of a session. Agent
+  hooks and the bash line of command marks work without setting `PATH`.
+
 ### Fixed
 
 - `fermactl shell-integration fish` in fish 4 no longer marks every command a second time: fish 4 marks by itself, the

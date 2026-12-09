@@ -1,8 +1,8 @@
 //! One session: a process in a pseudo-terminal, its screen and metadata.
 
 use std::collections::VecDeque;
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use ferma_core::{Config, Terminal};
@@ -126,9 +126,10 @@ fn environment(id: u32, socket: &std::path::Path) -> Vec<(OsString, OsString)> {
         env.retain(|(key, _)| key != k);
         env.push((k.into(), v));
     };
-    if std::env::var_os("PATH").is_none() {
-        set("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into());
-    }
+    // FR-SES-3: the folder of fermad (in Ferma.app, the one of fermactl too) ends PATH, so
+    // fermactl is found by name in every tab; login shells keep entries they do not set.
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin:/usr/sbin:/sbin".into());
+    set("PATH", path_with(&path, own_dir()));
     if std::env::var_os("LANG").is_none() {
         set("LANG", "en_US.UTF-8".into());
     }
@@ -139,6 +140,29 @@ fn environment(id: u32, socket: &std::path::Path) -> Vec<(OsString, OsString)> {
     set("FERMA_SESSION", id.to_string().into());
     set("FERMA_SOCKET", socket.as_os_str().to_owned());
     env
+}
+
+/// The folder of this fermad, found once.
+fn own_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf))).as_deref()
+}
+
+/// `path` with `dir` at its end, unless it is in it already or cannot be an entry of it.
+fn path_with(path: &OsStr, dir: Option<&Path>) -> OsString {
+    let mut out = path.to_owned();
+    let Some(dir) = dir.filter(|d| !d.as_os_str().is_empty() && !d.as_os_str().as_encoded_bytes().contains(&b':'))
+    else {
+        return out;
+    };
+    if std::env::split_paths(path).any(|p| p == dir) {
+        return out;
+    }
+    if !out.is_empty() {
+        out.push(":");
+    }
+    out.push(dir);
+    out
 }
 
 /// Processes a shell prompt keeps beside the shell while it waits for input, by the start of
@@ -426,5 +450,30 @@ impl Session {
         }
         k.stage = next;
         k.deadline = now + grace;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_folder_of_fermad_ends_the_path_once() {
+        // FR-SES-3: fermactl by name in every tab.
+        let app = Path::new("/Applications/Ferma.app/Contents/MacOS");
+        let with = |p: &str, d: Option<&Path>| path_with(OsStr::new(p), d).into_string().unwrap();
+        assert_eq!(with("/usr/bin:/bin", Some(app)), "/usr/bin:/bin:/Applications/Ferma.app/Contents/MacOS");
+        assert_eq!(
+            with("/bin:/Applications/Ferma.app/Contents/MacOS:/usr/bin", Some(app)),
+            "/bin:/Applications/Ferma.app/Contents/MacOS:/usr/bin",
+            "there already"
+        );
+        assert_eq!(
+            with("", Some(app)),
+            "/Applications/Ferma.app/Contents/MacOS",
+            "no empty entry: it would mean the current folder"
+        );
+        assert_eq!(with("/bin", Some(Path::new("/a:b"))), "/bin", "a colon would split it");
+        assert_eq!(with("/bin", None), "/bin");
     }
 }

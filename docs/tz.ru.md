@@ -95,7 +95,8 @@ Ferma — эмулятор терминала для macOS, рассчитанн
 - **FR-SES-2 (M).** Команда по умолчанию — login-шелл пользователя (`$SHELL`, `argv[0]` с префиксом «-»).
   Другую команду (например, `claude`) можно задать в настройках или в `fermactl new`.
 - **FR-SES-3 (M).** Окружение сессии: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Ferma`,
-  `TERM_PROGRAM_VERSION`, `FERMA_SESSION=<id>`, `FERMA_SOCKET=<путь>`. Остальное окружение формирует
+  `TERM_PROGRAM_VERSION`, `FERMA_SESSION=<id>`, `FERMA_SOCKET=<путь>`; в конце `PATH` — папка `fermad` (в
+  Ferma.app — она же папка `fermactl`), поэтому `fermactl` вызывается по имени. Остальное окружение формирует
   login-шелл.
 - **FR-SES-4 (M).** Завершение сессии: закрыть PTY (SIGHUP группе переднего плана), через 3 с SIGTERM всем
   группам процессов сессии, ещё через 3 с SIGKILL. Тайм-ауты настраиваются.
