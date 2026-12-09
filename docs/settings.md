@@ -237,18 +237,17 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
   result of the last command: starship runs our prompt commands inside a function of its own (the integration line
   at the very end of the file helps); `set -x` at the prompt prints the trace of our functions too, at every prompt
   and command;
-- in bash a command in a subshell, `( … )`, and a function defined at the command line (`f() { …; }`) get no bar; a
+- in bash a command in a subshell, `( … )`, a compound command in the background (`{ …; } > f &`, `coproc`) and a function defined at the command line (`f() { …; }`) get no bar; a
   signal trap of the user (`trap … WINCH`, `USR1`) that goes off at the prompt makes the next empty line a "command
   that went well", and so does `${ …; }` or `${| …; }` in PS1 in bash 5.3; in bash 3.2 the DEBUG trap spoils `PIPESTATUS` (as bash-preexec's does): after `false | true` it is
   `[0]`, not `[1 0]`; prompt commands after our line (the pipestatus module of starship and the like) see, in any bash,
   the `PIPESTATUS` of our line, not of the typed command: we hand `$?` on, but `PIPESTATUS` cannot be handed on; after a
-  file that loads bash-preexec is sourced again, bash-preexec itself stops working, and in bash 3.2 only prompts stay
-  marked; `PROMPT_COMMAND` set anew at the command line takes our commands out: that command gets no result, and only
+  file that loads bash-preexec is sourced again, bash-preexec itself stops working, and where it works through the DEBUG
+  trap (bash before 5.3, or bash-preexec 0.6 and older) only prompts stay marked; `PROMPT_COMMAND` set anew at the command line takes our commands out: that command gets no result, and only
   prompts are marked after it, or none at all if the new command sets PS1 itself (`__git_ps1` with two arguments)
   (sourcing the file with the integration line again helps); a `PROMPT_COMMAND` made read-only (`readonly`, as audit
   settings have it) before the integration line is left alone: only prompts are marked, and none at all if `PS1` is read-only too; in bash 3.2 a key bound with
-  `bind -x` looks like a command to the trap: the empty line after it gets "Done"; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
-  prompts are marked;
+  `bind -x` looks like a command to the trap: the empty line after it gets "Done";
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked.
   When the startup file adds a prompt command after the integration line (direnv does, and so does the

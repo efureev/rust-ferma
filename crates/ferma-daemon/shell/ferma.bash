@@ -446,11 +446,13 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
       # A command with its output sent elsewhere (for …; done > file): the trap goes off once the
       # redirection holds, and C would go into the file. Then to stderr, when that is the
       # terminal; a session sent through tee as a whole has neither, and C goes the way of the rest.
-      # stdout a pipe as at the prompt: the session sent through tee as a whole, and C goes the
-      # way of the rest; else, both elsewhere (… > file 2>/dev/null), to the terminal itself.
-      if [[ -t 1 ]] || [[ -n "${_ferma_pipe-}" && -p /dev/fd/1 ]]; then
+      # stdout the pipe stderr goes to as well, a pipe at the prompt too: the session sent through
+      # tee as a whole, and C goes the way of the rest. Else stderr when that is the terminal or
+      # the pipe of such a session (a command sending its output to a pipe of its own, > >(…),
+      # in it); else, both elsewhere (… > file 2>/dev/null), the terminal itself.
+      if [[ -t 1 ]] || [[ -n "${_ferma_pipe-}" && -p /dev/fd/1 && /dev/fd/1 -ef /dev/fd/2 ]]; then
         builtin printf '\e]133;C\a'
-      elif [[ -t 2 ]]; then
+      elif [[ -t 2 ]] || [[ -n "${_ferma_pipe-}" && -p /dev/fd/2 ]]; then
         builtin printf '\e]133;C\a' >&2
       else
         builtin printf '\e]133;C\a' 2>/dev/null >/dev/tty
@@ -578,9 +580,6 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
     fi
     if [[ -n "${_ferma_bp-}" ]]; then
       :
-    elif [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
-      _ferma_others "${PROMPT_COMMAND[0]-}"
-      PROMPT_COMMAND[0]="$_ferma_left${_ferma_left:+$_ferma_nl}$_ferma_lp"
     else
       # The DEBUG trap (_ferma_trap): decided by _ferma_trapcheck from the top level (below), or at the first
       # prompt when this runs inside source, where the trap of another program is hidden.
@@ -602,7 +601,9 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
         # put its trap back after source; replaced at the first prompt.
         _ferma_check_later=1
       fi
-      if [[ -n "${_ferma_array-}" ]]; then
+      # bash before 5.1 runs element 0 of an array alone, as a string: our lines go there, and
+      # PROMPT_COMMAND=… sets that element only.
+      if [[ -n "${_ferma_array-}" && -n "${_ferma_arrays-}" ]]; then
         _ferma_to_array
       else
         _ferma_others "${PROMPT_COMMAND-}"

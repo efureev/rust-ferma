@@ -30,7 +30,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   that went well into "Exit code 130".
 - bash: `mkdir d && cd "$_"` works again, the mark trap no longer spoils `$_`; loops typed at the prompt run 2.5–3.5 times
   faster; sourcing `~/.bashrc` again with `PROMPT_COMMAND` set anew no longer takes the marks away nor leaves the `source`
-  itself running for ever (with bash-preexec, which stops working when loaded again, bash 3.2 keeps marks on prompts).
+  itself running for ever (with bash-preexec, which stops working when loaded again, prompts keep their marks where it works through the DEBUG trap).
 - bash with an exported `PROMPT_COMMAND` (before the integration line or after it): shells started from a tab no
   longer say "_ferma_begin: command not found" at every prompt.
 - bash-preexec: sourcing `~/.bashrc` again with `precmd_functions` set anew no longer takes the marks away; version 0.4

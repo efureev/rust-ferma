@@ -95,8 +95,9 @@ drawing the prompt (`${ …; }` and `${| …; }` in PS1) are taken by the DEBUG 
 out as a command. Telling them by output not to the terminal (as bash-preexec does) would lose the marks of a session
 logged through `tee`. C from `PS0` solves it. For a compound command with a redirection (`for …; done > file`,
 `{ …; } > file 2>&1`) the trap goes off with the redirection in place: C then goes to stdout only when that is the
-terminal, or a pipe as the shell's own output at the prompt is (a session sent through `tee` as a whole; a pipe of the
-command's own, `> >(…)` or a FIFO, is not), else to stderr when that is the terminal, else to
+terminal, or the pipe stderr goes to as well while the shell's own output at the prompt is a pipe (a session sent
+through `tee` as a whole; a pipe of the command's own, `> >(…)` or a FIFO, is not); else to stderr when that is the
+terminal or the pipe of such a session; else to
 `/dev/tty`: the mark never lands in the user's file. `_ferma_marks` holds the version of the script: a tab that
 outlived an update of Ferma defines the functions anew when it sources the new script, and replaces the trap of 0.1.9
 (`_ferma_debug`) with ours at the first prompt (bash 3.2 would put it back after `source`); with bash-preexec
@@ -138,7 +139,7 @@ and the trap could not tell them from a typed one. When the startup file adds a 
 line (direnv), that is the first prompt of every tab. In a `PROMPT_COMMAND` array
 (bash 5.1 and later run all its elements) our first line is at the start of the first element and our last one is the last element, the commands of
 others stay where they were; an element added after the eval puts ours back at the ends, as a line does. bash before 5.1 runs the
-first element of an array only, so there prompts only are marked with an array: our command at the end of the first
-element puts A back in `PS1`. Checked on bash 3.2 (the one of
+first element of an array only, as a string: our lines go into it as into a string (`PROMPT_COMMAND=…` sets that
+element alone), and commands are marked there too. Checked on bash 3.2 (the one of
 macOS) and 5.3, with the real bash-preexec and without. fish is checked on 4.9: its own
 marks and our script with `no-mark-prompt` (the way it is meant to work in fish 3, which marks nothing); fish 3 itself has not been run.
