@@ -6,4 +6,5 @@
 /fuzz/artifacts/
 /fuzz/coverage/
 .claude/settings.local.json
+.claude/skills/release/
 __pycache__/
