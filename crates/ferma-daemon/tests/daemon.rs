@@ -1704,29 +1704,86 @@ fn bash_marks_with_starship_1_18_after_us_a_ps1_made_read_only_below_and_a_space
 }
 
 #[test]
-fn bash_marks_with_set_t_and_old_starship_and_keeps_a_read_only_ps1_off_the_lines_before_the_prompt() {
-    // FR-HIS-8, ADR-0016 (review): starship 1.27 and older runs our prompt commands from its
-    // starship_precmd; our last line there ended the prompt, and under set -T the commands left
-    // in starship_precmd looked typed: C before every prompt, an empty line and Ctrl+C failed.
-    // With a read-only PS1 the integration wrote A at once, and the line the startup file
-    // printed next became a prompt; with PROMPT_COMMAND read-only and unset as well, bash 3.2
-    // did not see it so and said "readonly variable".
+fn bash_marks_after_a_ctrl_c_in_a_function_and_keeps_a_read_only_ps1_off_the_lines_before_the_prompt() {
+    // FR-HIS-8, ADR-0016 (review): bash 3.2 keeps a function stopped by Ctrl+C on a builtin in
+    // FUNCNAME, and a check of our caller by name took every later end of the prompt for one
+    // inside another function: no command of the tab was marked again. With a read-only PS1 the
+    // integration wrote A at once, and the line the startup file printed next became a prompt;
+    // with bash-preexec our precmd function wrote it before the output of the others; with
+    // PROMPT_COMMAND read-only and unset as well, bash 3.2 did not see it so and said
+    // "readonly variable".
     let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
     let mut bashes = vec!["/bin/bash"];
     bashes.extend(bash5());
+    // Ctrl+C in a function on a builtin: bash 3.2 keeps it in FUNCNAME for the rest of the tab.
     for bash in &bashes {
-        let rc = format!("set -T\nPS1='$ '\neval \"$(cat SCRIPT)\"\n{STARSHIP_OLD}\n");
-        let (text, rows) = bash_rows_in(bash, &rc);
-        let of = |t: &str| rows.iter().filter(|(r, _)| r.trim_start_matches('S') == t).map(|r| r.1).collect::<Vec<_>>();
-        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
-        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
-        // The empty line and the line with Ctrl+C: prompts, not commands.
-        let empty = rows
-            .iter()
-            .filter(|(r, _)| matches!(r.trim_start_matches('S'), "$" | "$ ^C"))
-            .map(|r| r.1)
-            .collect::<Vec<_>>();
-        assert!(empty.len() >= 2 && empty.iter().all(|f| *f == p), "{bash}\n{text}\n{rows:?}");
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&path, format!("PS1='$ '\nh() {{ echo started; read x; }}\neval \"$(cat {script})\"\n"))
+            .unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 60, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        c.send(&Msg::Input { session: id, bytes: b"h\r" }).unwrap();
+        screen_until(&mut v, &mut m, "\nstarted");
+        c.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+        prompts_until(&mut v, &mut m, 2);
+        for (n, line) in [&b"false\r"[..], b"true\r"].into_iter().enumerate() {
+            c.send(&Msg::Input { session: id, bytes: line }).unwrap();
+            prompts_until(&mut v, &mut m, n + 3);
+        }
+        let text = (0..m.rows).map(|y| m.row_text(y).trim_end().to_string()).collect::<Vec<_>>().join("\n");
+        let of = |t: &str| {
+            (0..m.rows)
+                .filter(|&y| m.row_text(y).trim_end() == t)
+                .map(|y| m.row_flags(y).intersection(ferma_core::RowFlags::MARKS))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("$ h").len(), 1, "{bash}\n{text}");
+        assert!(of("$ h")[0].contains(done), "{bash}: h ended\n{text}");
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}");
+        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{text}");
+    }
+    // A read-only PS1 with bash-preexec: the precmd functions after ours print before the prompt.
+    if let Some(bp) = bash_preexec() {
+        for bash in &bashes {
+            let d = Daemon::start(&[]);
+            let path = d.dir.join("bashrc");
+            let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+            let rc = format!(
+                "PS1='$ '; readonly PS1\nsource {bp}\nprecmd() {{ echo PRECMD; }}\nprecmd_functions+=(precmd)\neval \"$(cat {script})\"\n"
+            );
+            std::fs::write(&path, rc).unwrap();
+            let mut c = d.conn(ClientKind::Ctl);
+            let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+            let mut v = d.conn(ClientKind::Attach);
+            v.send(&Msg::Attach { session: id, cols: 60, rows: 30 }).unwrap();
+            let mut m = Mirror::default();
+            screen_until(&mut v, &mut m, "$");
+            for line in [&b"true\r"[..], b"false\r", b"true\r"] {
+                c.send(&Msg::Input { session: id, bytes: line }).unwrap();
+            }
+            c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+            let text = screen_until(&mut v, &mut m, "\nend");
+            prompts_until(&mut v, &mut m, 4);
+            let precmd = (0..m.rows).filter(|&y| m.row_text(y).starts_with("PRECMD")).collect::<Vec<_>>();
+            assert!(precmd.len() >= 3, "{bash}\n{text}");
+            for y in precmd {
+                assert!(!m.row_flags(y).contains(p), "{bash}: the line of a precmd function is no prompt\n{text}");
+            }
+            let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ false")).unwrap();
+            assert_eq!(
+                m.row_flags(row).intersection(ferma_core::RowFlags::MARKS),
+                p.union(done).union(failed),
+                "{bash}\n{text}"
+            );
+        }
+    } else {
+        eprintln!("bash-preexec is not installed: a read-only PS1 with it is not checked");
     }
     for bash in &bashes {
         for both in [false, true] {
