@@ -1122,6 +1122,83 @@ fn bash_marks_with_old_starship_after_us_a_ctrl_c_in_a_slow_prompt_command_and_a
 }
 
 #[test]
+fn bash_keeps_dollar_underscore_marks_after_sourcing_again_and_a_ctrl_c_in_a_slow_precmd() {
+    // FR-HIS-8, ADR-0016 (review): our DEBUG trap left $_ as _ferma_debug, so `mkdir d && cd
+    // "$_"` failed; sourcing ~/.bashrc again, which set PROMPT_COMMAND anew, left the tab with
+    // no mark and its `source` running for ever; with bash-preexec a slow precmd function
+    // before ours, cut by Ctrl+C, left the code to the pass bash 5.3 makes again (130).
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        std::fs::write(&path, format!("PS1='$ '\ny() {{ :; }}\nPROMPT_COMMAND=y\neval \"$(cat {script})\"\n")).unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 80, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        let lines = [
+            format!("mkdir -p {}/d1 && cd \"$_\" && pwd", d.dir.display()),
+            "echo b1 b2".to_string(),
+            "echo \"[$_]\"".to_string(),
+            format!("source {}", path.display()),
+            "false".to_string(),
+            String::new(),
+            "true".to_string(),
+        ];
+        for (n, line) in lines.iter().enumerate() {
+            c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+            prompts_until(&mut v, &mut m, n + 2);
+        }
+        c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+        let text = screen_until(&mut v, &mut m, "\nend");
+        assert!(text.contains("/d1\n") && text.contains("\n[b2]"), "{bash}: $_ as it was\n{text}");
+        let rows: Vec<_> = (0..m.rows)
+            .map(|y| (m.row_text(y).trim_end().to_string(), m.row_flags(y).intersection(ferma_core::RowFlags::MARKS)))
+            .collect();
+        let of = |t: &str| rows.iter().filter(|(r, _)| r.starts_with(t)).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ source"), [p.union(done)], "{bash}: source ended\n{text}\n{rows:?}");
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}: marks after it\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
+    }
+    // bash-preexec, a slow precmd function before ours, Ctrl+C in it (bash 5.3).
+    let (Some(bash), Some(bp)) = (bash5(), bash_preexec()) else {
+        eprintln!("bash 5 or bash-preexec is not installed: Ctrl+C in a precmd function is not checked");
+        return;
+    };
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    let flag = d.dir.join("flag");
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    let rc = format!(
+        "PS1='$ '\nsource {bp}\nslow() {{ if [[ -e {f} ]]; then rm -f {f}; sleep 3; fi; }}\nprecmd_functions+=(slow)\neval \"$(cat {script})\"\n",
+        f = flag.display()
+    );
+    std::fs::write(&path, &rc).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 80, rows: 30 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    c.send(&Msg::Input { session: id, bytes: b":\r" }).unwrap();
+    prompts_until(&mut v, &mut m, 2);
+    let touch = format!("touch {}\r", flag.display());
+    c.send(&Msg::Input { session: id, bytes: touch.as_bytes() }).unwrap();
+    wait_for("the slow precmd function", Duration::from_secs(5), || !flag.exists());
+    std::thread::sleep(Duration::from_millis(300));
+    c.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+    c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+    let text = screen_until(&mut v, &mut m, "\nend");
+    let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ touch")).expect(&text);
+    assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "touch went well\n{text}");
+}
+
+#[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
     // ran our prompt command twice; a precmd function of bash-preexec added later (starship)
