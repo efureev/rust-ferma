@@ -5,8 +5,12 @@
 # when it is loaded (before the eval or after it). With a DEBUG trap of another program only
 # prompts are marked. No return at the top here: in an eval it would end the file that holds
 # the eval. Every variable is read with a default: set -u must not break a prompt.
-if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
-  _ferma_marks=1
+# _ferma_marks holds the version of this script: a tab that outlived an update of Ferma
+# (fermactl upgrade hands the sessions over) sources a newer one, and its functions are
+# defined anew instead of calling ones the old version did not have.
+if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
+  _ferma_from="${_ferma_marks-}"
+  _ferma_marks=2
   _ferma_nl=$'\n'
   _ferma_ps1='\[\e]133;A\a\]'
   # Our lines of PROMPT_COMMAND. They hand the code of the command on, and a code other than
@@ -161,16 +165,22 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # comment, a here document, a keyword or an operator at its end) gets a line break, two of
   # them: after a backslash at the end the first only goes on with the line.
   _ferma_close() {
-    local t="$_ferma_joined"
+    local t="$_ferma_joined" w
     t="${t%"${t##*[![:space:]]}"}"
+    # The last word: a keyword that wants more after it (then, do, in) takes no ; either.
+    w="${t##*[[:space:];]}"
+    case "$w" in
+      then | do | else | elif | in) t="$t${_ferma_nl}" ;;
+    esac
     case "$t" in
-      *"$_ferma_nl"* | *"#"* | *"<<"* | *"&&" | *"||" | *"|" | *"\\" | *"\\;" | *"\\&" | *"{" | *"(" | *then | *do | *else | *elif | *in | *"!")
-        _ferma_joined="$t${_ferma_nl}${_ferma_nl}$_ferma_le" ;;
+      *"$_ferma_nl"* | *"#"* | *"<<"* | *"&&" | *"||" | *"|" | *"\\" | *"\\;" | *"\\&" | *"{" | *"(" | *"!")
+        _ferma_joined="${t%"$_ferma_nl"}${_ferma_nl}${_ferma_nl}$_ferma_le" ;;
       *";") _ferma_joined="$t$_ferma_le" ;;
       *"&") _ferma_joined="$t $_ferma_le" ;;
       *) _ferma_joined="$t;$_ferma_le" ;;
     esac
   }
+
   # Whether PROMPT_COMMAND as a string ends with our last line.
   _ferma_ends() {
     [[ "${1-}" == *"${_ferma_nl}$_ferma_le" || "${1-}" == *";$_ferma_le" || "${1-}" == *"& $_ferma_le" ]]
@@ -232,12 +242,20 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     fi
     # Called from another function (a program that runs our PROMPT_COMMAND inside its own, as
     # starship 1.27 does) it sees no trap: left for a prompt where it runs at the top level.
-    if [[ ${#FUNCNAME[@]} -gt 1 && "${FUNCNAME[1]}" != main && "${FUNCNAME[1]}" != source ]]; then
-      _ferma_ret $code
-      return
-    fi
     t="$(builtin trap -p DEBUG)"
-    if [[ -z "$t" || "$t" == "trap -- - DEBUG" ]]; then
+    # bash 3.2 keeps a function stopped by Ctrl+C on a builtin in FUNCNAME for the rest of the
+    # tab, so a name there may be no caller: a trap seen here, or the second wait, means the top
+    # level after all (a program that runs our lines in its own function does so at the first
+    # prompt alone).
+    if [[ ${#FUNCNAME[@]} -gt 1 && "${FUNCNAME[1]}" != main && "${FUNCNAME[1]}" != source && -z "$t" ]]; then
+      _ferma_waits=$((${_ferma_waits:-0} + 1))
+      if [[ $_ferma_waits -lt 2 ]]; then
+        _ferma_ret $code
+        return
+      fi
+    fi
+    # No trap, or the one of Ferma 0.1.9 in a tab that outlived the update: ours.
+    if [[ -z "$t" || "$t" == "trap -- - DEBUG" || "$t" == "trap -- '_ferma_debug' DEBUG" ]]; then
       builtin trap '_ferma_trap "$_"' DEBUG
     fi
     _ferma_check_trap=
@@ -331,7 +349,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     if _ferma_bp_alive; then
       _ferma_with_ps1
       _ferma_use_bp
-      _ferma_a
+      _ferma_a quiet
     elif _ferma_runs_array; then
       if _ferma_array_ok; then
         _ferma_a
@@ -421,10 +439,14 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       # A command with its output sent elsewhere (for …; done > file): the trap goes off once the
       # redirection holds, and C would go into the file. Then to stderr, when that is the
       # terminal; a session sent through tee as a whole has neither, and C goes the way of the rest.
-      if [[ -t 1 || ! -t 2 ]]; then
+      # stdout a pipe and not the terminal: the session sent through tee as a whole, and C goes
+      # the way of the rest; else, both elsewhere (… > file 2>/dev/null), to the terminal itself.
+      if [[ -t 1 || -p /dev/fd/1 ]]; then
         builtin printf '\e]133;C\a'
-      else
+      elif [[ -t 2 ]]; then
         builtin printf '\e]133;C\a' >&2
+      else
+        builtin printf '\e]133;C\a' 2>/dev/null >/dev/tty
       fi
     fi
   }
@@ -471,7 +493,11 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     fi
     _ferma_done
     _ferma_ready=1
+    # bash before 5.1 runs element 0 alone: _ferma_ps1 there, as in a string.
     if [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
+      if ! _ferma_ps1_last; then
+        _ferma_with_ps1
+      fi
       _ferma_a quiet
       return 0
     fi
@@ -554,6 +580,10 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       if ((BASH_VERSINFO[0] >= 4)) && ! [[ -o functrace ]] && _ferma_has source ${FUNCNAME[@]+"${FUNCNAME[@]}"}; then
         _ferma_check_later=1
       elif [[ ${#FUNCNAME[@]} -gt 1 && "${FUNCNAME[1]}" != main && "${FUNCNAME[1]}" != source ]]; then
+        _ferma_check_later=1
+      elif [[ "${_ferma_from-}" == 1 ]]; then
+        # Over Ferma 0.1.9 in a tab that outlived the update (sourced again): bash 3.2 would
+        # put its trap back after source; replaced at the first prompt.
         _ferma_check_later=1
       fi
       if [[ -n "${_ferma_array-}" ]]; then

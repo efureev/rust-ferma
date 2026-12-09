@@ -94,9 +94,13 @@ command line takes our commands out: that command gets no result, and only promp
 drawing the prompt (`${ …; }` and `${| …; }` in PS1) are taken by the DEBUG trap for a typed one: an empty line comes
 out as a command. Telling them by output not to the terminal (as bash-preexec does) would lose the marks of a session
 logged through `tee`. C from `PS0` solves it. For a compound command with a redirection (`for …; done > file`,
-`{ …; } > file`) the trap goes off with the redirection in place: C then goes to stderr when that is the terminal
-(else the mark would land in the user's file); a session sent through `tee` as a whole goes the old way. What is left:
-`{ …; } > file 2>&1`, where C lands in the file. A read-only `PS1`: A is
+`{ …; } > file 2>&1`) the trap goes off with the redirection in place: C then goes to stdout only when that is the
+terminal or a pipe (a session sent through `tee` as a whole), else to stderr when that is the terminal, else to
+`/dev/tty`: the mark never lands in the user's file. `_ferma_marks` holds the version of the script: a tab that
+outlived an update of Ferma defines the functions anew when it sources the new script, and replaces the trap of 0.1.9
+(`_ferma_debug`) with ours at the first prompt (bash 3.2 would put it back after `source`). The deferred check of the
+trap waits for a call from the top level one prompt at most: after Ctrl+C in a function bash 3.2 keeps it in
+`FUNCNAME`. A read-only `PS1`: A is
 written at once by our last prompt command (not at the integration nor in our precmd function: the line the startup file or the precmd functions after ours
 print next is no prompt; with bash-preexec the line `_ferma_ps1` writes it; with a read-only `PROMPT_COMMAND` as well there are no marks at all); PS1 changes through `printf -v`, which does not end the prompt command
 for such a variable, so a PS1 made `readonly` below the integration line in bash before 5.1 (no `${PS1@a}` there) is
