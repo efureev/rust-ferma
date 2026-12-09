@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.13] — 2026-12-10
+
 ### Изменено
 
 - **Сообщения — карточки** (ADR-0019) поверх терминала над строкой сессии вместо красной полосы поверх последней строки:
@@ -219,7 +221,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.13...HEAD
+[0.1.13]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.13
 [0.1.12]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.12
 [0.1.11]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.11
 [0.1.10]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.10

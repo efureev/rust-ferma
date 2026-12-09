@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.13] — 2026-12-10
+
 ### Changed
 
 - **Messages are cards** (ADR-0019) over the terminal, above the session line, in place of the red bar over its last
@@ -219,7 +221,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.12...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.13...HEAD
+[0.1.13]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.13
 [0.1.12]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.12
 [0.1.11]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.11
 [0.1.10]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.10
