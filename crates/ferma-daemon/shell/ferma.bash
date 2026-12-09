@@ -18,7 +18,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # The code of the command goes on to the prompt commands after ours; with set -e a code
   # other than 0 would end the shell, so then 0.
   _ferma_ret() {
-    if [[ $- == *e* ]]; then
+    if [[ -o errexit ]]; then
       return 0
     fi
     return "${1-0}"
@@ -112,13 +112,14 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # Our last line after the commands in _ferma_joined: on their line after a ; when that is
   # one complete line, so that a hook put last there is followed by a ; as a program looking
   # for ";hook;" (direnv, mise) expects; else on a line of its own. A line that may be open (a
-  # comment, a here document, a keyword or an operator at its end) gets a line break.
+  # comment, a here document, a keyword or an operator at its end) gets a line break, two of
+  # them: after a backslash at the end the first only goes on with the line.
   _ferma_close() {
     local t="$_ferma_joined"
     t="${t%"${t##*[![:space:]]}"}"
     case "$t" in
       *"$_ferma_nl"* | *"#"* | *"<<"* | *"&&" | *"||" | *"|" | *"\\" | *"{" | *"(" | *then | *do | *else | *elif | *in | *"!")
-        _ferma_joined="$t${_ferma_nl}$_ferma_le" ;;
+        _ferma_joined="$t${_ferma_nl}${_ferma_nl}$_ferma_le" ;;
       *";") _ferma_joined="$t$_ferma_le" ;;
       *"&") _ferma_joined="$t $_ferma_le" ;;
       *) _ferma_joined="$t;$_ferma_le" ;;
@@ -132,11 +133,18 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # which have not our functions: "command not found" at every prompt there. Asked when our
   # lines are put in, which is seldom: declare -p is a subshell.
   _ferma_unexport() {
-    local decl
-    decl="$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" || :
-    if [[ "${decl%% PROMPT_COMMAND*}" == *x* ]]; then
+    _ferma_pc_flags
+    if [[ "$_ferma_flags" == *x* && "$_ferma_flags" != *r* ]]; then
       builtin export -n PROMPT_COMMAND
     fi
+  }
+  # The attributes of PROMPT_COMMAND (declare -p: "declare -rx PROMPT_COMMAND=…"), without the
+  # word declare, which has an r of its own.
+  _ferma_pc_flags() {
+    local decl
+    decl="$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" || :
+    decl="${decl#declare }"
+    _ferma_flags="${decl%% *}"
   }
   # Whether PROMPT_COMMAND starts with our first line.
   _ferma_starts() {
@@ -308,7 +316,9 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # (bash 4 and later) and subshells are not commands, nor are our own functions under set -T.
   # Returns 0 always: with extdebug another code would skip the command.
   _ferma_debug() {
-    if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 ]]; then
+    # Output not to the terminal: a command run while the prompt is drawn (${ …; } in PS1 runs
+    # in the shell itself in bash 5.3), as bash-preexec tells them.
+    if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 || ! -t 1 ]]; then
       return 0
     fi
     if [[ "${BASH_COMMAND-}" == _ferma_* || -n "${_ferma_in_prompt-}" || "${FUNCNAME[1]-}" == _ferma_* ]]; then
@@ -374,6 +384,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     _ferma_array=
     if _ferma_is_array; then
       _ferma_array=1
+    fi
+    # Read-only (audit settings on servers do that): left as it is; prompts are marked by A in
+    # PS1, commands are not.
+    _ferma_pc_flags
+    if [[ "$_ferma_flags" == *r* ]]; then
+      _ferma_a
+      return 0
     fi
     _ferma_unexport
     if _ferma_bp_alive; then

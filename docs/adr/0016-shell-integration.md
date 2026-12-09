@@ -85,7 +85,10 @@ it left at once, and the file set `PROMPT_COMMAND` anew) our own lines work. Whe
 one complete line, our last command goes on it after a `;`, else a direnv hook sourced before the integration line
 would stand before a line break and not be found. The lists of bash-preexec are checked by what is in them: a file
 sourced again may have set them anew. bash-preexec 0.4 is known by `__bp_imported`. `PROMPT_COMMAND` set anew at the
-command line takes our commands out: that command gets no result, and only prompts are marked after it. The trap checks
+command line takes our commands out: that command gets no result, and only prompts are marked after it. A read-only `PROMPT_COMMAND` is left alone: A in `PS1`, prompts. The DEBUG
+trap keeps quiet when output does not go to the terminal: so it does not go off on commands bash 5.3 runs while drawing
+the prompt (`${ …; }` in PS1), as bash-preexec's does not. Our last line, on a line of its own, comes after two line
+breaks: after a backslash at the end of a line of others the first only goes on with it. The trap checks
 `_ferma_ready` in its own line and hands `$_` to the function: a loop typed at the prompt calls no function after its
 first command, and `$_` after the trap is what it was. A loop of 20,000 `:` commands in an interactive shell: bash 3.2
 0.09 s (0.46–0.62 s before, 0.015 s without Ferma), bash 5.3 0.10 s (0.35 s before). Sourcing the file with the
