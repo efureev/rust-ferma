@@ -17,7 +17,7 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   wrapped line stays on its line. An A that comes while a full row waits to wrap marks the row the prompt's first
   character goes to.
 - **Which prompt C and D mark.** Only the prompt of the latest A of that screen (the primary and the alternate one
-  each have theirs). Which one it is, is a fifth bit of the flag byte, *current*, that only the core sees: it goes
+  each have theirs). Which one it is, is the last bit of the flag byte (128), *current*, that only the core sees: it goes
   with the row when lines scroll in a region, are inserted or deleted, or are laid out again. Without one — its A
   never came, it was erased, it went to the warm tier — they mark nothing rather than an older prompt. A row erased whole (ED, RIS,
   DECALN) loses its marks: what is printed there next is another command. The cursor's row keeps them under ED 0 and

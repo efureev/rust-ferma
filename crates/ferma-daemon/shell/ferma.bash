@@ -153,7 +153,8 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # into PROMPT_COMMAND from here (bash-preexec calls this at its installing prompt too, its
   # own lines in place): added at the eval, it would run after the installing line and end
   # the mode in which bash-preexec tells the command typed. Added now, it runs from the next
-  # prompt on, so A goes into PS1 now.
+  # prompt on; precmd functions and prompt commands after this one may still set PS1 this
+  # time, so A goes out at once.
   _ferma_precmd() {
     _ferma_status=$?
     _ferma_done
@@ -163,7 +164,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         *"${_ferma_nl}_ferma_ps1${_ferma_nl}"*) ;;
         *)
           _ferma_with_ps1
-          _ferma_a last
+          _ferma_a
           ;;
       esac
     else

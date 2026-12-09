@@ -940,13 +940,11 @@ impl State {
         let f = self.grid_mut().vflags_mut(y);
         // A prompt drawn again on its row (a redraw) is the same prompt.
         let new = !f.contains(RowFlags::PROMPT) || f.contains(RowFlags::DONE);
-        let current = f.contains(RowFlags::CURRENT);
-        if !current {
-            self.clear_current();
-        }
-        let f = self.grid_mut().vflags_mut(y);
         f.set(RowFlags::COMMAND, false);
-        f.set(RowFlags::PROMPT.union(RowFlags::CURRENT), true);
+        f.set(RowFlags::PROMPT, true);
+        let grid = self.grid_mut();
+        let top = grid.lines() - grid.rows();
+        grid.set_current(top + y);
         // The row's cells may not change: its mark must reach the window anyway.
         self.mark_dirty(y);
         if new && event {
@@ -957,7 +955,7 @@ impl State {
     /// The latest prompt of this screen is no longer the one C and D mark. Nothing to send:
     /// the window does not see CURRENT.
     fn clear_current(&mut self) {
-        let _ = self.grid_mut().clear_current();
+        self.grid_mut().clear_current();
     }
 
     /// The current prompt of a snapshot without the flag (an older format): the newest prompt
@@ -965,15 +963,14 @@ impl State {
     pub(crate) fn guess_current_prompt(&mut self) {
         let lines = self.primary.lines();
         if let Some(l) = (0..lines).rev().find(|&l| self.primary.flags(l).contains(RowFlags::PROMPT)) {
-            self.primary.flags_mut(l).set(RowFlags::CURRENT, true);
+            self.primary.set_current(l);
         }
     }
 
     /// Makes primary line `l` the current prompt (a snapshot of format 3 named it).
     pub(crate) fn set_current_line(&mut self, l: usize) {
         if l < self.primary.lines() && self.primary.flags(l).contains(RowFlags::PROMPT) {
-            let _ = self.primary.clear_current();
-            self.primary.flags_mut(l).set(RowFlags::CURRENT, true);
+            self.primary.set_current(l);
         }
     }
 
@@ -981,9 +978,7 @@ impl State {
     /// Told only when its mark changed: there is no current prompt (its A never came, it was
     /// erased or went to the warm tier), or it was told already.
     fn mark_command(&mut self, end: Option<bool>) -> bool {
-        let grid = self.grid_mut();
-        let Some(l) = grid.current_prompt() else { return false };
-        match grid.mark_command(l, end) {
+        match self.grid_mut().mark_current(end) {
             None => false,
             Some(row) => {
                 if let Some(y) = row {

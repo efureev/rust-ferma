@@ -128,6 +128,11 @@ pub(crate) struct Grid {
     len: usize,
     /// Absolute number of logical row 0.
     first_abs: u64,
+    /// FR-HIS-8: the storage slot of the current prompt. Flags belong to slots, so it stays
+    /// right when rows move (a region scrolls, lines are inserted); a slot used again for
+    /// another row has lost the flag. Looked for once after the grid was built.
+    current_slot: Option<u32>,
+    current_unknown: bool,
 }
 
 impl Grid {
@@ -156,6 +161,8 @@ impl Grid {
             start: 0,
             len,
             first_abs,
+            current_slot: None,
+            current_unknown: true,
         }
     }
 
@@ -279,16 +286,17 @@ impl Grid {
         if l == 0 { None } else { Some(self.flags_mut(l - 1)) }
     }
 
-    /// The command typed after the prompt on line `l` (hot history and screen) started
-    /// (`end` None, OSC 133;C: RUNNING) or ended (`Some(failed)`, OSC 133;D: DONE, and
-    /// FAILED when it failed). None when nothing changed; else the screen row marked, when it
-    /// is on the screen: it must be sent again.
-    pub(crate) fn mark_command(&mut self, l: usize, end: Option<bool>) -> Option<Option<usize>> {
-        if l >= self.len || !self.flags(l).contains(RowFlags::PROMPT) {
-            return None;
-        }
-        let f = self.flags_mut(l);
-        if f.contains(RowFlags::DONE) || (end.is_none() && f.contains(RowFlags::RUNNING)) {
+    /// The command typed after the current prompt started (`end` None, OSC 133;C: RUNNING)
+    /// or ended (`Some(failed)`, OSC 133;D: DONE, and FAILED when it failed). None when
+    /// nothing changed; else the screen row marked, when it is on the screen: it must be sent
+    /// again.
+    pub(crate) fn mark_current(&mut self, end: Option<bool>) -> Option<Option<usize>> {
+        let s = self.current_slot()?;
+        let f = &mut self.flags[s];
+        if !f.contains(RowFlags::PROMPT)
+            || f.contains(RowFlags::DONE)
+            || (end.is_none() && f.contains(RowFlags::RUNNING))
+        {
             return None;
         }
         f.set(RowFlags::RUNNING, end.is_none());
@@ -296,7 +304,8 @@ impl Grid {
             f.set(RowFlags::DONE, true);
             f.set(RowFlags::FAILED, failed);
         }
-        Some(l.checked_sub(self.len - self.rows))
+        let top = self.len - self.rows;
+        Some((0..self.rows).find(|&y| self.slot(top + y) == s))
     }
 
     /// Lines of hot history and screen.
@@ -304,16 +313,40 @@ impl Grid {
         self.len
     }
 
-    /// The line of the current prompt (CURRENT), newest first.
-    pub(crate) fn current_prompt(&self) -> Option<usize> {
-        (0..self.len).rev().find(|&l| self.flags(l).contains(RowFlags::CURRENT))
+    /// The storage slot of the current prompt (CURRENT), if it is still in the grid.
+    fn current_slot(&mut self) -> Option<usize> {
+        if std::mem::take(&mut self.current_unknown) {
+            self.current_slot =
+                (0..self.len).rev().find(|&l| self.flags(l).contains(RowFlags::CURRENT)).map(|l| self.slot(l) as u32);
+        }
+        let s = self.current_slot? as usize;
+        if self.flags[s].contains(RowFlags::CURRENT) {
+            Some(s)
+        } else {
+            self.current_slot = None;
+            None
+        }
     }
 
-    /// No prompt is current any more; the screen row that changed, when on the screen.
-    pub(crate) fn clear_current(&mut self) -> Option<usize> {
-        let l = self.current_prompt()?;
-        self.flags_mut(l).set(RowFlags::CURRENT, false);
-        l.checked_sub(self.len - self.rows)
+    /// Flags were set wholesale (a restore): the current prompt is looked for again.
+    pub(crate) fn look_for_current(&mut self) {
+        self.current_unknown = true;
+    }
+
+    /// Line `l` holds the current prompt now.
+    pub(crate) fn set_current(&mut self, l: usize) {
+        self.clear_current();
+        let s = self.slot(l);
+        self.flags[s].set(RowFlags::CURRENT, true);
+        self.current_slot = Some(s as u32);
+    }
+
+    /// No prompt is current any more.
+    pub(crate) fn clear_current(&mut self) {
+        if let Some(s) = self.current_slot() {
+            self.flags[s].set(RowFlags::CURRENT, false);
+        }
+        self.current_slot = None;
     }
 
     #[inline]

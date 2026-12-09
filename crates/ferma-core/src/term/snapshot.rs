@@ -446,6 +446,8 @@ fn apply_flags(grid: &mut Grid, flags: &[u8]) {
     for (i, &f) in flags[flags.len() - n..].iter().enumerate() {
         *grid.flags_mut(len - n + i) = RowFlags::from_raw(f);
     }
+    // The current prompt came with the flags.
+    grid.look_for_current();
 }
 
 /// A patch as read back: row, column, count, SGR of the style.
