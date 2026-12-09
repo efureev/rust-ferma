@@ -1015,18 +1015,22 @@ fn bash_marks_with_an_err_trap_hooks_sourced_again_and_our_word_in_an_element() 
     // (direnv, mise, starship) with PROMPT_COMMAND a string, and looked for anywhere (zoxide)
     // with it an array in bash 5. Without Ferma direnv adds its hook again to an array itself.
     let direnv = "hook() { :; }\n[[ \";${PROMPT_COMMAND[*]:-};\" != *\";hook;\"* ]] && PROMPT_COMMAND=\"hook${PROMPT_COMMAND:+;$PROMPT_COMMAND}\"\n";
-    let mut runs = vec![("/bin/bash", direnv, "")];
+    // (before: the hook is sourced before our line, as the docs ask ours to come last.)
+    let mut runs = vec![("/bin/bash", direnv, "", false), ("/bin/bash", direnv, "", true)];
     if let Some(bash) = bash5() {
-        runs.push((bash, direnv, ""));
-        runs.push((bash, tool, "y() { :; }\nPROMPT_COMMAND+=(y)\n"));
+        runs.push((bash, direnv, "", false));
+        runs.push((bash, direnv, "", true));
+        runs.push((bash, tool, "y() { :; }\nPROMPT_COMMAND+=(y)\n", false));
     }
-    for (bash, tool, after) in runs {
+    for (bash, tool, after, before) in runs {
         let d = Daemon::start(&[]);
         let path = d.dir.join("bashrc");
         let tool_path = d.dir.join("tool.sh");
         std::fs::write(&tool_path, tool).unwrap();
         let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
-        let rc = format!("PS1='$ '\neval \"$(cat {script})\"\n{after}source {}\n", tool_path.display());
+        let source = format!("source {}\n", tool_path.display());
+        let eval = format!("eval \"$(cat {script})\"\n");
+        let rc = if before { format!("PS1='$ '\n{source}{eval}") } else { format!("PS1='$ '\n{eval}{after}{source}") };
         std::fs::write(&path, &rc).unwrap();
         let mut c = d.conn(ClientKind::Ctl);
         let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
@@ -1039,7 +1043,7 @@ fn bash_marks_with_an_err_trap_hooks_sourced_again_and_our_word_in_an_element() 
             c.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
             prompts_until(&mut v, &mut m, n + 2);
         }
-        let count = b"echo \"hooks=$(grep -o 'hook;' <<<\"${PROMPT_COMMAND[*]}\" | wc -l | tr -d ' ')=\"\r";
+        let count = b"echo \"hooks=$(grep -ow hook <<<\"${PROMPT_COMMAND[*]}\" | wc -l | tr -d ' ')=\"\r";
         c.send(&Msg::Input { session: id, bytes: count }).unwrap();
         let text = screen_until(&mut v, &mut m, "\nhooks=");
         assert!(text.contains("\nhooks=1="), "{bash}\n{rc}\n{text}");
@@ -1221,6 +1225,70 @@ fn bash_keeps_dollar_underscore_marks_after_sourcing_again_and_a_ctrl_c_in_a_slo
     let text = (0..m.rows).map(|y| m.row_text(y)).collect::<Vec<_>>().join("\n");
     let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ source")).expect(&text);
     assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), p.union(done), "source ended\n{text}");
+}
+
+#[test]
+fn bash_marks_with_bash_preexec_lists_set_anew_bash_preexec_0_4_and_an_export_after_us() {
+    // FR-HIS-8, ADR-0016 (review): a file sourced again that set precmd_functions anew lost
+    // our hooks for good (the flag said they were in); bash-preexec 0.4 (no
+    // bash_preexec_imported) went unseen, our lines took over and in bash 3.2 its preexec ran
+    // after the command; `export PROMPT_COMMAND=…` after our line carried our commands into
+    // nested shells again.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let Some(bp) = bash_preexec() else {
+        eprintln!("bash-preexec is not installed: its cases are not checked");
+        return;
+    };
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        for (rc, lines) in [
+            (
+                format!("PS1='$ '\nsource {bp}\nq() {{ :; }}\nprecmd_functions=(q)\npreexec_functions=(q)\neval \"$(cat SCRIPT)\"\n"),
+                vec!["source RC", "false", "", "true"],
+            ),
+            (
+                format!("PS1='$ '\nsource {bp}\nunset bash_preexec_imported\npreexec() {{ echo \"PRE:$1\"; }}\neval \"$(cat SCRIPT)\"\n"),
+                vec![":", "false", "", "echo hi", "true"],
+            ),
+            (
+                "PS1='$ '\neval \"$(cat SCRIPT)\"\nexport PROMPT_COMMAND=\"${PROMPT_COMMAND:+$PROMPT_COMMAND; }true\"\n".to_string(),
+                vec![":", "bash --norc -i <<< exit", "false", "", "true"],
+            ),
+        ] {
+            let d = Daemon::start(&[]);
+            let path = d.dir.join("bashrc");
+            let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+            std::fs::write(&path, rc.replace("SCRIPT", &script)).unwrap();
+            let mut c = d.conn(ClientKind::Ctl);
+            let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+            let mut v = d.conn(ClientKind::Attach);
+            v.send(&Msg::Attach { session: id, cols: 80, rows: 40 }).unwrap();
+            let mut m = Mirror::default();
+            screen_until(&mut v, &mut m, "$");
+            for (n, line) in lines.iter().enumerate() {
+                let line = line.replace("RC", &path.display().to_string());
+                c.send(&Msg::Input { session: id, bytes: format!("{line}\r").as_bytes() }).unwrap();
+                prompts_until(&mut v, &mut m, n + 2);
+            }
+            c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+            let text = screen_until(&mut v, &mut m, "\nend");
+            let rows: Vec<_> = (0..m.rows).map(|y| (m.row_text(y).trim_end().to_string(), m.row_flags(y).intersection(ferma_core::RowFlags::MARKS))).collect();
+            let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+            assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash} {rc}\n{text}\n{rows:?}");
+            assert_eq!(of("$ true"), [p.union(done)], "{bash} {rc}\n{rows:?}");
+            assert!(of("$").iter().all(|&f| f == p), "{bash} {rc}\n{rows:?}");
+            if let Some(src) = rows.iter().find(|(r, _)| r.starts_with("$ source")) {
+                assert_eq!(src.1, p.union(done), "{bash}: source ended\n{text}");
+            }
+            assert!(!text.contains("not found"), "{bash}\n{text}");
+            if rc.contains("PRE:") {
+                let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+                let at = |s: &str| lines.iter().position(|l| *l == s).unwrap_or_else(|| panic!("{s}\n{text}"));
+                assert!(at("PRE:echo hi") < at("hi"), "{bash}: preexec before the command\n{text}");
+            }
+        }
+    }
 }
 
 #[test]
