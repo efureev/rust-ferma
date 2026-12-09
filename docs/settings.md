@@ -238,8 +238,10 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
   file that loads bash-preexec is sourced again, bash-preexec itself stops working, and in bash 3.2 only prompts stay
   marked; `PROMPT_COMMAND` set anew at the command line takes our commands out: that command gets no result, and only
   prompts are marked after it, or none at all if the new command sets PS1 itself (`__git_ps1` with two arguments)
-  (sourcing the file with the integration line again helps); a read-only `PROMPT_COMMAND` (`readonly`, as audit settings
-  have it) is left alone: only prompts are marked; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
+  (sourcing the file with the integration line again helps); a `PROMPT_COMMAND` made read-only (`readonly`, as audit
+  settings have it) before the integration line is left alone: only prompts are marked; in bash 3.2 a key bound with
+  `bind -x` looks like a command to the trap: the empty line after it gets "Done"; with `{ …; } > file 2>&1` the mark
+  of the command start lands in the file; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
   prompts are marked;
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
   bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked.

@@ -393,7 +393,14 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       _ferma_ready=
       _ferma_ran=1
       _ferma_status=
-      builtin printf '\e]133;C\a'
+      # A command with its output sent elsewhere (for …; done > file): the trap goes off once the
+      # redirection holds, and C would go into the file. Then to stderr, when that is the
+      # terminal; a session sent through tee as a whole has neither, and C goes the way of the rest.
+      if [[ -t 1 || ! -t 2 ]]; then
+        builtin printf '\e]133;C\a'
+      else
+        builtin printf '\e]133;C\a' >&2
+      fi
     fi
   }
   # Before every simple command: the first one after a prompt and outside PROMPT_COMMAND is

@@ -89,7 +89,10 @@ sourced again may have set them anew. bash-preexec 0.4 is known by `__bp_importe
 command line takes our commands out: that command gets no result, and only prompts are marked after it. A read-only `PROMPT_COMMAND` is left alone: A in `PS1`, prompts. Commands bash 5.3 runs in the shell itself while
 drawing the prompt (`${ …; }` and `${| …; }` in PS1) are taken by the DEBUG trap for a typed one: an empty line comes
 out as a command. Telling them by output not to the terminal (as bash-preexec does) would lose the marks of a session
-logged through `tee` and of commands like `for …; done > file`. C from `PS0` solves it. A read-only `PS1`: A is
+logged through `tee`. C from `PS0` solves it. For a compound command with a redirection (`for …; done > file`,
+`{ …; } > file`) the trap goes off with the redirection in place: C then goes to stderr when that is the terminal
+(else the mark would land in the user's file); a session sent through `tee` as a whole goes the old way. What is left:
+`{ …; } > file 2>&1`, where C lands in the file. A read-only `PS1`: A is
 written at once by our last prompt command. bash 5.3 in POSIX mode answers `trap -p DEBUG` with no trap as
 `trap -- - DEBUG`: that is no trap of another program. Only a function with the trace attribute called from the top
 level sees the trap of another program, and not inside `source`: bash 4 and later hide the trap while they read a file

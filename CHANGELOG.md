@@ -38,7 +38,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   line is no longer doubled when the file is sourced again.
 - bash: a read-only `PROMPT_COMMAND` or `PS1` no longer gives an error in every tab; a `PROMPT_COMMAND` ending in a
   backslash or `\;` no longer breaks the marks; `shopt -s nocasematch` with `set -E` no longer hides the code of the
-  command from prompt commands; bash 5.3 in POSIX mode (`set -o posix`) marks commands again.
+  command from prompt commands; bash 5.3 in POSIX mode (`set -o posix`) marks commands.
+- bash: the mark of a command start no longer goes into the file a compound command writes (`for …; done > file`,
+  `{ …; } > file`): it goes to the screen, and the row gets it.
 - bash 4 and later: the integration line in a `~/.bashrc` read by `~/.bash_profile` no longer puts its own DEBUG trap in
   place of the user's.
 - bash with `set -T` and a DEBUG trap of another program that calls ours (starship in bash 3.2): no extra mark of a
