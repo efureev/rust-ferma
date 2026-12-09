@@ -42,7 +42,7 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   `.zshrc` and `.zlogin` of the user as always. The folder is checked and written again for every new session: a
   `ZDOTDIR` without its `.zshenv` would make zsh skip the user's files. It is not in the temporary folder, whose
   files macOS deletes after three days. Hooks go through `add-zsh-hook`. `shell_integration = false` turns this off.
-- **fish 4** marks by itself: A with `click_events=1`, C with `cmdline_url=…`, D with the code, ST at the end. The core
+- **fish 4** marks by itself: A with `click_events=1`, B, C with `cmdline_url=…`, D with the code, ST at the end. The core
   reads only the first letter, so the parameters are no trouble. The fish script (`fermactl shell-integration fish`)
   then stays quiet, or every command would be marked twice, and works only in fish 3 or with fish's marks turned off
   (`no-mark-prompt`, there from fish 4.0.6; in 4.0.0–4.0.5 fish's marks cannot be turned off): hooks `fish_prompt`,
@@ -51,7 +51,10 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
   command (3.2 of macOS), so C comes from the hooks of bash-preexec when it is loaded (before the eval, or after it
   from the first prompt on; our line goes into its `PROMPT_COMMAND` from our precmd function, after it installed
   itself), else from a DEBUG trap of its own and two prompt commands on the first and last lines of
-  `PROMPT_COMMAND`, between which the trap stays quiet. A is in `PS1`, since bash writes its job notices after the
+  `PROMPT_COMMAND`, between which the trap stays quiet; in bash 5.1 and later with an array, its first and last
+  elements. Our lines have the form `_ferma_begin && _ferma_pass`: the code of the command reaches the prompt
+  commands after them, and an ERR trap of the user does not go off on the first command of an `&&` list (with a plain
+  call it would after every failed command, and what it prints would pass for a typed command). A is in `PS1`, since bash writes its job notices after the
   prompt commands; our last prompt command puts it there (with bash-preexec, a line of ours before its last one). A is
   never printed at once: a command that runs after ours may print, and A would mark the row above the prompt. When
   a prompt command was added after ours, ours go back to the ends; the text of the other

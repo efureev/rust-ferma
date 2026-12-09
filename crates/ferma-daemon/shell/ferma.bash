@@ -9,6 +9,12 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   _ferma_marks=1
   _ferma_nl=$'\n'
   _ferma_ps1='\[\e]133;A\a\]'
+  # Our lines of PROMPT_COMMAND. They hand the code of the command on, and a code other than
+  # 0 at the start of an && list sets off no ERR trap: with a plain call one of the user would
+  # run after every failed command, and what it prints would pass for a typed command.
+  _ferma_lb='_ferma_begin && _ferma_pass'
+  _ferma_le='_ferma_end && _ferma_pass'
+  _ferma_lp='_ferma_ps1 && _ferma_pass'
   # The code of the command goes on to the prompt commands after ours; with set -e a code
   # other than 0 would end the shell, so then 0.
   _ferma_ret() {
@@ -17,11 +23,11 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     fi
     return "${1-0}"
   }
-  # Without bash-preexec PROMPT_COMMAND starts with the line _ferma_begin and ends with the
-  # line _ferma_end; the trap ignores what runs between them. Lines, not semicolons: the
+  # Without bash-preexec PROMPT_COMMAND starts with the line $_ferma_lb and ends with the
+  # line $_ferma_le; the trap ignores what runs between them. Lines, not semicolons: the
   # prompt commands of others stay as they were, a trailing ; or & and if ... fi over lines
   # included. With bash-preexec its own hooks tell the commands, and PROMPT_COMMAND only
-  # ends with the line _ferma_ps1.
+  # ends with the line $_ferma_lp.
   _ferma_begin() {
     local code=$?
     _ferma_in_prompt=1
@@ -58,7 +64,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       line="${rest%%"$_ferma_nl"*}"
       rest="${rest#*"$_ferma_nl"}"
       case "$line" in
-        _ferma_begin | _ferma_end | _ferma_ps1) continue ;;
+        _ferma_begin | _ferma_end | _ferma_ps1 | "$_ferma_lb" | "$_ferma_le" | "$_ferma_lp") continue ;;
       esac
       for tok in _ferma_begin _ferma_end _ferma_ps1; do
         s="$line"
@@ -96,18 +102,34 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   _ferma_runs_array() {
     [[ -n "${_ferma_arrays-}" ]] && _ferma_is_array
   }
-  # PROMPT_COMMAND as an array: _ferma_begin first, _ferma_end last, the elements of others
-  # between them without our lines.
+  # PROMPT_COMMAND as an array: the line _ferma_begin first in element 0, the element
+  # _ferma_end last, the commands of others as they were without our lines. Element 0 keeps
+  # those of others it had: programs look for their hook in $PROMPT_COMMAND, element 0, and
+  # would add it again at every source of their file if it were ours alone.
   _ferma_to_array() {
-    local e out=(_ferma_begin)
+    local e first=1 out=()
     for e in "${PROMPT_COMMAND[@]}"; do
       _ferma_others "$e"
-      if [[ -n "$_ferma_left" ]]; then
+      if [[ -n "$first" ]]; then
+        out+=("$_ferma_lb${_ferma_left:+${_ferma_nl}$_ferma_left}")
+        first=
+      elif [[ -n "$_ferma_left" ]]; then
         out+=("$_ferma_left")
       fi
     done
-    out+=(_ferma_end)
+    if [[ -n "$first" ]]; then
+      out+=("$_ferma_lb")
+    fi
+    out+=("$_ferma_le")
     PROMPT_COMMAND=("${out[@]}")
+  }
+  # Whether PROMPT_COMMAND as an array is ours: dense, the line _ferma_begin first, the
+  # element _ferma_end last.
+  _ferma_array_ok() {
+    local idx=("${!PROMPT_COMMAND[@]}") n first
+    n=${#idx[@]}
+    first="${PROMPT_COMMAND[0]-}"
+    [[ $n -ge 2 && ${idx[n-1]} == $((n - 1)) && ( "$first" == "$_ferma_lb" || "$first" == "$_ferma_lb${_ferma_nl}"* ) && "${PROMPT_COMMAND[n-1]}" == "$_ferma_le" ]]
   }
   # The last line of PROMPT_COMMAND without bash-preexec (its last element, as an array).
   # Prompt commands added after the eval:
@@ -115,6 +137,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # run). bash-preexec loaded after the eval: its hooks from here on.
   _ferma_end() {
     local code=$? pc="${PROMPT_COMMAND-}"
+    # Once a prompt: called again after our own last line (our word in the middle of a line of
+    # others) while PROMPT_COMMAND starts with our first line, it is not the end of the prompt
+    # commands. Without that line it puts PROMPT_COMMAND back in order.
+    if [[ -z "${_ferma_in_prompt-}" && ( "${PROMPT_COMMAND[0]-}" == "$_ferma_lb" || "${PROMPT_COMMAND[0]-}" == "$_ferma_lb${_ferma_nl}"* ) ]]; then
+      _ferma_ret $code
+      return
+    fi
     _ferma_in_prompt=
     _ferma_done $code
     if [[ -n "${bash_preexec_imported-}" ]]; then
@@ -122,20 +151,19 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       _ferma_use_bp
       _ferma_a
     elif _ferma_runs_array; then
-      local last=$((${#PROMPT_COMMAND[@]} - 1))
-      if [[ $last -ge 1 && "${PROMPT_COMMAND[0]-}" == _ferma_begin && "${PROMPT_COMMAND[$last]-}" == _ferma_end ]]; then
+      if _ferma_array_ok; then
         _ferma_a
         _ferma_ready=1
       else
         _ferma_to_array
         _ferma_a
       fi
-    elif [[ "$pc" == "_ferma_begin${_ferma_nl}"* && "$pc" == *"${_ferma_nl}_ferma_end" ]]; then
+    elif [[ "$pc" == "$_ferma_lb${_ferma_nl}"* && "$pc" == *"${_ferma_nl}$_ferma_le" ]]; then
       _ferma_a
       _ferma_ready=1
     else
       _ferma_others "$pc"
-      PROMPT_COMMAND="_ferma_begin${_ferma_nl}${_ferma_left:+$_ferma_left${_ferma_nl}}_ferma_end"
+      PROMPT_COMMAND="$_ferma_lb${_ferma_nl}${_ferma_left:+$_ferma_left${_ferma_nl}}$_ferma_le"
       _ferma_a
     fi
     _ferma_ret $code
@@ -155,39 +183,40 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       done
       n=${#out[@]}
       if [[ $n -ge 1 && "${out[n-1]}" == "$bp" ]]; then
-        out[n-1]=_ferma_ps1
+        out[n-1]="$_ferma_lp"
         out+=("$bp")
       elif [[ $n -ge 1 && "${out[n-1]}" == *"${_ferma_nl}$bp" ]]; then
         out[n-1]="${out[n-1]%"${_ferma_nl}$bp"}"
-        out+=(_ferma_ps1 "$bp")
+        out+=("$_ferma_lp" "$bp")
       else
-        out+=(_ferma_ps1)
+        out+=("$_ferma_lp")
       fi
       PROMPT_COMMAND=("${out[@]}")
       return 0
     fi
     _ferma_others "${PROMPT_COMMAND-}"
     if [[ "$_ferma_left" == "$bp" ]]; then
-      PROMPT_COMMAND="_ferma_ps1${_ferma_nl}$bp"
+      PROMPT_COMMAND="$_ferma_lp${_ferma_nl}$bp"
     elif [[ "$_ferma_left" == *"${_ferma_nl}$bp" ]]; then
-      PROMPT_COMMAND="${_ferma_left%"${_ferma_nl}$bp"}${_ferma_nl}_ferma_ps1${_ferma_nl}$bp"
+      PROMPT_COMMAND="${_ferma_left%"${_ferma_nl}$bp"}${_ferma_nl}$_ferma_lp${_ferma_nl}$bp"
     else
-      PROMPT_COMMAND="${_ferma_left:+$_ferma_left${_ferma_nl}}_ferma_ps1"
+      PROMPT_COMMAND="${_ferma_left:+$_ferma_left${_ferma_nl}}$_ferma_lp"
     fi
   }
   # Whether _ferma_ps1 runs last, or right before the last command of bash-preexec.
   _ferma_ps1_last() {
     local pc bp=__bp_interactive_mode
     if _ferma_runs_array; then
-      local n=${#PROMPT_COMMAND[@]}
-      pc="${PROMPT_COMMAND[n-1]-}"
+      local idx=("${!PROMPT_COMMAND[@]}") n
+      n=${#idx[@]}
+      pc="${PROMPT_COMMAND[${idx[n-1]}]-}"
       if [[ "$pc" == "$bp" && $n -ge 2 ]]; then
-        pc="${PROMPT_COMMAND[n-2]-}${_ferma_nl}$bp"
+        pc="${PROMPT_COMMAND[${idx[n-2]}]-}${_ferma_nl}$bp"
       fi
     else
       pc="${PROMPT_COMMAND-}"
     fi
-    [[ "$pc" == *"${_ferma_nl}_ferma_ps1" || "$pc" == _ferma_ps1 || "$pc" == *"${_ferma_nl}_ferma_ps1${_ferma_nl}$bp" || "$pc" == "_ferma_ps1${_ferma_nl}$bp" ]]
+    [[ "$pc" == *"${_ferma_nl}$_ferma_lp" || "$pc" == "$_ferma_lp" || "$pc" == *"${_ferma_nl}$_ferma_lp${_ferma_nl}$bp" || "$pc" == "$_ferma_lp${_ferma_nl}$bp" ]]
   }
   # The last command of PROMPT_COMMAND with bash-preexec (or the one before its own last one).
   _ferma_ps1() {
@@ -214,7 +243,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 ]]; then
       return 0
     fi
-    if [[ "${BASH_COMMAND-}" == _ferma_begin || -n "${_ferma_in_prompt-}" || "${FUNCNAME[1]-}" == _ferma_* ]]; then
+    if [[ "${BASH_COMMAND-}" == _ferma_* || -n "${_ferma_in_prompt-}" || "${FUNCNAME[1]-}" == _ferma_* ]]; then
       return 0
     fi
     _ferma_preexec
@@ -236,7 +265,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     local e
     for e in "${PROMPT_COMMAND[@]}"; do
       case "${_ferma_nl}$e${_ferma_nl}" in
-        *"${_ferma_nl}_ferma_ps1${_ferma_nl}"*)
+        *"${_ferma_nl}$_ferma_lp${_ferma_nl}"*)
           _ferma_a
           return 0
           ;;
@@ -269,7 +298,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     if [[ -n "${_ferma_array-}" ]]; then
       _ferma_to_array
     else
-      PROMPT_COMMAND="_ferma_begin${_ferma_nl}${PROMPT_COMMAND:+$PROMPT_COMMAND${_ferma_nl}}_ferma_end"
+      PROMPT_COMMAND="$_ferma_lb${_ferma_nl}${PROMPT_COMMAND:+$PROMPT_COMMAND${_ferma_nl}}$_ferma_le"
     fi
   fi
 fi

@@ -205,7 +205,7 @@ line to its startup file:
 ```sh
 eval "$(fermactl shell-integration bash)"     # ~/.bashrc
 eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, when shell_integration = false
-fermactl shell-integration fish | source      # ~/.config/fish/config.fish; does nothing in fish 4
+fermactl shell-integration fish | source      # ~/.config/fish/config.fish; does nothing in fish 4 without no-mark-prompt
 ```
 
 The tooltip of a bar: "Done · 0.4 s", "Exit code 2 · 12.3 s", for a running command "Running · 1 min 01 s", how long

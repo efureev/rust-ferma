@@ -21,6 +21,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - bash 5.1 and later with `PROMPT_COMMAND` as an array: commands are marked, not prompts only; an element added to the
   array after the integration line no longer turns an empty line and Ctrl+C into "failed commands". With bash-preexec
   and starship (or another command that sets PS1) in bash 5.1 and later prompts get their mark again.
+- bash with an ERR trap: after a failed command it no longer goes off again at every prompt, and an empty line is no
+  longer marked as a failed command.
 
 ## [0.1.9] — 2026-12-09
 

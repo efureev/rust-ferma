@@ -40,11 +40,12 @@ Ferma runs on Macs with Apple Silicon and macOS 14 or newer.
 
 1. Download `Ferma-<version>.zip` from the [latest release](https://github.com/efureev/rust-ferma/releases/latest).
 2. Unzip it, move `Ferma.app` to Applications and open it. The app is signed with a Developer ID and notarized by
-   Apple, so it opens without a warning. To check the archive, put the `.sha256` file of the release next to it and run
+   Apple: macOS asks once whether to open an app downloaded from the internet, with no warning about an unknown
+   developer. To check the archive, put the `.sha256` file of the release next to it and run
    `shasum -a 256 -c Ferma-<version>.zip.sha256`.
 3. `fermactl` (sessions from the command line, agent hooks, the bash line of command marks) is inside the app. In the
    tabs of Ferma it is found by name (versions after 0.1.9). To call it from other terminals, or in 0.1.9, add this
-   line to `~/.zshrc`:
+   line to `~/.zshrc` (for bash, to `~/.bashrc`):
 
    ```sh
    export PATH="$PATH:/Applications/Ferma.app/Contents/MacOS"

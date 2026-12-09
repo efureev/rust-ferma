@@ -206,7 +206,7 @@ bash, для fish 3 (или fish 4.0.6 и новее с `no-mark-prompt`) или
 ```sh
 eval "$(fermactl shell-integration bash)"     # ~/.bashrc
 eval "$(fermactl shell-integration zsh)"      # ~/.zshrc, если shell_integration = false
-fermactl shell-integration fish | source      # ~/.config/fish/config.fish; в fish 4 строка ничего не делает
+fermactl shell-integration fish | source      # ~/.config/fish/config.fish; в fish 4 без no-mark-prompt ничего не делает
 ```
 
 Подсказка на полоске: «Done · 0.4 s», «Exit code 2 · 12.3 s», у идущей команды — «Running · 1 min 01 s», сколько она
