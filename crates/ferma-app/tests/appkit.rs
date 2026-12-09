@@ -234,6 +234,16 @@ const SCENARIOS: &[Scenario] = &[
         steps: enter_before_the_first_match_goes_to_it,
     },
     Scenario {
+        name: "the_session_line_shows_the_folder_the_branch_and_the_commands",
+        config: "",
+        steps: the_session_line_shows_the_folder_the_branch_and_the_commands,
+    },
+    Scenario {
+        name: "the_session_line_can_be_turned_off",
+        config: "status_line = false\n",
+        steps: the_session_line_can_be_turned_off,
+    },
+    Scenario {
         name: "typing_in_the_find_bar_stays_in_the_bar",
         // BASE follows: the shell is set here, and the table [x] takes BASE's `command`, which
         // would otherwise land in [keys].
@@ -1784,6 +1794,96 @@ fn a_drag_released_over_the_find_bar_ends_where_it_began() -> Vec<Step> {
         pause(300),
         act("Enter to cat", || press("enter")),
         until("the program got the press and the release", || screen().iter().any(|r| r.matches("^[[M").count() >= 2)),
+    ]
+}
+
+/// FR-WIN-6: the session line's two sides as the window shows them.
+fn line() -> (String, String) {
+    shown().first().and_then(|w| w.line.clone()).unwrap_or_default()
+}
+
+fn the_session_line_shows_the_folder_the_branch_and_the_commands() -> Vec<Step> {
+    // FR-WIN-6: the folder and its git branch after a prompt, the command running with its
+    // time and then how it ended, as the shell's marks tell them (here printed by printf, as
+    // a shell with integration does). The running time changes the line's layer, not the
+    // frame. A click on the folder shows it in Finder; nothing of it reaches the program.
+    fn home() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+    }
+    vec![
+        until("the shell", prompt),
+        act("a repository on branch feat/line, cd into it, a prompt", || {
+            let repo = home().join("proj-line");
+            std::fs::create_dir_all(repo.join(".git")).unwrap();
+            std::fs::create_dir_all(repo.join("sub")).unwrap();
+            std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/line\n").unwrap();
+            type_text("cd ~/proj-line/sub; printf '\\033]133;A\\007'\n");
+        }),
+        // At once: fermad tells the window at the prompt, not at its next news.
+        Step::Until(
+            "the folder and the branch".into(),
+            Box::new(|| line().0 == " ~/proj-line/sub   ⎇ feat/line"),
+            Duration::from_secs(2),
+        ),
+        check("the line's layers sit under the grid, the folder on the left", || {
+            let w = &shown()[0];
+            let Some(l) = w.line_frames[0] else { return false };
+            let grid_bottom = w.grid.1 + w.screen.len() as f32 * w.cell.1;
+            // From the bottom (an unflipped layer) or the top: either way below the grid.
+            let top_from_top = if l.1 < w.frame.1 / 2.0 { w.frame.1 - l.1 - l.3 } else { l.1 };
+            top_from_top >= grid_bottom && l.0 < w.grid.0 + 1.0
+        }),
+        act("a command that runs 6 s, then fails with 3", || {
+            type_text("printf '\\033]133;C\\007'; sleep 6; printf '\\033]133;D;3\\007\\033]133;A\\007'\n");
+        }),
+        until("it runs, by its name", || line().1.starts_with("● sleep")),
+        until("its time after 3 s", || line().1 == "● sleep 3 s "),
+        act("frames so far", || FRAMES_AT.with(|f| f.set(shown()[0].frames))),
+        until("a second later", || line().1 == "● sleep 4 s "),
+        check("the time drew no frame", || FRAMES_AT.with(|f| f.get()) == shown()[0].frames),
+        Step::Until(
+            "how it ended".into(),
+            Box::new(|| line().1 == "✗ 3 sleep 6.0 s " || line().1 == "✗ 3 sleep 6.1 s "),
+            Duration::from_secs(4),
+        ),
+        act("a click on the folder", || {
+            let w = &shown()[0];
+            let (a, b) = w.line_path.unwrap();
+            let h = w.line_frames[0].unwrap().3;
+            click(wid(), (a + b) / 2.0, w.frame.1 - h / 2.0, 1);
+        }),
+        until("Finder shows it", || {
+            let want = home().join("proj-line/sub");
+            app::OPENED.lock().unwrap().iter().any(|a| {
+                a.len() == 4
+                    && a[1] == "-a"
+                    && a[2] == "Finder"
+                    && std::fs::canonicalize(&a[3]).ok() == std::fs::canonicalize(&want).ok()
+            })
+        }),
+        act("Copy Path from its menu", || {
+            app::with_window(wid(), |a| a.copy_line_folder());
+        }),
+        until("the folder on the pasteboard", || {
+            clipboard().is_some_and(|t| {
+                std::fs::canonicalize(t).ok() == std::fs::canonicalize(home().join("proj-line/sub")).ok()
+            })
+        }),
+    ]
+}
+
+thread_local! {
+    static FRAMES_AT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn the_session_line_can_be_turned_off() -> Vec<Step> {
+    // FR-WIN-6: status_line = false: no line, and its rows go to the grid.
+    vec![
+        until("the shell", prompt),
+        check("no line", || {
+            let w = &shown()[0];
+            w.line.is_none() && w.line_frames == [None, None]
+        }),
     ]
 }
 

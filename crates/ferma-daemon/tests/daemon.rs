@@ -677,6 +677,49 @@ fn a_command_tells_its_exit_code_and_how_long_it_ran() {
 }
 
 #[test]
+fn a_session_tells_its_branch_the_command_running_and_how_the_last_one_ended() {
+    // FR-WIN-6: what the session line shows, from the shell's marks: the git branch of the
+    // folder at a prompt, a command running and its time, then its exit code and how long it
+    // took. Without job control (sh -c) the command's process has no group of its own: its
+    // name stays unknown, the rest is told.
+    let d = Daemon::start(&[]);
+    let repo = std::env::temp_dir().join(format!("ferma-line-{}", rand()));
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/line\n").unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = format!(
+        "cd '{}/sub'; printf '\\033]133;A\\007$ x\\n\\033]133;C\\007'; sleep 2; \
+         printf '\\033]133;D;3\\007\\033]133;A\\007$ '; sleep 60",
+        repo.display()
+    );
+    let id = new_session(&mut c, &["sh", "-c", &script]);
+    let info = |c: &mut Conn| -> (String, String, Option<u32>, i32, Option<u32>) {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                let s = l.sessions().map(Result::unwrap).find(|s| s.id == id).expect("the session");
+                return (s.cwd.to_string(), s.branch.to_string(), s.running_ms, s.last_exit, s.last_ms);
+            }
+        }
+    };
+    let mut seen = info(&mut c);
+    wait_for("the branch and a command running", Duration::from_secs(5), || {
+        seen = info(&mut c);
+        seen.1 == "feat/line" && seen.2.is_some()
+    });
+    assert!(seen.0.ends_with("/sub"), "{}", seen.0);
+    assert_eq!(seen.4, None, "nothing has ended yet");
+    wait_for("how it ended", Duration::from_secs(10), || {
+        seen = info(&mut c);
+        seen.4.is_some()
+    });
+    assert_eq!((seen.2, seen.3), (None, 3), "none runs; the last one failed with 3");
+    assert!((1800..4000).contains(&seen.4.unwrap()), "{:?} ms", seen.4);
+    let _ = std::fs::remove_dir_all(&repo);
+}
+
+#[test]
 fn bash_marks_only_the_commands_that_ran() {
     // Review: bash printed D at every prompt, so an empty line and Ctrl+C after `false` came
     // out as failed commands of their own.
