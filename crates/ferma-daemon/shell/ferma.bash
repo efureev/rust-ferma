@@ -83,8 +83,18 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   if (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
     _ferma_arrays=1
   fi
+  # Whether PROMPT_COMMAND is an array: without a subshell in bash 5.1 and later, where it
+  # is asked at every prompt (a sparse one without element 0 is asked the slow way).
   _ferma_is_array() {
+    if [[ -n "${_ferma_arrays-}" && -n "${PROMPT_COMMAND+x}" ]]; then
+      [[ "${PROMPT_COMMAND@a}" == *a* ]]
+      return
+    fi
     [[ "$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]
+  }
+  # Whether bash runs PROMPT_COMMAND as an array: bash 5.1 and later, with an array.
+  _ferma_runs_array() {
+    [[ -n "${_ferma_arrays-}" ]] && _ferma_is_array
   }
   # PROMPT_COMMAND as an array: _ferma_begin first, _ferma_end last, the elements of others
   # between them without our lines.
@@ -99,16 +109,6 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     out+=(_ferma_end)
     PROMPT_COMMAND=("${out[@]}")
   }
-  # Our elements of a PROMPT_COMMAND array go once bash-preexec tells the commands.
-  _ferma_drop_ends() {
-    local e out=()
-    for e in "${PROMPT_COMMAND[@]}"; do
-      if [[ "$e" != _ferma_begin && "$e" != _ferma_end ]]; then
-        out+=("$e")
-      fi
-    done
-    PROMPT_COMMAND=("${out[@]}")
-  }
   # The last line of PROMPT_COMMAND without bash-preexec (its last element, as an array).
   # Prompt commands added after the eval:
   # ours go to the ends again, and this prompt starts no command (the ones after this still
@@ -118,15 +118,12 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     _ferma_in_prompt=
     _ferma_done $code
     if [[ -n "${bash_preexec_imported-}" ]]; then
-      if [[ -n "${_ferma_arrays-}" ]] && _ferma_is_array; then
-        _ferma_drop_ends
-      fi
       _ferma_with_ps1
       _ferma_use_bp
       _ferma_a
-    elif [[ -n "${_ferma_arrays-}" ]] && _ferma_is_array; then
+    elif _ferma_runs_array; then
       local last=$((${#PROMPT_COMMAND[@]} - 1))
-      if [[ $last -ge 1 && "${PROMPT_COMMAND[0]}" == _ferma_begin && "${PROMPT_COMMAND[$last]}" == _ferma_end ]]; then
+      if [[ $last -ge 1 && "${PROMPT_COMMAND[0]-}" == _ferma_begin && "${PROMPT_COMMAND[$last]-}" == _ferma_end ]]; then
         _ferma_a
         _ferma_ready=1
       else
@@ -143,11 +140,33 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     fi
     _ferma_ret $code
   }
-  # PROMPT_COMMAND of others with the line _ferma_ps1 last, or before the last line of
-  # bash-preexec: what runs after that is a command typed to it.
+  # PROMPT_COMMAND of others with _ferma_ps1 last, or before the last command of
+  # bash-preexec: what runs after that is a command typed to it. As an array (bash-preexec
+  # makes one in bash 5.1 and later) _ferma_ps1 is an element of its own: every element runs.
   _ferma_with_ps1() {
-    _ferma_others "${PROMPT_COMMAND-}"
     local bp=__bp_interactive_mode
+    if _ferma_runs_array; then
+      local e out=() n
+      for e in "${PROMPT_COMMAND[@]}"; do
+        _ferma_others "$e"
+        if [[ -n "$_ferma_left" ]]; then
+          out+=("$_ferma_left")
+        fi
+      done
+      n=${#out[@]}
+      if [[ $n -ge 1 && "${out[n-1]}" == "$bp" ]]; then
+        out[n-1]=_ferma_ps1
+        out+=("$bp")
+      elif [[ $n -ge 1 && "${out[n-1]}" == *"${_ferma_nl}$bp" ]]; then
+        out[n-1]="${out[n-1]%"${_ferma_nl}$bp"}"
+        out+=(_ferma_ps1 "$bp")
+      else
+        out+=(_ferma_ps1)
+      fi
+      PROMPT_COMMAND=("${out[@]}")
+      return 0
+    fi
+    _ferma_others "${PROMPT_COMMAND-}"
     if [[ "$_ferma_left" == "$bp" ]]; then
       PROMPT_COMMAND="_ferma_ps1${_ferma_nl}$bp"
     elif [[ "$_ferma_left" == *"${_ferma_nl}$bp" ]]; then
@@ -156,15 +175,27 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       PROMPT_COMMAND="${_ferma_left:+$_ferma_left${_ferma_nl}}_ferma_ps1"
     fi
   }
-  # The last line of PROMPT_COMMAND with bash-preexec (or the one before its own last line).
-  _ferma_ps1() {
-    local code=$? pc="${PROMPT_COMMAND-}"
-    if [[ "$pc" == *"${_ferma_nl}_ferma_ps1" || "$pc" == _ferma_ps1 || "$pc" == *"${_ferma_nl}_ferma_ps1${_ferma_nl}__bp_interactive_mode" || "$pc" == "_ferma_ps1${_ferma_nl}__bp_interactive_mode" ]]; then
-      _ferma_a
+  # Whether _ferma_ps1 runs last, or right before the last command of bash-preexec.
+  _ferma_ps1_last() {
+    local pc bp=__bp_interactive_mode
+    if _ferma_runs_array; then
+      local n=${#PROMPT_COMMAND[@]}
+      pc="${PROMPT_COMMAND[n-1]-}"
+      if [[ "$pc" == "$bp" && $n -ge 2 ]]; then
+        pc="${PROMPT_COMMAND[n-2]-}${_ferma_nl}$bp"
+      fi
     else
-      _ferma_with_ps1
-      _ferma_a
+      pc="${PROMPT_COMMAND-}"
     fi
+    [[ "$pc" == *"${_ferma_nl}_ferma_ps1" || "$pc" == _ferma_ps1 || "$pc" == *"${_ferma_nl}_ferma_ps1${_ferma_nl}$bp" || "$pc" == "_ferma_ps1${_ferma_nl}$bp" ]]
+  }
+  # The last command of PROMPT_COMMAND with bash-preexec (or the one before its own last one).
+  _ferma_ps1() {
+    local code=$?
+    if ! _ferma_ps1_last; then
+      _ferma_with_ps1
+    fi
+    _ferma_a
     _ferma_ret $code
   }
   _ferma_preexec() {
@@ -198,17 +229,21 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     _ferma_status=$?
     _ferma_done
     _ferma_ready=1
-    if [[ -z "${_ferma_array-}" ]]; then
-      case "${_ferma_nl}${PROMPT_COMMAND-}${_ferma_nl}" in
-        *"${_ferma_nl}_ferma_ps1${_ferma_nl}"*) ;;
-        *)
-          _ferma_with_ps1
+    if [[ -n "${_ferma_array-}" && -z "${_ferma_arrays-}" ]]; then
+      _ferma_a
+      return 0
+    fi
+    local e
+    for e in "${PROMPT_COMMAND[@]}"; do
+      case "${_ferma_nl}$e${_ferma_nl}" in
+        *"${_ferma_nl}_ferma_ps1${_ferma_nl}"*)
           _ferma_a
+          return 0
           ;;
       esac
-    else
-      _ferma_a
-    fi
+    done
+    _ferma_with_ps1
+    _ferma_a
   }
   _ferma_use_bp() {
     if [[ -n "${_ferma_bp-}" ]]; then
@@ -219,7 +254,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     preexec_functions+=(_ferma_preexec)
   }
   # PROMPT_COMMAND as an array: our elements at its ends in bash 5.1 and later. Older ones run
-  # its first element only, so there A only, in PS1; with bash-preexec too.
+  # its first element only, so there A only, in PS1, with bash-preexec or without.
   if _ferma_is_array; then
     _ferma_array=1
   fi

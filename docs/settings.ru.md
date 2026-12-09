@@ -200,7 +200,7 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 zsh новой вкладки получает метки сам и как обычно читает ваши `.zshenv`, `.zprofile`, `.zshrc` и `.zlogin`
 (собственный старт Ferma для zsh лежит в `~/Library/Application Support/Ferma/shell-<версия>`).
 `shell_integration = false` (Settings → Shell) это выключает. fish 4 ставит метки сам, ничего добавлять не нужно. Для
-bash, для fish 3 (или fish 4 с `no-mark-prompt`) или для шелла на другой машине (ssh), где `fermactl` есть в PATH,
+bash, для fish 3 (или fish 4.0.6 и новее с `no-mark-prompt`) или для шелла на другой машине (ssh), где `fermactl` есть в PATH,
 добавьте одну строку в его файл запуска:
 
 ```sh
@@ -229,7 +229,8 @@ fermactl shell-integration fish | source      # ~/.config/fish/config.fish; в f
   промпты;
 - в bash со starship или другой командой, которая задаёт PS1 после нашей, один промпт может остаться без метки — тот,
   на котором устанавливается bash-preexec или после строки подключения дописали команду промпта; следующие
-  отмечаются;
+  отмечаются. Если команду промпта дописывают в файле запуска после строки подключения (так делает, например,
+  direnv), это первый промпт каждой новой вкладки: первая команда в ней остаётся без итога;
 - тема zsh, которая очищает `precmd_functions`, убирает и метки; `ZDOTDIR`, заданный в `/etc/zshenv`, отключает
   метки zsh от Ferma. В обоих случаях помогает строка для zsh в конце своего `.zshrc`.
 

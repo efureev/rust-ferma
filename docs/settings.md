@@ -199,7 +199,7 @@ command ran.
 zsh of a new tab gets the marks by itself and reads your own `.zshenv`, `.zprofile`, `.zshrc` and `.zlogin` as always
 (Ferma's own start for zsh is in `~/Library/Application Support/Ferma/shell-<version>`).
 `shell_integration = false` (Settings → Shell) turns that off. fish 4 marks by itself: nothing to add. For bash, for
-fish 3 (or fish 4 with `no-mark-prompt`), or for a shell on another machine (ssh) with `fermactl` on its PATH, add one
+fish 3 (or fish 4.0.6 and later with `no-mark-prompt`), or for a shell on another machine (ssh) with `fermactl` on its PATH, add one
 line to its startup file:
 
 ```sh
@@ -227,7 +227,9 @@ Limits (in detail: [ADR-0016](adr/0016-shell-integration.md)):
 - in bash a command in a subshell, `( … )`, gets no bar; in bash before 5.1 with `PROMPT_COMMAND` as an array only the
   prompts are marked;
 - in bash with starship or another command that sets PS1 after ours, one prompt can stay unmarked: the one where
-  bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked;
+  bash-preexec installs itself or a prompt command was added after the integration line; the next ones are marked.
+  When the startup file adds a prompt command after the integration line (direnv does, for one), that is the first
+  prompt of every new tab: the first command there gets no result;
 - a zsh theme that empties `precmd_functions` takes the marks away too; a `ZDOTDIR` set in `/etc/zshenv` turns off
   Ferma's marks for zsh. Either way the zsh line at the end of your own `.zshrc` helps.
 

@@ -45,7 +45,8 @@ reach rows in the warm and cold tiers, survive a hand-over to a new `fermad` (FR
 - **fish 4** marks by itself: A with `click_events=1`, C with `cmdline_url=…`, D with the code, ST at the end. The core
   reads only the first letter, so the parameters are no trouble. The fish script (`fermactl shell-integration fish`)
   then stays quiet, or every command would be marked twice, and works only in fish 3 or with fish's marks turned off
-  (`no-mark-prompt`): hooks `fish_prompt`, `fish_preexec`, `fish_postexec`.
+  (`no-mark-prompt`, there from fish 4.0.6; in 4.0.0–4.0.5 fish's marks cannot be turned off): hooks `fish_prompt`,
+  `fish_preexec`, `fish_postexec`.
 - **bash** adds the marks by hand (`fermactl shell-integration bash`). bash has no hook before a
   command (3.2 of macOS), so C comes from the hooks of bash-preexec when it is loaded (before the eval, or after it
   from the first prompt on; our line goes into its `PROMPT_COMMAND` from our precmd function, after it installed
@@ -72,7 +73,10 @@ script again. In bash a command in a subshell of its own, `( … )`, gets no mar
 key bound with `bind -x` looks like a command to the trap (bash 4 tells it by `READLINE_POINT`): the empty line
 after such a key gets a mark. On a prompt where ours is not the last prompt
 command yet (bash-preexec installing itself, before the eval or after it; a prompt command added after the eval), one
-that runs after ours and sets PS1 (starship) takes A out of it: that prompt stays unmarked, the next ones are marked. In a `PROMPT_COMMAND` array
+that runs after ours and sets PS1 (starship) takes A out of it: that prompt stays unmarked, the next ones are marked. On
+the prompt where ours go back to the ends no command is marked: the commands of others still run after our last one,
+and the trap could not tell them from a typed one. When the startup file adds a prompt command after the integration
+line (direnv), that is the first prompt of every tab. In a `PROMPT_COMMAND` array
 (bash 5.1 and later run all its elements) our commands are the first and the last element, those of others stay
 between them; an element added after the eval puts ours back at the ends, as a line does. bash before 5.1 runs the
 first element of an array only, so there prompts only are marked with an array. Checked on bash 3.2 (the one of
