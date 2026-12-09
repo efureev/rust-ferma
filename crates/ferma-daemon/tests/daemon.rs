@@ -1704,6 +1704,64 @@ fn bash_marks_with_starship_1_18_after_us_a_ps1_made_read_only_below_and_a_space
 }
 
 #[test]
+fn bash_marks_with_set_t_and_old_starship_and_keeps_a_read_only_ps1_off_the_lines_before_the_prompt() {
+    // FR-HIS-8, ADR-0016 (review): starship 1.27 and older runs our prompt commands from its
+    // starship_precmd; our last line there ended the prompt, and under set -T the commands left
+    // in starship_precmd looked typed: C before every prompt, an empty line and Ctrl+C failed.
+    // With a read-only PS1 the integration wrote A at once, and the line the startup file
+    // printed next became a prompt; with PROMPT_COMMAND read-only and unset as well, bash 3.2
+    // did not see it so and said "readonly variable".
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        let rc = format!("set -T\nPS1='$ '\neval \"$(cat SCRIPT)\"\n{STARSHIP_OLD}\n");
+        let (text, rows) = bash_rows_in(bash, &rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r.trim_start_matches('S') == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
+        // The empty line and the line with Ctrl+C: prompts, not commands.
+        let empty = rows
+            .iter()
+            .filter(|(r, _)| matches!(r.trim_start_matches('S'), "$" | "$ ^C"))
+            .map(|r| r.1)
+            .collect::<Vec<_>>();
+        assert!(empty.len() >= 2 && empty.iter().all(|f| *f == p), "{bash}\n{text}\n{rows:?}");
+    }
+    for bash in &bashes {
+        for both in [false, true] {
+            let d = Daemon::start(&[]);
+            let path = d.dir.join("bashrc");
+            let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+            let ro = if both { "readonly PS1 PROMPT_COMMAND" } else { "readonly PS1" };
+            std::fs::write(&path, format!("PS1='$ '; {ro}\neval \"$(cat {script})\"\necho Welcome-line\n")).unwrap();
+            let mut c = d.conn(ClientKind::Ctl);
+            let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+            let mut v = d.conn(ClientKind::Attach);
+            v.send(&Msg::Attach { session: id, cols: 60, rows: 30 }).unwrap();
+            let mut m = Mirror::default();
+            screen_until(&mut v, &mut m, "$");
+            c.send(&Msg::Input { session: id, bytes: b"false\r" }).unwrap();
+            c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+            let text = screen_until(&mut v, &mut m, "\nend");
+            assert!(!text.contains("readonly"), "{bash} {ro}\n{text}");
+            let welcome = (0..m.rows).find(|&y| m.row_text(y).starts_with("Welcome-line")).unwrap();
+            assert_eq!(
+                m.row_flags(welcome).intersection(ferma_core::RowFlags::MARKS),
+                ferma_core::RowFlags::from_raw(0),
+                "{bash} {ro}"
+            );
+            let row = (0..m.rows).find(|&y| m.row_text(y).starts_with("$ false")).unwrap();
+            let want = if both { ferma_core::RowFlags::from_raw(0) } else { p.union(done).union(failed) };
+            if !both {
+                prompts_until(&mut v, &mut m, 3);
+            }
+            assert_eq!(m.row_flags(row).intersection(ferma_core::RowFlags::MARKS), want, "{bash} {ro}\n{text}");
+        }
+    }
+}
+
+#[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
     // ran our prompt command twice; a precmd function of bash-preexec added later (starship)
