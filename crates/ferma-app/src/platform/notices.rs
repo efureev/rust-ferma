@@ -69,9 +69,12 @@ struct Card {
     banner: Banner,
     layer: Retained<CALayer>,
     hover: Retained<CALayer>,
+    spinner: Option<Retained<CALayer>>,
     geo: Option<Geo>,
     job: u64,
     leaving: bool,
+    /// When it began to leave.
+    left_at: Option<std::time::Instant>,
     /// Where it is in points from the top left (before a back card's scale).
     frame: CGRect,
     shown: bool,
@@ -89,8 +92,11 @@ pub struct Notices {
     pub press: bool,
     hovered: Option<(usize, Option<Hit>)>,
     dim: Option<Retained<CALayer>>,
-    /// The look the cards were drawn in: another one (a theme, the appearance) draws them again.
-    look: Option<(bool, [Rgba; 10])>,
+    /// The parent layer's y goes down (its sublayers' too).
+    flipped: bool,
+    /// The look the cards were drawn in: another one (a theme, the appearance, the pixels of a
+    /// point) draws them again.
+    look: Option<(bool, [Rgba; 10], u64)>,
 }
 
 /// What `drawn` asks the window for: a card that goes by itself, after this long.
@@ -115,6 +121,19 @@ fn icon_of(kind: Kind) -> NoticeIcon {
 fn capital(s: &str) -> String {
     let mut cs = s.chars();
     cs.next().map_or(String::new(), |c| c.to_uppercase().chain(cs).collect())
+}
+
+/// The title of a message that brings none of its own.
+fn generic(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Error => "Something went wrong",
+        Kind::Warning => "Needs attention",
+        Kind::Security => "For your safety",
+        Kind::Offer => "Something new",
+        Kind::Progress => "Working on it",
+        Kind::Done => "Done",
+        Kind::Info => "For your information",
+    }
 }
 
 /// A card that stops all: without fermad nothing can be done.
@@ -175,14 +194,22 @@ impl Notices {
     /// The cards follow the messages `visible` (front first) of version `version`: new ones
     /// are drawn on a thread of their own and come in when drawn (`drawn`); gone ones leave.
     /// `draw` starts the drawing of a card: (job, spec).
-    pub fn sync(&mut self, visible: &[&Banner], version: u64, place: &Place, draw: &mut dyn FnMut(u64, NoticeSpec)) {
+    pub fn sync(
+        &mut self,
+        visible: &[&Banner],
+        version: u64,
+        place: &Place,
+        draw: &mut dyn FnMut(u64, NoticeSpec),
+    ) -> Option<Lasts> {
         self.seen = Some(version);
+        let front_before = self.front().map(|c| c.banner.clone());
+        self.flipped = place.flipped;
         // Another look (theme, appearance): every card is drawn again.
         let mut ten = [place.card; 10];
         ten[1] = place.title;
         ten[2] = place.text;
         ten[3..].copy_from_slice(&place.colors);
-        let look = (place.dark, ten);
+        let look = (place.dark, ten, place.scale.to_bits());
         if self.look != Some(look) {
             self.look = Some(look);
             for c in &mut self.cards {
@@ -194,6 +221,7 @@ impl Notices {
         for c in &mut self.cards {
             if !c.leaving && !visible.contains(&&c.banner) {
                 c.leaving = true;
+                c.left_at = Some(std::time::Instant::now());
                 leave(c, place);
             }
         }
@@ -220,6 +248,8 @@ impl Notices {
                 banner: (*b).clone(),
                 layer,
                 hover,
+                spinner: None,
+                left_at: None,
                 geo: None,
                 job: self.jobs,
                 leaving: false,
@@ -227,11 +257,18 @@ impl Notices {
                 shown: false,
             });
             let width = if stops_all(b) { WIDE } else { WIDTH }.min((place.width - 2.0 * MARGIN).max(200.0));
+            // A long message that says no "what happened" first: a title of its kind, the
+            // message under it, whole.
+            let (title, body) = if b.text.is_empty() && b.title.chars().count() > 60 {
+                (generic(b.kind).to_string(), b.title.clone())
+            } else {
+                (b.title.clone(), b.text.clone())
+            };
             draw(
                 self.jobs,
                 NoticeSpec {
-                    title: b.title.clone(),
-                    body: capital(&b.text),
+                    title: capital(&title),
+                    body: capital(&body),
                     icon: icon_of(b.kind),
                     status: place.colors[b.kind as usize],
                     dark: place.dark,
@@ -249,8 +286,25 @@ impl Notices {
         // Those leaving stay at the end until they are gone.
         order.extend(self.cards.drain(..).filter(|c| c.leaving));
         self.cards = order;
+        // The light of a button goes with the pointer's next move; the cards may have moved.
+        for c in &self.cards {
+            still(|| c.hover.setHidden(true));
+        }
         self.hovered = None;
         self.place(place, true);
+        // Another card in front, already drawn, that goes by itself: its time starts now.
+        let front = self.front().filter(|c| c.geo.is_some())?;
+        let after = front.banner.kind.lasts()?;
+        (front_before.as_ref() != Some(&front.banner)).then(|| Lasts { banner: front.banner.clone(), after })
+    }
+
+    fn front(&self) -> Option<&Card> {
+        self.cards.iter().find(|c| !c.leaving)
+    }
+
+    /// The card in front stops all (fermad gone): no close button, Cmd+. leaves it.
+    pub fn front_stops_all(&self) -> bool {
+        self.front().is_some_and(|c| stops_all(&c.banner))
     }
 
     /// A card's picture is ready: it comes in. Returns the card in front when it goes by
@@ -287,8 +341,12 @@ impl Notices {
             c.layer.setShadowRadius(16.0);
             c.layer.setShadowOffset(CGSize::new(0.0, if place.flipped { 6.0 } else { -6.0 }));
         });
-        // In the card's own space y goes up: a rect from its top turns over.
-        let up = |r: CGRect| CGRect::new(CGPoint::new(r.origin.x, h - r.origin.y - r.size.height), r.size);
+        // A rect from the card's top in its own space: the card's y runs as its parent's (the
+        // Metal layer of the view is flipped: y down, and so are its sublayers).
+        let flipped = place.flipped;
+        let up = |r: CGRect| {
+            if flipped { r } else { CGRect::new(CGPoint::new(r.origin.x, h - r.origin.y - r.size.height), r.size) }
+        };
         if let Some(img) = spinner {
             let s = CALayer::new();
             still(|| {
@@ -299,6 +357,7 @@ impl Notices {
                 s.setFrame(up(pic.icon));
                 c.layer.addSublayer(&s);
             });
+            c.spinner = Some(s.clone());
             if !place.reduce_motion {
                 let spin = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("transform.rotation.z")));
                 let by = number(if place.flipped { 2.0 } else { -2.0 } * std::f64::consts::PI);
@@ -317,7 +376,7 @@ impl Notices {
             still(|| {
                 line.setAnchorPoint(CGPoint::new(0.0, 0.5));
                 line.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(full, 2.0)));
-                line.setPosition(CGPoint::new(14.0, 1.5));
+                line.setPosition(CGPoint::new(14.0, if flipped { h - 1.5 } else { 1.5 }));
                 line.setCornerRadius(1.0);
                 let tint = if place.dark { color(1.0, 1.0, 1.0, 0.28) } else { color(0.0, 0.0, 0.0, 0.18) };
                 line.setBackgroundColor(Some(&tint));
@@ -419,13 +478,15 @@ impl Notices {
         moving(0.25, || d.setOpacity(if on { 1.0 } else { 0.0 }));
     }
 
-    /// Cards that have left are taken away (after their animation).
+    /// Cards that have left are taken away, once their animation has run.
     pub fn reap(&mut self) {
+        let done = |c: &Card| c.left_at.is_some_and(|t| t.elapsed() >= std::time::Duration::from_millis(240));
         self.cards.retain(|c| {
-            if c.leaving {
+            if c.leaving && done(c) {
                 still(|| c.layer.removeFromSuperlayer());
+                return false;
             }
-            !c.leaving
+            true
         });
     }
 
@@ -477,7 +538,11 @@ impl Notices {
                 Hit::Close => g.close.unwrap(),
                 Hit::Card => return false,
             };
-            let up = CGRect::new(CGPoint::new(r.origin.x, g.h - r.origin.y - r.size.height), r.size);
+            let up = if self.flipped {
+                r
+            } else {
+                CGRect::new(CGPoint::new(r.origin.x, g.h - r.origin.y - r.size.height), r.size)
+            };
             still(|| {
                 c.hover.setFrame(up);
                 c.hover.setCornerRadius(if h == Hit::Close { r.size.height / 2.0 } else { 7.0 });
@@ -490,6 +555,14 @@ impl Notices {
     /// The message of the card `i`.
     pub fn banner(&self, i: usize) -> Option<&Banner> {
         self.cards.get(i).map(|c| &c.banner)
+    }
+
+    /// For the tests: where Core Animation has the front card, the light of the button under the
+    /// pointer and the spinner, in the parent's points (its own geometry, flips and all).
+    pub fn rects(&self, parent: &CALayer) -> [Option<CGRect>; 3] {
+        let Some(c) = self.cards.iter().find(|c| !c.leaving && c.geo.is_some()) else { return [None; 3] };
+        let to = |l: &CALayer| l.convertRect_toLayer(l.bounds(), Some(parent));
+        [Some(to(&c.layer)), (!c.hover.isHidden()).then(|| to(&c.hover)), c.spinner.as_deref().map(to)]
     }
 
     /// For the tests: the buttons of the front card, label and centre in points from the top

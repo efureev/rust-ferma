@@ -448,8 +448,9 @@ impl Banners {
         };
         if cur.topic == b.topic || cur.topic == Topic::Info {
             self.shown = Some(b);
-        } else if b.topic == Topic::Connection {
-            // Without fermad nothing else can be done: it goes in front, the rest waits.
+        } else if b.topic == Topic::Connection || b.kind < cur.kind {
+            // Without fermad nothing else can be done: it goes in front, the rest waits; so
+            // does anything more important than the message in front (ADR-0019).
             if let Some(cur) = self.shown.replace(b) {
                 self.waiting.retain(|w| w.topic != cur.topic);
                 self.waiting.insert(0, cur);

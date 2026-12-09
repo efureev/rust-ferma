@@ -114,9 +114,12 @@ fn lines(text: &str, font: &CTFont, width: f64, max: usize) -> Vec<CFRetained<CT
             let last = out.len() + 1 == max && start + n < total;
             if last {
                 // The rest does not fit: this line ends in an ellipsis.
-                let mut shown: Vec<u16> = text.encode_utf16().skip(start as usize).take(n as usize).collect();
+                // By characters, not UTF-16 units: an emoji is never cut in half.
+                let units: Vec<u16> = text.encode_utf16().skip(start as usize).take(n as usize).collect();
+                let mut shown: Vec<char> =
+                    String::from_utf16_lossy(&units).chars().filter(|&c| c != '\u{fffd}').collect();
                 loop {
-                    let s = String::from_utf16_lossy(&shown);
+                    let s: String = shown.iter().collect();
                     let s = format!("{}…", s.trim_end());
                     if let Some(a) = attributed(&s, font) {
                         let line = CTLine::with_attributed_string(&a);
@@ -246,6 +249,10 @@ pub fn notice_picture(spec: &NoticeSpec) -> Option<NoticePicture> {
         let mut x = text_x;
         for (i, label) in labels.iter().enumerate() {
             let bw = (width_of(label) + 2.0 * BUTTON_PAD).ceil();
+            // A button that would go past the card is left out (the first one always shows).
+            if i > 0 && x + bw > w - PAD {
+                break;
+            }
             let r = rect(x, y, bw, BUTTON_H);
             let main = i == 0 && spec.primary;
             let ground = if main { rgb(spec.status, 1.0) } else { second };
@@ -377,9 +384,11 @@ pub fn spinner_picture(status: Rgba, size: f64, scale: f64) -> Option<CFRetained
     let col = rgb(status, 1.0);
     let m = size / 2.0;
     CGContext::begin_path(Some(c));
-    CGContext::add_arc(Some(c), m, m, 6.0 * size / 16.0, std::f64::consts::FRAC_PI_2, 0.0, 1);
+    // The ring of the Progress icon: radius 6 and a line of 2 points, around the middle of the
+    // icon's round (`draw_mark`), whatever the round's size.
+    CGContext::add_arc(Some(c), m, m, 6.0, std::f64::consts::FRAC_PI_2, 0.0, 1);
     CGContext::set_rgb_stroke_color(Some(c), col[0], col[1], col[2], 1.0);
-    CGContext::set_line_width(Some(c), 2.0 * size / 16.0);
+    CGContext::set_line_width(Some(c), 2.0);
     CGContext::set_line_cap(Some(c), CGLineCap::Round);
     CGContext::stroke_path(Some(c));
     CGBitmapContextCreateImage(Some(c))

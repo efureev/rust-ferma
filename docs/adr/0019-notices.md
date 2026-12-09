@@ -35,7 +35,8 @@ first in Ferma.
   lightness until a status stands out from the card by 3:1, the text of its button and of the message by 4.5:1, the
   title by 7:1. A theme of the user, an imported one, or colours of its own in `[colors]` get them made from the palette
   by the same rule (`notice_colors`).
-- **Keys and mouse.** Typing stays the program's: Esc does not close a card. Cmd+. closes the one in front; its × and
+- **Keys and mouse.** Typing stays the program's: no key, Esc neither, closes a card. Cmd+. closes the one in front,
+  except "fermad has stopped" (it has no ×: nothing can be done without fermad); its × and
   buttons are clicked. A press on a card, its drag and release, never reach the program.
 
 ## Numbers
@@ -45,11 +46,12 @@ A card's picture: 0.77–0.80 ms on the card's thread (release, 380×116 points 
 and goes draws no frame of the terminal (AppKit `a_message_is_a_card_that_draws_no_frame_and_goes_by_itself`). The
 `ferma` binary: 1,590,584 → 1,671,912 bytes (+79 KB, +5.1%; no new crate: Core Graphics, Core Text and Core Animation
 were in already); fermad, fermactl and ferma-update unchanged. Memory: a card's picture is its size in pixels × 4 bytes,
-about 350 KB at 2×; three at most.
+about 0.6–0.8 MB at 2× (380×125 points: 760,000 bytes); three at most.
 
 ## Limits
 
-- The debug snapshot (`FERMA_DEBUG_SNAPSHOT`) shows the cards without their shadows.
+- The debug snapshot (`FERMA_DEBUG_SNAPSHOT`) shows the cards without their shadows, and the back cards over the front
+  one (it does not follow their order in depth); the screen does.
 - A card does not stop its timer while the pointer is on it.
 
 ## Alternatives

@@ -95,7 +95,7 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 
 | Action | What it does |
 |---|---|
-| Cmd+. | Close the message in front |
+| Cmd+. | Close the message in front (not "fermad has stopped") |
 | Click its ×, its button | Close it, do what the button says |
 
 ## Session line

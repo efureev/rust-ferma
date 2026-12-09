@@ -129,6 +129,9 @@ pub struct Seen {
     pub line: Option<(String, String)>,
     pub line_frames: [Option<(f32, f32, f32, f32)>; 2],
     pub line_path: Option<(f32, f32)>,
+    /// ADR-0019: the front card, the light of the button under the pointer and the spinner,
+    /// as Core Animation places them (pixels, x and y from the top left of the view's layer).
+    pub notice_rects: [Option<(f32, f32, f32, f32)>; 3],
     /// FR-HIS-8: how far the view is scrolled back, the marks of commands on each row
     /// (RowFlags::MARKS bits) and the tooltip of the view.
     pub offset: usize,
@@ -229,6 +232,22 @@ pub fn seen() -> Vec<Seen> {
                         })
                     }),
                     line_path: a.line_path,
+                    notice_rects: a.layer.as_ref().map_or([None; 3], |l| {
+                        let s = f64::from(a.scale());
+                        let h = l.bounds().size.height;
+                        let flipped = l.isGeometryFlipped();
+                        a.notices.rects(l).map(|r| {
+                            r.map(|r| {
+                                let y = if flipped { r.origin.y } else { h - r.origin.y - r.size.height };
+                                (
+                                    (r.origin.x * s) as f32,
+                                    (y * s) as f32,
+                                    (r.size.width * s) as f32,
+                                    (r.size.height * s) as f32,
+                                )
+                            })
+                        })
+                    }),
                     chip: a.chip.as_ref().map(|c| {
                         let (x0, x1) = draw::chip_span(&a.layout, c);
                         (format!("{} {}", c.mark, c.text), x0, x1)
@@ -887,8 +906,6 @@ pub struct App {
     chip: Option<draw::Chip>,
     /// FR-VT-12: tabs whose mark flashes after a BEL.
     bell_flash: Vec<u32>,
-    /// A press on the message at the bottom: its drag and release are the message's too.
-    banner_press: bool,
     /// FR-HIS-6: a press on the find bar: its drag and release are the bar's too.
     find_press: bool,
     /// When the bell sound last played: a flood of BEL plays it at most once a second.
@@ -1026,7 +1043,6 @@ impl App {
             reconnecting: false,
             chip: None,
             bell_flash: Vec::new(),
-            banner_press: false,
             find_press: false,
             last_beep: None,
             frames: 0,
@@ -1334,6 +1350,10 @@ impl App {
             layer.setDrawableSize(CGSize { width: w as f64, height: h as f64 });
         }
         self.place_line();
+        // ADR-0019: the cards follow the edge of the window and the session line.
+        if let Some(place) = self.notice_place() {
+            self.notices.place(&place, false);
+        }
     }
 
     /// Tells fermad the grid size of the active session: when the window size
@@ -1371,6 +1391,8 @@ impl App {
         let scale = self.scale();
         self.renderer.set_font(&self.config.font, self.font_size, scale);
         self.resized();
+        // ADR-0019: the cards' pictures at the new pixels of a point.
+        self.notices_sync();
     }
 
     pub fn focus_changed(&mut self, focused: bool) {
@@ -1403,6 +1425,13 @@ impl App {
     pub fn say(&mut self, b: Banner) {
         self.banners.say(b);
         self.notices_sync();
+    }
+
+    /// For the AppKit tests: a message taken back, as the window would.
+    #[cfg(feature = "appkit-tests")]
+    pub fn unsay(&mut self, topic: draw::Topic) {
+        self.banners.clear(topic);
+        self.redraw(false);
     }
 
     /// Shows the cursor and starts blinking over (after a key, a focus change).
@@ -1535,8 +1564,7 @@ impl App {
             self.renderer.take_atlas_reset();
         }
         // No cursor over the message at the bottom: the row under it is not drawn.
-        let under_banner = self.banners.shown().is_some() && s.mirror.cursor.y + 1 >= self.layout.rows;
-        let cursor = if layered && !under_banner { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
+        let cursor = if layered { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
         let active = s.active;
         drop(guard);
         self.renderer.present(&layer);
@@ -1809,7 +1837,7 @@ impl App {
                 format!(
                     "The disk is full: {who} keeps its history in memory (up to {mb} MB, oldest rows dropped). Free some space, then try again."
                 ),
-                &[BannerAction::StorageSettings, BannerAction::RetryDisk],
+                &[BannerAction::RetryDisk, BannerAction::StorageSettings],
             ),
             Notice::HistoryDiskFailed => Banner::with(
                 draw::Topic::History,
@@ -1991,6 +2019,14 @@ impl App {
     /// A shortcut of [keys] runs its action; true when the key is taken (FR-CFG-5).
     /// Called before the menu sees the key, so a binding can replace a menu shortcut.
     pub fn key_binding(&mut self, e: &NSEvent) -> bool {
+        // ADR-0019: Cmd+. closes the message in front, before AppKit makes it Cancel.
+        let mods = modifier_flags(e);
+        let only_cmd = mods.contains(NSEventModifierFlags::Command)
+            && !mods
+                .intersects(NSEventModifierFlags::Shift | NSEventModifierFlags::Control | NSEventModifierFlags::Option);
+        if only_cmd && e.keyCode() == 47 && self.notice_cancel() {
+            return true;
+        }
         // Typing into a field (a tab's name, the find bar) is the field's: Shift+Enter steps,
         // Option+Backspace erases a word there, whatever [keys] gives the program.
         let in_bar = self.find.as_ref().is_some_and(|f| f.focused);
@@ -2055,10 +2091,6 @@ impl App {
                 _ => {}
             }
             return KeyOutcome::Handled;
-        }
-        // A message closes with any key, unless it offers something to do.
-        if self.banners.shown().is_some_and(|b| b.actions.is_empty()) {
-            self.banners.close();
         }
         if let Some(edit) = &mut self.renaming {
             match e.keyCode() {
@@ -2471,6 +2503,8 @@ impl App {
         self.theme = Theme::from_config(&self.config.resolved(dark));
         // fermad answers programs asking for colours (OSC 10/11/12) with the same theme.
         self.send(&Msg::Appearance { dark });
+        // ADR-0019: the cards in the colours of the new appearance.
+        self.notices_sync();
         if let Some(w) = &mut self.settings {
             w.system_dark = dark;
             w.show_values(&self.config);
@@ -2935,7 +2969,7 @@ impl App {
         let visible: Vec<Banner> = self.banners.visible().into_iter().cloned().collect();
         let refs: Vec<&Banner> = visible.iter().collect();
         let wid = self.wid;
-        self.notices.sync(&refs, self.banners.version(), &place, &mut |job, spec| {
+        let lasts = self.notices.sync(&refs, self.banners.version(), &place, &mut |job, spec| {
             super::notices::draw_off_main(spec, move |drawn| {
                 dispatch2::DispatchQueue::main()
                     .exec_async(move || later_window(wid, move |a| a.notice_drawn(job, drawn)));
@@ -2945,9 +2979,21 @@ impl App {
         if let Ok(t) = dispatch2::DispatchTime::try_from(Duration::from_millis(260)) {
             let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, |a| a.notices.reap()));
         }
-        // A new card in front restarts the timer of one that goes by itself (`notice_drawn`).
-        self.notices.timer = self.notices.timer.wrapping_add(1);
+        // A card come to the front that goes by itself: its time starts now.
+        if let Some(l) = lasts {
+            self.notice_time(l);
+        }
         self.write_snapshot();
+    }
+
+    /// The one timer: the card in front that goes by itself goes after its time.
+    fn notice_time(&mut self, l: super::notices::Lasts) {
+        self.notices.timer = self.notices.timer.wrapping_add(1);
+        let (tick, wid, banner) = (self.notices.timer, self.wid, l.banner);
+        if let Ok(t) = dispatch2::DispatchTime::try_from(l.after) {
+            let _ = dispatch2::DispatchQueue::main()
+                .after(t, move || later_window(wid, move |a| a.notice_timeout(tick, &banner)));
+        }
     }
 
     pub fn notice_drawn(
@@ -2960,13 +3006,7 @@ impl App {
     ) {
         let (Some((pic, spinner)), Some(place)) = (drawn, self.notice_place()) else { return };
         if let Some(l) = self.notices.drawn(job, pic, spinner, &place) {
-            // One timer: the card in front that goes by itself.
-            self.notices.timer = self.notices.timer.wrapping_add(1);
-            let (tick, wid, banner) = (self.notices.timer, self.wid, l.banner);
-            if let Ok(t) = dispatch2::DispatchTime::try_from(l.after) {
-                let _ = dispatch2::DispatchQueue::main()
-                    .after(t, move || later_window(wid, move |a| a.notice_timeout(tick, &banner)));
-            }
+            self.notice_time(l);
         }
         self.write_snapshot();
     }
@@ -2980,7 +3020,8 @@ impl App {
 
     /// Cmd+.: the message in front goes, when there is one; true when one went.
     pub fn notice_cancel(&mut self) -> bool {
-        let any = self.banners.shown().is_some();
+        // The card that stops all (fermad gone) has no close button: Cmd+. leaves it too.
+        let any = self.banners.shown().is_some() && !self.notices.front_stops_all();
         if any {
             self.notice_close_front();
         }
@@ -3009,6 +3050,8 @@ impl App {
             MouseKind::Move => {
                 let on = self.notices.hit(px, py).is_some();
                 let button = self.notices.hover(Some((px, py)));
+                // FERMA_DEBUG_SNAPSHOT: the light of a button changes no frame.
+                self.write_snapshot();
                 if on {
                     if button { NSCursor::pointingHandCursor() } else { NSCursor::arrowCursor() }.set();
                 }
@@ -3470,7 +3513,6 @@ impl App {
         }
         // A new press starts afresh, whatever became of the last one's release.
         if matches!(kind, MouseKind::Down | MouseKind::RightDown) {
-            self.banner_press = false;
             // A right press on the line opens a menu that keeps its release (FR-WIN-6).
             self.line_press = false;
             self.line_press_path = false;
@@ -3576,10 +3618,6 @@ impl App {
                 self.blink_restart();
                 self.redraw(false);
             }
-        }
-        if self.banner_press && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp) {
-            self.banner_press = kind == MouseKind::Drag;
-            return;
         }
         // A Cmd+click on a link is the terminal's, even when the program reads the mouse.
         if kind == MouseKind::Down {

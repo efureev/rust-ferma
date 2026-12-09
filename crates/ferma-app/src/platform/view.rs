@@ -49,13 +49,7 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
             let key_window = self.window().is_some_and(|w| w.isKeyWindow());
-            // ADR-0019: Cmd+. closes the message in front, before AppKit makes it Cancel.
-            let cmd = event.modifierFlags().contains(objc2_app_kit::NSEventModifierFlags::Command);
-            let cancel = key_window
-                && cmd
-                && event.keyCode() == 47
-                && app::with_window(*self.ivars(), |a| a.notice_cancel()).unwrap_or(false);
-            cancel || (key_window && app::with_window(*self.ivars(), |a| a.key_binding(event)).unwrap_or(false))
+            key_window && app::with_window(*self.ivars(), |a| a.key_binding(event)).unwrap_or(false)
         }
 
         #[unsafe(method(keyDown:))]
@@ -192,18 +186,6 @@ define_class!(
         #[unsafe(method(findPrevious:))]
         fn find_previous(&self, _sender: Option<&AnyObject>) {
             app::with_window(*self.ivars(), |a| a.find_step(false));
-        }
-
-        /// ADR-0019: Cmd+. (AppKit sends it as cancelOperation:) closes the message in front.
-        /// Esc comes here too through interpretKeyEvents: it is the program's, left alone.
-        #[unsafe(method(cancelOperation:))]
-        fn cancel_operation(&self, _sender: Option<&AnyObject>) {
-            let cmd = NSApplication::sharedApplication(self.mtm())
-                .currentEvent()
-                .is_some_and(|e| e.modifierFlags().contains(objc2_app_kit::NSEventModifierFlags::Command));
-            if cmd {
-                app::with_window(*self.ivars(), |a| a.notice_cancel());
-            }
         }
 
         /// FR-WIN-6: the session line's menu.
