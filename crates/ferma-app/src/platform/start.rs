@@ -207,9 +207,22 @@ pub fn press(press: &str) {
     target.makeKeyWindow();
     if target.isKeyWindow() {
         // The order NSApplication uses: the window's key equivalents, the menu, then keyDown.
-        if !target.performKeyEquivalent(&e) && !app.mainMenu().is_some_and(|m| m.performKeyEquivalent(&e)) {
-            target.sendEvent(&e);
+        if target.performKeyEquivalent(&e) || app.mainMenu().is_some_and(|m| m.performKeyEquivalent(&e)) {
+            return;
         }
+        // NSMenu matches a made-up event by the current keyboard layout: in a Russian one it
+        // takes Cmd+G but not Shift+Cmd+G, which a real press of the same key does reach. The
+        // item with this shortcut gets its action as the menu would send it.
+        if let (Some(menu), Some(responder)) = (app.mainMenu(), target.firstResponder())
+            && let Some(item) = menu_item_for(&menu, &typed, flags)
+            && let Some(action) = item.action()
+        {
+            // SAFETY: the action of one of our menu items, sent to the responder chain of our
+            // key window as the menu would send it; the sender is that item.
+            unsafe { app.sendAction_to_from(action, Some(&responder), Some(&item)) };
+            return;
+        }
+        target.sendEvent(&e);
         return;
     }
     // Another app is in front, and since macOS 14 an app does not take the focus on its own:
