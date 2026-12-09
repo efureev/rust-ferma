@@ -31,7 +31,8 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
   command running and the last one ended. At a prompt it reads the folder of the shell (0.5 µs) and the HEAD again (8–9
   µs: a checkout); a new folder looks for `.git` upwards (17–31 µs; a worktree's `.git` file is followed). The folder may come
   from a program's output and a `.git` file from a cloned repository, and this runs on the loop: no look on a network
-  disk or under /net, none past the disk the folder is on, and only regular files are read, opened without waiting (a
+  disk or under /net however the path gets there (its `..` and symlinks are resolved a component at a time, each
+  checked before it is looked at; a `gitdir:` too), none past the disk the folder is on, and only regular files are read, opened without waiting (a
   FIFO named HEAD would hang the loop); a branch is one line of printable text. OSC 133 C starts a command, D ends it. The command's name is the
   foreground process, looked for at the mark and, as the shell prints C before it forks, 50 ms and 500 ms later (a
   deadline of the loop, not a timer). A change marks the window state dirty: the window hears it in the next

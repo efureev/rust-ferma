@@ -26,7 +26,7 @@ impl Place {
                 || p.starts_with("/Network")
                 || mounts.iter().any(|(m, _)| p.starts_with(m) && m != Path::new("/"))
         };
-        let head = if remote(dir) { None } else { find_head(dir).filter(|h| !remote(h)) };
+        let head = resolve(dir, &remote).and_then(|real| find_head(&real, &remote));
         let branch = head.as_deref().map(branch_of).unwrap_or_default();
         Place { dir: dir.to_path_buf(), head, branch }
     }
@@ -44,7 +44,61 @@ impl Place {
 
 /// The HEAD of the repository holding `dir`: `.git/HEAD`, or for a worktree or a submodule
 /// (`.git` a file: "gitdir: <path>") the HEAD of the git dir it names.
-fn find_head(dir: &Path) -> Option<PathBuf> {
+/// `path` with its `.`, `..` and symlinks resolved a component at a time, each step checked
+/// by `remote` before anything is looked at there: a realpath that never looks at a network
+/// disk or an automount (a look at /net/host mounts it). None when the path is not absolute,
+/// reaches a remote place, or does not resolve.
+fn resolve(path: &Path, remote: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::path::Component;
+    let parts = |p: &Path| -> Option<VecDeque<OsString>> {
+        p.components()
+            .filter(|c| !matches!(c, Component::RootDir | Component::CurDir))
+            .map(|c| match c {
+                Component::ParentDir => Some(OsString::from("..")),
+                Component::Normal(n) => Some(n.to_os_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::from("/");
+    let mut rest = parts(path)?;
+    let mut links = 0;
+    while let Some(name) = rest.pop_front() {
+        if name == ".." {
+            out.pop();
+            continue;
+        }
+        let next = out.join(&name);
+        if remote(&next) {
+            return None;
+        }
+        let meta = std::fs::symlink_metadata(&next).ok()?;
+        if !meta.file_type().is_symlink() {
+            out = next;
+            continue;
+        }
+        links += 1;
+        if links > 32 {
+            return None;
+        }
+        let target = std::fs::read_link(&next).ok()?;
+        if target.is_absolute() {
+            out = PathBuf::from("/");
+        }
+        for p in parts(&target)?.into_iter().rev() {
+            rest.push_front(p);
+        }
+    }
+    Some(out)
+}
+
+/// The HEAD of the repository holding `dir` (resolved: no symlinks in it).
+fn find_head(dir: &Path, remote: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     use std::os::unix::fs::MetadataExt;
     let disk = std::fs::metadata(dir).ok()?.dev();
     for d in dir.ancestors() {
@@ -62,8 +116,10 @@ fn find_head(dir: &Path) -> Option<PathBuf> {
         }
         let text = read_small(&git)?;
         let to = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-        let gitdir = d.join(to);
-        return std::fs::metadata(&gitdir).ok().filter(|m| m.is_dir()).map(|_| gitdir.join("HEAD"));
+        // Where it points is checked before it is looked at, and must be on the same disk.
+        let gitdir = resolve(&d.join(to), remote)?;
+        let meta = std::fs::metadata(&gitdir).ok()?;
+        return (meta.is_dir() && meta.dev() == disk).then(|| gitdir.join("HEAD"));
     }
     None
 }
@@ -88,9 +144,11 @@ fn branch_of(head: &Path) -> String {
 fn read_small(path: &Path) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    // O_NONBLOCK of macOS (sys/fcntl.h).
+    // O_NONBLOCK and O_NOFOLLOW of macOS (sys/fcntl.h): no wait, and a symlink in place of the
+    // file is not followed (it could lead anywhere, a network disk too).
     const O_NONBLOCK: i32 = 0x0004;
-    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path).ok()?;
+    const O_NOFOLLOW: i32 = 0x0100;
+    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK | O_NOFOLLOW).open(path).ok()?;
     if !f.metadata().ok()?.is_file() {
         return None;
     }
@@ -159,6 +217,39 @@ mod tests {
     }
 
     #[test]
+    fn nothing_is_looked_at_on_a_network_place_however_it_is_named() {
+        // Security review: a look at /net/host mounts it; `..`, a symlink or a gitdir must
+        // not get there past the check. Here a real folder stands for the network place: a
+        // path that reaches it any way must stop before it.
+        let root = temp("net");
+        std::fs::create_dir_all(root.join("far/x/.git")).unwrap();
+        std::fs::write(root.join("far/x/.git/HEAD"), "ref: refs/heads/far\n").unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::os::unix::fs::symlink(root.join("far"), root.join("link")).unwrap();
+        std::fs::write(root.join("a/.git"), format!("gitdir: {}\n", root.join("far/x/.git").display())).unwrap();
+        let far = std::fs::canonicalize(root.join("far")).unwrap();
+        let remote = |p: &Path| p.starts_with(&far);
+        assert_eq!(resolve(&root.join("link/x"), &remote), None, "through a symlink");
+        assert_eq!(resolve(&root.join("a/../far/x"), &remote), None, "through ..");
+        let a = resolve(&root.join("a"), &remote).unwrap();
+        assert!(find_head(&a, &remote).is_none(), "through a gitdir");
+        assert_eq!(resolve(Path::new("relative/path"), &remote), None);
+        // Nothing stands in the way: the real path.
+        assert_eq!(resolve(&root.join("a/./../link/x"), &|_| false), std::fs::canonicalize(root.join("far/x")).ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_symlink_in_place_of_head_is_not_followed() {
+        let repo = temp("headlink");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join("elsewhere"), "ref: refs/heads/nope\n").unwrap();
+        std::os::unix::fs::symlink(repo.join("elsewhere"), repo.join(".git/HEAD")).unwrap();
+        assert_eq!(Place::at(&repo).branch, "");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn a_branch_name_is_one_line_of_text() {
         let repo = temp("ctl");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
@@ -173,7 +264,7 @@ mod tests {
         let mut p = Place::at(&d);
         // The temp folder may itself sit in a repository on some machines; only "none" is
         // checked where there is no .git above.
-        if find_head(&d).is_none() {
+        if find_head(&d, &|_| false).is_none() {
             assert_eq!(p.branch, "");
             assert!(!p.reread());
         }
