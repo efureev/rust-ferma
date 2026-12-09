@@ -340,6 +340,35 @@ impl Session {
         if end > first { first } else { self.term.first_abs_row() }
     }
 
+    /// What a search of this session reads (FR-HIS-6): the history's blocks, shared, and the
+    /// hot tier and the screen encoded as a block of the history is.
+    pub fn search_source(&self) -> ferma_history::search::Source {
+        let mut src = self.history.search_source();
+        let t = &self.term;
+        let (hot, rows) = (t.history_len(), t.rows());
+        let mut raw = Vec::new();
+        let mut scratch = Vec::new();
+        for i in 0..hot + rows {
+            let (cells, flags) = if i < hot {
+                (t.history_row(i), t.history_row_flags(i))
+            } else {
+                (t.row(i - hot), t.row_flags(i - hot))
+            };
+            let row = ferma_core::EvictedRow {
+                abs: t.first_abs_row() + i as u64,
+                cells,
+                used: cells.len(),
+                flags,
+                styles: t.styles(),
+                graphemes: t.graphemes(),
+                links: t.links(),
+            };
+            ferma_history::row::encode_row(&row, &mut raw, &mut scratch);
+        }
+        src.push_raw(t.first_abs_row(), (hot + rows) as u32, raw);
+        src
+    }
+
     /// Encoded row `abs` from any tier, as terminal output.
     /// The row's bytes with the marks of a command on it (FR-HIS-8), read together.
     pub fn encoded_row_marked(&mut self, abs: u64, scratch: &mut Vec<u8>) -> (ferma_core::RowFlags, Vec<u8>) {

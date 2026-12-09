@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 13;
+pub const VERSION: u16 = 14;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -465,6 +465,18 @@ pub enum Msg<'a> {
         session: u32,
         row: u64,
     },
+    /// Cmd+F (FR-HIS-6): search the whole history of `session` for `query`, a new search in
+    /// place of this window's last; an empty query ends it. Answered by `SearchFound`.
+    Search {
+        session: u32,
+        query: &'a str,
+    },
+    /// The next match of this window's search, older (`up`) or newer than the current one
+    /// (the view, before any): the view moves to it; answered by `SearchHit`.
+    SearchStep {
+        session: u32,
+        up: bool,
+    },
     TabNew {
         cols: u16,
         rows: u16,
@@ -544,6 +556,23 @@ pub enum Msg<'a> {
         exit: i32,
         millis: u32,
     },
+    /// Matches of the window's search found so far, and whether the search reached the
+    /// oldest row (FR-HIS-6).
+    SearchFound {
+        session: u32,
+        total: u64,
+        done: bool,
+    },
+    /// The current match after `SearchStep`: its row and cells, its number counting from the
+    /// newest (1 the newest; 0 when there is none that way) and the matches found so far.
+    SearchHit {
+        session: u32,
+        row: u64,
+        col: u16,
+        len: u16,
+        index: u64,
+        total: u64,
+    },
     /// Tabs of this window in order and the active one; `unclaimed` windows with
     /// tabs that no client shows (to open on start, FR-WIN-4).
     WindowState {
@@ -610,6 +639,8 @@ mod ty {
     pub const WINDOW_BIND: u16 = 31;
     pub const PROMPT_JUMP: u16 = 32;
     pub const COMMAND_INFO: u16 = 33;
+    pub const SEARCH: u16 = 34;
+    pub const SEARCH_STEP: u16 = 35;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -626,6 +657,8 @@ mod ty {
     pub const ENDED: u16 = 113;
     pub const NO_SESSIONS: u16 = 114;
     pub const COMMAND_IS: u16 = 115;
+    pub const SEARCH_FOUND: u16 = 116;
+    pub const SEARCH_HIT: u16 = 117;
 }
 
 pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
@@ -656,6 +689,8 @@ impl<'a> Msg<'a> {
             Msg::WindowBind { .. } => WINDOW_BIND,
             Msg::PromptJump { .. } => PROMPT_JUMP,
             Msg::CommandInfo { .. } => COMMAND_INFO,
+            Msg::Search { .. } => SEARCH,
+            Msg::SearchStep { .. } => SEARCH_STEP,
             Msg::TabNew { .. } => TAB_NEW,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
@@ -678,6 +713,8 @@ impl<'a> Msg<'a> {
             Msg::SessionEvent { .. } => SESSION_EVENT,
             Msg::Text { .. } => TEXT,
             Msg::CommandIs { .. } => COMMAND_IS,
+            Msg::SearchFound { .. } => SEARCH_FOUND,
+            Msg::SearchHit { .. } => SEARCH_HIT,
             Msg::WindowState { .. } => WINDOW_STATE,
             Msg::ConfirmClose { .. } => CONFIRM_CLOSE,
             Msg::PasteTaken { .. } => PASTE_TAKEN,
@@ -813,6 +850,27 @@ impl<'a> Msg<'a> {
                 put_u32(out, exit as u32);
                 put_u32(out, millis);
             }
+            Msg::Search { session, query } => {
+                put_u32(out, session);
+                put_str(out, query);
+            }
+            Msg::SearchStep { session, up } => {
+                put_u32(out, session);
+                put_u8(out, up as u8);
+            }
+            Msg::SearchFound { session, total, done } => {
+                put_u32(out, session);
+                put_u64(out, total);
+                put_u8(out, done as u8);
+            }
+            Msg::SearchHit { session, row, col, len, index, total } => {
+                put_u32(out, session);
+                put_u64(out, row);
+                put_u16(out, col);
+                put_u16(out, len);
+                put_u64(out, index);
+                put_u64(out, total);
+            }
             Msg::WindowState { window, active, unclaimed, tabs } => {
                 put_u32(out, window);
                 put_u32(out, active);
@@ -903,6 +961,17 @@ impl<'a> Msg<'a> {
             SESSION_EVENT => Msg::SessionEvent { session: d.u32()?, event: Event::decode(d)? },
             TEXT => Msg::Text { request: d.u32()?, utf8: d.str()? },
             COMMAND_IS => Msg::CommandIs { request: d.u32()?, exit: d.u32()? as i32, millis: d.u32()? },
+            SEARCH => Msg::Search { session: d.u32()?, query: d.str()? },
+            SEARCH_STEP => Msg::SearchStep { session: d.u32()?, up: d.u8()? != 0 },
+            SEARCH_FOUND => Msg::SearchFound { session: d.u32()?, total: d.u64()?, done: d.u8()? != 0 },
+            SEARCH_HIT => Msg::SearchHit {
+                session: d.u32()?,
+                row: d.u64()?,
+                col: d.u16()?,
+                len: d.u16()?,
+                index: d.u64()?,
+                total: d.u64()?,
+            },
             WINDOW_STATE => {
                 Msg::WindowState { window: d.u32()?, active: d.u32()?, unclaimed: d.u16()?, tabs: List::decode(d)? }
             }

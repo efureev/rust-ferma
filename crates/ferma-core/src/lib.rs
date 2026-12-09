@@ -5,6 +5,7 @@
 
 mod cell;
 mod charset;
+pub mod find;
 mod grid;
 mod hash;
 mod osc;

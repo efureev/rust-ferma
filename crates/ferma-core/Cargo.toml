@@ -12,6 +12,8 @@ workspace = true
 
 [dependencies]
 unicode-width = "0.2.3"
+# Search (FR-HIS-6): SIMD scans for escapes and query pieces; already built for vte.
+memchr = "2"
 # Without "std" the OSC buffer is a fixed array instead of an unbounded Vec (memory budget).
 vte = { version = "0.15.0", default-features = false }
 

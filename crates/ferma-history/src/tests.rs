@@ -662,3 +662,158 @@ fn a_new_fermad_does_not_keep_more_prompts_than_its_budget() {
         n.warm_bytes() - n.warm_only_bytes()
     );
 }
+
+// ---- search (FR-HIS-6) ----
+
+fn search_all(h: &History, q: &str) -> (Vec<Vec<search::Hit>>, search::Scanned) {
+    let needle = ferma_core::find::Needle::new(q).unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut batches = Vec::new();
+    let done = h.search_source().scan(&needle, usize::MAX, &stop, &mut |hits, more| {
+        assert_eq!(more, 0);
+        batches.push(hits.to_vec())
+    });
+    (batches, done)
+}
+
+#[test]
+fn search_finds_rows_in_every_tier_newest_first() {
+    let worker = Worker::start(Box::new(|| {}));
+    let budgets = Budgets { warm: 64 * 1024, cold: 1024 * 1024 * 1024, disk: true };
+    let mut h = History::new(9, temp_dir("search"), budgets, Some(worker));
+    feed(&mut h, 0..60_000);
+    settle(&mut h);
+    assert!(!h.cold.is_empty() && !h.warm.is_empty() && !h.building_offsets.is_empty());
+    for (q, row) in [("line 000005", 5u64), ("LINE 059000", 59_000), ("000777 TAIL", 777)] {
+        let (batches, done) = search_all(&h, &q.to_lowercase());
+        let hits: Vec<_> = batches.concat();
+        assert_eq!(
+            hits,
+            [search::Hit { row, col: if q.starts_with("000") { 5 } else { 0 }, len: q.chars().count() as u32 }],
+            "{q}"
+        );
+        assert_eq!(done, search::Scanned::default());
+    }
+    // Every row once, block by block from the newest; in order within a block.
+    let (batches, _) = search_all(&h, "tail");
+    let firsts: Vec<u64> = batches.iter().map(|b| b[0].row).collect();
+    assert!(firsts.windows(2).all(|w| w[0] > w[1]), "newest blocks first");
+    assert!(batches.iter().all(|b| b.windows(2).all(|w| w[0].row < w[1].row)));
+    let (first, end) = h.range();
+    assert_eq!(batches.iter().map(Vec::len).sum::<usize>() as u64, end - first);
+}
+
+#[test]
+fn search_finds_a_word_broken_by_the_edge_of_the_window_and_of_a_block() {
+    // Lines of 47 characters in 40 columns: "A" ends the first row, "B" begins the next.
+    let mut h = History::new(1, temp_dir("search-wrap"), Budgets::default(), None);
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    let n = 20_000;
+    for i in 0..n {
+        let line = format!("{:39}AB{i:06}\r\n", "");
+        t.advance(line.as_bytes(), &mut h);
+        // Now and then a one-row line, so block edges fall between rows of a line too.
+        if i % 777 == 0 {
+            t.advance(b"short\r\n", &mut h);
+        }
+    }
+    let firsts: Vec<u64> = h.warm.iter().map(|b| b.first).collect();
+    let split = firsts.iter().filter(|&&f| f > 0 && h.row(f - 1).is_some_and(|r| r.0 & row::WRAPPED != 0)).count();
+    assert!(split > 0, "a line over the edge of a block");
+    let (batches, _) = search_all(&h, "ab");
+    let hits: Vec<_> = batches.concat();
+    assert_eq!(hits.len(), (n - 1) as usize, "every line but the one still on the screen, over every edge");
+    assert!(hits.iter().all(|x| x.col == 39 && x.len == 2));
+    let (batches, _) = search_all(&h, "b001234");
+    let hits: Vec<_> = batches.concat();
+    assert_eq!(hits.len(), 1);
+    assert_eq!((hits[0].col, hits[0].len), (0, 7));
+    assert_eq!(text(&mut h, hits[0].row).trim(), "B001234");
+}
+
+#[test]
+fn search_stops_when_told() {
+    let mut h = History::new(1, temp_dir("search-stop"), Budgets::default(), None);
+    feed(&mut h, 0..5000);
+    let needle = ferma_core::find::Needle::new("tail").unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let mut seen = 0;
+    let done = h.search_source().scan(&needle, usize::MAX, &stop, &mut |hits, _| seen += hits.len());
+    assert!(done.stopped);
+    assert_eq!(seen, 0);
+}
+
+#[test]
+fn search_finds_what_matching_every_line_finds() {
+    // The byte scans pick lines and, for a query they find whole, the matches themselves:
+    // the same as matching every line's characters, for queries of every kind.
+    let mut h = History::new(1, temp_dir("search-ref"), Budgets::default(), None);
+    let mut t = Terminal::new(30, 2, Config { max_history: 1, ..Config::default() });
+    let words = ["Ошибка", "ошибка", "ERROR", "error", "Café", "café", "世界", "naïve", "e\x1b[31mrr\x1b[0mor", "Ёлка"];
+    for i in 0..4000usize {
+        let w = words[i % words.len()];
+        let pad = " ".repeat(i % 23);
+        let line = format!("{pad}{w} x{i} {}\r\n", words[(i * 7) % words.len()]);
+        t.advance(line.as_bytes(), &mut h);
+    }
+    let (first, end) = h.range();
+    // The reference: every line of the history, rows joined where they wrap.
+    let mut lines: Vec<Vec<(u64, Vec<u8>)>> = Vec::new();
+    let mut cur: Vec<(u64, Vec<u8>)> = Vec::new();
+    for abs in first..end {
+        let (flags, bytes) = h.row(abs).unwrap();
+        cur.push((abs, bytes));
+        if flags & row::WRAPPED == 0 {
+            lines.push(std::mem::take(&mut cur));
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    for q in ["ошибка", "Ошибка", "error", "ERROR", "café", "caf", "é", "世界", "界 x", "naïve", "ёлка", "x12", "a"]
+    {
+        let needle = ferma_core::find::Needle::new(q).unwrap();
+        let mut want = Vec::new();
+        for line in &lines {
+            let mut chars = Vec::new();
+            let mut starts = Vec::new();
+            let mut cells = 0u32;
+            for (abs, bytes) in line {
+                starts.push((cells, *abs));
+                let from = chars.len();
+                ferma_core::find::row_chars(bytes, &mut chars);
+                cells += chars[from..].iter().map(|c: &(char, u8)| c.1 as u32).sum::<u32>();
+            }
+            needle.find(&chars, &mut Vec::new(), |at, len| {
+                let k = starts.partition_point(|s| s.0 <= at) - 1;
+                want.push(search::Hit { row: starts[k].1, col: at - starts[k].0, len });
+            });
+        }
+        let (batches, _) = search_all(&h, q);
+        let mut got: Vec<_> = batches.concat();
+        got.sort_by_key(|x| (x.row, x.col));
+        assert_eq!(got.len(), want.len(), "{q}");
+        assert_eq!(got, want, "{q}");
+        assert!(!want.is_empty(), "{q} is in the history");
+    }
+}
+
+#[test]
+fn search_keeps_the_places_of_the_newest_matches_and_counts_the_rest() {
+    let mut h = History::new(1, temp_dir("search-keep"), Budgets::default(), None);
+    feed(&mut h, 0..5000);
+    for q in ["tail", "line 0"] {
+        let needle = ferma_core::find::Needle::new(q).unwrap();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let (mut kept, mut counted) = (Vec::new(), 0u64);
+        h.search_source().scan(&needle, 100, &stop, &mut |hits, more| {
+            kept.extend_from_slice(hits);
+            counted += more;
+        });
+        let (first, end) = h.range();
+        assert_eq!(kept.len(), 100, "{q}");
+        assert_eq!(kept.len() as u64 + counted, end - first, "{q}");
+        // The newest: the rows just below the end.
+        assert!(kept.iter().all(|x| x.row + 200 >= end), "{q}");
+    }
+}

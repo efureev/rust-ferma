@@ -190,6 +190,7 @@ name = "ferma-core"
 version = "0.1.10"
 dependencies = [
  "dhat",
+ "memchr",
  "proptest",
  "unicode-width",
  "vte",
@@ -218,6 +219,7 @@ dependencies = [
  "crc32fast",
  "ferma-core",
  "lz4_flex",
+ "memchr",
  "zstd",
 ]
 

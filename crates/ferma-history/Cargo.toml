@@ -18,3 +18,5 @@ lz4_flex = { version = "0.11", default-features = false, features = ["std", "saf
 zstd = { version = "0.13", default-features = false }
 # Block checksums on disk (NFR-REL-6).
 crc32fast = "1"
+# Search (FR-HIS-6): SIMD substring scan of a block; already built for ferma-core (vte).
+memchr = "2"

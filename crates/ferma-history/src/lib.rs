@@ -9,6 +9,7 @@
 //! that keeps the offset of every row, so reading a row costs O(1).
 
 pub mod row;
+pub mod search;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};

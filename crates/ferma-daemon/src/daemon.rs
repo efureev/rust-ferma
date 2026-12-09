@@ -162,6 +162,8 @@ struct Client {
     /// The window is hidden (Detach, WindowBind): a tab activated in its group is not
     /// shown to it nor marked seen (FR-TAB-13, NFR-IDLE-3).
     hidden: bool,
+    /// The window's search through the history of the session it shows (FR-HIS-6).
+    search: Option<crate::search::Search>,
 }
 
 /// The tabs of one window, in order, and the one in front.
@@ -197,6 +199,7 @@ impl Client {
             window: None,
             notices_pending: false,
             hidden: false,
+            search: None,
         }
     }
 
@@ -209,6 +212,10 @@ impl Client {
     }
 
     fn show(&mut self, session: Option<u32>) {
+        // A search goes with the session it searched.
+        if self.search.as_ref().is_some_and(|s| Some(s.session) != session) {
+            self.search = None;
+        }
         self.view = session;
         self.need_full = true;
         self.credit = true;
@@ -232,7 +239,7 @@ pub struct Daemon {
     listener: UnixListener,
     signals: Signals,
     worker: Worker,
-    _waker: std::sync::Arc<mio::Waker>,
+    waker: std::sync::Arc<mio::Waker>,
     sessions: Vec<Option<Session>>,
     clients: Vec<Option<Client>>,
     /// Tabs of the window in order (FR-TAB-9).
@@ -322,7 +329,7 @@ impl Daemon {
             listener,
             signals,
             worker,
-            _waker: waker,
+            waker,
             sessions: Vec::new(),
             clients: Vec::new(),
             windows: Vec::new(),
@@ -379,6 +386,7 @@ impl Daemon {
                         for s in self.sessions.iter_mut().flatten() {
                             s.history.collect();
                         }
+                        self.search_news(Instant::now());
                         self.relieve_pressure();
                         self.enforce_cold_total();
                     }
@@ -635,6 +643,58 @@ impl Daemon {
 
     fn client(&mut self, slot: usize) -> Option<&mut Client> {
         self.clients.get_mut(slot).and_then(Option::as_mut)
+    }
+
+    /// FR-HIS-6: what the searches found since the last pass, told to their windows.
+    fn search_news(&mut self, now: Instant) {
+        for slot in 0..self.clients.len() {
+            let Some(c) = self.clients[slot].as_mut() else { continue };
+            let Some(s) = c.search.as_mut() else { continue };
+            s.collect();
+            if let Some((total, done)) = s.news(now) {
+                let session = s.session;
+                c.send(&Msg::SearchFound { session, total, done });
+            }
+        }
+    }
+
+    /// FR-HIS-6: the next match of the window's search, older (`up`) or newer; the view
+    /// moves so that it shows it, as Cmd+↑ does for a prompt.
+    fn search_step(&mut self, slot: usize, session: u32, up: bool) {
+        let Some((offset, seen, rows)) =
+            self.client(slot).filter(|c| c.view == Some(session)).map(|c| (c.offset, c.bottom, c.size.1.max(1)))
+        else {
+            return;
+        };
+        let Some(s) = self.session(session) else { return };
+        let bottom = s.term.first_abs_row() + s.term.history_len() as u64;
+        let above = s.rows_above();
+        let oldest = s.oldest_row();
+        // The offset counts from the bottom of the last frame sent (as in PromptJump).
+        let offset = if offset > 0 { offset + bottom.saturating_sub(seen) as usize } else { 0 }.min(above);
+        let top = bottom - offset as u64;
+        let Some(c) = self.client(slot) else { return };
+        let Some(search) = c.search.as_mut().filter(|x| x.session == session) else { return };
+        search.collect();
+        let picked = search.step(up, top, top + rows as u64, oldest);
+        let (total, current) = (search.total, search.current);
+        let hit = current.map(|i| (i, search.hits[i]));
+        let Some((i, hit)) = hit else {
+            c.send(&Msg::SearchHit { session, row: 0, col: 0, len: 0, index: 0, total });
+            return;
+        };
+        // Shown already: the view stays; else the match comes to a third of the way down.
+        let shown = hit.row >= top && hit.row < top + rows as u64;
+        if picked.is_some() && !shown {
+            let want_top = hit.row.saturating_sub(rows as u64 / 3);
+            let next = if want_top >= bottom { 0 } else { ((bottom - want_top) as usize).min(above) };
+            c.offset = next;
+            c.bottom = bottom;
+            c.need_full = true;
+        }
+        let col = hit.col.min(u16::MAX as u32) as u16;
+        let len = hit.len.min(u16::MAX as u32) as u16;
+        c.send(&Msg::SearchHit { session, row: hit.row, col, len, index: i as u64 + 1, total });
     }
 
     fn reply(&mut self, slot: usize, m: &Msg<'_>) {
@@ -930,6 +990,24 @@ impl Daemon {
                     }
                 }
             }
+            // FR-HIS-6: Cmd+F. A new query stops the last search of this window.
+            Msg::Search { session, query } => {
+                let Some(c) = self.client(slot) else { return };
+                c.search = None;
+                let needle = ferma_core::find::Needle::new(query);
+                let source = needle.as_ref().and_then(|_| self.session(session)).map(|s| s.search_source());
+                if let (Some(needle), Some(source)) = (needle, source) {
+                    let w = std::sync::Arc::clone(&self.waker);
+                    let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+                        let _ = w.wake();
+                    });
+                    let search = crate::search::Search::start(session, source, needle, wake);
+                    if let Some(c) = self.client(slot) {
+                        c.search = Some(search);
+                    }
+                }
+            }
+            Msg::SearchStep { session, up } => self.search_step(slot, session, up),
             Msg::CommandInfo { request, session, row } => {
                 let info = self.session(session).and_then(|s| command_info(s, row)).unwrap_or_default();
                 let exit = info.exit.unwrap_or(i32::MIN);
