@@ -1064,16 +1064,19 @@ fn bash_marks_with_an_err_trap_hooks_sourced_again_and_our_word_in_an_element() 
 fn bash_marks_prompts_when_prompt_command_is_set_anew_or_an_array_is_not_run() {
     // FR-HIS-8, ADR-0016 (review): PROMPT_COMMAND set anew after the eval (history -a), and in
     // bash before 5.1 a PROMPT_COMMAND array with PS1 set after the eval, left no mark at all,
-    // not even on prompts. Now prompts are marked there; commands are not: none of our lines run.
-    let p = ferma_core::RowFlags::PROMPT;
-    for rc in [
-        "PS1='$ '\neval \"$(cat SCRIPT)\"\nPROMPT_COMMAND='history -a'\n",
-        "y() { :; }\nPROMPT_COMMAND=(y)\neval \"$(cat SCRIPT)\"\nPS1='$ '\n",
+    // not even on prompts. Now prompts are marked there; commands are not where none of our
+    // lines run. In bash before 5.1 our lines go into element 0 of an array, the one it runs,
+    // and commands are marked too (review round 20).
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    for (rc, commands) in [
+        ("PS1='$ '\neval \"$(cat SCRIPT)\"\nPROMPT_COMMAND='history -a'\n", false),
+        ("y() { :; }\nPROMPT_COMMAND=(y)\neval \"$(cat SCRIPT)\"\nPS1='$ '\n", true),
     ] {
         let (text, rows) = bash_rows_in("/bin/bash", rc);
         let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
-        assert_eq!(of("$ false"), [p], "{rc}\n{text}\n{rows:?}");
-        assert_eq!(of("$ true"), [p], "{rc}\n{rows:?}");
+        let (f, t) = if commands { (p.union(done).union(failed), p.union(done)) } else { (p, p) };
+        assert_eq!(of("$ false"), [f], "{rc}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [t], "{rc}\n{rows:?}");
     }
 }
 
