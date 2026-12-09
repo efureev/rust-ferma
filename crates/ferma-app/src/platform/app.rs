@@ -3322,6 +3322,12 @@ impl App {
             && matches!(kind, MouseKind::Down | MouseKind::RightDown | MouseKind::Move)
         {
             self.line_press = kind != MouseKind::Move;
+            // Control+click is a right click, as everywhere in macOS.
+            let kind = if kind == MouseKind::Down && flags.contains(NSEventModifierFlags::Control) {
+                MouseKind::RightDown
+            } else {
+                kind
+            };
             self.line_mouse(x, kind);
             return;
         }

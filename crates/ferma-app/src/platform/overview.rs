@@ -113,6 +113,12 @@ pub fn last_menu() -> Vec<String> {
     LAST_MENU.with(|m| m.borrow().clone())
 }
 
+/// For the tests: no menu has opened yet (a check that the next one does).
+pub fn forget_menu() {
+    LAST_MENU.with(|m| m.borrow_mut().clear());
+    LAST_MENU_OBJ.with(|m| *m.borrow_mut() = None);
+}
+
 /// For the tests: the item `index` of the last menu is chosen, as a click does.
 pub fn choose(index: isize) {
     if let Some(m) = LAST_MENU_OBJ.with(|m| m.borrow().clone()) {

@@ -263,7 +263,11 @@ impl Session {
             return PathBuf::from(&self.cwd);
         }
         let pid = self.pty.foreground_group().unwrap_or(self.pty.pid());
-        ferma_pty::process_cwd(pid).unwrap_or_else(|| self.start_cwd.clone())
+        // The group's leader may be gone while the group runs on (`true | less`): then the
+        // shell's folder, which is where the command was started.
+        ferma_pty::process_cwd(pid)
+            .or_else(|| ferma_pty::process_cwd(self.pty.pid()))
+            .unwrap_or_else(|| self.start_cwd.clone())
     }
 
     /// What runs in the session and would be stopped by closing it (FR-TAB-3):
@@ -298,7 +302,14 @@ impl Session {
         if g == self.pty.pid() {
             return None;
         }
-        ferma_pty::process_name(g)
+        // The group's leader may be gone while the rest of it runs (`echo x | fzf`): the name
+        // of a process still in it.
+        ferma_pty::process_name(g).or_else(|| {
+            ferma_pty::session_members(self.pty.pid())
+                .into_iter()
+                .filter(|&(_, group)| group == g)
+                .find_map(|(pid, _)| ferma_pty::process_name(pid))
+        })
     }
 
     pub fn info<'a>(&'a self, fg: &'a str, cwd: &'a str) -> SessionInfo<'a> {

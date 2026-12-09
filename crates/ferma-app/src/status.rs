@@ -35,6 +35,9 @@ pub struct Line {
 const GAP: usize = 3;
 /// A running command shows its time from this on: a short one does not flicker.
 const SHOW_TIME_AFTER: Duration = Duration::from_secs(3);
+/// A running command shows at all from this on: one that ends at once (ls) does not flash a
+/// mark for a frame between its start and its end.
+const SHOW_RUN_AFTER: Duration = Duration::from_millis(300);
 
 /// The line of `tab` in `cols` cells, `home` shown as ~.
 pub fn line(tab: &Tab, home: &str, cols: usize, now: Instant, c: &Colors, hover: bool) -> Line {
@@ -64,7 +67,7 @@ pub fn line(tab: &Tab, home: &str, cols: usize, now: Instant, c: &Colors, hover:
             push(&mut out.left, "   ⎇ ", c.dim);
             push(&mut out.left, &tab.branch, c.text);
         }
-        if let Some((name, d)) = running {
+        if let Some((name, d)) = running.filter(|r| r.1 >= SHOW_RUN_AFTER) {
             push(&mut out.right, "●", c.run);
             if run_name && !name.is_empty() {
                 push(&mut out.right, " ", c.dim);
@@ -202,6 +205,9 @@ pub fn running_time(d: Duration) -> String {
 
 /// When `running_time` of a command that has run `d` shows something else.
 fn next_change(d: Duration) -> Duration {
+    if d < SHOW_RUN_AFTER {
+        return SHOW_RUN_AFTER - d;
+    }
     let step = if d < Duration::from_secs(60) { 1000 } else { 60_000 };
     let ms = d.as_millis() as u64;
     let next = (ms / step + 1) * step;
@@ -270,6 +276,10 @@ mod tests {
     fn a_short_command_shows_no_time_and_the_line_changes_when_it_would() {
         let now = Instant::now();
         let mut t = tab("/tmp");
+        t.running = Some(("make".into(), now - Duration::from_millis(100)));
+        let l = line(&t, "/Users/u", 80, now, &C, false);
+        assert_eq!(text(&l.right), "", "not for the first 0.3 s: ls would flash it");
+        assert_eq!(l.tick, Some(Duration::from_millis(200)));
         t.running = Some(("make".into(), now - Duration::from_millis(1200)));
         let l = line(&t, "/Users/u", 80, now, &C, false);
         assert_eq!(text(&l.right), "● make ");

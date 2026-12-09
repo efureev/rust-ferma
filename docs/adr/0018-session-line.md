@@ -35,17 +35,22 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
   from a program's output and a `.git` file from a cloned repository, and this runs on the loop: no look on a network
   disk or under /net however the path gets there (its `..` and symlinks are resolved a component at a time, each
   checked before it is looked at, by the device of the folder it is in, not by its name, which APFS does not tell from
-  another case; a `gitdir:` too), none past the disk the folder is on, and only regular files are read, opened without waiting (a
+  another case; a `gitdir:` too), the look for `.git` upwards goes no further than the disk the folder is on (as git's own does; a `gitdir:` or a
+  `.git` symlink may lead to another local disk: a worktree there), nothing whose data is in the cloud (iCloud Drive,
+  SF_DATALESS: opening it waits for the download), and only regular files are read, opened without waiting (a
   FIFO named HEAD would hang the loop); a branch is one line of printable text. OSC 133 C starts a command, D ends it. The command's name is the
   foreground process, looked for at the mark and, as the shell prints C before it forks, 50 ms and 500 ms later (a
   deadline of the loop, not a timer). A change marks the window state dirty: the window hears it in the next
   `WindowState`, as titles; `SessionInfo` carries `branch`, `running`, `running_ms`, `last`, `last_exit`,
   `last_ms` (protocol 15).
+- **The running command** shows from 0.3 s on (`ls` does not flash a mark for a frame), its time from 3 s on. While a
+  pipeline runs whose first process ended (`echo x | fzf`), the folder is the shell's and the name that of a process
+  still in the group.
 - **The running time.** The window computes it from when the command started; one timer, set for the next change of
   the text (each second for the first minute, then each minute), and only while a command runs and the window can be
   seen. No command, no timer.
 - **Mouse.** The folder under the pointer takes the theme's bright blue and the hand; a click on it (on the release,
-  as a button) shows it in Finder; a right click offers Copy Path and Show in Finder. The folder may
+  as a button) shows it in Finder; a right click (or Control+click) offers Copy Path and Show in Finder. The folder may
   come from a program's output (OSC 7): only a plain folder is opened in Finder (no extension, no Contents, not a
   package to LaunchServices), and anything else (a file, an app, a package, a folder with an extension) is only shown
   in its folder (`open -R`), never opened. Presses and moves on the line never reach the program; a
@@ -65,6 +70,8 @@ the line's height × 4 bytes: about 100–300 KB for the two.
 - Marks of a shell inside the command (ssh to a host with integration, a nested shell) are taken as the outer
   shell's: the running time starts again at the inner command, and its end ends the outer one on the line.
 - After an update of `fermad` the line knows no command running or ended until the next one.
+- A timer set for the running time cannot be taken back (`dispatch_after`): when the command ends first, it wakes the
+  window once more, for nothing.
 - The number of changed files is not shown: `git status` is a process per prompt; a later version may offer it.
 - Without the shell's marks (a shell without integration) there is no command on the right; the folder is read when
   the window state is sent.

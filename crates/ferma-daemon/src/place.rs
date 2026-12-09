@@ -95,6 +95,9 @@ fn resolve(path: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf> 
             return None;
         }
         let meta = std::fs::symlink_metadata(&next).ok()?;
+        if dataless(&meta) {
+            return None;
+        }
         if !meta.file_type().is_symlink() {
             out = next;
             devs.push(meta.dev());
@@ -127,20 +130,36 @@ fn find_head(dir: &Path, remote: &dyn Fn(&Path, u64) -> bool) -> Option<PathBuf>
         }
         let git = d.join(".git");
         let Ok(meta) = std::fs::symlink_metadata(&git) else { continue };
+        if dataless(&meta) {
+            return None;
+        }
         if meta.is_dir() {
             return Some(git.join("HEAD"));
+        }
+        // A symlink to the git folder (repo, a moved .git): where it leads is checked first.
+        if meta.file_type().is_symlink() {
+            let real = resolve(&git, remote)?;
+            return std::fs::metadata(&real).ok().filter(|m| m.is_dir()).map(|_| real.join("HEAD"));
         }
         if !meta.is_file() {
             return None;
         }
         let text = read_small(&git)?;
         let to = text.lines().next()?.strip_prefix("gitdir:")?.trim();
-        // Where it points is checked before it is looked at, and must be on the same disk.
+        // Where it points is checked before it is looked at; it may be on another local disk
+        // (git worktree add /Volumes/other/wt).
         let gitdir = resolve(&d.join(to), remote)?;
-        let meta = std::fs::metadata(&gitdir).ok()?;
-        return (meta.is_dir() && meta.dev() == disk).then(|| gitdir.join("HEAD"));
+        return std::fs::metadata(&gitdir).ok().filter(|m| m.is_dir()).map(|_| gitdir.join("HEAD"));
     }
     None
+}
+
+/// A file or folder whose data is in the cloud (iCloud Drive with "Optimise Mac Storage",
+/// SF_DATALESS): opening it or looking into it waits for the download, so it is left alone.
+fn dataless(m: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    m.st_flags() & SF_DATALESS != 0
 }
 
 /// "ref: refs/heads/main" → "main"; a detached HEAD → its first 7 hex digits.
@@ -163,6 +182,11 @@ fn branch_of(head: &Path) -> String {
 fn read_small(path: &Path) -> Option<String> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
+    // Not a file of iCloud Drive whose data is in the cloud: opening it waits for the download.
+    let m = std::fs::symlink_metadata(path).ok()?;
+    if !m.is_file() || dataless(&m) {
+        return None;
+    }
     // O_NONBLOCK and O_NOFOLLOW of macOS (sys/fcntl.h): no wait, and a symlink in place of the
     // file is not followed (it could lead anywhere, a network disk too).
     const O_NONBLOCK: i32 = 0x0004;
@@ -315,6 +339,18 @@ mod tests {
         assert!(p.reread(), "rm -rf .git inside");
         assert_eq!(p.branch, "outer");
         let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    fn a_git_folder_reached_by_a_symlink_has_its_branch() {
+        // Review: repo (Android) and a moved .git leave .git a symlink to the git folder.
+        let root = temp("gitlink");
+        std::fs::create_dir_all(root.join("store/proj.git")).unwrap();
+        std::fs::write(root.join("store/proj.git/HEAD"), "ref: refs/heads/linked\n").unwrap();
+        std::fs::create_dir_all(root.join("work/deep")).unwrap();
+        std::os::unix::fs::symlink(root.join("store/proj.git"), root.join("work/.git")).unwrap();
+        assert_eq!(Place::at(&root.join("work/deep")).branch, "linked");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
