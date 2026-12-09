@@ -63,6 +63,20 @@ struct LineRow {
     bytes: Vec<u8>,
 }
 
+/// Rows of a line held over to the older blocks: the head of the newer ones. Its matches
+/// from `skip_from` on were told already (a long line is matched as it grows, see `bound`).
+#[derive(Default)]
+struct Carry {
+    rows: Vec<LineRow>,
+    skip_from: Option<u64>,
+}
+
+/// A line held over grows with every block it spans (output without a newline: minified
+/// JSON, a progress bar on one line); past this many rows its newer part is matched at once.
+const CARRY_ROWS: usize = 1024;
+/// Rows kept at its start when it is: the part older blocks join.
+const CARRY_KEEP: usize = 64;
+
 /// Buffers a scan reuses from block to block (the block itself is in another).
 #[derive(Default)]
 struct Work {
@@ -133,7 +147,7 @@ impl Source {
         let mut open: Option<(u32, File)> = None;
         let mut dec = zstd::bulk::Decompressor::new().ok();
         // The head of the newer block: rows that may go on a line begun in this one.
-        let mut carry: Option<Vec<LineRow>> = None;
+        let mut carry: Option<Carry> = None;
         let mut done = Scanned::default();
         let piece = needle.piece();
         let finder = (!piece.is_empty()).then(|| Finder::new(&piece));
@@ -174,10 +188,10 @@ impl Source {
 }
 
 /// Matches a line held over from a newer block on its own: nothing older goes on into it.
-fn flush(carry: &mut Option<Vec<LineRow>>, needle: &Needle, w: &mut Work, out: &mut dyn FnMut(&[Hit], u64)) {
+fn flush(carry: &mut Option<Carry>, needle: &Needle, w: &mut Work, out: &mut dyn FnMut(&[Hit], u64)) {
     if let Some(line) = carry.take() {
         let left = begin(w);
-        match_line(line.iter().map(|r| (r.abs, r.bytes.as_slice())), needle, w);
+        match_line(line.rows.iter().map(|r| (r.abs, r.bytes.as_slice())), needle, line.skip_from, w);
         emit_kept(w, left, out);
     }
 }
@@ -284,7 +298,7 @@ fn scan_part(
     first: u64,
     needle: &Needle,
     finder: Option<(&Finder<'_>, bool)>,
-    carry: &mut Option<Vec<LineRow>>,
+    carry: &mut Option<Carry>,
     w: &mut Work,
 ) {
     let mut rows = std::mem::take(&mut w.rows);
@@ -316,10 +330,10 @@ fn scan_part(
     }
     let end = first + rows.len() as u64;
     let joins = rows.last().is_some_and(|r| r.2 & WRAPPED != 0)
-        && carry.as_ref().is_some_and(|c| c.first().is_some_and(|r| r.abs == end));
+        && carry.as_ref().is_some_and(|c| c.rows.first().is_some_and(|r| r.abs == end));
     // Lines: [start, stop) in rows.
     let mut start = 0usize;
-    let mut head: Option<Vec<LineRow>> = None;
+    let mut head: Option<Carry> = None;
     let n = rows.len();
     let mut c = 0usize;
     while start < n {
@@ -337,15 +351,18 @@ fn scan_part(
         if start == 0 {
             // The first line waits: an older block may hold its start. When it is also the
             // last and wraps into the held-over line, the two wait together.
-            let mut h = owned(start, stop);
+            let mut h = Carry { rows: owned(start, stop), skip_from: None };
             if last && joins {
-                h.extend(carry.take().unwrap_or_default());
+                let c = carry.take().unwrap_or_default();
+                h.rows.extend(c.rows);
+                h.skip_from = c.skip_from;
             }
             head = Some(h);
         } else if last && joins {
+            let c = carry.take().unwrap_or_default();
             let mut line = owned(start, stop);
-            line.extend(carry.take().unwrap_or_default());
-            match_line(line.iter().map(|r| (r.abs, r.bytes.as_slice())), needle, w);
+            line.extend(c.rows);
+            match_line(line.iter().map(|r| (r.abs, r.bytes.as_slice())), needle, c.skip_from, w);
         } else {
             // Only a line with the piece of the query starting in it.
             let (a, b) = (w.row_at[start], w.row_at[stop]);
@@ -358,6 +375,7 @@ fn scan_part(
                     _ => match_line(
                         (start..stop).map(|k| (first + k as u64, &raw[rows[k].0 as usize..rows[k].1 as usize])),
                         needle,
+                        None,
                         w,
                     ),
                 }
@@ -367,9 +385,12 @@ fn scan_part(
     }
     // The line held over from the newer block, when it did not join: on its own.
     if let Some(line) = carry.take() {
-        match_line(line.iter().map(|r| (r.abs, r.bytes.as_slice())), needle, w);
+        match_line(line.rows.iter().map(|r| (r.abs, r.bytes.as_slice())), needle, line.skip_from, w);
     }
     *carry = head;
+    if let Some(c) = carry.as_mut() {
+        bound(c, needle, w);
+    }
     w.rows = rows;
     w.cand = cand;
 }
@@ -415,9 +436,35 @@ fn push(w: &mut Work, hit: Hit) {
     }
 }
 
+/// Keeps a held-over line within `CARRY_ROWS`: past it, the rows after its first
+/// `CARRY_KEEP` are matched now (the line ends among them, nothing newer joins it), and
+/// the line keeps its start and enough of those rows for a match that begins in the start
+/// to end there; matches told now are not told again.
+fn bound(c: &mut Carry, needle: &Needle, w: &mut Work) {
+    if c.rows.len() <= CARRY_ROWS {
+        return;
+    }
+    let rest = c.rows.split_off(CARRY_KEEP);
+    match_line(rest.iter().map(|r| (r.abs, r.bytes.as_slice())), needle, c.skip_from, w);
+    // A match is at most two cells a character long.
+    let want = needle.chars().len() as u32 * 2;
+    let mut cells = 0u32;
+    let mut chars = Vec::new();
+    c.skip_from = rest.first().map(|r| r.abs);
+    for r in rest {
+        if cells >= want {
+            break;
+        }
+        chars.clear();
+        row_chars(&r.bytes, &mut chars);
+        cells += chars.iter().map(|x| x.1 as u32).sum::<u32>().max(1);
+        c.rows.push(r);
+    }
+}
+
 /// Matches one line given as its rows (absolute number, encoded bytes): hits go to
 /// `w.hits` with the row and column each starts at.
-fn match_line<'a>(rows: impl Iterator<Item = (u64, &'a [u8])>, needle: &Needle, w: &mut Work) {
+fn match_line<'a>(rows: impl Iterator<Item = (u64, &'a [u8])>, needle: &Needle, skip_from: Option<u64>, w: &mut Work) {
     w.chars.clear();
     w.starts.clear();
     let mut cells = 0u32;
@@ -429,13 +476,17 @@ fn match_line<'a>(rows: impl Iterator<Item = (u64, &'a [u8])>, needle: &Needle, 
     }
     let (starts, hits, keep, counted) = (&w.starts, &mut w.hits, &mut w.keep, &mut w.counted);
     needle.find(&w.chars, &mut w.folded, |at, len| {
+        let k = starts.partition_point(|s| s.0 <= at).saturating_sub(1);
+        let (cell0, abs) = starts[k];
+        // Told already, when the newer part of a long line was matched.
+        if skip_from.is_some_and(|s| abs >= s) {
+            return;
+        }
         if *keep == 0 {
             *counted += 1;
             return;
         }
         *keep -= 1;
-        let k = starts.partition_point(|s| s.0 <= at).saturating_sub(1);
-        let (cell0, abs) = starts[k];
         hits.push(Hit { row: abs, col: at - cell0, len });
     });
 }
