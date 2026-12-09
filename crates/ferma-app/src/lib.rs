@@ -8,4 +8,5 @@ pub mod links;
 #[allow(unsafe_code)]
 pub mod platform;
 pub mod state;
+pub mod status;
 pub mod theme;

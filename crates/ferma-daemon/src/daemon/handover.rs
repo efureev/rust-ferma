@@ -423,6 +423,7 @@ impl Daemon {
                 dropped_noticed: None,
                 disk_notice: None,
                 commands: std::collections::VecDeque::new(),
+                line: crate::session::LineState::default(),
             };
             self.install_taken(s, fd);
             taken.push((id, fd));
@@ -480,6 +481,7 @@ impl Daemon {
             dropped_noticed: None,
             disk_notice: None,
             commands: std::collections::VecDeque::new(),
+            line: crate::session::LineState::default(),
         };
         self.install_taken(s, fd);
         log!("session {id} taken over without its state");

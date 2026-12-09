@@ -61,6 +61,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   application quits and `fermad` follows (FR-SES-7). A logout, restart or shut down asks nothing.
 - **FR-WIN-4 (S).** Multiple windows, moving a tab between windows.
 - **FR-WIN-5 (S).** Ferma → About Ferma: the standard macOS panel with the version, the build and a link to the site.
+- **FR-WIN-6 (S).** The session line under the terminal (`status_line`, on by default): the folder of the tab in front
+  and its git branch; the command running with its time and how the last one ended (exit code, duration), from the
+  shell's marks (FR-HIS-8). A click on the folder shows it in Finder, a right click offers to copy it. It costs no
+  frame and no wakeup in idle (ADR-0018).
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from

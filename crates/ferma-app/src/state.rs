@@ -140,6 +140,13 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     attention: t.attention,
                     pid: t.pid,
                     cwd: t.cwd.to_string(),
+                    branch: t.branch.to_string(),
+                    running: t.running_ms.map(|ms| {
+                        let now = std::time::Instant::now();
+                        let started = now.checked_sub(std::time::Duration::from_millis(ms.into())).unwrap_or(now);
+                        (t.running.to_string(), started)
+                    }),
+                    last: t.last_ms.map(|ms| (t.last.to_string(), t.last_exit, ms)),
                 })
                 .collect();
             s.tabs_changed = true;

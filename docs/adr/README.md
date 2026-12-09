@@ -24,3 +24,4 @@ is not deleted: its status is changed and a link to the new one is added.
 | [0015](0015-own-updater.md) | An updater of its own instead of Sparkle |
 | [0016](0016-shell-integration.md) | Command marks: OSC 133 in the row, zsh by itself |
 | [0017](0017-history-search.md) | History search in fermad, a find bar in the frame |
+| [0018](0018-session-line.md) | The session line: text on layers of its own, news from the shell's marks |

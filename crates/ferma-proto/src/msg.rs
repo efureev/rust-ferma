@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 14;
+pub const VERSION: u16 = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -109,6 +109,18 @@ pub struct SessionInfo<'a> {
     /// BEL or a notification since the tab was last shown.
     pub attention: bool,
     pub status_message: &'a str,
+    /// FR-WIN-6: the git branch of `cwd` (a short commit when detached); empty outside a
+    /// repository.
+    pub branch: &'a str,
+    /// The command running after the last prompt (OSC 133 C): the name of its process (empty
+    /// until known) and how long it has run, in ms; `running_ms` is None when none runs.
+    pub running: &'a str,
+    pub running_ms: Option<u32>,
+    /// The last command that ended (OSC 133 D): its name, exit code and ms; `last_ms` is
+    /// None when none has.
+    pub last: &'a str,
+    pub last_exit: i32,
+    pub last_ms: Option<u32>,
 }
 
 impl<'a> SessionInfo<'a> {
@@ -128,6 +140,12 @@ impl<'a> SessionInfo<'a> {
         put_u64(out, self.heap_bytes);
         put_u8(out, self.activity as u8 | (self.attention as u8) << 1);
         put_str(out, self.status_message);
+        put_str(out, self.branch);
+        put_str(out, self.running);
+        put_u32(out, self.running_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
+        put_str(out, self.last);
+        put_i32(out, self.last_exit);
+        put_u32(out, self.last_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
     }
 
     fn decode(d: &mut Dec<'a>) -> Result<Self> {
@@ -140,6 +158,9 @@ impl<'a> SessionInfo<'a> {
         let (started_unix, heap_bytes) = (d.u64()?, d.u64()?);
         let flags = d.u8()?;
         let status_message = d.str()?;
+        let some = |v: u32| (v != u32::MAX).then_some(v);
+        let (branch, running, running_ms) = (d.str()?, d.str()?, some(d.u32()?));
+        let (last, last_exit, last_ms) = (d.str()?, d.i32()?, some(d.u32()?));
         Ok(SessionInfo {
             id,
             pid,
@@ -157,6 +178,12 @@ impl<'a> SessionInfo<'a> {
             activity: flags & 1 != 0,
             attention: flags & 2 != 0,
             status_message,
+            branch,
+            running,
+            running_ms,
+            last,
+            last_exit,
+            last_ms,
         })
     }
 

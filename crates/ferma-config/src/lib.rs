@@ -268,6 +268,8 @@ pub struct Config {
     /// {column}; empty means the default text editor of macOS.
     pub editor: String,
     pub cursor_blink: bool,
+    /// FR-WIN-6: the session line under the terminal (folder, branch, commands).
+    pub status_line: bool,
     pub history_rows: usize,
     /// FR-HIS-3 budgets: warm per session and for all sessions, cold per session (bytes).
     pub warm_bytes: usize,
@@ -359,6 +361,7 @@ impl Default for Config {
             command: Vec::new(),
             editor: String::new(),
             cursor_blink: false,
+            status_line: true,
             history_rows: 2000,
             warm_bytes: 8 << 20,
             warm_total_bytes: 64 << 20,
@@ -586,6 +589,7 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("command", Str(s)) => c.command = vec![s],
         ("editor", Str(s)) => c.editor = s,
         ("cursor_blink", Bool(b)) => c.cursor_blink = b,
+        ("status_line", Bool(b)) => c.status_line = b,
         ("history.hot_rows", Num(n)) if (100.0..=100_000.0).contains(&n) => c.history_rows = n as usize,
         ("history.warm_mb", Num(n)) if (1.0..=4096.0).contains(&n) => c.warm_bytes = (n * 1048576.0) as usize,
         ("history.warm_total_mb", Num(n)) if (1.0..=16384.0).contains(&n) => {
@@ -652,6 +656,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ("dark_theme".into(), s(&c.dark_theme)),
         ("light_theme".into(), s(&c.light_theme)),
         ("cursor_blink".into(), b(c.cursor_blink)),
+        ("status_line".into(), b(c.status_line)),
         ("bell_sound".into(), b(c.bell_sound)),
         (
             "option_as_meta".into(),
@@ -1091,6 +1096,7 @@ mod tests {
             editor: "code -g \"{file}\":{line}:{column}".into(),
             bell_sound: true,
             cursor_blink: true,
+            status_line: false,
             history_rows: 4000,
             warm_bytes: 3 << 20,
             warm_total_bytes: 100 << 20,

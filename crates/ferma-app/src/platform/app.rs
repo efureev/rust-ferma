@@ -124,6 +124,11 @@ pub struct Seen {
     /// height) when shown, and which picture it holds (to tell a new one).
     pub chip_layer: Option<(f32, f32, f32, f32)>,
     pub chip_picture: usize,
+    /// FR-WIN-6: the session line's two sides as their pictures show them, and where they
+    /// are (x, y, width, height in pixels); the folder's span on it.
+    pub line: Option<(String, String)>,
+    pub line_frames: [Option<(f32, f32, f32, f32)>; 2],
+    pub line_path: Option<(f32, f32)>,
     /// FR-HIS-8: how far the view is scrolled back, the marks of commands on each row
     /// (RowFlags::MARKS bits) and the tooltip of the view.
     pub offset: usize,
@@ -214,6 +219,22 @@ pub fn seen() -> Vec<Seen> {
                         .as_ref()
                         .and_then(|l| unsafe { l.contents() })
                         .map_or(0, |c| (&*c as *const objc2::runtime::AnyObject) as usize),
+                    line: (a.line_keys.iter().any(Option::is_some)).then(|| {
+                        let text = |k: &Option<LineKey>| {
+                            k.as_ref()
+                                .map_or(String::new(), |k| k.cells.iter().map(|c| c.0).filter(|&c| c != '\0').collect())
+                        };
+                        (text(&a.line_keys[0]), text(&a.line_keys[1]))
+                    }),
+                    line_frames: [&a.line_left, &a.line_right].map(|l| {
+                        l.as_ref().filter(|l| !l.isHidden()).map(|l| {
+                            let f = l.frame();
+                            let s = f64::from(a.scale());
+                            let (x, y, w, h) = (f.origin.x * s, f.origin.y * s, f.size.width * s, f.size.height * s);
+                            (x as f32, y as f32, w as f32, h as f32)
+                        })
+                    }),
+                    line_path: a.line_path,
                     chip: a.chip.as_ref().map(|c| {
                         let (x0, x1) = draw::chip_span(&a.layout, c);
                         (format!("{} {}", c.mark, c.text), x0, x1)
@@ -595,6 +616,16 @@ pub fn show_ferma() {
 /// What the chip's picture shows: its characters and colours, its size, its ground.
 /// What the chip's picture was made of: the chip, its size in pixels, the bar's ground and
 /// text colours, the font and its size.
+/// FR-WIN-6: what a side of the session line's picture shows.
+#[derive(PartialEq)]
+struct LineKey {
+    cells: crate::status::Cells,
+    size: (usize, usize),
+    ground: ferma_render::Rgba,
+    font: String,
+    font_size: u32,
+}
+
 #[derive(Clone, PartialEq)]
 struct ChipKey {
     chip: draw::Chip,
@@ -816,6 +847,18 @@ pub struct App {
     /// FR-TAB-13: the chip, a layer of its own over the tab bar, and what its picture shows.
     chip_layer: Option<Retained<objc2_quartz_core::CALayer>>,
     chip_key: Option<ChipKey>,
+    /// FR-WIN-6: the session line's two sides, layers of their own over its ground in the
+    /// frame; a picture is made again only when its text changes (ADR-0018).
+    line_left: Option<Retained<objc2_quartz_core::CALayer>>,
+    line_right: Option<Retained<objc2_quartz_core::CALayer>>,
+    line_keys: [Option<LineKey>; 2],
+    /// The folder's span on the line in pixels: a click there shows it in Finder.
+    line_path: Option<(f32, f32)>,
+    line_hover: bool,
+    /// A press on the line: its drag and release are the line's too.
+    line_press: bool,
+    /// Ticks of an older running time end on their own.
+    line_gen: u64,
     /// What the cursor picture shows; it is made again only when this changes.
     cursor_key: Option<CursorKey>,
     theme: Theme,
@@ -952,6 +995,13 @@ impl App {
             cursor_layer: None,
             chip_layer: None,
             chip_key: None,
+            line_left: None,
+            line_right: None,
+            line_keys: [None, None],
+            line_path: None,
+            line_hover: false,
+            line_press: false,
+            line_gen: 0,
             cursor_key: None,
             renderer,
             window: None,
@@ -1173,6 +1223,16 @@ impl App {
         chip.setZPosition(1.0);
         layer.addSublayer(&chip);
         self.chip_layer = Some(chip);
+        // FR-WIN-6: the session line's sides.
+        let sides = [objc2_quartz_core::CALayer::new(), objc2_quartz_core::CALayer::new()];
+        for s in &sides {
+            s.setHidden(true);
+            s.setZPosition(1.0);
+            layer.addSublayer(s);
+        }
+        let [left, right] = sides;
+        self.line_left = Some(left);
+        self.line_right = Some(right);
         // SAFETY: a standard pasteboard type constant.
         view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
         let delegate = WindowDelegate::new(mtm, self.wid);
@@ -1245,7 +1305,8 @@ impl App {
         let scale = self.scale();
         let (w, h) = ((b.size.width as f32 * scale).round(), (b.size.height as f32 * scale).round());
         let cols = self.layout.cols;
-        self.layout = Layout::new(w.max(1.0), h.max(1.0), self.renderer.cell_size(), scale);
+        self.layout =
+            Layout::with_line(w.max(1.0), h.max(1.0), self.renderer.cell_size(), scale, self.config.status_line);
         if self.layout.cols != cols {
             // A new width lays the lines out again (FR-VT-13): the selected rows and
             // columns hold other text now.
@@ -1256,6 +1317,7 @@ impl App {
             layer.setContentsScale(scale as f64);
             layer.setDrawableSize(CGSize { width: w as f64, height: h as f64 });
         }
+        self.place_line();
     }
 
     /// Tells fermad the grid size of the active session: when the window size
@@ -1369,6 +1431,8 @@ impl App {
             self.window.as_ref().is_some_and(|w| w.occlusionState().contains(NSWindowOcclusionState::Visible));
         self.visible = visible;
         self.blink_restart();
+        // FR-WIN-6: a hidden window's running time stops; seen again, it is told afresh.
+        self.place_line();
         if visible {
             // Draw what accumulated and give the credit back.
             self.redraw(false);
@@ -1682,6 +1746,8 @@ impl App {
             let wid = self.wid;
             later_global(move |apps| close_now(apps, wid));
         }
+        // FR-WIN-6: the line of the tab in front, with what fermad now says of it.
+        self.place_line();
         // The windows fermad keeps from the last run open again (FR-WIN-4, FR-TAB-9).
         if std::mem::take(&mut self.restore) {
             let unclaimed = self.shared.lock().unwrap().unclaimed;
@@ -2382,8 +2448,9 @@ impl App {
             w.system_dark = dark;
             w.show_values(&self.config);
         }
-        // FR-TAB-13: the chip takes the colours of the new appearance.
+        // FR-TAB-13: the chip takes the colours of the new appearance; so does the line.
         self.place_chip();
+        self.place_line();
         self.redraw(false);
     }
 
@@ -2577,12 +2644,18 @@ impl App {
             self.send(&Msg::ReloadSettings);
         }
         self.theme = Theme::from_config(&c.resolved(self.system_dark));
+        let line = c.status_line != self.config.status_line;
         self.config = c;
+        // FR-WIN-6: the line on or off takes rows from the grid or gives them back.
+        if line && !font {
+            self.resized();
+        }
         super::update::settings_applied(self.config.update_check);
         // FR-TAB-13: the chip takes the colours of the new theme (with a new font, `font_step`
         // below makes it once at the new size).
         if !font {
             self.place_chip();
+            self.place_line();
         }
         // FR-AG-9: the menu bar item follows its setting.
         later_global(set_badge);
@@ -2674,7 +2747,10 @@ impl App {
         let Some(mut rgba) = self.renderer.render_to_rgba() else { return };
         let (w, h) = (self.layout.width as usize, self.layout.height as usize);
         // The layers over the frame: the blinking cursor, the chip (FR-TAB-13).
-        if (self.cursor_key.is_some() && !self.blink_off) || self.chip_key.is_some() {
+        if (self.cursor_key.is_some() && !self.blink_off)
+            || self.chip_key.is_some()
+            || self.line_keys.iter().any(Option::is_some)
+        {
             self.layers_over(&mut rgba, w, h);
         }
         let png = ferma_render::png::encode_rgba(w, h, &rgba);
@@ -2787,6 +2863,163 @@ impl App {
             self.place_chip();
         }
         reflow
+    }
+
+    /// FR-WIN-6: the session line of the tab in front on its two layers. A side's picture is
+    /// made again only when its text, colours, font or height change; otherwise it is only
+    /// moved (a resize). A running time sets the one timer, for its next change.
+    fn place_line(&mut self) {
+        let (Some(ll), Some(rl)) = (self.line_left.clone(), self.line_right.clone()) else { return };
+        let l = self.layout;
+        let tab = if l.line_h > 0.0 && self.window_shown {
+            let s = self.shared.lock().unwrap();
+            s.tabs.iter().find(|t| t.id == s.active).cloned()
+        } else {
+            None
+        };
+        self.line_gen = self.line_gen.wrapping_add(1);
+        let Some(tab) = tab else {
+            if self.line_keys.iter().any(Option::is_some) {
+                with_no_animation(|| {
+                    ll.setHidden(true);
+                    rl.setHidden(true);
+                });
+            }
+            self.line_keys = [None, None];
+            self.line_path = None;
+            return;
+        };
+        let t = &self.theme;
+        let colors = crate::status::Colors {
+            text: t.bar_text,
+            dim: t.bar_dim,
+            hover: t.foreground,
+            run: t.palette[4],
+            ok: t.palette[2],
+            bad: t.palette[1],
+        };
+        let ground = t.bar;
+        let cols = ((l.width - 2.0 * l.pad) / l.cell_w).floor().max(0.0) as usize;
+        let home = ferma_pty_home(&tab.cwd);
+        let line = crate::status::line(&tab, &home, cols, Instant::now(), &colors, self.line_hover);
+        // Under the hairline the frame draws over the line's top (draw::draw).
+        let rule = (l.pad / 6.0).round().max(1.0);
+        let h = (l.line_h - rule).round().max(0.0) as usize;
+        let scale = f64::from(self.scale());
+        for (i, cells) in [&line.left, &line.right].into_iter().enumerate() {
+            let layer = if i == 0 { &ll } else { &rl };
+            let w = (cells.len() as f32 * l.cell_w).ceil() as usize;
+            if cells.is_empty() || w == 0 || h == 0 {
+                if self.line_keys[i].take().is_some() {
+                    with_no_animation(|| layer.setHidden(true));
+                }
+                continue;
+            }
+            let same = self.line_keys[i].as_ref().is_some_and(|k| {
+                k.cells == *cells
+                    && k.size == (w, h)
+                    && k.ground == ground
+                    && k.font == self.config.font
+                    && k.font_size == self.font_size.to_bits()
+            });
+            if !same {
+                let Some(image) = self.renderer.strip_picture(w, h, ground, 0, cells) else {
+                    self.line_keys[i] = None;
+                    with_no_animation(|| layer.setHidden(true));
+                    continue;
+                };
+                // SAFETY: a CGImage is a Core Foundation object, toll-free an Objective-C object,
+                // which is what CALayer.contents takes.
+                let contents: &objc2::runtime::AnyObject =
+                    unsafe { &*(&*image as *const objc2_core_graphics::CGImage).cast::<objc2::runtime::AnyObject>() };
+                with_no_animation(|| {
+                    // SAFETY: contents accepts a CGImage.
+                    unsafe { layer.setContents(Some(contents)) };
+                    layer.setContentsScale(scale);
+                });
+                self.line_keys[i] = Some(LineKey {
+                    cells: cells.clone(),
+                    size: (w, h),
+                    ground,
+                    font: self.config.font.clone(),
+                    font_size: self.font_size.to_bits(),
+                });
+            }
+            let x = if i == 0 { l.pad } else { l.width - l.pad - w as f32 };
+            let frame = self.layer_rect(x, l.line_top() + rule, w as f32, h as f32);
+            with_no_animation(|| {
+                layer.setFrame(frame);
+                layer.setHidden(false);
+            });
+        }
+        self.line_path = line.path.map(|(a, b)| (l.pad + a as f32 * l.cell_w, l.pad + b as f32 * l.cell_w));
+        // The running time's next change, while the window can be seen; none in idle.
+        if let Some(after) = line.tick.filter(|_| self.visible) {
+            schedule_line(self.wid, self.line_gen, after);
+        }
+    }
+
+    pub fn line_tick(&mut self, generation: u64) {
+        if generation == self.line_gen {
+            self.place_line();
+        }
+    }
+
+    /// A rectangle in layout pixels (from the top) as the frame of a sublayer of the Metal
+    /// layer: points, and from the bottom unless that layer is flipped.
+    fn layer_rect(&self, x: f32, y: f32, w: f32, h: f32) -> objc2_core_foundation::CGRect {
+        let scale = f64::from(self.scale());
+        let (x, y, w, h) = (f64::from(x) / scale, f64::from(y) / scale, f64::from(w) / scale, f64::from(h) / scale);
+        let parent_h = self.layer.as_ref().map_or(0.0, |l| l.bounds().size.height);
+        let flipped = self.layer.as_ref().is_some_and(|l| l.isGeometryFlipped());
+        let y = if flipped { y } else { parent_h - y - h };
+        objc2_core_foundation::CGRect::new(
+            objc2_core_foundation::CGPoint::new(x, y),
+            objc2_core_foundation::CGSize::new(w, h),
+        )
+    }
+
+    /// FR-WIN-6: the mouse on the session line. The folder shows in Finder on a click; a right
+    /// click offers to copy it. Nothing of it reaches the program.
+    fn line_mouse(&mut self, x: f32, kind: MouseKind) {
+        let on_path = self.line_path.is_some_and(|(a, b)| x >= a && x < b);
+        match kind {
+            MouseKind::Move => {
+                if on_path != self.line_hover {
+                    self.line_hover = on_path;
+                    self.place_line();
+                }
+                if on_path { NSCursor::pointingHandCursor() } else { NSCursor::arrowCursor() }.set();
+            }
+            MouseKind::Down if on_path => self.show_line_folder(),
+            MouseKind::RightDown => {
+                let wid = self.wid;
+                let s = self.scale();
+                let at = NSPoint::new(f64::from(x / s), f64::from(self.layout.line_top() / s));
+                // Tracks the mouse until the menu closes: never inside the app's borrow.
+                dispatch2::DispatchQueue::main().exec_async(move || pop_line_menu(wid, at));
+            }
+            _ => {}
+        }
+    }
+
+    fn line_folder(&self) -> Option<String> {
+        let s = self.shared.lock().unwrap();
+        s.tabs.iter().find(|t| t.id == s.active).map(|t| t.cwd.clone()).filter(|c| !c.is_empty())
+    }
+
+    /// The folder of the tab in front in Finder. `open -a Finder`: a folder that is an app
+    /// (Some.app) is shown, not started.
+    pub fn show_line_folder(&mut self) {
+        if let Some(dir) = self.line_folder() {
+            run(vec!["/usr/bin/open".into(), "-a".into(), "Finder".into(), dir]);
+        }
+    }
+
+    pub fn copy_line_folder(&mut self) {
+        if let Some(dir) = self.line_folder() {
+            set_clipboard(&dir);
+        }
     }
 
     /// The chip's layer: its picture made again only when its text, colours or size
@@ -3029,6 +3262,24 @@ impl App {
             }
             self.tab_bar_mouse(x, kind, e.clickCount());
             return;
+        }
+        // FR-WIN-6: the session line takes its own presses and moves, and the drag and release
+        // of a press on it; a drag begun in the terminal ends there as usual.
+        if self.line_press && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp) {
+            self.line_press = kind == MouseKind::Drag;
+            return;
+        }
+        if self.layout.line_h > 0.0
+            && y >= self.layout.line_top()
+            && matches!(kind, MouseKind::Down | MouseKind::RightDown | MouseKind::Move)
+        {
+            self.line_press = kind != MouseKind::Move;
+            self.line_mouse(x, kind);
+            return;
+        }
+        if self.line_hover && kind == MouseKind::Move {
+            self.line_hover = false;
+            self.place_line();
         }
         // Selecting past the grid scrolls the history and keeps the selection at
         // the edge row (FR-IN-8).
@@ -3806,6 +4057,41 @@ fn schedule_rest(wid: usize, after: Duration) {
     if let Ok(t) = dispatch2::DispatchTime::try_from(after) {
         let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, |a| a.rest_tick()));
     }
+}
+
+fn schedule_line(wid: usize, generation: u64, after: Duration) {
+    if let Ok(t) = dispatch2::DispatchTime::try_from(after) {
+        let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, move |a| a.line_tick(generation)));
+    }
+}
+
+/// FR-WIN-6: the menu of the session line; its items go to the window's view.
+fn pop_line_menu(wid: usize, at: NSPoint) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some(view) = with_window(wid, |a| a.view.clone()).flatten() else { return };
+    let menu = objc2_app_kit::NSMenu::new(mtm);
+    for (title, sel) in
+        [("Copy Path", objc2::sel!(copySessionPath:)), ("Show in Finder", objc2::sel!(showSessionFolder:))]
+    {
+        let item = objc2_app_kit::NSMenuItem::new(mtm);
+        item.setTitle(&NSString::from_str(title));
+        // SAFETY: the view answers the selector; no target: it goes to the view (first responder).
+        unsafe { item.setAction(Some(sel)) };
+        menu.addItem(&item);
+    }
+    let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
+}
+
+/// The home folder as the session's folder spells it: a process reports its folder with
+/// symlinks resolved (/private/var/… for /var/…), so the real path of HOME when they differ.
+fn ferma_pty_home(cwd: &str) -> String {
+    static REAL: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
+    let (home, real) = REAL.get_or_init(|| {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let real = std::fs::canonicalize(&home).map_or_else(|_| home.clone(), |p| p.to_string_lossy().into_owned());
+        (home, real)
+    });
+    if cwd.starts_with(real.as_str()) && !cwd.starts_with(home.as_str()) { real.clone() } else { home.clone() }
 }
 
 fn schedule_blink(wid: usize, generation: u64) {

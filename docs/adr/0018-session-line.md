@@ -1,0 +1,64 @@
+# ADR-0018. The session line: text on layers of its own, news from the shell's marks
+
+**English** · [Русский](0018-session-line.ru.md)
+
+Status: accepted (2026-12-09). Requirement: FR-WIN-6.
+
+## Context
+
+The owner asked for a line under the terminal for tools and helpers, the folder of the session first. A terminal is open
+all day: the line must cost nothing in idle, keep the frame as cheap as it is, and never make the program redraw. What
+it shows is known by `fermad`: the folder of the session (OSC 7, else the folder of its process), the shell's marks
+(OSC 133: a prompt, a command started, a command ended with its code). The window draws its own UI in the Metal frame
+(the tab bar, the find bar); a few things that change on their own are Core Animation layers over it (the blinking
+cursor, the chip of hidden windows), so a change of them draws no frame.
+
+## Decision
+
+- **Where.** A line under the grid, the height of a cell and 8 points, the ground and hairline of the tab bar. The grid
+  gives it its rows once (when it is turned on, `status_line`): it stays under full-screen programs, so going in and
+  out of vim resizes nothing.
+- **What (first version).** On the left the folder (home as ~, names bright, slashes dim) and the git branch; on the
+  right the command running, by the name of its process, with its time from 3 s on, and how the last one ended (✓ or ✗
+  and the code, the name, how long). A narrow window gives up, in this order: the name of the last command, the middle
+  of the path (~/projects/…/app), the last command, the name of the running one, the branch, all of the path but its
+  last folder; the folder stays to the end.
+- **Text on layers of its own.** The two sides are two `CALayer`s over the Metal layer; their pictures are made on the
+  CPU with the glyphs of the terminal's font (`Renderer::strip_picture`, as the chip's), only when their text, colours,
+  font or height change; a resize only moves them. The frame draws the ground and the hairline: two rectangles. So a new
+  folder, a command starting or its time changing draw no frame, and a frame costs what it cost.
+- **News, not polling.** `fermad` keeps per session its place (folder, the repository's HEAD file, the branch), the
+  command running and the last one ended. At a prompt it reads the folder of the shell (0.5 µs) and the HEAD again (8–9
+  µs: a checkout); a new folder looks for `.git` upwards (17–31 µs; a worktree's `.git` file is followed; not on a
+  network disk, where a look could hang the loop). OSC 133 C starts a command, D ends it. The command's name is the
+  foreground process, looked for at the mark and, as the shell prints C before it forks, 50 ms and 500 ms later (a
+  deadline of the loop, not a timer). A change marks the window state dirty: the window hears it in the next
+  `WindowState`, as titles; `SessionInfo` carries `branch`, `running`, `running_ms`, `last`, `last_exit`,
+  `last_ms` (protocol 15; `fermactl list` has them too).
+- **The running time.** The window computes it from when the command started; one timer, set for the next change of
+  the text (each second for the first minute, then each minute), and only while a command runs and the window can be
+  seen. No command, no timer.
+- **Mouse.** A click on the folder shows it in Finder (`open -a Finder`: a folder that is an app is shown, not
+  started); a right click offers Copy Path and Show in Finder. Presses and moves on the line never reach the program; a
+  drag begun in the terminal ends there as usual (a selection, a program's mouse report).
+
+## Numbers
+
+`draw()` of a dense 200×60 frame with the line and without it: 149.6–151.3 µs both (the stand of the find bar, in
+turn). `fermad` per prompt: 8–9 µs; per new folder 17–31 µs. Each side is a picture of its cells × the cell width ×
+the line's height × 4 bytes: about 100–300 KB for the two.
+
+## Limits
+
+- The name of a command is that of its process: `cargo`, not `cargo test`. A command run without job control (`sh
+  -c`) has no process group of its own and no name.
+- The number of changed files is not shown: `git status` is a process per prompt; a later version may offer it.
+- Without the shell's marks (a shell without integration) there is no command on the right; the folder is read when
+  the window state is sent.
+
+## Alternatives
+
+- **In the Metal frame**, as the tab bar: a running time would draw a frame a second, and so would every new folder.
+- **A `CATextLayer`**: text drawn by Core Text in another font and size than the rest of the window, and laid out by
+  the layer, not in cells.
+- **Polling the folder and the branch**: a wakeup per tab per interval, in idle too (NFR-IDLE).

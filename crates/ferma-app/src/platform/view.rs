@@ -188,6 +188,17 @@ define_class!(
             app::with_window(*self.ivars(), |a| a.find_step(false));
         }
 
+        /// FR-WIN-6: the session line's menu.
+        #[unsafe(method(copySessionPath:))]
+        fn copy_session_path(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.copy_line_folder());
+        }
+
+        #[unsafe(method(showSessionFolder:))]
+        fn show_session_folder(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.show_line_folder());
+        }
+
         #[unsafe(method(nextWaiting:))]
         fn next_waiting(&self, _sender: Option<&AnyObject>) {
             app::with_window(*self.ivars(), |a| a.next_waiting());

@@ -39,7 +39,22 @@ pub struct CommandRec {
     pub millis: Option<u32>,
 }
 
+/// FR-WIN-6: what the session line of the window shows, kept up by the shell's marks.
+#[derive(Debug, Default)]
+pub struct LineState {
+    pub place: crate::place::Place,
+    /// The command running: when it started and the name of its process ("" until known).
+    pub running: Option<(Instant, String)>,
+    /// The last command that ended: name, exit code, ms.
+    pub last: Option<(String, i32, u32)>,
+    /// When to look again for the name of a command that started before its process did.
+    pub name_due: Option<Instant>,
+    pub name_tries: u8,
+}
+
 pub struct Session {
+    /// FR-WIN-6: folder, branch and commands for the session line.
+    pub line: LineState,
     /// One record a prompt row in the terminal (hot history and screen), oldest first: the
     /// last one is the command typed after the lowest prompt.
     pub commands: VecDeque<CommandRec>,
@@ -238,6 +253,7 @@ impl Session {
             dropped_noticed: None,
             disk_notice: None,
             commands: VecDeque::new(),
+            line: LineState::default(),
         })
     }
 
@@ -303,6 +319,16 @@ impl Session {
             activity: self.activity,
             attention: self.attention,
             status_message: &self.status_message,
+            branch: &self.line.place.branch,
+            running: self.line.running.as_ref().map_or("", |r| r.1.as_str()),
+            running_ms: self
+                .line
+                .running
+                .as_ref()
+                .map(|r| u32::try_from(r.0.elapsed().as_millis()).unwrap_or(u32::MAX - 1)),
+            last: self.line.last.as_ref().map_or("", |l| l.0.as_str()),
+            last_exit: self.line.last.as_ref().map_or(0, |l| l.1),
+            last_ms: self.line.last.as_ref().map(|l| l.2),
         }
     }
 

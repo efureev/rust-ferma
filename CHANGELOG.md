@@ -11,6 +11,10 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ### Added
 
+- **The session line** under the terminal (FR-WIN-6, ADR-0018): the folder of the tab and its git branch on the left,
+  the command running with its time and how the last one ended (✓ or ✗ with the code, how long) on the right, from the
+  shell's marks. A click on the folder shows it in Finder, a right click copies it. It draws no frame and wakes nothing
+  in idle; `status_line = false` or the settings window turns it off.
 - **History search** (FR-HIS-6, ADR-0017): Cmd+F searches the whole history of the tab, the cold tier on disk included,
   as you type: matches on the screen are marked, the current one brighter, the bar says "3 of 120"; Enter and Cmd+G go
   to older matches, Shift+Enter and Cmd+Shift+G to newer ones, Esc closes. Without a capital letter the case does not

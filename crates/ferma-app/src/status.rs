@@ -1,0 +1,282 @@
+//! FR-WIN-6: the session line under the terminal: the folder and the git branch on the left,
+//! the command running and the last one that ended on the right. Made into two pictures for
+//! layers of their own (ADR-0018): this module only says what they hold, cell by cell, and
+//! when the text changes next by itself (a running time).
+
+use crate::draw::Tab;
+use ferma_render::Rgba;
+use std::time::{Duration, Instant};
+
+/// Colours of the line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colors {
+    pub text: Rgba,
+    pub dim: Rgba,
+    pub hover: Rgba,
+    pub run: Rgba,
+    pub ok: Rgba,
+    pub bad: Rgba,
+}
+
+/// One side of the line: a char a cell (NUL for the right half of a wide one).
+pub type Cells = Vec<(char, Rgba)>;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Line {
+    pub left: Cells,
+    pub right: Cells,
+    /// Cells of the folder in `left`: a click there shows it in Finder.
+    pub path: Option<(usize, usize)>,
+    /// When the text changes by itself next (the running time); None: only with news.
+    pub tick: Option<Duration>,
+}
+
+/// Room between the two sides, in cells.
+const GAP: usize = 3;
+/// A running command shows its time from this on: a short one does not flicker.
+const SHOW_TIME_AFTER: Duration = Duration::from_secs(3);
+
+/// The line of `tab` in `cols` cells, `home` shown as ~.
+pub fn line(tab: &Tab, home: &str, cols: usize, now: Instant, c: &Colors, hover: bool) -> Line {
+    let path = shown_path(&tab.cwd, home);
+    let running = tab.running.as_ref().map(|(name, t)| (name.as_str(), now.saturating_duration_since(*t)));
+    let tick = running.map(|(_, d)| next_change(d));
+    // From the fullest to the barest: each step gives up one thing (docs: ADR-0018).
+    // (path, last command, name of the running one, name of the last one, branch)
+    let steps: [(Fold, bool, bool, bool, bool); 7] = [
+        (Fold::Full, true, true, true, true),
+        (Fold::Full, true, true, false, true),
+        (Fold::Middle, true, true, false, true),
+        (Fold::Middle, false, true, false, true),
+        (Fold::Middle, false, false, false, true),
+        (Fold::Middle, false, false, false, false),
+        (Fold::Last, false, false, false, false),
+    ];
+    let mut out = Line::default();
+    for (i, &(fold, last, run_name, last_name, branch)) in steps.iter().enumerate() {
+        out = Line { tick, ..Line::default() };
+        let start = 1;
+        push(&mut out.left, " ", c.dim);
+        let p = fold.apply(&path);
+        push_path(&mut out.left, &p, if hover { c.hover } else { c.text }, c.dim);
+        out.path = Some((start, out.left.len()));
+        if branch && !tab.branch.is_empty() {
+            push(&mut out.left, "   ⎇ ", c.dim);
+            push(&mut out.left, &tab.branch, c.text);
+        }
+        if let Some((name, d)) = running {
+            push(&mut out.right, "●", c.run);
+            if run_name && !name.is_empty() {
+                push(&mut out.right, " ", c.dim);
+                push(&mut out.right, name, c.text);
+            }
+            if d >= SHOW_TIME_AFTER {
+                push(&mut out.right, &format!(" {}", running_time(d)), c.dim);
+            }
+        }
+        if let Some((name, code, ms)) = tab.last.as_ref().filter(|_| last) {
+            if !out.right.is_empty() {
+                push(&mut out.right, "   ", c.dim);
+            }
+            if *code == 0 {
+                push(&mut out.right, "✓ ", c.ok);
+            } else {
+                push(&mut out.right, &format!("✗ {code} "), c.bad);
+            }
+            if last_name && !name.is_empty() {
+                push(&mut out.right, name, c.text);
+                push(&mut out.right, " ", c.dim);
+            }
+            push(&mut out.right, &took(*ms), c.dim);
+        }
+        if !out.right.is_empty() {
+            push(&mut out.right, " ", c.dim);
+        }
+        let fits = out.left.len() + GAP + out.right.len() <= cols;
+        if fits || i == steps.len() - 1 {
+            break;
+        }
+    }
+    // Still too wide (a very narrow window): the right side goes, then the path is cut.
+    if out.left.len() + GAP + out.right.len() > cols {
+        out.right.clear();
+        out.left.truncate(cols);
+        out.path = out.path.map(|(a, b)| (a.min(cols), b.min(cols)));
+    }
+    out
+}
+
+#[derive(Clone, Copy)]
+enum Fold {
+    Full,
+    /// ~/projects/…/ferma-app
+    Middle,
+    /// ferma-app
+    Last,
+}
+
+impl Fold {
+    fn apply(self, path: &str) -> String {
+        let parts: Vec<&str> = path.split('/').collect();
+        match self {
+            Fold::Full => path.to_string(),
+            Fold::Middle if parts.len() > 3 => format!("{}/{}/…/{}", parts[0], parts[1], parts[parts.len() - 1]),
+            Fold::Middle => path.to_string(),
+            Fold::Last => {
+                parts.iter().rev().find(|p| !p.is_empty()).map_or_else(|| path.to_string(), |p| p.to_string())
+            }
+        }
+    }
+}
+
+/// The folder with the home folder as ~.
+pub fn shown_path(cwd: &str, home: &str) -> String {
+    if !home.is_empty() && home != "/" {
+        if cwd == home {
+            return "~".into();
+        }
+        if let Some(rest) = cwd.strip_prefix(home).filter(|r| r.starts_with('/')) {
+            return format!("~{rest}");
+        }
+    }
+    cwd.to_string()
+}
+
+fn push(out: &mut Cells, s: &str, color: Rgba) {
+    for ch in s.chars() {
+        let w = ferma_core::find::cells(ch);
+        if w == 0 {
+            continue;
+        }
+        out.push((ch, color));
+        if w == 2 {
+            out.push(('\0', color));
+        }
+    }
+}
+
+/// Names bright, slashes dim.
+fn push_path(out: &mut Cells, path: &str, text: Rgba, dim: Rgba) {
+    for (i, part) in path.split('/').enumerate() {
+        if i > 0 {
+            push(out, "/", dim);
+        }
+        push(out, part, if part == "…" { dim } else { text });
+    }
+}
+
+/// How long a command took: "40 ms", "1.2 s", "41 s", "3 min", "1 h 05 min".
+pub fn took(ms: u32) -> String {
+    match ms {
+        0..1000 => format!("{ms} ms"),
+        1000..10_000 => format!("{:.1} s", f64::from(ms) / 1000.0),
+        _ => running_time(Duration::from_millis(ms.into())),
+    }
+}
+
+/// A running time to the second for the first minute, then to the minute.
+pub fn running_time(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        0..60 => format!("{s} s"),
+        60..3600 => format!("{} min", s / 60),
+        _ => format!("{} h {:02} min", s / 3600, s / 60 % 60),
+    }
+}
+
+/// When `running_time` of a command that has run `d` shows something else.
+fn next_change(d: Duration) -> Duration {
+    let step = if d < Duration::from_secs(60) { 1000 } else { 60_000 };
+    let ms = d.as_millis() as u64;
+    let next = (ms / step + 1) * step;
+    // Before SHOW_TIME_AFTER nothing shows: the first change is the first time shown.
+    let next = next.max(SHOW_TIME_AFTER.as_millis() as u64);
+    Duration::from_millis(next - ms)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const C: Colors = Colors {
+        text: Rgba::rgb(1, 1, 1),
+        dim: Rgba::rgb(2, 2, 2),
+        hover: Rgba::rgb(3, 3, 3),
+        run: Rgba::rgb(4, 4, 4),
+        ok: Rgba::rgb(5, 5, 5),
+        bad: Rgba::rgb(6, 6, 6),
+    };
+
+    fn text(c: &Cells) -> String {
+        c.iter().map(|x| x.0).filter(|&ch| ch != '\0').collect()
+    }
+
+    fn tab(cwd: &str) -> Tab {
+        Tab { cwd: cwd.into(), branch: "main".into(), ..Tab::default() }
+    }
+
+    #[test]
+    fn the_whole_line_when_there_is_room() {
+        let now = Instant::now();
+        let mut t = tab("/Users/u/projects/ferma");
+        t.running = Some(("cargo".into(), now - Duration::from_secs(84)));
+        t.last = Some(("git".into(), 0, 1200));
+        let l = line(&t, "/Users/u", 120, now, &C, false);
+        assert_eq!(text(&l.left), " ~/projects/ferma   ⎇ main");
+        assert_eq!(text(&l.right), "● cargo 1 min   ✓ git 1.2 s ");
+        assert_eq!(l.path, Some((1, 17)), "the folder's cells");
+        assert_eq!(l.tick, Some(Duration::from_secs(36)), "the next whole minute");
+    }
+
+    #[test]
+    fn a_narrow_window_gives_up_names_then_the_middle_of_the_path_then_the_branch() {
+        let now = Instant::now();
+        let mut t = tab("/Users/u/projects/ferma/crates/ferma-app");
+        t.running = Some(("cargo".into(), now - Duration::from_secs(5)));
+        t.last = Some(("clippy".into(), 101, 12_000));
+        let at = |cols| {
+            let l = line(&t, "/Users/u", cols, now, &C, false);
+            assert!(l.left.len() + l.right.len() <= cols, "{cols}: fits");
+            (text(&l.left), text(&l.right))
+        };
+        assert_eq!(at(100).1, "● cargo 5 s   ✗ 101 clippy 12 s ");
+        assert_eq!(at(71), (" ~/projects/ferma/crates/ferma-app   ⎇ main".into(), "● cargo 5 s   ✗ 101 12 s ".into()));
+        assert_eq!(at(60), (" ~/projects/…/ferma-app   ⎇ main".into(), "● cargo 5 s   ✗ 101 12 s ".into()));
+        assert_eq!(at(47), (" ~/projects/…/ferma-app   ⎇ main".into(), "● cargo 5 s ".into()));
+        assert_eq!(at(41), (" ~/projects/…/ferma-app   ⎇ main".into(), "● 5 s ".into()));
+        assert_eq!(at(34), (" ~/projects/…/ferma-app".into(), "● 5 s ".into()));
+        assert_eq!(at(19), (" ferma-app".into(), "● 5 s ".into()));
+        assert_eq!(at(16), (" ferma-app".into(), String::new()), "the folder before all else");
+        assert_eq!(at(8).0, " ferma-a");
+    }
+
+    #[test]
+    fn a_short_command_shows_no_time_and_the_line_changes_when_it_would() {
+        let now = Instant::now();
+        let mut t = tab("/tmp");
+        t.running = Some(("make".into(), now - Duration::from_millis(1200)));
+        let l = line(&t, "/Users/u", 80, now, &C, false);
+        assert_eq!(text(&l.right), "● make ");
+        assert_eq!(l.tick, Some(Duration::from_millis(1800)), "at 3 s the time shows");
+        t.running = None;
+        assert_eq!(line(&t, "/Users/u", 80, now, &C, false).tick, None, "nothing runs: no timer");
+    }
+
+    #[test]
+    fn times_read_as_a_person_says_them() {
+        assert_eq!(took(40), "40 ms");
+        assert_eq!(took(1234), "1.2 s");
+        assert_eq!(took(41_000), "41 s");
+        assert_eq!(took(185_000), "3 min");
+        assert_eq!(took(3_900_000), "1 h 05 min");
+        assert_eq!(shown_path("/Users/u", "/Users/u"), "~");
+        assert_eq!(shown_path("/Users/uu/x", "/Users/u"), "/Users/uu/x", "not a folder of home");
+    }
+
+    #[test]
+    fn a_wide_character_takes_two_cells() {
+        let l = line(&tab("/tmp/世界"), "", 80, Instant::now(), &C, false);
+        assert_eq!(l.left.len(), " /tmp/".len() + 4 + "   ⎇ main".chars().count());
+        assert_eq!(l.path, Some((1, 10)));
+    }
+}

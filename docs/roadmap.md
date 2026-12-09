@@ -100,6 +100,7 @@ to do (fermad gone, disk full, a settings file with errors); dragging and renami
 
 | What | Done when |
 |---|---|
+| ~~The session line under the terminal: folder, git branch, the command running with its time and how the last one ended~~ — done 2026-12-09 (FR-WIN-6, ADR-0018) | The frame costs no more (149.6–151.3 µs with the line and without); no frame and no wakeup in idle; a command's time changes a layer, not the frame |
 | First start: one card over the tab — Cmd+T, Cmd+J, where the settings are, a "Connect the agent hooks" button | Shown once, closed with Esc, costs nothing afterwards |
 | Bringing back a closed tab: Cmd+Shift+T while the session is still ending (`kill_grace`) cancels the close; later, a new tab in the same folder with the same command. The last tab is not covered: closing it quits Ferma (FR-WIN-3) | An accidental Cmd+W loses nothing |
 | Copying the last answer: Cmd+Shift+C copies the output of the last command or the agent's last turn (OSC 133 and hook marks) | No trailing spaces, no control sequences |

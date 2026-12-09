@@ -15,6 +15,8 @@ pub struct Layout {
     pub height: f32,
     pub pad: f32,
     pub bar_h: f32,
+    /// FR-WIN-6: the session line under the grid; 0 when it is off.
+    pub line_h: f32,
     pub cell_w: f32,
     pub cell_h: f32,
     pub cols: usize,
@@ -23,18 +25,29 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(width: f32, height: f32, cell: (f32, f32), scale: f32) -> Layout {
+        Layout::with_line(width, height, cell, scale, false)
+    }
+
+    /// With the session line under the grid (FR-WIN-6) when `line`.
+    pub fn with_line(width: f32, height: f32, cell: (f32, f32), scale: f32, line: bool) -> Layout {
         let pad = (6.0 * scale).round();
         let bar_h = (cell.1 + 10.0 * scale).round();
+        let line_h = if line { (cell.1 + 8.0 * scale).round() } else { 0.0 };
         // fermad keeps screens within 1000 x 500 (ferma_proto MAX_COLS/MAX_ROWS); a
         // larger window would ask for a size it never gets, frame after frame.
         let cols = (((width - 2.0 * pad) / cell.0).floor() as usize).clamp(2, ferma_proto::screen::MAX_COLS as usize);
-        let rows =
-            (((height - bar_h - 2.0 * pad) / cell.1).floor() as usize).clamp(1, ferma_proto::screen::MAX_ROWS as usize);
-        Layout { width, height, pad, bar_h, cell_w: cell.0, cell_h: cell.1, cols, rows }
+        let rows = (((height - bar_h - line_h - 2.0 * pad) / cell.1).floor() as usize)
+            .clamp(1, ferma_proto::screen::MAX_ROWS as usize);
+        Layout { width, height, pad, bar_h, line_h, cell_w: cell.0, cell_h: cell.1, cols, rows }
     }
 
     pub fn grid_origin(&self) -> (f32, f32) {
         (self.pad, self.bar_h + self.pad)
+    }
+
+    /// FR-WIN-6: where the session line starts, in pixels from the top.
+    pub fn line_top(&self) -> f32 {
+        self.height - self.line_h
     }
 
     /// Cell under a point in pixels (clamped to the grid); None above the grid.
@@ -61,6 +74,11 @@ pub struct Tab {
     /// from (FR-IN-11).
     pub pid: i32,
     pub cwd: String,
+    /// FR-WIN-6: the git branch of `cwd`, the command running (its name and when it started)
+    /// and the last one that ended (name, exit code, ms).
+    pub branch: String,
+    pub running: Option<(String, std::time::Instant)>,
+    pub last: Option<(String, i32, u32)>,
 }
 
 /// Where a tab is in the bar, for mouse hits.
@@ -581,6 +599,13 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
     hits.clear();
     draw_tabs(r, f, hits);
     draw_marks(r, f);
+    // FR-WIN-6: the ground of the session line and a hairline over it; its text is on layers
+    // of its own (ADR-0018), so a change of it draws no frame.
+    if l.line_h > 0.0 {
+        let top = l.line_top();
+        r.fill_px(0.0, top, l.width, l.line_h, t.bar);
+        r.fill_px(0.0, top, l.width, (l.pad / 6.0).round().max(1.0), t.rule);
+    }
     let (ox, oy) = l.grid_origin();
     r.set_origin(ox, oy);
     let mut text = String::new();
@@ -934,6 +959,7 @@ mod tests {
             cell_w: 10.0,
             cell_h: 20.0,
             bar_h: 30.0,
+            line_h: 0.0,
             cols: 98,
             rows: 28,
         };

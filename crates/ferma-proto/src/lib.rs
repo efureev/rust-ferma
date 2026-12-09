@@ -36,6 +36,17 @@ mod tests {
         sessions.push_session(&SessionInfo {
             id: 3, name: "агент", status: Status::Waiting, ..SessionInfo::default()
         });
+        // FR-WIN-6: the branch, a command running and the one before it.
+        sessions.push_session(&SessionInfo {
+            id: 4,
+            branch: "feat/строка",
+            running: "cargo",
+            running_ms: Some(12_000),
+            last: "git",
+            last_exit: -1,
+            last_ms: Some(0),
+            ..SessionInfo::default()
+        });
         let msgs = [
             Msg::Hello { version: VERSION, kind: ClientKind::Ctl },
             Msg::List,

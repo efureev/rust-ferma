@@ -148,6 +148,8 @@ pub struct SettingsWindow {
     font_size: Retained<NSTextField>,
     stepper: Retained<NSStepper>,
     blink: Retained<NSButton>,
+    /// FR-WIN-6.
+    status_line: Retained<NSButton>,
     wells: Wells,
     meta: Retained<NSPopUpButton>,
     command: Retained<NSTextField>,
@@ -403,6 +405,7 @@ impl SettingsWindow {
         r.pane.addSubview(&stepper);
         r.note("Cmd+= and Cmd+- change the size of this window only, until Cmd+0.");
         let blink = r.checkbox("Cursor:", "Blink while the window is focused");
+        let status_line = r.checkbox("Session line:", "Folder, branch and commands under the terminal");
         let appearance = r;
 
         let mut r = panes.next().unwrap();
@@ -501,6 +504,7 @@ impl SettingsWindow {
             font_size,
             stepper,
             blink,
+            status_line,
             wells: Wells { foreground, background, cursor, selection, palette },
             meta,
             command,
@@ -546,6 +550,7 @@ impl SettingsWindow {
             "font" => self.font.selectItemWithTitle(&s),
             "font_size" => self.font_size.setStringValue(&s),
             "blink" => set_on(&self.blink, value == "on"),
+            "status_line" => set_on(&self.status_line, value == "on"),
             "command" => self.command.setStringValue(&s),
             "bell_sound" => set_on(&self.bell_sound, value == "on"),
             "update_check" => set_on(&self.update_check, value == "on"),
@@ -623,6 +628,7 @@ impl SettingsWindow {
         self.font_size.setStringValue(&NSString::from_str(&number("font_size")));
         self.stepper.setDoubleValue(c.font_size as f64);
         set_on(&self.blink, c.cursor_blink);
+        set_on(&self.status_line, c.status_line);
         let theme = Theme::from_config(&c.resolved(self.system_dark));
         self.wells.foreground.setColor(&ns_color(theme.foreground));
         self.wells.background.setColor(&ns_color(theme.background));
@@ -672,6 +678,7 @@ impl SettingsWindow {
             c.font = f.clone();
         }
         c.cursor_blink = on(&self.blink);
+        c.status_line = on(&self.status_line);
         c.option_as_meta = METAS[usize::try_from(self.meta.indexOfSelectedItem()).unwrap_or(0).min(3)];
         c.command = ferma_config::split_command(&text_of(&self.command));
         c.editor = text_of(&self.editor).trim().to_string();

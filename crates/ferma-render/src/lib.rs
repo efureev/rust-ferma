@@ -333,6 +333,31 @@ impl Renderer {
         x0: usize,
         chars: &[(char, Rgba)],
     ) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
+        self.text_picture(w, h, bg, x0, chars, true)
+    }
+
+    /// The same line on a plain `w` x `h` rectangle (FR-WIN-6, the session line): a NUL
+    /// char is an empty cell (the right half of a wide character before it).
+    pub fn strip_picture(
+        &self,
+        w: usize,
+        h: usize,
+        bg: Rgba,
+        x0: usize,
+        chars: &[(char, Rgba)],
+    ) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
+        self.text_picture(w, h, bg, x0, chars, false)
+    }
+
+    fn text_picture(
+        &self,
+        w: usize,
+        h: usize,
+        bg: Rgba,
+        x0: usize,
+        chars: &[(char, Rgba)],
+        round: bool,
+    ) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
         use objc2_core_graphics::{
             CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData,
             CGColorSpace, CGImageAlphaInfo, CGImageByteOrderInfo,
@@ -360,6 +385,9 @@ impl Renderer {
         let cell_w = self.fonts.cell_w;
         let top = ((h as f32 - self.fonts.cell_h) / 2.0).round() as i32;
         for (i, (ch, fg)) in chars.iter().enumerate() {
+            if *ch == '\0' {
+                continue;
+            }
             let mut buf = [0u8; 4];
             let Some(ra) = self.fonts.rasterize(ch.encode_utf8(&mut buf), 0) else { continue };
             let gx = x0 as i32 + (i as f32 * cell_w).round() as i32 + ra.left;
@@ -390,6 +418,9 @@ impl Renderer {
                     }
                 }
             }
+        }
+        if !round {
+            return CGBitmapContextCreateImage(Some(&ctx));
         }
         // The round ends: each pixel keeps the share of it inside the pill (premultiplied).
         let r = h as f32 / 2.0;

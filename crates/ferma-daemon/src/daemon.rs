@@ -45,6 +45,10 @@ const LOSSY_BACKLOG: usize = 1024 * 1024;
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// Output right after input is treated as echo, not as work (status heuristic).
 const ECHO_WINDOW: Duration = Duration::from_millis(150);
+/// FR-WIN-6: a command's mark comes before its process (the shell prints it, then forks):
+/// its name is looked for this long after, and once more later.
+const NAME_AFTER: Duration = Duration::from_millis(50);
+const NAME_RETRY: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -475,6 +479,10 @@ impl Daemon {
             if let Some(k) = &s.kill {
                 at(k.deadline);
                 continue;
+            }
+            // FR-WIN-6: a command's name, looked for once its process is there.
+            if let Some(t) = s.line.name_due {
+                at(t);
             }
             if s.idle_armed || s.trim_armed {
                 at(s.last_output + self.settings.idle_after);
@@ -1176,9 +1184,14 @@ impl Daemon {
         self.list.clear();
         for &id in ids {
             let Some(slot) = self.slot_of(id) else { continue };
-            let s = self.sessions[slot].as_ref().unwrap();
+            let s = self.sessions[slot].as_mut().unwrap();
             let fg = s.foreground_name().unwrap_or_default();
-            let cwd = s.current_dir().to_string_lossy().into_owned();
+            let dir = s.current_dir();
+            // FR-WIN-6: the branch is that of the folder told (a program may have moved).
+            if dir != s.line.place.dir {
+                s.line.place = crate::place::Place::at(&dir);
+            }
+            let cwd = dir.to_string_lossy().into_owned();
             self.list.push_session(&s.info(&fg, &cwd));
         }
     }
@@ -1874,7 +1887,7 @@ impl Daemon {
             // Events of one pass are merged: a flood of BEL or titles costs one
             // event per read, not one per byte.
             let (mut title, mut cwd, mut bell, mut note, mut clip) = (None, None, false, None, None);
-            let mut prompted = false;
+            let (mut prompted, mut line_changed) = (false, false);
             for e in s.term.drain_events() {
                 match e {
                     CoreEvent::Title(t) => title = Some(t),
@@ -1904,6 +1917,10 @@ impl Daemon {
                         if let Some(c) = s.commands.back_mut() {
                             c.started = Some(now);
                         }
+                        // FR-WIN-6: the session line shows it; its name is looked for below.
+                        s.line.running = Some((now, String::new()));
+                        s.line.name_tries = 0;
+                        line_changed = true;
                     }
                     CoreEvent::CommandEnd(code) => {
                         if let Some(c) = s.commands.back_mut()
@@ -1913,6 +1930,12 @@ impl Daemon {
                             c.millis = c
                                 .started
                                 .map(|t| u32::try_from(now.duration_since(t).as_millis()).unwrap_or(u32::MAX - 1));
+                        }
+                        if let Some((t, name)) = s.line.running.take() {
+                            let ms = u32::try_from(now.duration_since(t).as_millis()).unwrap_or(u32::MAX - 1);
+                            s.line.last = Some((name, code.unwrap_or(0), ms));
+                            s.line.name_due = None;
+                            line_changed = true;
                         }
                     }
                 }
@@ -1924,6 +1947,29 @@ impl Daemon {
                     s.commands.pop_front();
                 }
             }
+            // FR-WIN-6: the name of a command that started: its process may not be there yet.
+            if s.line.running.as_ref().is_some_and(|r| r.1.is_empty())
+                && s.line.name_tries == 0
+                && s.line.name_due.is_none()
+            {
+                let name = s.foreground_name().unwrap_or_default();
+                match s.line.running.as_mut() {
+                    Some(r) if !name.is_empty() => r.1 = name,
+                    _ => s.line.name_due = Some(now + NAME_AFTER),
+                }
+            }
+            // FR-WIN-6: at a prompt or a reported folder, the place again: a cd, a checkout.
+            if prompted || cwd.is_some() {
+                let dir = s.current_dir();
+                if dir != s.line.place.dir {
+                    s.line.place = crate::place::Place::at(&dir);
+                    line_changed = true;
+                } else if s.line.place.reread() {
+                    line_changed = true;
+                }
+            }
+            self.window_state_dirty |= line_changed;
+            let s = self.sessions[slot].as_mut().unwrap();
             let echo = now.duration_since(s.last_input) < ECHO_WINDOW;
             s.last_output = now;
             s.idle_armed = s.source == Source::Heuristic;
@@ -2079,6 +2125,7 @@ impl Daemon {
         let grace = self.settings.kill_grace;
         let idle_after = self.settings.idle_after;
         let mut idle = Vec::new();
+        let mut named = false;
         for slot in 0..self.sessions.len() {
             let Some(s) = self.sessions[slot].as_mut() else { continue };
             if s.kill.is_some() {
@@ -2097,6 +2144,20 @@ impl Daemon {
                 s.escalate(now, grace);
                 continue;
             }
+            if s.line.name_due.is_some_and(|t| now >= t) {
+                // FR-WIN-6: the process of a command started a moment after its mark.
+                let name = s.foreground_name().unwrap_or_default();
+                s.line.name_tries += 1;
+                match s.line.running.as_mut() {
+                    Some(r) if !name.is_empty() => {
+                        r.1 = name;
+                        s.line.name_due = None;
+                        named = true;
+                    }
+                    Some(_) if s.line.name_tries < 2 => s.line.name_due = Some(now + NAME_RETRY),
+                    _ => s.line.name_due = None,
+                }
+            }
             if s.trim_armed && now >= s.last_output + idle_after {
                 s.trim_armed = false;
                 // The stream stopped: its spare block buffers go back to the allocator,
@@ -2113,6 +2174,7 @@ impl Daemon {
         for id in idle {
             self.status_changed(id);
         }
+        self.window_state_dirty |= named;
         self.send_window_state();
     }
 

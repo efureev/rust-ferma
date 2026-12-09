@@ -17,6 +17,8 @@ pub struct Theme {
     pub bar_active: Rgba,
     pub bar_text: Rgba,
     pub bar_dim: Rgba,
+    /// FR-WIN-6: the hairline over the session line.
+    pub rule: Rgba,
     /// FR-HIS-6: matches of the find bar on the screen, the current one, and its text.
     pub found: Rgba,
     pub found_current: Rgba,
@@ -89,6 +91,7 @@ impl Theme {
             bar_active: rgb(bar_active),
             bar_text: rgb(blend(t.foreground, t.background, 0.95)),
             bar_dim: rgb(blend(t.foreground, t.background, 0.55)),
+            rule: rgb(blend(t.foreground, bar, 0.14)),
             // The theme's yellow: half way to the background for every match, bright for the
             // current one, its text whichever of the two theme colours stands out more.
             found: rgb(blend(t.palette[3], t.background, 0.45)),
