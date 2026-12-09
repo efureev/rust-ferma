@@ -451,3 +451,24 @@ fn a_snapshot_of_format_2_gives_its_command_the_right_prompt() {
     let all = all_marks(&r);
     assert!(all.iter().all(|&m| m == 0 || m == RowFlags::PROMPT.raw()), "no result on an old prompt: {all:?}");
 }
+
+#[test]
+fn a_prompt_that_left_the_screen_and_history_gets_nothing() {
+    // Review: the slot of an evicted row waits empty until the ring comes round, and still
+    // said it held the current prompt: D marked it and was told.
+    for (cols, rows, history, alt) in [(20, 5, 10, false), (80, 24, 2000, false), (20, 5, 10, true), (20, 5, 0, false)]
+    {
+        let mut t = term_with_history(cols, rows, history);
+        let lines = if history > 100 { history + 30 } else { 20 };
+        let enter = if alt { "\x1b[?1049h" } else { "" };
+        let mut out = format!("{enter}{A}$ seq\r\n{C}");
+        for i in 0..lines {
+            out.push_str(&format!("{i}\r\n"));
+        }
+        feed(&mut t, &out);
+        t.drain_events().for_each(drop);
+        feed(&mut t, &d(1));
+        let events: Vec<Event> = t.drain_events().collect();
+        assert!(events.is_empty(), "{cols}x{rows}, history {history}, alt {alt}: {events:?}");
+    }
+}
