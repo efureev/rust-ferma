@@ -1474,6 +1474,53 @@ fn bash_keeps_a_debug_trap_of_the_user_when_sourced_and_its_lists_with_another_i
 }
 
 #[test]
+fn bash_marks_with_set_t_and_a_trap_that_calls_ours_and_our_first_line_at_the_end_of_another() {
+    // FR-HIS-8, ADR-0016 (review): with set -T the DEBUG trap goes off inside our functions too,
+    // and when the trap of another program calls ours from a function of its own (starship in
+    // bash 3.2), ours was looked for in FUNCNAME[1] only: a C before every prompt, empty lines
+    // came out failed. Our first line at the end of a line of others (y;$PROMPT_COMMAND) was
+    // left as _ferma_pass && _ferma_pass.
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let wrap = "prev_trap=\"$(trap -p DEBUG)\"\neval \"prev_arr=($prev_trap)\"\nprev=\"${prev_arr[2]}\"\nwrap_all() { local PREV_LAST_ARG=$1; eval -- \"$prev\"; :; : \"$PREV_LAST_ARG\"; }\ntrap 'wrap_all \"$_\"' DEBUG\n";
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        let rc = format!("set -T\nPS1='$ '\neval \"$(cat SCRIPT)\"\n{wrap}");
+        let (text, rows) = bash_rows_in(bash, &rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
+        assert!(of("$").iter().chain(&of("$ ^C")).all(|&f| f == p), "{bash}: no C at a prompt\n{rows:?}");
+    }
+    // A hook put first with a ; by the startup file after our line, while our check of the trap
+    // still waits for the first prompt in PROMPT_COMMAND (bash 4 and later): our first line
+    // ended up last on the line of the hook.
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    let rc = format!("PS1='$ '\ny() {{ :; }}\neval \"$(cat {script})\"\nPROMPT_COMMAND=\"y;$PROMPT_COMMAND\"\n");
+    std::fs::write(&path, &rc).unwrap();
+    let bash = bash5().unwrap_or("/bin/bash");
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for n in 0..2 {
+        c.send(&Msg::Input { session: id, bytes: b":\r" }).unwrap();
+        prompts_until(&mut v, &mut m, n + 2);
+    }
+    c.send(&Msg::Input {
+        session: id,
+        bytes: b"echo \"passes=$(grep -o _ferma_pass <<<\"$PROMPT_COMMAND\" | wc -l | tr -d ' ')=\"\r",
+    })
+    .unwrap();
+    let text = screen_until(&mut v, &mut m, "\npasses=");
+    assert!(text.contains("\npasses=2="), "{bash}: only our own lines hold _ferma_pass\n{text}");
+}
+
+#[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
     // ran our prompt command twice; a precmd function of bash-preexec added later (starship)
