@@ -944,6 +944,33 @@ fn the_first_command_runs_marked_with_bash_preexec_loaded_first() {
 }
 
 #[test]
+fn the_first_prompt_is_marked_when_a_later_precmd_sets_ps1() {
+    // Review: with bash-preexec loaded first, A went into PS1 at its installing prompt, and a
+    // precmd function added after ours (as starship's) set PS1 again: the first prompt had no
+    // mark and its command none either.
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    std::fs::write(
+        &path,
+        format!("PS1='$ '\n{BASH_PREEXEC}eval \"$(cat {script})\"\nsp() {{ PS1='sp$ '; }}\nprecmd_functions+=(sp)\n"),
+    )
+    .unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/bash", "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "sp$");
+    c.send(&Msg::Input { session: id, bytes: b"echo one\r" }).unwrap();
+    screen_until(&mut v, &mut m, "\none");
+    c.send(&Msg::Input { session: id, bytes: b"echo two\r" }).unwrap();
+    screen_until(&mut v, &mut m, "\ntwo");
+    let y = (0..m.rows).find(|&y| m.row_text(y).trim_end() == "sp$ echo one").unwrap();
+    assert_eq!(m.row_flags(y), ferma_core::RowFlags::PROMPT.union(ferma_core::RowFlags::DONE));
+}
+
+#[test]
 fn the_shell_folder_comes_back_for_a_new_tab() {
     // Review: the folder was written once a fermad; a cleaner that removed it left new zsh
     // tabs with a ZDOTDIR that has no .zshenv, and zsh then skips the user's own files.
