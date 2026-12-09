@@ -9,7 +9,7 @@
 процессе `fermad`, поэтому переживают закрытие окна.
 
 **Статус:** этап 6 — совместимость и выпуск. Ядро, фоновый процесс, окно с вкладками, статусы агентов,
-уведомления и история в три уровня работают; результаты замеров — в [docs/testing.ru.md](docs/testing.ru.md).
+уведомления, история в три уровня, метки команд и обновления работают; результаты замеров — в [docs/testing.ru.md](docs/testing.ru.md).
 
 ## Замеры
 
@@ -34,23 +34,24 @@
 Задержка ввода, от нажатия до картинки ([keylat](https://github.com/efureev/rust-keylat), 3 × 200 нажатий): у Ferma
 p50 9,7 мс, p99 22,1 мс; у Alacritty 11,1 и 22,1 мс; у iTerm2 11,8 и 23,9 мс.
 
-## Сборка и запуск
+## Установка
 
-Нужны Rust 1.100+ и Xcode Command Line Tools (компилятор Metal для заранее собранного шейдера).
+Ferma работает на Mac с Apple Silicon и macOS 14 или новее.
 
-```sh
-scripts/bundle.sh            # target/Ferma.app: окно, fermad и fermactl, подпись ad-hoc
-open target/Ferma.app
-```
+1. Скачайте `Ferma-<версия>.zip` из [последнего выпуска](https://github.com/efureev/rust-ferma/releases/latest).
+2. Распакуйте, перенесите `Ferma.app` в «Программы» и откройте. Приложение подписано Developer ID и нотаризовано
+   Apple, поэтому открывается без предупреждения. Проверить архив: положите рядом файл `.sha256` из того же выпуска и
+   выполните `shasum -a 256 -c Ferma-<версия>.zip.sha256`.
+3. `fermactl` (сессии из командной строки, хуки агентов, строка меток команд для bash) лежит внутри приложения. Чтобы
+   вызывать его по имени, добавьте в `~/.zshrc` строку:
 
-Подписанный и нотаризованный `target/Ferma-<версия>.zip` для других Mac: `SIGN_ID="Developer ID Application: …"
-NOTARY_PROFILE=<профиль> scripts/bundle.sh` ([docs/testing.ru.md](docs/testing.ru.md), раздел 1.4).
+   ```sh
+   export PATH="$PATH:/Applications/Ferma.app/Contents/MacOS"
+   ```
 
-Для разработки: `cargo run -p ferma-app --bin ferma` (без пакета нет уведомлений macOS).
-
-Иконку приложения рисует `scripts/icon.py` (Python с Pillow) в `assets/icon/`: слои иконки Icon Composer `Ferma.icon`
-и плоский `Ferma.icns`. С Xcode `scripts/bundle.sh` компилирует многослойную иконку (`actool`), и macOS сама рисует стекло,
-прозрачный и тонированный виды; с одними Command Line Tools берётся плоская. Python для сборки не нужен.
+Обновления приходят сами: при запуске и раз в сутки Ferma ищет новый выпуск и предлагает его внизу окна — Update или
+Skip This Version; без Update ничего не ставится, а вкладки и их программы переживают обновление. Сборка из исходников —
+[docs/building.ru.md](docs/building.ru.md).
 
 ## Закрыть и выйти
 
@@ -79,7 +80,8 @@ NOTARY_PROFILE=<профиль> scripts/bundle.sh` ([docs/testing.ru.md](docs/te
 Сессии, которые работают или ждут ввода, перечислены в меню значка Dock (правый щелчок; с `menu_bar_icon = true` —
 ещё и в строке меню); об окне, оставленном в фоне, говорит метка в правом конце полосы вкладок окна впереди. Статусы
 сессий приходят от хуков агента. `fermactl hooks print` печатает фрагмент настроек хуков
-(UserPromptSubmit, Notification, Stop, SessionEnd); его нужно добавить в настройки агента. Вне Ferma
+(UserPromptSubmit, Notification, Stop, SessionEnd); его нужно добавить в настройки агента. Его команды вызывают
+`fermactl` по имени (Установка, шаг 3). Вне Ferma
 `fermactl status` ничего не делает и завершается с кодом 0.
 
 ```sh
@@ -106,6 +108,7 @@ Ferma → Settings… (Cmd+,) или `~/.config/ferma/config.toml` руками;
 | [CHANGELOG.ru.md](CHANGELOG.ru.md) | Что изменилось в каждой версии |
 | [docs/settings.ru.md](docs/settings.ru.md) | Все настройки и переназначение клавиш |
 | [docs/hotkeys.ru.md](docs/hotkeys.ru.md) | Все сочетания клавиш и действия мышью |
+| [docs/building.ru.md](docs/building.ru.md) | Сборка из исходников, подпись и нотаризация выпуска, иконка |
 | [docs/testing.ru.md](docs/testing.ru.md) | Слои тестов и методики замеров для каждого нефункционального требования |
 | [docs/adr/](docs/adr/) | Принятые архитектурные решения |
 | [docs/baseline.ru.md](docs/baseline.ru.md) | Другие терминалы на том же Mac: vtebench и где остальные замеры |

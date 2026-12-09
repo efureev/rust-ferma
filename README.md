@@ -9,7 +9,7 @@ The focus: a small memory footprint, high speed and zero cost when idle. Session
 process `fermad`, so they survive closing the window.
 
 **Status:** stage 6, compatibility and release. The core, the background process, the tabbed window, agent
-statuses, notifications and three-tier history work; measurement results are in [docs/testing.md](docs/testing.md).
+statuses, notifications, three-tier history, command marks and updates work; measurement results are in [docs/testing.md](docs/testing.md).
 
 ## Benchmarks
 
@@ -34,24 +34,24 @@ to 1 GB compressed on disk.
 Input latency, key press to image ([keylat](https://github.com/efureev/rust-keylat), 3 × 200 presses): p50 9.7 ms,
 p99 22.1 ms for Ferma; 11.1 and 22.1 ms for Alacritty; 11.8 and 23.9 ms for iTerm2.
 
-## Build and run
+## Installation
 
-Requires Rust 1.100+ and the Xcode Command Line Tools (the Metal compiler for the prebuilt shader).
+Ferma runs on Macs with Apple Silicon and macOS 14 or newer.
 
-```sh
-scripts/bundle.sh            # target/Ferma.app: the window, fermad and fermactl, ad-hoc signed
-open target/Ferma.app
-```
+1. Download `Ferma-<version>.zip` from the [latest release](https://github.com/efureev/rust-ferma/releases/latest).
+2. Unzip it, move `Ferma.app` to Applications and open it. The app is signed with a Developer ID and notarized by
+   Apple, so it opens without a warning. To check the archive, put the `.sha256` file of the release next to it and run
+   `shasum -a 256 -c Ferma-<version>.zip.sha256`.
+3. `fermactl` (sessions from the command line, agent hooks, the bash line of command marks) is inside the app. To call
+   it by name, add this line to `~/.zshrc`:
 
-A signed and notarized `target/Ferma-<version>.zip` for other Macs: `SIGN_ID="Developer ID Application: …"
-NOTARY_PROFILE=<profile> scripts/bundle.sh` ([docs/testing.md](docs/testing.md), section 1.4).
+   ```sh
+   export PATH="$PATH:/Applications/Ferma.app/Contents/MacOS"
+   ```
 
-For development: `cargo run -p ferma-app --bin ferma` (macOS notifications need the app bundle).
-
-The app icon is drawn by `scripts/icon.py` (Python with Pillow) into `assets/icon/`: the layers of the Icon Composer icon
-`Ferma.icon` and a flat `Ferma.icns`. With Xcode, `scripts/bundle.sh` compiles the layered icon (`actool`), so macOS draws
-the glass and the clear and tinted looks; with the Command Line Tools only it takes the flat one. Building needs no
-Python.
+Updates come by themselves: at start and once a day Ferma looks for a new release and offers it at the bottom of the
+window, Update or Skip This Version; nothing is installed without Update, and the tabs and their programs go on
+through it. Building from source: [docs/building.md](docs/building.md).
 
 ## Closing and quitting
 
@@ -81,7 +81,8 @@ shell waiting for input is not work.
 Sessions that work or wait for input are listed in the Dock menu (a right click on the icon; also in the menu bar
 with `menu_bar_icon = true`); a window kept in the background is told at the right end of the tab bar of the window
 in front. Session statuses come from the agent's hooks. `fermactl hooks print` prints a hook settings snippet
-(UserPromptSubmit, Notification, Stop, SessionEnd) to add to the agent's settings. Outside Ferma,
+(UserPromptSubmit, Notification, Stop, SessionEnd) to add to the agent's settings; its commands call `fermactl` by
+name (Installation, step 3). Outside Ferma,
 `fermactl status` does nothing and exits with code 0.
 
 ```sh
@@ -109,6 +110,7 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/settings.md](docs/settings.md) | Every setting and how to reassign keys |
 | [docs/hotkeys.md](docs/hotkeys.md) | Every shortcut and mouse action |
+| [docs/building.md](docs/building.md) | Building from source, signing and notarizing a release, the icon |
 | [docs/testing.md](docs/testing.md) | Test layers and the measurement method for every non-functional requirement |
 | [docs/adr/](docs/adr/) | Accepted architecture decisions |
 | [docs/baseline.md](docs/baseline.md) | Other terminals on the same Mac: vtebench and where the other measurements are |
