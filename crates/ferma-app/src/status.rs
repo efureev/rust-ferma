@@ -92,13 +92,13 @@ pub fn line(tab: &Tab, home: &str, cols: usize, now: Instant, c: &Colors, hover:
         if !out.right.is_empty() {
             push(&mut out.right, " ", c.dim);
         }
-        let fits = out.left.len() + GAP + out.right.len() <= cols;
+        let fits = out.left.len() + gap(&out.right) + out.right.len() <= cols;
         if fits || i == steps.len() - 1 {
             break;
         }
     }
     // Still too wide (a very narrow window): the right side goes, then the path is cut.
-    if out.left.len() + GAP + out.right.len() > cols {
+    if out.left.len() + gap(&out.right) + out.right.len() > cols {
         out.right.clear();
         out.left.truncate(cols);
         // Not half of a wide character: its right half (NUL) is gone with the cut.
@@ -108,6 +108,11 @@ pub fn line(tab: &Tab, home: &str, cols: usize, now: Instant, c: &Colors, hover:
         out.path = out.path.map(|(a, b)| (a.min(cols), b.min(cols)));
     }
     out
+}
+
+/// Room between the sides: none when the right one is empty.
+fn gap(right: &Cells) -> usize {
+    if right.is_empty() { 0 } else { GAP }
 }
 
 /// The cell `i` holds the left half of a wide character whose right half was cut away.
@@ -178,8 +183,10 @@ fn push_path(out: &mut Cells, path: &str, text: Rgba, dim: Rgba) {
 pub fn took(ms: u32) -> String {
     match ms {
         0..1000 => format!("{ms} ms"),
-        1000..10_000 => format!("{:.1} s", f64::from(ms) / 1000.0),
-        _ => running_time(Duration::from_millis(ms.into())),
+        // Up to where a tenth would round to 10.0: from there whole seconds.
+        1000..9_950 => format!("{:.1} s", f64::from(ms) / 1000.0),
+        // To the nearest second (9.96 s is 10 s), not cut down as a running time is.
+        _ => running_time(Duration::from_millis(u64::from(ms) + 500)),
     }
 }
 
@@ -275,6 +282,7 @@ mod tests {
     fn times_read_as_a_person_says_them() {
         assert_eq!(took(40), "40 ms");
         assert_eq!(took(1234), "1.2 s");
+        assert_eq!(took(9960), "10 s", "not 10.0 s");
         assert_eq!(took(41_000), "41 s");
         assert_eq!(took(185_000), "3 min");
         assert_eq!(took(3_900_000), "1 h 05 min");

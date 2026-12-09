@@ -859,8 +859,9 @@ pub struct App {
     line_press: bool,
     /// That press was on the folder: its release there opens it.
     line_press_path: bool,
-    /// Ticks of an older running time end on their own.
+    /// Ticks of an older running time end on their own; when the one timer is due.
     line_gen: u64,
+    line_due: Option<Instant>,
     /// What the cursor picture shows; it is made again only when this changes.
     cursor_key: Option<CursorKey>,
     theme: Theme,
@@ -1005,6 +1006,7 @@ impl App {
             line_press: false,
             line_press_path: false,
             line_gen: 0,
+            line_due: None,
             cursor_key: None,
             renderer,
             window: None,
@@ -2880,7 +2882,16 @@ impl App {
         } else {
             None
         };
-        self.line_gen = self.line_gen.wrapping_add(1);
+        // Names as the window shows them in the grid: Finder makes folders in decomposed form
+        // (й as и and a breve), which the line would draw without its marks.
+        let tab = tab.map(|mut t| {
+            for s in [&mut t.cwd, &mut t.branch] {
+                if !s.is_ascii() {
+                    *s = NSString::from_str(s).precomposedStringWithCanonicalMapping().to_string();
+                }
+            }
+            t
+        });
         let Some(tab) = tab else {
             if self.line_keys.iter().any(Option::is_some) {
                 with_no_animation(|| {
@@ -2910,6 +2921,7 @@ impl App {
         let rule = (l.pad / 6.0).round().max(1.0);
         let h = (l.line_h - rule).round().max(0.0) as usize;
         let scale = f64::from(self.scale());
+        let mut changed = false;
         for (i, cells) in [&line.left, &line.right].into_iter().enumerate() {
             let layer = if i == 0 { &ll } else { &rl };
             let w = (cells.len() as f32 * l.cell_w).ceil() as usize;
@@ -2927,6 +2939,7 @@ impl App {
                     && k.font_size == self.font_size.to_bits()
             });
             if !same {
+                changed = true;
                 let Some(image) = self.renderer.strip_picture(w, h, ground, 0, cells) else {
                     self.line_keys[i] = None;
                     with_no_animation(|| layer.setHidden(true));
@@ -2957,14 +2970,25 @@ impl App {
             });
         }
         self.line_path = line.path.map(|(a, b)| (l.pad + a as f32 * l.cell_w, l.pad + b as f32 * l.cell_w));
-        // The running time's next change, while the window can be seen; none in idle.
+        // The running time's next change, while the window can be seen; none in idle. One
+        // timer: a call before it fires (a tab list, the pointer) sets none of its own.
         if let Some(after) = line.tick.filter(|_| self.visible) {
-            schedule_line(self.wid, self.line_gen, after);
+            let due = Instant::now() + after;
+            if self.line_due.is_none_or(|d| d > due + Duration::from_millis(20)) {
+                self.line_gen = self.line_gen.wrapping_add(1);
+                self.line_due = Some(due);
+                schedule_line(self.wid, self.line_gen, after);
+            }
+        }
+        if changed {
+            // FERMA_DEBUG_SNAPSHOT: the line changes without a frame.
+            self.write_snapshot();
         }
     }
 
     pub fn line_tick(&mut self, generation: u64) {
         if generation == self.line_gen {
+            self.line_due = None;
             self.place_line();
         }
     }
@@ -3294,6 +3318,7 @@ impl App {
         }
         if self.layout.line_h > 0.0
             && y >= self.layout.line_top()
+            && y < self.layout.height
             && matches!(kind, MouseKind::Down | MouseKind::RightDown | MouseKind::Move)
         {
             self.line_press = kind != MouseKind::Move;

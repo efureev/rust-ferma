@@ -42,19 +42,12 @@ impl Place {
 
     /// Reads the branch again (a checkout between prompts); true when it changed.
     pub fn reread(&mut self) -> bool {
-        // Not in a repository yet: one may have been made here (git init) since.
-        if self.head.is_none() {
-            let again = Place::at(&self.dir);
-            let changed = again.branch != self.branch;
-            *self = again;
-            return changed;
-        }
-        let branch = self.head.as_deref().map(branch_of).unwrap_or_default();
-        if branch == self.branch {
-            return false;
-        }
-        self.branch = branch;
-        true
+        // The repository is looked for again too: one made in the folder or in a folder of the
+        // repository it was in (git init), or one removed (rm -rf .git), changes it.
+        let again = Place::at(&self.dir);
+        let changed = again.branch != self.branch;
+        *self = again;
+        changed
     }
 }
 
@@ -304,6 +297,24 @@ mod tests {
             assert_eq!(p.branch, "main");
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_repository_made_inside_another_is_seen_at_the_next_prompt() {
+        let outer = temp("nested");
+        std::fs::create_dir_all(outer.join(".git")).unwrap();
+        std::fs::write(outer.join(".git/HEAD"), "ref: refs/heads/outer\n").unwrap();
+        std::fs::create_dir_all(outer.join("inner")).unwrap();
+        let mut p = Place::at(&outer.join("inner"));
+        assert_eq!(p.branch, "outer");
+        std::fs::create_dir_all(outer.join("inner/.git")).unwrap();
+        std::fs::write(outer.join("inner/.git/HEAD"), "ref: refs/heads/inner\n").unwrap();
+        assert!(p.reread(), "git init inside");
+        assert_eq!(p.branch, "inner");
+        std::fs::remove_dir_all(outer.join("inner/.git")).unwrap();
+        assert!(p.reread(), "rm -rf .git inside");
+        assert_eq!(p.branch, "outer");
+        let _ = std::fs::remove_dir_all(&outer);
     }
 
     #[test]

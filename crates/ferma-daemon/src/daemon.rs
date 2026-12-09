@@ -1912,6 +1912,12 @@ impl Daemon {
                     CoreEvent::Prompt => {
                         s.commands.push_back(crate::session::CommandRec::default());
                         prompted = true;
+                        // FR-WIN-6: a prompt with no end before it (exec zsh, a lost D): what ran
+                        // is over, its end unknown; the line shows none running.
+                        if s.line.running.take().is_some() {
+                            s.line.name_due = None;
+                            line_changed = true;
+                        }
                     }
                     CoreEvent::CommandStart => {
                         if let Some(c) = s.commands.back_mut() {

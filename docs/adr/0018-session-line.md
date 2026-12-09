@@ -28,8 +28,10 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
   font or height change; a resize only moves them. The frame draws the ground and the hairline: two rectangles. So a new
   folder, a command starting or its time changing draw no frame, and a frame costs what it cost.
 - **News, not polling.** `fermad` keeps per session its place (folder, the repository's HEAD file, the branch), the
-  command running and the last one ended. At a prompt it reads the folder of the shell (0.5 µs) and the HEAD again (8–9
-  µs: a checkout); a new folder looks for `.git` upwards (17–31 µs; a worktree's `.git` file is followed). The folder may come
+  command running and the last one ended. At a prompt it reads the folder of the shell (0.5 µs) and looks for the repository
+  and its HEAD again, `.git` upwards (23–32 µs: a checkout, a `git init` here or in a folder of the repository, a
+  removed `.git`; a worktree's `.git` file is followed); a prompt with no end before it (`exec zsh`, a lost D) ends
+  the command running, its end unknown. The folder may come
   from a program's output and a `.git` file from a cloned repository, and this runs on the loop: no look on a network
   disk or under /net however the path gets there (its `..` and symlinks are resolved a component at a time, each
   checked before it is looked at, by the device of the folder it is in, not by its name, which APFS does not tell from
@@ -52,7 +54,7 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
 ## Numbers
 
 `draw()` of a dense 200×60 frame with the line and without it: 149.6–151.3 µs both (the stand of the find bar, in
-turn). `fermad` per prompt: 8–9 µs; per new folder 17–31 µs. Each side is a picture of its cells × the cell width ×
+turn). `fermad` per prompt: 23–32 µs (the repository looked for again). Each side is a picture of its cells × the cell width ×
 the line's height × 4 bytes: about 100–300 KB for the two.
 
 ## Limits
