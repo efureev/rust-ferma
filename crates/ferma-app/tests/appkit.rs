@@ -1869,6 +1869,40 @@ fn the_session_line_shows_the_folder_the_branch_and_the_commands() -> Vec<Step> 
                 std::fs::canonicalize(t).ok() == std::fs::canonicalize(home().join("proj-line/sub")).ok()
             })
         }),
+        // Security review: a program's output names the folder (OSC 7); a click must not start
+        // an app or a script it names.
+        act("output says the folder is a script, then an app", || {
+            std::fs::write(home().join("run.command"), "#!/bin/sh\n").unwrap();
+            std::fs::create_dir_all(home().join("Evil.app/Contents")).unwrap();
+            app::OPENED.lock().unwrap().clear();
+            type_text("printf '\\033]7;file://localhost%s/run.command\\007\\033]133;A\\007' \"$HOME\"\n");
+        }),
+        until("the line names it", || line().0.contains("run.command")),
+        act("a click on it", || {
+            let w = &shown()[0];
+            let (a, b) = w.line_path.unwrap();
+            let h = w.line_frames[0].unwrap().3;
+            click(wid(), (a + b) / 2.0, w.frame.1 - h / 2.0, 1);
+        }),
+        until("it is only shown in its folder", || {
+            app::OPENED.lock().unwrap().iter().any(|a| a.len() == 3 && a[1] == "-R" && a[2].ends_with("/run.command"))
+        }),
+        act("an app", || {
+            app::OPENED.lock().unwrap().clear();
+            type_text("printf '\\033]7;file://localhost%s/Evil.app\\007\\033]133;A\\007' \"$HOME\"\n");
+        }),
+        until("the line names the app", || line().0.contains("Evil.app")),
+        act("a click on the app", || {
+            let w = &shown()[0];
+            let (a, b) = w.line_path.unwrap();
+            let h = w.line_frames[0].unwrap().3;
+            click(wid(), (a + b) / 2.0, w.frame.1 - h / 2.0, 1);
+        }),
+        until("the app is only shown, not opened", || {
+            let o = app::OPENED.lock().unwrap();
+            o.iter().any(|a| a.len() == 3 && a[1] == "-R" && a[2].ends_with("/Evil.app"))
+                && !o.iter().any(|a| a.iter().any(|s| s == "Finder"))
+        }),
     ]
 }
 
