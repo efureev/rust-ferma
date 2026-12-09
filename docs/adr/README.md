@@ -23,3 +23,4 @@ is not deleted: its status is changed and a link to the new one is added.
 | [0014](0014-closing-ends-sessions.md) | Closing and quitting end sessions; work stays when the user chooses |
 | [0015](0015-own-updater.md) | An updater of its own instead of Sparkle |
 | [0016](0016-shell-integration.md) | Command marks: OSC 133 in the row, zsh by itself |
+| [0017](0017-history-search.md) | History search in fermad, a find bar in the frame |

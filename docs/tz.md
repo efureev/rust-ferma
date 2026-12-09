@@ -186,7 +186,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-HIS-4 (M).** Writing history to disk can be disabled for a session; then, when the warm tier overflows,
   the oldest rows are deleted.
 - **FR-HIS-5 (M).** History files are deleted together with the session.
-- **FR-HIS-6 (S).** History search (Cmd+F), including the cold tier, with match highlighting.
+- **FR-HIS-6 (S).** History search (Cmd+F), including the cold tier, with match highlighting: plain text, any case
+  without a capital letter, a line wrapped by the edge of the window is one line; 1 GB of history in under 2 s, the
+  window does not freeze; refined in ADR-0017.
 - **FR-HIS-7 (S).** Export of session history to a text file.
 - **FR-HIS-8 (S).** Jumping between prompts using OSC 133 marks: Cmd+↑/↓ go to the previous and next prompt in
   every tier; each command shows whether it ran, ended well or failed, and its exit code and duration on hover. zsh and

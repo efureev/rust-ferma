@@ -74,8 +74,9 @@ Platform crates (`objc2-*`, `rustix`) do not get into `ferma-core`, `ferma-histo
 |---|---|---|
 | I/O (main) | `mio::Poll`: PTYs of all sessions, listening socket, client sockets, SIGCHLD, `Waker` | Data, connection, signal, nearest deadline |
 | History | Recompressing blocks into zstd and appending to segment files, deleting files | A job in the bounded queue (32); reports completion via `mio::Waker` |
+| Search (FR-HIS-6) | One per open search of a window: reads the history from the newest rows, hands matches over in batches (ADR-0017) | Lives from `Search` to its end or the next query; wakes the loop via `mio::Waker` at most every 50 ms |
 
-`fermad` has no other threads. The memory pressure handler is called by libdispatch on its own thread: it only
+`fermad` has no other threads (a search thread exists only while a window searches). The memory pressure handler is called by libdispatch on its own thread: it only
 sets a flag and wakes the loop via `Waker` (section 4.6). Process resource accounting (FR-SES-8) runs on the
 I/O thread by deadline and only while the overview panel is visible.
 
@@ -231,6 +232,8 @@ is sent instead, so that the receiver does not drop the connection.
 | `Appearance { dark }` | The system appearance, for `theme = "system"` (section 6.7) |
 | `Upgrade { path }` | Hand every session over to the `fermad` at `path`; accepted before `Hello` (section 4.8) |
 | `PromptJump { session, up }` | Cmd+↑/↓: the view goes to the previous or next prompt row of any tier; past the last one it follows the output (FR-HIS-8, ADR-0016; protocol 13) |
+| `Search { session, query }` | Cmd+F: search the whole history of `session` for `query`, in place of the window's last search; an empty query ends it (FR-HIS-6, ADR-0017; protocol 14) |
+| `SearchStep { session, up }` | The next match older (`up`) or newer than the current one (than the view before any); the view moves to it |
 | `CommandInfo { request, session, row }` | The exit code and duration of the command after the prompt at absolute row `row`, for the tooltip of its mark |
 | `New`, `Kill`, `Rename`, `SetStatus`, `Focus`, `Attach`, `Detach`, `ClearHistory`, `List`, `Stats`, `Shutdown` | Other, including `fermactl` commands |
 
@@ -245,6 +248,8 @@ is sent instead, so that the receiver does not drop the connection.
 | `ConfirmClose { session, what }` | Closing the tab requires confirmation: something is running in it |
 | `ConfirmEnd { all, what }`, `Ended { all, kept }` | Answers to `End`: where work runs (nothing ended), or done (`kept`: work went on in the background) |
 | `NoSessions` | The user closed the last session: the window quits the application (FR-WIN-3) |
+| `SearchFound { session, total, done }` | Matches of the window's search so far (at most every 100 ms), and whether it reached the oldest row |
+| `SearchHit { session, row, col, len, index, total }` | The match a step went to: row, cells, its number from the newest (0: none that way) |
 | `CommandIs { request, exit, millis }` | Reply to `CommandInfo`; a running command has `i32::MIN` and the time so far; `u32::MAX` when unknown (not started, or its prompt left hot history) |
 | `Sessions`, `Counters`, `Created`, `Done`, `Error` | Replies to commands |
 
@@ -375,6 +380,9 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
 - Command marks (FR-HIS-8, ADR-0016): a bar in the left padding beside each prompt row whose command runs or has
   ended, from its flags in the mirror; Cmd+↑/↓ send `PromptJump`. The pointer resting on a mark asks `CommandInfo` once for that row, and the
   answer becomes the view's tooltip; nothing is asked while the pointer is elsewhere.
+- Find bar (FR-HIS-6, ADR-0017): drawn in the frame at the right of the top row; while it has the focus, typing, Cmd+V
+  and IME go into its query, which goes to `fermad` as `Search`; Enter and Cmd+G send `SearchStep`. The window marks
+  the matches on the rows of its mirror itself (`find.rs`, the rules of `ferma_core::find`), only while the bar is open.
 - Links (FR-IN-10, FR-IN-11) are looked for only while Cmd is held: on mouse moves and in `flagsChanged:`. The window
   takes the logical line under the pointer from the mirror (rows joined by soft wraps), `links.rs` finds a URL or a
   path with a place in the file in it, and the path is checked on disk from the folders of the program in front and of

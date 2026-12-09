@@ -135,6 +135,10 @@ simplicity and the same or lower memory use:
   leftovers of the previous run are deleted. ED 3 (`clear`) clears both the warm and cold tiers.
 - Reading a cold block while scrolling happens on the I/O thread (`pread` of one block and zstd
   decompression — about a millisecond), not on the history thread.
+- A search (FR-HIS-6, ADR-0017) reads the blocks without copying them: the warm ones are shared buffers, the cold ones
+  are read a block at a time by the search thread into buffers it reuses. What it holds: the block being built (under
+  64 KiB) and the hot tier and screen encoded once; a line held over a block edge at most 1024 rows. `fermad` keeps the
+  places of the newest 100,000 matches (16 bytes each) per open search and frees them with it.
 
 ### 6.1 Hot → warm
 
