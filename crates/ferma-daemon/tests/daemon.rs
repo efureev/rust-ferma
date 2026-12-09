@@ -778,11 +778,21 @@ fn bash_keeps_prompt_commands_of_any_shape() {
 /// Marks of the rows of a bash started with `rc` after `:` (it settles PROMPT_COMMAND),
 /// `false`, an empty line and `true`: text and marks of every prompt row.
 fn bash_rows(rc: &str) -> (String, Vec<(String, ferma_core::RowFlags)>) {
+    bash_rows_in("/bin/bash", rc)
+}
+
+/// bash 5 of Homebrew, or None: the tests of bash 5 say so and stop where it is not installed.
+fn bash5() -> Option<&'static str> {
+    ["/opt/homebrew/bin/bash", "/usr/local/bin/bash"].into_iter().find(|p| std::path::Path::new(p).exists())
+}
+
+/// As `bash_rows`, with this bash.
+fn bash_rows_in(bash: &str, rc: &str) -> (String, Vec<(String, ferma_core::RowFlags)>) {
     let d = Daemon::start(&[]);
     let path = d.dir.join("bashrc");
     std::fs::write(&path, rc.replace("SCRIPT", &format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR")))).unwrap();
     let mut c = d.conn(ClientKind::Ctl);
-    let id = new_session(&mut c, &["/bin/bash", "--rcfile", path.to_str().unwrap(), "-i"]);
+    let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
     let mut v = d.conn(ClientKind::Attach);
     v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
     let mut m = Mirror::default();
@@ -872,6 +882,32 @@ fn fish_marks_commands_by_itself_or_with_our_script_never_twice() {
         rows.iter().all(|r| r.1 == ferma_core::RowFlags::default()),
         "fish marked by itself with no-mark-prompt\n{text}\n{rows:?}"
     );
+}
+
+#[test]
+fn bash_5_marks_with_prompt_command_as_a_string_or_an_array() {
+    // FR-HIS-8, ADR-0016: bash 5.1 and later run every element of a PROMPT_COMMAND array. One
+    // set before the eval had prompts marked only; one appended after it (PROMPT_COMMAND+=(y))
+    // ran y after our last prompt command, and the trap took it for a typed command: an empty
+    // line and Ctrl+C came out as failed commands.
+    let Some(bash) = bash5() else {
+        eprintln!("bash 5 is not installed: its marks are not checked");
+        return;
+    };
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    for rc in [
+        "PS1='$ '\neval \"$(cat SCRIPT)\"\n",
+        "PS1='$ '\ny() { :; }\nPROMPT_COMMAND=(y)\neval \"$(cat SCRIPT)\"\n",
+        "PS1='$ '\neval \"$(cat SCRIPT)\"\ny() { :; }\nPROMPT_COMMAND+=(y)\n",
+        "PS1='$ '\ny() { :; }\nz() { :; }\nPROMPT_COMMAND=(y)\neval \"$(cat SCRIPT)\"\nPROMPT_COMMAND+=('z;')\n",
+        "PS1='$ '\ny() { :; }\nPROMPT_COMMAND='y'\neval \"$(cat SCRIPT)\"\nPROMPT_COMMAND=\"$PROMPT_COMMAND ; y\"\n",
+    ] {
+        let (text, rows) = bash_rows_in(bash, rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rc}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{rc}\n{rows:?}");
+        assert!(of("$").iter().all(|&f| f == p), "an empty line ran nothing: {rc}\n{rows:?}");
+    }
 }
 
 #[test]
