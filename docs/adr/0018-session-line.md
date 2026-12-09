@@ -53,7 +53,8 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
   as a button) shows it in Finder; a right click (or Control+click) offers Copy Path and Show in Finder. The folder may
   come from a program's output (OSC 7): only a plain folder is opened in Finder (no extension, no Contents, not a
   package to LaunchServices), and anything else (a file, an app, a package, a folder with an extension) is only shown
-  in its folder (`open -R`), never opened. Presses and moves on the line never reach the program; a
+  in its folder (`open -R`), never opened; a path in /net or /Network (in any case) is not opened at all: a look
+  there mounts a host's shares. Presses and moves on the line never reach the program; a
   drag begun in the terminal ends there as usual (a selection, a program's mouse report).
 
 ## Numbers
