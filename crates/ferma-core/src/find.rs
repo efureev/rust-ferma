@@ -28,6 +28,37 @@ pub fn text_cells(s: &str) -> u32 {
     n
 }
 
+/// Every character whose lower case begins with `q` (ß and ẞ, å and the Ångström sign), in
+/// UTF-8, added to `out`: a pass over the code points that have case.
+fn forms_of(q: char, out: &mut Vec<Vec<u8>>) {
+    for c in (0u32..=0x1_e943).filter_map(char::from_u32) {
+        if c.to_lowercase().next() == Some(q) {
+            let mut b = [0u8; 4];
+            let s = c.encode_utf8(&mut b).as_bytes().to_vec();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+        }
+    }
+}
+
+/// The cell a match starts at, after `prefix` (the text before it in its row) and starting with
+/// `first`: the cell of the character a first character of no width joins, as `Needle::find`
+/// places it.
+pub fn place(prefix: &str, first: char) -> u32 {
+    let (mut at, mut base, mut join) = (0u32, 0u32, false);
+    for c in prefix.chars() {
+        let w = if join { 0 } else { cells(c) as u32 };
+        if w > 0 {
+            base = at;
+        }
+        at += w;
+        join = c == '\u{200D}';
+    }
+    let w = if join { 0 } else { cells(first) as u32 };
+    if w == 0 { base } else { at }
+}
+
 /// A query ready to match.
 #[derive(Clone, Debug)]
 pub struct Needle {
@@ -97,14 +128,29 @@ impl Needle {
     pub fn first_forms(&self) -> Vec<Vec<u8>> {
         let mut out = self.firsts.clone();
         if let (true, Some(&q)) = (self.fold, self.chars.first()) {
-            for c in (0u32..=0x1_e943).filter_map(char::from_u32) {
-                if c.to_lowercase().next() == Some(q) {
-                    let mut b = [0u8; 4];
-                    let s = c.encode_utf8(&mut b).as_bytes().to_vec();
-                    if !out.contains(&s) {
-                        out.push(s);
-                    }
-                }
+            forms_of(q, &mut out);
+        }
+        out
+    }
+
+    /// When the piece (`Needle::piece`) is not the whole query: every form of the first
+    /// character it leaves out (é of "ms é"), in UTF-8. A line without one of them holds no
+    /// match, however common the piece is. Empty when the piece is the whole query.
+    pub fn rare_forms(&self) -> Vec<Vec<u8>> {
+        let mut out = Vec::new();
+        if self.piece_is_all() {
+            return out;
+        }
+        let safe = self.piece();
+        let left_out = self.chars.iter().find(|c| {
+            let mut b = [0u8; 4];
+            !self.fold || !safe.windows(c.len_utf8()).any(|w| w == c.encode_utf8(&mut b).as_bytes())
+        });
+        if let Some(&c) = left_out {
+            let mut b = [0u8; 4];
+            out.push(c.encode_utf8(&mut b).as_bytes().to_vec());
+            if self.fold {
+                forms_of(c, &mut out);
             }
         }
         out
@@ -145,22 +191,28 @@ impl Needle {
 
     /// Matches in a line of characters with their cells, left to right and not
     /// overlapping: `hit(start, len)` in cells from the start of the line.
-    pub fn find(&self, line: &[(char, u8)], folded: &mut Vec<(char, u32)>, mut hit: impl FnMut(u32, u32)) {
+    pub fn find(&self, line: &[(char, u8)], folded: &mut Vec<(char, u32, u32)>, mut hit: impl FnMut(u32, u32)) {
         // The line as compared: each character (folded when case is ignored) with the cell
         // where its source character starts; one past the end closes the last.
         folded.clear();
-        let mut at = 0u32;
+        // A character of no width (a combining mark, one joined after a zero-width joiner) is
+        // placed on the cell of the character it joins: a match of it marks that cell.
+        // Each with the cells it covers: its own, or those of the character it joins.
+        let (mut at, mut base) = (0u32, (0u32, 0u32));
         for &(c, w) in line {
+            if w > 0 {
+                base = (at, at + w as u32);
+            }
+            let (from, to) = if w == 0 { base } else { (at, at + w as u32) };
             if self.fold && !c.is_lowercase() && c.is_alphabetic() {
                 for l in c.to_lowercase() {
-                    folded.push((l, at));
+                    folded.push((l, from, to));
                 }
             } else {
-                folded.push((c, at));
+                folded.push((c, from, to));
             }
             at += w as u32;
         }
-        let end = at;
         let n = self.chars.len();
         if n == 0 || folded.len() < n {
             return;
@@ -169,8 +221,8 @@ impl Needle {
         while i + n <= folded.len() {
             if folded[i].0 == self.chars[0] && folded[i..i + n].iter().zip(&self.chars).all(|(a, b)| a.0 == *b) {
                 let start = folded[i].1;
-                let stop = folded.get(i + n).map_or(end, |x| x.1);
-                // A match ending inside a character's folded form still covers it.
+                // To the end of the last cell any matched character covers.
+                let stop = folded[i..i + n].iter().map(|x| x.2).max().unwrap_or(start + 1);
                 hit(start, stop.max(start + 1) - start);
                 i += n;
             } else {
@@ -318,6 +370,25 @@ mod tests {
     }
 
     #[test]
+    fn a_character_joined_into_a_cell_matches_on_that_cell() {
+        let line: Vec<(char, u8)> = {
+            let mut v = Vec::new();
+            row_chars("a👨\u{200D}👩 e\u{301}".as_bytes(), &mut v);
+            v
+        };
+        let find = |q: &str| {
+            let mut out = Vec::new();
+            Needle::new(q).unwrap().find(&line, &mut Vec::new(), |s, l| out.push((s, l)));
+            out
+        };
+        assert_eq!(find("👩"), [(1, 2)], "the family's cell");
+        assert_eq!(find("\u{301}"), [(4, 1)], "the cell of e");
+        assert_eq!(place("a👨\u{200D}", '👩'), 1);
+        assert_eq!(place("a👨\u{200D}👩 e", '\u{301}'), 4);
+        assert_eq!(place("a", 'b'), 1);
+    }
+
+    #[test]
     fn matches_do_not_overlap() {
         assert_eq!(hits("aa", "aaaa"), [(0, 2), (2, 2)]);
     }
@@ -347,6 +418,13 @@ mod tests {
         let forms = Needle::new("å").unwrap().first_forms();
         assert!(forms.contains(&"\u{212B}".as_bytes().to_vec()), "the Ångström sign");
         assert!(Needle::new("a\nb").unwrap().chars() == ['a', 'b'], "no newline in a query");
+    }
+
+    #[test]
+    fn a_letter_the_piece_leaves_out_is_looked_for_in_every_form() {
+        let forms = Needle::new("ms é").unwrap().rare_forms();
+        assert!(forms.contains(&"é".as_bytes().to_vec()) && forms.contains(&"É".as_bytes().to_vec()));
+        assert!(Needle::new("needle").unwrap().rare_forms().is_empty(), "the piece is the whole query");
     }
 
     #[test]

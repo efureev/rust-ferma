@@ -90,7 +90,7 @@ struct Work {
     cand: Vec<u32>,
     chars: Vec<(char, u8)>,
     starts: Vec<(u32, u64)>,
-    folded: Vec<(char, u32)>,
+    folded: Vec<(char, u32, u32)>,
     hits: Vec<Hit>,
 }
 
@@ -156,6 +156,10 @@ impl Source {
         let forms: Vec<Finder<'_>> = forms_bytes.iter().map(Finder::new).collect();
         // The whole query a byte scan can find: its matches need no characters compared.
         let exact = needle.piece_is_all() && finder.is_some();
+        // A piece that leaves a letter out (é of "ms é") may be in nearly every line: such a
+        // line must also hold the letter in one of its forms.
+        let rare_bytes = if finder.is_some() && !exact { needle.rare_forms() } else { Vec::new() };
+        let rare: Vec<Finder<'_>> = rare_bytes.iter().map(Finder::new).collect();
         for p in self.parts.iter().rev() {
             if stop.load(Ordering::Relaxed) {
                 done.stopped = true;
@@ -182,7 +186,7 @@ impl Source {
                 continue;
             }
             let left = begin(&mut w);
-            scan_part(raw, p.first, needle, finder.as_ref().map(|f| (f, exact)), &forms, &mut carry, &mut w);
+            scan_part(raw, p.first, needle, finder.as_ref().map(|f| (f, exact)), &forms, &rare, &mut carry, &mut w);
             emit_kept(&mut w, left, out);
         }
         flush(&mut carry, needle, &mut w, out);
@@ -304,6 +308,7 @@ fn scan_part(
     needle: &Needle,
     finder: Option<(&Finder<'_>, bool)>,
     forms: &[Finder<'_>],
+    rare: &[Finder<'_>],
     carry: &mut Option<Carry>,
     w: &mut Work,
 ) {
@@ -381,7 +386,8 @@ fn scan_part(
             while c < cand.len() && cand[c] < a {
                 c += 1;
             }
-            if c < cand.len() && cand[c] < b {
+            let has_rare = || rare.is_empty() || rare.iter().any(|f| f.find(&w.text[a as usize..b as usize]).is_some());
+            if c < cand.len() && cand[c] < b && has_rare() {
                 match finder {
                     Some((f, true)) => exact_line(f, first, start, a, b, w),
                     _ => match_line(
@@ -430,8 +436,21 @@ fn exact_line(f: &Finder<'_>, first: u64, start: usize, a: u32, b: u32, w: &mut 
                 std::str::from_utf8(s).map_or(s.len() as u32, ferma_core::find::text_cells)
             }
         };
-        let col = cells_of(&text[row0..pos as usize]);
-        let len = cells_of(&text[pos as usize..pos as usize + len_bytes]).max(1);
+        let before = &text[row0..pos as usize];
+        let col = if before.is_ascii() && text[pos as usize].is_ascii() {
+            before.len() as u32
+        } else {
+            // A first character of no width (a combining mark, one after a joiner) starts on the
+            // cell it joins, as Needle::find places it.
+            let s = std::str::from_utf8(before).unwrap_or("");
+            let first = std::str::from_utf8(&text[pos as usize..pos as usize + len_bytes])
+                .ok()
+                .and_then(|m| m.chars().next())
+                .unwrap_or(' ');
+            ferma_core::find::place(s, first)
+        };
+        // From the row's start: a character after a joiner before the match counts none.
+        let len = (cells_of(&text[row0..pos as usize + len_bytes]).saturating_sub(col)).max(1);
         push(w, Hit { row: first + k as u64, col, len });
     }
     (w.text, w.row_at) = (text, row_at);

@@ -5,7 +5,7 @@
 //! frame. The marks are worked out only while the bar is open.
 
 use ferma_core::find::Needle;
-use ferma_core::{CellKind, RowFlags};
+use ferma_core::{CellKind, RowFlags, StyleId};
 use ferma_proto::Mirror;
 
 /// The match fermad stepped to: its row, cells and number counting from the newest.
@@ -112,7 +112,7 @@ pub struct Span {
 #[derive(Default)]
 pub struct Scratch {
     line: Vec<(char, u8)>,
-    folded: Vec<(char, u32)>,
+    folded: Vec<(char, u32, u32)>,
     /// Where each row of the line starts: (cell in the line, view row, cells of the row).
     rows: Vec<(u32, usize, u32)>,
     text: String,
@@ -132,15 +132,15 @@ pub fn visible(m: &Mirror, needle: &Needle, current: Option<Current>, s: &mut Sc
             let flags = m.row_flags(y);
             let wrapped = flags.contains(RowFlags::WRAPPED);
             let row = m.row(y);
-            // A wrapped row's padding before a wide character is no text (as in the history);
-            // a row that ends its line ends at its last character.
+            // The row's text as the history encodes it (row::encode_row): a wrapped row's
+            // padding before a wide character is no text, and a row ends at its last cell that
+            // shows something (text, a background, a link), wrapped or not.
             let mut end = row.len();
             if wrapped && flags.contains(RowFlags::SPILL) {
                 end = end.saturating_sub(1);
             }
-            if !wrapped {
-                end = row[..end].iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1);
-            }
+            let shows = |c: &ferma_core::Cell| !c.is_empty() || c.style() != StyleId::DEFAULT || c.link() != 0;
+            end = row[..end].iter().rposition(shows).map_or(0, |i| i + 1);
             let start = cells;
             for &c in &row[..end] {
                 match c.kind() {
@@ -240,6 +240,23 @@ mod tests {
         let s = spans(&m, "89ab", Some(cur));
         assert_eq!(s.iter().filter(|x| x.current).count(), 2);
         assert!(!s.last().unwrap().current);
+    }
+
+    #[test]
+    fn the_end_of_a_row_is_where_the_history_ends_it() {
+        // A coloured tail (EL with a background) is text, as the history keeps it.
+        let m = mirror(20, 2, "\x1b[44m error here\x1b[K\x1b[0m\r\n");
+        let s = spans(&m, "here ", None);
+        assert_eq!(s.iter().map(|x| (x.y, x.from)).collect::<Vec<_>>(), [(0, 7)]);
+        // Empty cells before a wide character that wrapped are no text there either.
+        let m = mirror(9, 3, "ab\t界cd\r\n");
+        let s = spans(&m, "b界", None);
+        assert_eq!(
+            s.iter().map(|x| (x.y, x.from, x.to)).collect::<Vec<_>>(),
+            [(0, 1, 2), (1, 0, 2)],
+            "joined over the empty cells"
+        );
+        assert!(spans(&m, "b ", None).is_empty());
     }
 
     #[test]

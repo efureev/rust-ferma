@@ -35,6 +35,8 @@ pub struct Search {
     pub current: Option<usize>,
     told: Option<(u64, bool)>,
     told_at: Option<Instant>,
+    /// A count was held back by the 100 ms limit: fermad wakes for it then (`news_due`).
+    held: bool,
 }
 
 impl Search {
@@ -64,7 +66,19 @@ impl Search {
             wake();
         });
         let done = spawned.is_err();
-        Search { session, id, stop, rx, hits: Vec::new(), total: 0, done, current: None, told: None, told_at: None }
+        Search {
+            session,
+            id,
+            stop,
+            rx,
+            hits: Vec::new(),
+            total: 0,
+            done,
+            current: None,
+            told: None,
+            told_at: None,
+            held: false,
+        }
     }
 
     /// Takes what the thread found.
@@ -89,11 +103,18 @@ impl Search {
             return None;
         }
         if !self.done && self.told_at.is_some_and(|t| now.duration_since(t) < TELL) {
+            self.held = true;
             return None;
         }
+        self.held = false;
         self.told = Some(state);
         self.told_at = Some(now);
         Some(state)
+    }
+
+    /// When a count held back is due: fermad's loop wakes then (no batch may come to wake it).
+    pub fn news_due(&self) -> Option<Instant> {
+        self.told_at.filter(|_| self.held).map(|t| t + TELL)
     }
 
     /// The match to show next: older (`up`) or newer than the current one, or than the view
@@ -140,6 +161,7 @@ mod tests {
             current: None,
             told: None,
             told_at: None,
+            held: false,
         }
     }
 
@@ -177,7 +199,9 @@ mod tests {
         assert_eq!(s.news(t), Some((1, false)));
         s.total = 5;
         assert_eq!(s.news(t + Duration::from_millis(50)), None);
+        assert_eq!(s.news_due(), Some(t + Duration::from_millis(100)), "a wake-up for the held count");
         assert_eq!(s.news(t + Duration::from_millis(120)), Some((5, false)));
+        assert_eq!(s.news_due(), None);
         s.total = 9;
         s.done = true;
         assert_eq!(s.news(t + Duration::from_millis(130)), Some((9, true)));

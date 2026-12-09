@@ -31,15 +31,19 @@ screen of the tab in front only (invariant 5); the history lives in `fermad`, in
   query whose byte fold is its Unicode fold (ASCII, а–я and ё, characters without case); only lines holding it are decoded
   into characters and compared. When the piece is the whole query, a byte match is the match, and nothing is compared.
   A query of letters the byte fold does not know (é) looks for its first character in every form instead (every
-  character whose lower case begins with it: ß and ẞ, å and the Ångström sign).
+  character whose lower case begins with it: ß and ẞ, å and the Ångström sign). When the piece leaves such a letter out
+  ("ms é", "für"), a line holding the piece must also hold that letter in one of its forms before it is decoded: a short
+  or common piece alone would send nearly every line down the slow way.
 - **Bounded.** `fermad` keeps the places of the newest 100,000 matches (16 bytes each, 1.6 MB a search, freed with it)
   and counts the rest; a block whose matches are still wanted is matched whole and keeps its newest. A line held over a
   block edge (output without a newline) is matched in parts past 1024 rows: it keeps 64 rows of its start and an overlap
-  the length of the query, and matches told in the overlap are not told again.
+  the length of the query, and matches told in the overlap are not told again (see Limits for a query that overlaps
+  itself).
 - **Stepping.** `SearchStep` goes to the next older match (Enter, Cmd+G) or newer (Shift+Enter, Shift+Cmd+G) from the
   current one, from the view before any; the view moves as Cmd+↑ does for a prompt, the match a third of the way down
   unless it is shown already (the top row does not count: the bar may cover it). The first count with matches steps
   once by itself: as you type, the view goes to the nearest match; Enter typed before anything is found waits for it.
+  A count held back by the 100 ms limit is told when it falls due: it is a deadline of the loop of `fermad`.
 - **The window marks what it shows.** It matches the rows of its mirror itself, by the same rules, only while the bar is
   open, into spans sorted by row: one binary search per row in the loop that already fills cell backgrounds, no message
   per frame. The current match is the theme's bright yellow with the text colour of more contrast, the others its yellow
@@ -57,7 +61,8 @@ screen of the tab in front only (invariant 5); the history lives in `fermad`, in
 `examples/search.rs` of `ferma-history`: 1 GB of coloured log lines through the core, 9.3 million rows, the cold tier
 on disk (146 MB), one thread, release, Apple Silicon: no match 0.68–0.71 s; a rare word 0.78–0.79 s; "warning" (1.16
 million) 0.82 s; "загрузка" 0.81 s; "é" 0.81 s; "e" (35.6 million) 1.16–1.22 s (the newline between lines costs about 5%
-on it). The peak footprint of that process
+on it); a piece with a letter left out, "für", "ms é", "item é", "ée": 0.93–1.07 s (3.2–6.3 s before the letter
+was looked for in the line). The peak footprint of that process
 with all the searches 17.5–18.1 MB against 16.0–17.7 MB filling the history alone. The window's marks: 17–29 µs for a
 200×60 screen; while the bar is closed a frame is drawn by the same code as before the search (a dense 200×60 frame
 146–147 µs against 147–149 before it). The first match in the newest rows reaches the window in 1 ms with 6 million
@@ -73,6 +78,8 @@ rows of history behind them.
   not (the Kelvin sign K, İ against a query of i and a combining dot) does not match a lower-case query.
 - A block that cannot be read (deleted under the cold budget while the search runs, damaged) is skipped; the count does
   not say so.
+- A query that overlaps itself ("abab") in a line longer than 1024 rows of the window may be counted once more at
+  the edge where the line is cut: the exact count would hold the whole line, which the bound is there to prevent.
 - In a window narrower than 24 columns there is no bar to draw: Cmd+F searches, the marks show, the count does not.
 - The places of matches on the screen are those of the screen at the time of the query; a full-screen program that
   redraws moves them.

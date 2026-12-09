@@ -415,6 +415,8 @@ impl Daemon {
             self.after_output(Instant::now());
             self.maintenance(Instant::now());
             self.send_frames(Instant::now());
+            // FR-HIS-6: counts held back fall due by the loop's deadline, not only by a batch.
+            self.search_news(Instant::now());
             self.history_notices(Instant::now());
             self.flush_clients();
             if let Some((slot, path)) = self.upgrade_to.take() {
@@ -487,6 +489,12 @@ impl Daemon {
         }
         if let Some(d) = self.stopping {
             at(d);
+        }
+        // FR-HIS-6: a search's count held back by its 100 ms limit.
+        for c in self.clients.iter().flatten() {
+            if let Some(t) = c.search.as_ref().and_then(|s| s.news_due()) {
+                at(t);
+            }
         }
         if self.settings.exit_when_unused && !self.ever_connected {
             at(self.started + Duration::from_secs(10));

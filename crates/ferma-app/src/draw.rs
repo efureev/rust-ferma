@@ -591,7 +591,14 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
         }
         let abs = m.abs_row(y);
         let row = m.row(y);
-        let cols = if y == 0 { cols.min(bar_x0) } else { cols };
+        // In the top row the cells under the find bar are not drawn, nor a wide character whose
+        // second half would be under it.
+        let cols = if y == 0 {
+            let c = cols.min(bar_x0);
+            if c > 0 && c < cols && row[c - 1].kind() == CellKind::Wide { c - 1 } else { c }
+        } else {
+            cols
+        };
         // Matches on this row: a binary search, then a look at a few spans per cell. A row
         // without matches (every row while the find bar is closed) is drawn as before it.
         let found = if spans.is_empty() {
@@ -797,8 +804,16 @@ fn draw_find_bar(r: &mut Renderer, f: &Frame<'_>, bar: &FindBar<'_>) {
     // Drawn character by character, wide ones in two cells: no strings built per frame.
     let typed = || bar.text.chars().chain(bar.marked.chars());
     let n_text = bar.text.chars().count();
-    let cells_of = |ch: char| ferma_core::find::cells(ch) as usize;
-    let total: usize = typed().map(cells_of).sum();
+    // Cells as the terminal prints them: after a zero-width joiner a character joins the one before.
+    let widths = || {
+        let mut join = false;
+        typed().map(move |ch| {
+            let w = if join { 0 } else { ferma_core::find::cells(ch) as usize };
+            join = ch == '\u{200D}';
+            (ch, w)
+        })
+    };
+    let total: usize = widths().map(|(_, w)| w).sum();
     if total == 0 {
         if bar.focused {
             for (i, ch) in "Find in history".chars().take(room.saturating_sub(1)).enumerate() {
@@ -811,8 +826,7 @@ fn draw_find_bar(r: &mut Renderer, f: &Frame<'_>, bar: &FindBar<'_>) {
     // The end of a long query shows, as in a text field: the cells before it are skipped.
     let mut skip = (total + 1).saturating_sub(room);
     let mut x = first;
-    for (i, ch) in typed().enumerate() {
-        let w = cells_of(ch);
+    for (i, (ch, w)) in widths().enumerate() {
         if skip > 0 {
             skip = skip.saturating_sub(w);
             continue;

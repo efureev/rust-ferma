@@ -58,7 +58,19 @@ fn main() {
         h.cold_bytes() >> 20
     );
     let stop = AtomicBool::new(false);
-    for q in ["needle-in-the-haystack", "warning", "загрузка", "ZZZ-not-there", "e", "café", "é"] {
+    for q in [
+        "needle-in-the-haystack",
+        "warning",
+        "загрузка",
+        "ZZZ-not-there",
+        "e",
+        "café",
+        "é",
+        "für",
+        "item é",
+        "ms é",
+        "ée",
+    ] {
         let needle = Needle::new(q).unwrap();
         for run in 0..3 {
             let src = h.search_source();
