@@ -52,12 +52,13 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # commands ran, and after whatever they print. Never at once: a command that runs after
   # ours may print, and A would mark the row above the prompt. One that sets PS1 after ours
   # leaves that prompt unmarked; ours runs last again from the next prompt on.
+  # With an argument (at install): no A written at once, the line printed next is no prompt.
   _ferma_a() {
     if [[ "${PS1-}" != *"$_ferma_ps1"* ]]; then
       # A read-only PS1 cannot take it: A is written at once then, as the last of the prompt
       # commands does this; an assignment would end the prompt command with an error.
       if _ferma_ps1_ro; then
-        builtin printf '\e]133;A\a'
+        [[ -n "${1-}" ]] || builtin printf '\e]133;A\a'
         return 0
       fi
       # printf -v and not an assignment: a PS1 made read-only below our line (bash before 5.1
@@ -65,7 +66,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       builtin printf -v PS1 '%s' "$_ferma_ps1${PS1-}" 2>/dev/null
       if [[ "${PS1-}" != *"$_ferma_ps1"* ]]; then
         _ferma_ps1_ro=1
-        builtin printf '\e]133;A\a'
+        [[ -n "${1-}" ]] || builtin printf '\e]133;A\a'
       fi
     fi
   }
@@ -188,6 +189,16 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     decl="$(builtin declare -p PROMPT_COMMAND 2>/dev/null)" || :
     decl="${decl#declare }"
     _ferma_flags="${decl%% *}"
+    # bash 3.2 does not show a read-only variable with no value (readonly PROMPT_COMMAND):
+    # printf -v leaves such a one unset without an error.
+    if [[ -z "$decl" && -z "${PROMPT_COMMAND+x}" ]]; then
+      builtin printf -v PROMPT_COMMAND '%s' '' 2>/dev/null
+      if [[ -z "${PROMPT_COMMAND+x}" ]]; then
+        _ferma_flags=r
+      else
+        builtin unset PROMPT_COMMAND
+      fi
+    fi
   }
   # Whether PROMPT_COMMAND starts with our first line.
   _ferma_starts() {
@@ -313,6 +324,15 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
       _ferma_ret $code
       return
     fi
+    # Inside a function of another program that runs our lines among its own (starship 1.27 and
+    # older runs the PROMPT_COMMAND it found from starship_precmd): when our last line runs at the
+    # top level after it, that one ends the prompt. Ending it here would make the commands left
+    # in that function look typed under set -T.
+    if [[ ${#FUNCNAME[@]} -gt 1 && "${FUNCNAME[1]}" != main && "${FUNCNAME[1]}" != source ]] && _ferma_ours_top; then
+      _ferma_a
+      _ferma_ret $code
+      return
+    fi
     _ferma_in_prompt=
     _ferma_done $code
     if _ferma_bp_alive; then
@@ -392,6 +412,14 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     [[ "$pc" == *"${_ferma_nl}$_ferma_lp" || "$pc" == "$_ferma_lp" || "$pc" == *"${_ferma_nl}$_ferma_lp${_ferma_nl}$bp" || "$pc" == "$_ferma_lp${_ferma_nl}$bp" ]]
   }
   # The last command of PROMPT_COMMAND with bash-preexec (or the one before its own last one).
+  # Whether our first and last lines are at the ends of PROMPT_COMMAND.
+  _ferma_ours_top() {
+    if _ferma_runs_array; then
+      _ferma_array_ok
+      return
+    fi
+    _ferma_starts "${PROMPT_COMMAND-}" && _ferma_ends "${PROMPT_COMMAND-}"
+  }
   _ferma_ps1() {
     local code=$?
     if ! _ferma_ps1_last; then
@@ -424,7 +452,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # loop typed at the prompt quick once its first command started; "$_" handed in keeps $_
   # after the trap what it was (mkdir d && cd "$_").
   _ferma_trap() {
-    [[ -z ${_ferma_ready-} ]] || _ferma_debug "$1"
+    [[ -z ${_ferma_ready-} ]] || _ferma_debug "${1-}"
   }
   _ferma_debug() {
     if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 ]]; then
@@ -513,7 +541,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     # PS1, commands are not.
     _ferma_pc_flags
     if [[ "$_ferma_flags" == *r* ]]; then
-      _ferma_a
+      _ferma_a install
       return 0
     fi
     _ferma_unexport
@@ -554,7 +582,7 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
     fi
     # A from the first prompt on, even if PROMPT_COMMAND is set anew after the eval and our
     # lines are gone: then prompts are still marked.
-    _ferma_a
+    _ferma_a install
     return 0
   }
   _ferma_install

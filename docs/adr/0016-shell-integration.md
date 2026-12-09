@@ -97,7 +97,8 @@ logged through `tee`. C from `PS0` solves it. For a compound command with a redi
 `{ …; } > file`) the trap goes off with the redirection in place: C then goes to stderr when that is the terminal
 (else the mark would land in the user's file); a session sent through `tee` as a whole goes the old way. What is left:
 `{ …; } > file 2>&1`, where C lands in the file. A read-only `PS1`: A is
-written at once by our last prompt command; PS1 changes through `printf -v`, which does not end the prompt command
+written at once by our last prompt command (not at the integration: the line the startup file prints next is no
+prompt; with a read-only `PROMPT_COMMAND` as well there are no marks at all); PS1 changes through `printf -v`, which does not end the prompt command
 for such a variable, so a PS1 made `readonly` below the integration line in bash before 5.1 (no `${PS1@a}` there) is
 seen at the first prompt. bash 5.3 in POSIX mode answers `trap -p DEBUG` with no trap as
 `trap -- - DEBUG`: that is no trap of another program. Only a function with the trace attribute called from the top
@@ -113,10 +114,10 @@ looked for in the whole `FUNCNAME`: with `set -T` the trap goes off inside them 
 program calls it. bash 3.2 puts back the trap from before `source` when it ends, so there ours goes in at once. The
 lists of bash-preexec are checked item by item, not through `${list[*]}`, which joins them by the first character of
 `IFS`. Our last line, on a line of its own, comes after two line
-breaks: after a backslash at the end of a line of others the first only goes on with it. The trap checks
-`_ferma_ready` in its own line and hands `$_` to the function: a loop typed at the prompt calls no function after its
-first command, and `$_` after the trap is what it was. A loop of 20,000 `:` commands in an interactive shell: bash 3.2
-0.09 s (0.46–0.62 s before, 0.015 s without Ferma), bash 5.3 0.10 s (0.35 s before). Sourcing the file with the
+breaks: after a backslash at the end of a line of others the first only goes on with it. The trap
+(`_ferma_trap "$_"`) checks `_ferma_ready` first: a loop typed at the prompt does not reach `_ferma_debug` after its
+first command, and `$_` after the trap is what it was. A loop of 20,000 `:` commands in an interactive shell: bash
+3.2 0.12–0.14 s (0.47–0.52 s in 0.1.9, 0.016–0.021 s without Ferma), bash 5.3 0.13–0.15 s (0.35–0.38 s in 0.1.9). Sourcing the file with the
 integration line again puts our commands and A back: the file may have set `PS1` and `PROMPT_COMMAND` anew. The
 integration line makes an exported `PROMPT_COMMAND` not exported: nested shells
 would get our commands without our functions. In bash 3.2 a
