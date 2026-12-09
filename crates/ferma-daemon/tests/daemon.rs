@@ -1521,6 +1521,73 @@ fn bash_marks_with_set_t_and_a_trap_that_calls_ours_and_our_first_line_at_the_en
 }
 
 #[test]
+fn bash_hands_the_code_on_through_the_check_of_the_trap_and_a_read_only_prompt_command_below() {
+    // FR-HIS-8, ADR-0016 (review): our check of the DEBUG trap, waiting in PROMPT_COMMAND for
+    // the first prompt (bash 4 and later read the startup files as source), returned 0, and a
+    // prompt command of the user after it saw $? 0 instead of the code of the command; a
+    // PROMPT_COMMAND made read-only below our line failed the check's assignment in every tab;
+    // "history -a; $PROMPT_COMMAND" left a piece of our first line behind.
+    let mut bashes = vec!["/bin/bash"];
+    bashes.extend(bash5());
+    for bash in &bashes {
+        let d = Daemon::start(&[]);
+        let path = d.dir.join("bashrc");
+        let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+        let rc = format!("PS1='$ '\ny() {{ echo \"y=$?=\"; }}\nPROMPT_COMMAND=y\neval \"$(cat {script})\"\nfalse\n");
+        std::fs::write(&path, &rc).unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+        let mut m = Mirror::default();
+        let text = screen_until(&mut v, &mut m, "$");
+        assert!(
+            text.starts_with("y=1=") || text.contains("\ny=1="),
+            "{bash}: the first prompt sees the code of false\n{text}"
+        );
+        c.send(&Msg::Input { session: id, bytes: format!("source {}; false\r", path.display()).as_bytes() }).unwrap();
+        prompts_until(&mut v, &mut m, 2);
+        c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
+        let text = screen_until(&mut v, &mut m, "\nend");
+        assert_eq!(text.matches("y=1=").count(), 2, "{bash}: after source too\n{text}");
+    }
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    for bash in &bashes {
+        let rc = "PS1='$ '\neval \"$(cat SCRIPT)\"\nreadonly PROMPT_COMMAND\n";
+        let (text, rows) = bash_rows_in(bash, rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert!(!text.contains("readonly"), "{bash}\n{text}");
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{bash}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{bash}\n{rows:?}");
+    }
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    std::fs::write(
+        &path,
+        format!("PS1='$ '\neval \"$(cat {script})\"\nPROMPT_COMMAND=\"history -a; $PROMPT_COMMAND\"\n"),
+    )
+    .unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[bash5().unwrap_or("/bin/bash"), "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 120, rows: 30 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for n in 0..2 {
+        c.send(&Msg::Input { session: id, bytes: b":\r" }).unwrap();
+        prompts_until(&mut v, &mut m, n + 2);
+    }
+    c.send(&Msg::Input {
+        session: id,
+        bytes: b"echo \"passes=$(grep -o _ferma_pass <<<\"$PROMPT_COMMAND\" | wc -l | tr -d ' ')=\"\r",
+    })
+    .unwrap();
+    let text = screen_until(&mut v, &mut m, "\npasses=");
+    assert!(text.contains("\npasses=2="), "only our own lines hold _ferma_pass\n{text}");
+}
+
+#[test]
 fn bash_marks_with_prompt_commands_added_in_every_way() {
     // Review: `y;$PROMPT_COMMAND` with it empty (as direnv adds its hook) and `$PROMPT_COMMAND ; y`
     // ran our prompt command twice; a precmd function of bash-preexec added later (starship)
