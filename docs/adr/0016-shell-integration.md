@@ -95,10 +95,12 @@ drawing the prompt (`${ …; }` and `${| …; }` in PS1) are taken by the DEBUG 
 out as a command. Telling them by output not to the terminal (as bash-preexec does) would lose the marks of a session
 logged through `tee`. C from `PS0` solves it. For a compound command with a redirection (`for …; done > file`,
 `{ …; } > file 2>&1`) the trap goes off with the redirection in place: C then goes to stdout only when that is the
-terminal or a pipe (a session sent through `tee` as a whole), else to stderr when that is the terminal, else to
+terminal, or a pipe as the shell's own output at the prompt is (a session sent through `tee` as a whole; a pipe of the
+command's own, `> >(…)` or a FIFO, is not), else to stderr when that is the terminal, else to
 `/dev/tty`: the mark never lands in the user's file. `_ferma_marks` holds the version of the script: a tab that
 outlived an update of Ferma defines the functions anew when it sources the new script, and replaces the trap of 0.1.9
-(`_ferma_debug`) with ours at the first prompt (bash 3.2 would put it back after `source`). The deferred check of the
+(`_ferma_debug`) with ours at the first prompt (bash 3.2 would put it back after `source`); with bash-preexec
+`_ferma_debug` itself does it when the trap of 0.1.9 calls it directly (bash 4 and later). The deferred check of the
 trap waits for a call from the top level one prompt at most: after Ctrl+C in a function bash 3.2 keeps it in
 `FUNCNAME`. A read-only `PS1`: A is
 written at once by our last prompt command (not at the integration nor in our precmd function: the line the startup file or the precmd functions after ours

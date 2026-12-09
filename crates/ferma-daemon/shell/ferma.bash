@@ -51,6 +51,13 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
       builtin printf '\e]133;D;%s\a' "${_ferma_status:-${1-0}}"
       _ferma_ran=
     fi
+    # The output of the shell itself, at the prompt: a pipe in a session sent through tee as a
+    # whole. A command that sends its own output to a pipe (> >(…), a FIFO) is no such session.
+    if [[ -p /dev/fd/1 ]]; then
+      _ferma_pipe=1
+    else
+      _ferma_pipe=
+    fi
   }
   # A for this prompt, in PS1: written after the job notices bash prints once the prompt
   # commands ran, and after whatever they print. Never at once: a command that runs after
@@ -109,8 +116,6 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
       line="${line//";$_ferma_le"/}"
       line="${line//"$_ferma_lt;"/}"
       line="${line//";$_ferma_lt"/}"
-      line="${line//_ferma_trapcheck;/}"
-      line="${line//;_ferma_trapcheck/}"
       line="${line//"$_ferma_lb;"/}"
       line="${line//";$_ferma_lb"/}"
       line="${line//"; $_ferma_lb"/}"
@@ -259,6 +264,8 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
       builtin trap '_ferma_trap "$_"' DEBUG
     fi
     _ferma_check_trap=
+    _ferma_waits=
+    _ferma_from=
     if [[ -n "${_ferma_check_later-}" ]]; then
       _ferma_check_later=
       rest="${PROMPT_COMMAND[0]-}"
@@ -439,9 +446,9 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
       # A command with its output sent elsewhere (for …; done > file): the trap goes off once the
       # redirection holds, and C would go into the file. Then to stderr, when that is the
       # terminal; a session sent through tee as a whole has neither, and C goes the way of the rest.
-      # stdout a pipe and not the terminal: the session sent through tee as a whole, and C goes
-      # the way of the rest; else, both elsewhere (… > file 2>/dev/null), to the terminal itself.
-      if [[ -t 1 || -p /dev/fd/1 ]]; then
+      # stdout a pipe as at the prompt: the session sent through tee as a whole, and C goes the
+      # way of the rest; else, both elsewhere (… > file 2>/dev/null), to the terminal itself.
+      if [[ -t 1 ]] || [[ -n "${_ferma_pipe-}" && -p /dev/fd/1 ]]; then
         builtin printf '\e]133;C\a'
       elif [[ -t 2 ]]; then
         builtin printf '\e]133;C\a' >&2
@@ -462,6 +469,14 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
     [[ -z ${_ferma_ready-} ]] || _ferma_debug "${1-}"
   }
   _ferma_debug() {
+    # Called by the trap of Ferma 0.1.9 itself (a tab that outlived the update; with bash-preexec
+    # _ferma_trapcheck does not run): ours from now on, also with bash-preexec, where it returns
+    # at once (bash keeps a trap set here, not one taken away). bash 3.2 puts the trap back after
+    # it, there _ferma_trapcheck replaces it at the first prompt.
+    if [[ ${#FUNCNAME[@]} -eq 1 ]] && ((BASH_VERSINFO[0] >= 4)); then
+      builtin trap '_ferma_trap "$_"' DEBUG
+      return 0
+    fi
     if [[ -n "${_ferma_bp-}" || -n "${COMP_LINE-}" || -n "${READLINE_POINT+x}" || "${BASH_SUBSHELL:-0}" != 0 ]]; then
       return 0
     fi
@@ -570,6 +585,7 @@ if [[ "${_ferma_marks-}" != 2 && $- == *i* ]]; then
       # The DEBUG trap (_ferma_trap): decided by _ferma_trapcheck from the top level (below), or at the first
       # prompt when this runs inside source, where the trap of another program is hidden.
       _ferma_check_trap=1
+      _ferma_waits=
       _ferma_check_later=
       # bash 4 and later keep a trap set inside source and drop the one it hid, and the startup
       # files bash reads itself count as source too: there the check waits for the first prompt
