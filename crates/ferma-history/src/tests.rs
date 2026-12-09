@@ -784,7 +784,8 @@ fn search_finds_what_matching_every_line_finds() {
     if !cur.is_empty() {
         lines.push(cur);
     }
-    for q in ["ошибка", "Ошибка", "error", "ERROR", "café", "caf", "é", "世界", "界 x", "naïve", "ёлка", "x12", "a"]
+    for q in
+        ["ошибка", "Ошибка", "error", "ERROR", "café", "caf", "é", "世界", "界 x", "naïve", "ёлка", "x12", "a", "👩"]
     {
         let needle = ferma_core::find::Needle::new(q).unwrap();
         let mut want = Vec::new();
