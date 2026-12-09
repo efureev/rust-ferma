@@ -153,8 +153,9 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
   # into PROMPT_COMMAND from here (bash-preexec calls this at its installing prompt too, its
   # own lines in place): added at the eval, it would run after the installing line and end
   # the mode in which bash-preexec tells the command typed. Added now, it runs from the next
-  # prompt on; precmd functions and prompt commands after this one may still set PS1 this
-  # time, so A goes out at once.
+  # prompt on. A for this prompt: into PS1 when a precmd function runs after this one (it
+  # may print, and A printed now would be on a row above the prompt; one that sets PS1, as
+  # starship does, leaves the first prompt unmarked), else at once.
   _ferma_precmd() {
     _ferma_status=$?
     _ferma_done
@@ -164,12 +165,29 @@ if [[ -z "${_ferma_marks-}" && $- == *i* ]]; then
         *"${_ferma_nl}_ferma_ps1${_ferma_nl}"*) ;;
         *)
           _ferma_with_ps1
-          _ferma_a
+          if _ferma_precmd_after; then
+            _ferma_a last
+          else
+            _ferma_a
+          fi
           ;;
       esac
     else
       _ferma_a last
     fi
+  }
+  # Whether a precmd function of others runs after ours.
+  _ferma_precmd_after() {
+    local f seen=""
+    for f in "${precmd_functions[@]}"; do
+      if [[ -n "$seen" ]] && builtin declare -F "$f" >/dev/null; then
+        return 0
+      fi
+      if [[ "$f" == _ferma_precmd ]]; then
+        seen=1
+      fi
+    done
+    return 1
   }
   _ferma_use_bp() {
     _ferma_bp=1

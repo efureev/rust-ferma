@@ -65,5 +65,7 @@ line. A `ZDOTDIR` set in `/etc/zshenv` wins: zsh then reads the user's files onl
 itself. A prompt theme that empties `precmd_functions` loses the marks, as in other terminals; it can source the
 script again. In bash a command in a subshell of its own, `( … )`, gets no mark: the DEBUG trap does not see it. In bash 3.2 a
 key bound with `bind -x` looks like a command to the trap (bash 4 tells it by `READLINE_POINT`): the empty line
-after such a key gets a mark. `PROMPT_COMMAND` as an array (bash 5.1 and later) is left as it is: without
+after such a key gets a mark. With bash-preexec loaded before the eval, a
+precmd function that runs after ours and sets PS1 (starship) leaves the first prompt of a session unmarked: A in PS1
+is gone, and A printed at once would land above a precmd function that prints. `PROMPT_COMMAND` as an array (bash 5.1 and later) is left as it is: without
 bash-preexec bash then marks prompts only (checked on bash 3.2, the one of macOS).

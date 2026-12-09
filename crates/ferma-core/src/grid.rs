@@ -428,6 +428,9 @@ impl Grid {
             if self.max_history > 0 {
                 evict(self.first_abs, self.row(0), self.flags(0), self.used(0));
             }
+            // FR-HIS-8: the row is gone; its slot waits empty until the ring comes round, and
+            // must not still say it holds the current prompt.
+            self.flags_mut(0).set(RowFlags::CURRENT, false);
             self.start += 1;
             if self.start == self.cap() {
                 self.start = 0;
