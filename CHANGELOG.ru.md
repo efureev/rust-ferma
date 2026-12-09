@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.11] — 2026-12-09
+
 ### Добавлено
 
 - **Строка сессии** под терминалом (FR-WIN-6, ADR-0018): слева папка вкладки и её ветка git, справа идущая команда с её
@@ -201,7 +203,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.10...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.11...HEAD
+[0.1.11]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.11
 [0.1.10]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.10
 [0.1.9]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.9
 [0.1.8]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.8
