@@ -246,6 +246,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: the_session_line_keeps_the_folder_of_a_pipeline_whose_first_command_ended,
     },
     Scenario {
+        name: "a_message_is_a_card_that_draws_no_frame_and_goes_by_itself",
+        config: "",
+        steps: a_message_is_a_card_that_draws_no_frame_and_goes_by_itself,
+    },
+    Scenario {
         name: "the_session_line_can_be_turned_off",
         config: "status_line = false\n",
         steps: the_session_line_can_be_turned_off,
@@ -2019,6 +2024,56 @@ fn the_session_line_keeps_the_folder_of_a_pipeline_whose_first_command_ended() -
     ]
 }
 
+fn a_message_is_a_card_that_draws_no_frame_and_goes_by_itself() -> Vec<Step> {
+    // ADR-0019: a message is a card on layers of its own over the terminal: it comes in and
+    // goes with no frame of the terminal drawn; something to read once goes by itself; one
+    // that waits for a decision stays, and Cmd+. closes it.
+    use ferma_app::draw::{Banner, BannerAction, Topic};
+    fn frames() -> u64 {
+        shown()[0].frames
+    }
+    vec![
+        until("the shell", prompt),
+        pause(300),
+        act("frames so far", || FRAMES_AT.with(|f| f.set(frames()))),
+        act("something to read once", || {
+            app::with_window(wid(), |a| a.say(Banner::text("Copied: 12 lines of the last command.")));
+        }),
+        until("its card, with its close button", || {
+            banner().is_some_and(|b| b.contains("12 lines")) && banner_button("×").is_some()
+        }),
+        check("no frame of the terminal for it", || frames() == FRAMES_AT.with(|f| f.get())),
+        Step::Until("it goes by itself".into(), Box::new(|| banner().is_none()), Duration::from_secs(9)),
+        act("one that waits for a decision", || {
+            let b = Banner::with(
+                Topic::History,
+                "The disk is full: tab 1 keeps its history in memory.",
+                &[BannerAction::RetryDisk],
+            );
+            app::with_window(wid(), |a| a.say(b));
+        }),
+        until("its card and button", || banner_button("Try the disk again").is_some()),
+        pause(7000),
+        check("it stays", || banner().is_some()),
+        // The tab went idle meanwhile (its mark in the bar is a frame of its own): count anew.
+        act("frames now", || FRAMES_AT.with(|f| f.set(frames()))),
+        act("its ×", || {
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("closed", || banner().is_none()),
+        check("still no frame of the terminal", || frames() == FRAMES_AT.with(|f| f.get())),
+        act("another, then Cmd+.", || {
+            let b =
+                Banner::with(Topic::Settings, "Some settings are not used: line 1.", &[BannerAction::OpenSettingsFile]);
+            app::with_window(wid(), |a| a.say(b));
+        }),
+        until("its card", || banner_button("Open the file").is_some()),
+        act("Cmd+.", || press("cmd+.")),
+        until("closed by it", || banner().is_none()),
+    ]
+}
+
 fn typing_reaches_the_program() -> Vec<Step> {
     // FR-IN-1: keys reach the program as typed; Backspace erases.
     vec![
@@ -2548,9 +2603,9 @@ fn a_right_click_on_the_message_stays_with_it() -> Vec<Step> {
             type_text("printf '\\033[?1000h'; cat -v\n");
         }),
         pause(500),
+        // ADR-0019: the message is a card over the terminal (its button is on it).
         act("a right click on the message", || {
-            let rows = shown()[0].screen.len();
-            let (x, y) = cell_px(5, rows - 1);
+            let (x, y) = banner_button("Open the file").unwrap();
             right_click(x, y);
         }),
         pause(400),
