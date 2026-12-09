@@ -160,6 +160,21 @@ fn screen_until(c: &mut Conn, m: &mut Mirror, needle: &str) -> String {
     }
 }
 
+/// Waits until the screen shows `n` rows that start with a prompt (`$`, or `S$` of a prompt
+/// set by a stand-in of starship): an empty line or Ctrl+C prints nothing else to wait for.
+fn prompts_until(c: &mut Conn, m: &mut Mirror, n: usize) {
+    let end = Instant::now() + Duration::from_secs(10);
+    let count =
+        |m: &Mirror| (0..m.rows).filter(|&y| m.row_text(y).starts_with('$') || m.row_text(y).starts_with("S$")).count();
+    while count(m) < n {
+        assert!(Instant::now() < end, "the screen never showed {n} prompts");
+        if let Msg::Screen(u) = c.recv().unwrap() {
+            m.apply(&u).unwrap();
+            c.send(&Msg::FrameReady).unwrap();
+        }
+    }
+}
+
 #[test]
 fn session_runs_shows_screen_and_takes_input() {
     // FR-SES-1, FR-SES-3, FR-CLI-6.
@@ -814,17 +829,14 @@ fn bash_rows_in(bash: &str, rc: &str) -> (String, Vec<(String, ferma_core::RowFl
     let mut c = d.conn(ClientKind::Ctl);
     let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
     let mut v = d.conn(ClientKind::Attach);
-    v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 30 }).unwrap();
     let mut m = Mirror::default();
     screen_until(&mut v, &mut m, "$");
-    for (keys, wait) in
-        [(&b":\r"[..], "$ :"), (b"false\r", "$ false"), (b"\r", ""), (b"\x03", ""), (b"true\r", "$ true")]
-    {
+    // Each line ends at a new prompt: wait for it, not for a time (an empty line and Ctrl+C
+    // print nothing else).
+    for (n, keys) in [&b":\r"[..], b"false\r", b"\r", b"\x03", b"true\r"].into_iter().enumerate() {
         c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
-        std::thread::sleep(Duration::from_millis(400));
-        if !wait.is_empty() {
-            screen_until(&mut v, &mut m, wait);
-        }
+        prompts_until(&mut v, &mut m, n + 2);
     }
     c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
     let text = screen_until(&mut v, &mut m, "\nend");
@@ -859,13 +871,15 @@ fn fish_rows(fish: &str, features: &str, init: &str) -> (String, Vec<(String, fe
     v.send(&Msg::Attach { session: id, cols: 60, rows: 14 }).unwrap();
     let mut m = Mirror::default();
     screen_until(&mut v, &mut m, "$");
-    for (keys, wait) in [(&b"false\r"[..], "$ false"), (b"\r", ""), (b"\x03", ""), (b"true\r", "$ true")] {
+    // Each line ends at a new prompt: wait for it, not for a time.
+    for (n, keys) in [&b"false\r"[..], b"\r"].into_iter().enumerate() {
         c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
-        std::thread::sleep(Duration::from_millis(400));
-        if !wait.is_empty() {
-            screen_until(&mut v, &mut m, wait);
-        }
+        prompts_until(&mut v, &mut m, n + 2);
     }
+    // Ctrl+C at the prompt: fish draws the prompt again on its row, with no new one to wait
+    // for; true comes in the same write, so it is read after it.
+    c.send(&Msg::Input { session: id, bytes: b"\x03true\r" }).unwrap();
+    screen_until(&mut v, &mut m, "$ true");
     c.send(&Msg::Input { session: id, bytes: b"echo end\r" }).unwrap();
     let text = screen_until(&mut v, &mut m, "\nend");
     let rows = (0..m.rows)
@@ -966,6 +980,60 @@ fn bash_5_marks_with_the_real_bash_preexec() {
             "an empty line and Ctrl+C ran nothing: {rc}\n{rows:?}"
         );
     }
+}
+
+#[test]
+fn bash_marks_with_an_err_trap_hooks_sourced_again_and_our_word_in_an_element() {
+    // FR-HIS-8, ADR-0016 (review): our prompt commands handed on a failed code and set off an
+    // ERR trap of the user at every prompt, and what it printed passed for a typed command (an
+    // empty line came out failed, true lost its start); a program that looks for its hook in
+    // $PROMPT_COMMAND, element 0, added it again at every source in bash 5 when element 0 was
+    // ours alone; `a; _ferma_end; b` as an element marked an empty line.
+    let tool = "hook() { :; }\n[[ ${PROMPT_COMMAND:=} != *hook* ]] && PROMPT_COMMAND=\"hook;${PROMPT_COMMAND#;}\"\n";
+    let (p, done, failed) = (ferma_core::RowFlags::PROMPT, ferma_core::RowFlags::DONE, ferma_core::RowFlags::FAILED);
+    let mut runs = vec![("/bin/bash", "PS1='$ '\ntrap 'echo ERR' ERR\neval \"$(cat SCRIPT)\"\n")];
+    if let Some(bash) = bash5() {
+        runs.push((bash, "PS1='$ '\ny() { :; }\nPROMPT_COMMAND=(y)\ntrap 'echo ERR' ERR\neval \"$(cat SCRIPT)\"\n"));
+        runs.push((
+            bash,
+            "PS1='$ '\na() { :; }\nb() { :; }\neval \"$(cat SCRIPT)\"\nPROMPT_COMMAND+=('a; _ferma_end; b')\n",
+        ));
+    } else {
+        eprintln!("bash 5 is not installed: its cases are not checked");
+    }
+    for (bash, rc) in runs {
+        let (text, rows) = bash_rows_in(bash, rc);
+        let of = |t: &str| rows.iter().filter(|(r, _)| r == t).map(|r| r.1).collect::<Vec<_>>();
+        assert_eq!(of("$ false"), [p.union(done).union(failed)], "{rc}\n{text}\n{rows:?}");
+        assert_eq!(of("$ true"), [p.union(done)], "{rc}\n{rows:?}");
+        assert!(of("$").iter().chain(&of("$ ^C")).all(|&f| f == p), "{rc}\n{rows:?}");
+        if rc.contains("trap") {
+            assert_eq!(text.matches("ERR").count(), 1, "ERR once, for false itself\n{text}");
+        }
+    }
+    // The hook sourced again and again stays one (bash 5, PROMPT_COMMAND an array).
+    let Some(bash) = bash5() else { return };
+    let d = Daemon::start(&[]);
+    let path = d.dir.join("bashrc");
+    let tool_path = d.dir.join("tool.sh");
+    std::fs::write(&tool_path, tool).unwrap();
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    std::fs::write(&path, format!("PS1='$ '\ny() {{ :; }}\neval \"$(cat {script})\"\nPROMPT_COMMAND+=(y)\n")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[bash, "--rcfile", path.to_str().unwrap(), "-i"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 12 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for n in 0..3 {
+        let line = format!("source {}\r", tool_path.display());
+        c.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+        prompts_until(&mut v, &mut m, n + 2);
+    }
+    let count = b"echo \"hooks=$(grep -o 'hook;' <<<\"${PROMPT_COMMAND[*]}\" | wc -l | tr -d ' ')=\"\r";
+    c.send(&Msg::Input { session: id, bytes: count }).unwrap();
+    let text = screen_until(&mut v, &mut m, "\nhooks=");
+    assert!(text.contains("\nhooks=1="), "{text}");
 }
 
 #[test]
