@@ -3292,6 +3292,10 @@ impl App {
     /// list); out of the window a copy of it follows the pointer and the tab pales in the bar.
     fn tab_drag(&mut self, e: &NSEvent, x: f32) {
         let Some(id) = self.drag_tab else { return };
+        // The window's only tab has nowhere to go: it stays where it is (the owner).
+        if self.tab_count() <= 1 {
+            return;
+        }
         let s = self.scale();
         let y = self.pointer.map_or(0.0, |p| p.1);
         if !self.dragging {
