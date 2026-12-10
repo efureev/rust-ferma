@@ -167,7 +167,7 @@ whole project is measured by `cargo llvm-cov --workspace --features ferma-app/ap
 | The tab bar in the title bar (2026-12-10; ADR-0020) | `draw()` of a dense 200×60 frame 150.2–154.3 µs before, 151.3–155.2 µs after (12 runs in turns); a tab's picture 73–109 µs on the bar's thread (`tab_picture`, release, 200×38 pt at 2×), an icon 15–21 µs, the chip's pill 45–60 µs; a window with one tab at rest (`footprint` of the AppKit test process, 4 runs each in turns) 36, 36, 45, 36 → 36, 36, 33, 36 MB; no frame for a hover or a change of tabs (AppKit `the_tab_bar_is_the_title_bar`); `ferma` 1,672,296 → 1,750,984 bytes (+4.7%), fermad and fermactl unchanged | No frame and no main-thread drawing for the bar — met |
 | History search after review (2026-12-09; FR-HIS-6) | A frame with the find bar closed: the review measured `draw()` of a dense 200×60 frame at 147–151 µs before the search and 180–186 µs after it (a check of the marks on every cell); now rows without matches go through the code of before: 145.7–146.9 µs against 146.7–149.3 µs, 4 runs each in turns. The first count: `fermad` with 6 million rows, the only match in the newest — at the end of the scan before (412 ms with 24 million rows), 1 ms now; the whole scan 105–140 ms. 1 GB after the fixes (a newline between lines in the text of a block, every form of the first character), 2 × 3 runs: no match 0.68–0.71 s, a rare word 0.78–0.79, "e" 1.16–1.22 (+5%) | No regression of the frame; FR-HIS-6 |
 
-## 2.2 Against other terminals (2026-12-06)
+## 2.2 Against other terminals (2026-12-06; Ferma, Alacritty and Ghostty again on 2026-12-10)
 
 The same Mac (Apple M5 Pro, macOS 27.2), each terminal started afresh with one window of 960×652 pt at the same
 place on the built-in display, every setting at its default except a non-blinking cursor. In the window, a script
@@ -184,13 +184,21 @@ own. Measured terminals compete with everything else on the Mac: compare version
 
 | Terminal | CPU idle (last 25 s) | Memory idle | 1 GB `cat` | CPU time for it | Memory peak | Memory 10 s after |
 |---|---|---|---|---|---|---|
-| Ferma (window + `fermad`) | < 0.1% | 38 MB | 4.9 s | 4.8 s | 161 MB | 56 MB |
-| Alacritty 0.17.0 | < 0.1% | 84 MB | 6.8 s | 7.7 s | 295 MB | 135 MB |
-| Ghostty 1.4.0 | 0.33% | 177 MB | 3.4 s | 7.7 s | 227 MB | 99 MB |
+| Ferma 0.1.17 (window + `fermad`) | < 0.1% | 40 MB | 3.8 s | 4.3 s | 180 MB | 62 MB |
+| Alacritty 0.17.0 | < 0.1% | 86 MB | 6.1 s | 7.5 s | 289 MB | 138 MB |
+| Ghostty 1.4.0 | 0.27% | 171 MB | 3.0 s | 7.1 s | 222 MB | 184 MB |
 | iTerm2 3.7.9 (all its processes) | 0.86% | 220 MB | 9.4 s | 19.8 s | 283 MB | 278 MB |
 | Terminal (macOS 27.2) | < 0.1% | 68 MB | 20.0 s | 20.9 s | 1225 MB | 1198 MB |
 | Warp 0.2026.12.02 (window + its terminal server) | 0.52% | 387 MB | 18.8 s | 19.3 s | 410 MB | 386 MB |
 
+- 2026-12-10: Ferma 0.1.17 (the release build, 58bdeb6), Alacritty and Ghostty again, in turns, two runs each, the
+  setup run from iTerm2; the table has the means. Runs: Ferma `cat` 3.7, 3.9 s; CPU 4.2, 4.3 s; idle 40, 39 MB; peak
+  175, 184 MB; 10 s after 63, 60 MB. Alacritty 6.0, 6.1 s; 7.4, 7.6 s; 83, 89 MB; 287, 290 MB; 138, 138 MB. Ghostty
+  3.0, 3.0 s; 7.1, 7.1 s; 0.29%, 0.25% and 171, 170 MB; 222, 221 MB; 184, 184 MB. Ferma since 2026-12-06: `cat` 4.9 →
+  3.8 s, CPU 4.8 → 4.3 s; its peak, mostly the Metal driver's memory while the window draws, 161 → 180 MB. Ghostty
+  still prints fastest and spends 1.7 times Ferma's CPU on it; it holds 4.3 times Ferma's memory idle and 3 times 10 s
+  after. The rows of iTerm2, Terminal and Warp are from 2026-12-06 and 2026-12-07; the two notes below on Ferma and
+  Ghostty are about the earlier runs.
 - Ferma: after the speed-up of 2026-12-06, the mean of two runs; before it, the same setup gave 8.2 s, 8.5 s, 166 MB and
   76 MB (2.1 has both, measured in turns). Most of its peak is the Metal driver's graphics memory while the window
   draws (2.1). The memory columns are from 2026-12-07, after the window's rest (NFR-MEM-5; idle: the mean of the three runs
@@ -219,7 +227,7 @@ own. Measured terminals compete with everything else on the Mac: compare version
 - Input latency of Ferma, Alacritty and iTerm2: the last rows of 2.1. Terminal's is not measured yet: keylat refuses
   to measure the app it runs in, and it ran in Terminal.
 
-### 10 GB (2026-12-06, after the speed-up)
+### 10 GB (2026-12-06, after the speed-up; Ferma, Alacritty and Ghostty again on 2026-12-10)
 
 The same setup, but the script `cat`s the same 1 GB file ten times in a row; one run per terminal, in the order
 Ferma, Alacritty, iTerm2, Terminal, Warp (Ghostty on 2026-12-07). Idle does not depend on the amount of output and is
@@ -227,16 +235,17 @@ in the table above.
 
 | Terminal | 10 GB `cat` | Per GB | CPU time for it | Memory peak | Memory 10 s after |
 |---|---|---|---|---|---|
-| Ferma (window + `fermad`) | 50.2 s | 5.0 s | 52.7 s | 163 MB | 73 MB |
-| Alacritty 0.17.0 | 68.5 s | 6.9 s | 80.0 s | 300 MB | 141 MB |
-| Ghostty 1.4.0 (2026-12-07) | 34.0 s | 3.4 s | 75.7 s | 223 MB | 185 MB |
+| Ferma 0.1.17 (window + `fermad`) | 37.2 s | 3.7 s | 42.1 s | 167 MB | 63 MB |
+| Alacritty 0.17.0 | 59.6 s | 6.0 s | 76.2 s | 287 MB | 138 MB |
+| Ghostty 1.4.0 | 29.9 s | 3.0 s | 70.5 s | 221 MB | 184 MB |
 | iTerm2 3.7.9 (all its processes) | 95.5 s | 9.5 s | 199.9 s | 273 MB | 225 MB |
 | Terminal (macOS 27.2) | 209.8 s | 21.0 s | 219.1 s | 11 GB | 11 GB |
 | Warp 0.2026.12.02 | 188.5 s | 18.8 s | 191.2 s | 445 MB | 410 MB |
 
 - Every terminal keeps its pace from 1 GB: the time grows ten times, memory of all but Terminal does not grow. Ferma
   keeps up to 1 GB of compressed history on disk (the cold budget; older rows go) and 8 MB in memory; `fermad` peaked at 19.7 MB.
-- Ferma's row is from before the window's rest (NFR-MEM-5). Measured again on 2026-12-07 in turns with the build
+- Ferma, Alacritty and Ghostty: 2026-12-10, one run each in turns (Ferma took 50.2 s on 2026-12-06).
+- Ferma's row of 2026-12-06 was from before the window's rest (NFR-MEM-5). Measured again on 2026-12-07 in turns with the build
   before it (2.1): 44.1 → 45.3 s, peak 159–160 → 162–164 MB, 10 s after 69–70 → 59–72 MB (the rest comes about 10 s
   after the output, so this sample catches it or not).
 - iTerm2: in the first run its window came out 960×488 pt; the run was repeated at 960×652 pt and is the one above.
