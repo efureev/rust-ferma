@@ -109,6 +109,8 @@ to do (fermad gone, disk full, a settings file with errors); dragging and renami
 | Quiet: "do not disturb" for a tab (no notifications, no badge count); macOS Focus is respected | Toggled from the tab's menu |
 | Context menus for tabs and text: copy, paste, open link, find the selection, rename, close others | Every item also has a shortcut |
 | System accessibility settings: large text, "Increase contrast", "Reduce motion" (no scrolling animations) | Checked with each turned on |
+| Deferred 2026-12-10. A composer for the line typed (Cmd+E): an editor on a layer of its own over the terminal, opened with the line typed so far — selection with Shift+arrows (Shift+Cmd/Option+←/→ by the same rules as FR-IN-12) and the mouse, copy and cut, several lines; Enter puts the text into the shell's line as a paste. The shell stays in charge: completion, history and plugins work as before | Opens within a frame, draws off the main thread, costs nothing while closed |
+| Deferred 2026-12-10. Dragging the only tab of a window moves the window, as in Chrome (now it does not move at all) | The window follows the pointer from the first pixel |
 
 ## 4. Looks
 
@@ -156,6 +158,8 @@ stretched. Three rules on top of the rules above:
 | Stage 0: the numbers of section 6 of the specification refined from [baseline.md](baseline.md) | A table from one machine and one macOS version |
 | Measurements in CI: `criterion` against the `main` baseline, a nightly setup on a Mac | A regression over 5% fails the check (NFR-MAINT-5) |
 | A Homebrew cask and a DMG; the signed and notarized zip is there already (`scripts/bundle.sh`) | `brew install --cask ferma` installs the latest version |
+| Deferred 2026-12-10. The AppKit scenario `the_tab_bar_is_the_title_bar` failed once in a full run ("it is in front, not closed") while another app (Safari) was in front, and passed alone: find the cause | Passes 10 full runs in a row with another app in front |
+| Deferred 2026-12-10. By hand: Option+← and Option+→ in Claude Code with the kitty keyboard protocol on (Ferma sends `CSI 98;3u`); fish 4 is checked | A word left and right in its prompt |
 | A project page: what it is, the table of measurements, a short video of agent statuses | The README and the page show the same numbers, linked to the method |
 
 ## 6. Later
@@ -167,6 +171,7 @@ stretched. Three rules on top of the rules above:
 | Tabs and history after a reboot | FR-SES-11 | The cold tier is on disk already; the list of tabs and folders is needed |
 | Exporting history to a file | FR-HIS-7 | Streamed from every tier, never loaded into memory |
 | Linux | — | Once the macOS version is stable; `fermad` and the core carry over, the window is new |
+| Deferred 2026-12-10. Input owned by Ferma, as in Warp: while the shell waits, the line is Ferma's editor and goes to the shell whole on Enter | FR-IN-12 | Only if the composer of section 3 is not enough: completion, history, line plugins (zsh-autosuggestions, fzf, vi mode) and ssh would have to be done anew |
 
 ## Not doing
 
