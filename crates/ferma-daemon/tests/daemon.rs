@@ -382,6 +382,24 @@ fn a_tab_sent_to_a_hidden_window_leaves_new_sessions_with_the_shown_one() {
 }
 
 #[test]
+fn a_window_made_for_a_tab_that_ended_takes_nothing_and_starts_nothing() {
+    // ADR-0020, review: Keep in Background of a tab that ended while asked made a hidden window
+    // with a new shell no one started (or took a window no client showed).
+    let d = Daemon::start(&[]);
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let _ = window_state(&mut a);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    let before = counter(&mut ctl, "daemon.sessions");
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowAttach { window: 0, adopt: 4242, cols: 40, rows: 10 }).unwrap();
+    let (_, tabs) = window_state(&mut b);
+    assert!(tabs.is_empty(), "no tab for it: {tabs:?}");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(counter(&mut ctl, "daemon.sessions"), before, "no shell started");
+}
+
+#[test]
 fn a_window_bound_again_hears_its_tabs_and_shows_nothing() {
     // FR-TAB-13: after a reconnect a hidden window binds its group without a screen: it
     // is told its tabs, gets no screen, and new sessions still go to the shown window.

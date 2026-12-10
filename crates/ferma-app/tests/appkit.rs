@@ -590,8 +590,35 @@ fn a_dragged_tab_follows_the_pointer_and_can_leave_the_window() -> Vec<Step> {
             hover(wid(), 600.0, 600.0);
         }),
         until("it settled, not lifted", || w().dragged.is_none() && w().ghost.is_none()),
+        // Review: the dragged tab ended while carried out of the window: its copy stayed.
+        act("the first tab carried out of the window", || {
+            let (_, x0, x1, _) = w().bar[0];
+            at((x0 + x1) / 2.0, T::LeftMouseDown);
+            at((x0 + x1) / 2.0 + 10.0, T::LeftMouseDragged);
+            let width = w().frame.0;
+            ferma_app::platform::testing::mouse(
+                wid(),
+                width + 300.0,
+                w().bar_h + 200.0,
+                T::LeftMouseDragged,
+                1,
+                F::empty(),
+            );
+        }),
+        until("its copy", || w().ghost.is_some()),
+        act("its shell ends", || send_to(tabs()[0], b"exit\n")),
+        until("two tabs, no copy, nothing lifted", || {
+            tabs().len() == 2 && w().ghost.is_none() && w().dragged.is_none()
+        }),
+        act("the release out of the window", || {
+            let width = w().frame.0;
+            ferma_app::platform::testing::mouse(wid(), width + 300.0, w().bar_h + 200.0, T::LeftMouseUp, 1, F::empty());
+        }),
+        pause(500),
+        check("no new window for a tab that is gone", || shown().len() == 1 && tabs().len() == 2),
         act("the last tab pressed and taken out of the window", || {
-            let (_, x0, x1, _) = w().bar[2];
+            let last = w().bar.len() - 1;
+            let (_, x0, x1, _) = w().bar[last];
             at((x0 + x1) / 2.0, T::LeftMouseDown);
             at((x0 + x1) / 2.0 + 10.0, T::LeftMouseDragged);
             let width = w().frame.0;
@@ -612,7 +639,7 @@ fn a_dragged_tab_follows_the_pointer_and_can_leave_the_window() -> Vec<Step> {
         until("a new window with the tab, the copy gone", || {
             shown().len() == 2
                 && shown().iter().all(|s| s.ghost.is_none())
-                && shown().iter().map(|s| s.tabs.len()).sum::<usize>() == 3
+                && shown().iter().map(|s| s.tabs.len()).sum::<usize>() == 2
         }),
     ]
 }
