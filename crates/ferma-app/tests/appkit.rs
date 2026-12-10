@@ -581,6 +581,15 @@ fn a_dragged_tab_follows_the_pointer_and_can_leave_the_window() -> Vec<Step> {
             let (_, x0, _, _) = s.bar[2];
             s.dragged.is_none() && s.tab_grounds.len() == 3 && s.bar[2].0 == FIRST.get() && x0 > 0.0
         }),
+        // Review: the release went to a question (Cmd+W on a busy tab), never here: the tab stayed
+        // lifted and the next drag in the terminal moved it instead of selecting.
+        act("a tab pressed and moved, its release lost, then a move with no button", || {
+            let (_, x0, x1, _) = w().bar[0];
+            at((x0 + x1) / 2.0, T::LeftMouseDown);
+            at((x0 + x1) / 2.0 + 40.0, T::LeftMouseDragged);
+            hover(wid(), 600.0, 600.0);
+        }),
+        until("it settled, not lifted", || w().dragged.is_none() && w().ghost.is_none()),
         act("the last tab pressed and taken out of the window", || {
             let (_, x0, x1, _) = w().bar[2];
             at((x0 + x1) / 2.0, T::LeftMouseDown);

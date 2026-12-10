@@ -355,6 +355,33 @@ fn a_hidden_window_is_no_place_for_new_sessions() {
 }
 
 #[test]
+fn a_tab_sent_to_a_hidden_window_leaves_new_sessions_with_the_shown_one() {
+    // FR-TAB-13, ADR-0020, review: Keep in Background of a tab sends it to a hidden window;
+    // fermad took that window as the one used last, and `fermactl new` went there, unseen.
+    let d = Daemon::start(&[]);
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wa, _) = window_state(&mut a);
+    a.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    let tabs = loop {
+        let (_, t) = window_state(&mut a);
+        if t.len() == 2 {
+            break t;
+        }
+    };
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wb, _) = window_state(&mut b);
+    b.send(&Msg::Detach).unwrap();
+    a.send(&Msg::TabToWindow { session: tabs[1], window: wb, index: 1 }).unwrap();
+    wait_for("the tab in the hidden window", Duration::from_secs(5), || window_state(&mut b).1.contains(&tabs[1]));
+    let mut ctl = d.conn(ClientKind::Ctl);
+    let s = new_session(&mut ctl, &["/bin/sh"]);
+    wait_for("the new session in the shown window", Duration::from_secs(5), || window_state(&mut a).1.contains(&s));
+    let _ = wa;
+}
+
+#[test]
 fn a_window_bound_again_hears_its_tabs_and_shows_nothing() {
     // FR-TAB-13: after a reconnect a hidden window binds its group without a screen: it
     // is told its tabs, gets no screen, and new sessions still go to the shown window.
