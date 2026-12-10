@@ -197,9 +197,9 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_session_gone_from_a_menu_touches_no_window,
     },
     Scenario {
-        name: "the_chip_takes_a_new_font",
+        name: "the_chip_keeps_its_picture_with_a_new_terminal_font",
         config: "font = \"Courier New\"\nfont_size = 13\n",
-        steps: the_chip_takes_a_new_font,
+        steps: the_chip_keeps_its_picture_with_a_new_terminal_font,
     },
     Scenario {
         name: "a_hidden_window_whose_sessions_are_lost_goes",
@@ -260,6 +260,7 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program,
     },
+    Scenario { name: "the_tab_bar_is_the_title_bar", config: "", steps: the_tab_bar_is_the_title_bar },
     Scenario {
         name: "the_session_line_can_be_turned_off",
         config: "status_line = false\n",
@@ -1491,9 +1492,10 @@ fn a_session_gone_from_a_menu_touches_no_window() -> Vec<Step> {
     steps
 }
 
-fn the_chip_takes_a_new_font() -> Vec<Step> {
-    // FR-TAB-13: another font draws the chip again, also one with the same cell size
-    // (Courier New and PT Mono at 13 pt on Retina: 16 x 30 pixels).
+fn the_chip_keeps_its_picture_with_a_new_terminal_font() -> Vec<Step> {
+    // FR-TAB-13, ADR-0020: the chip is in the system font, as the whole tab bar: another font
+    // of the terminal (one with the same cell size too: Courier New and PT Mono at 13 pt on
+    // Retina, 16 x 30 pixels) leaves its picture as it was, nothing drawn for it.
     thread_local! {
         static P: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static CELL: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
@@ -1510,9 +1512,9 @@ fn the_chip_takes_a_new_font() -> Vec<Step> {
             app::later_settings(|a| a.settings_debug_set("font", "PT Mono"));
         }),
         pause(800),
-        check("a new picture, at the same cell size: the font made it new", || {
+        check("the same picture, the terminal's font has nothing to do with it", || {
             let w = &shown()[0];
-            w.chip_picture != P.get() && w.chip_picture != 0 && w.cell == CELL.get()
+            w.chip_picture == P.get() && w.chip_picture != 0 && w.cell == CELL.get()
         }),
     ]);
     steps
@@ -2200,6 +2202,79 @@ fn a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program() -> 
         }),
         // The window's frame is saved for the next run: the size the others expect.
         act("the usual size again", || app::set_content_size(wid(), 960.0, 620.0)),
+    ]
+}
+
+fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
+    // ADR-0020: no title bar of the system: the tab bar takes its place, the window buttons in
+    // its middle; its tabs, buttons and hovers are layers of their own, with no frame of the
+    // terminal for them.
+    fn w() -> app::Seen {
+        shown().into_iter().next().unwrap()
+    }
+    fn button(name: &str) -> Option<(f32, f32)> {
+        w().bar_buttons.iter().find(|b| b.0 == name).map(|b| (b.1, b.2))
+    }
+    vec![
+        until("the shell", prompt),
+        until("the bar at the top, its tab drawn", || {
+            let s = w();
+            eprintln!(
+                "bar {:?} drawn {} h {} lights {:?} buttons {:?}",
+                s.bar_layer, s.bar_drawn, s.bar_h, s.lights, s.bar_buttons
+            );
+            s.bar_layer.is_some_and(|(x, y, bw, bh)| x == 0.0 && y == 0.0 && bw == s.frame.0 && bh == s.bar_h)
+                && s.bar_drawn == 1
+        }),
+        check("the grid under it", || w().grid.1 >= w().bar_h),
+        check("the window buttons in its middle, left of the tabs", || {
+            let s = w();
+            let Some((x, y, bw, bh)) = s.lights else { return false };
+            let first = s.bar.first().map_or(0.0, |b| b.1);
+            ((y + bh / 2.0) - s.bar_h / 2.0).abs() <= 2.0 && x + bw < first
+        }),
+        act("frames so far", || FRAMES_AT.with(|f| f.set(w().frames))),
+        act("the pointer over the tab", || {
+            let (_, x0, x1, _) = w().bar[0];
+            hover(wid(), (x0 + x1) / 2.0, w().bar_h / 2.0);
+        }),
+        until("its close button shows", || w().tab_grounds.first().is_some_and(|g| g.1)),
+        check("no frame of the terminal for the hover", || w().frames == FRAMES_AT.with(|f| f.get())),
+        act("+", || {
+            let (x, y) = button("plus").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("two tabs, the new one in front", || tabs().len() == 2 && active() == tabs()[1] && w().bar_drawn == 2),
+        check("the tab in front in the terminal's ground", || {
+            let s = w();
+            let bg = s.background;
+            s.tab_grounds.get(1).is_some_and(|g| g.0[..3] == bg[..3]) && s.tab_grounds[0].0[..3] != bg[..3]
+        }),
+        act("its close button", || {
+            let (_, _, x1, close) = w().bar[1];
+            click(wid(), (close + x1) / 2.0, w().bar_h / 2.0, 1);
+        }),
+        until("one tab again", || tabs().len() == 1),
+        act("the menu beside +", || {
+            ferma_app::platform::overview::hold_menus();
+            ferma_app::platform::overview::forget_menu();
+            let (x, y) = button("menu").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("New Tab, New Window", || ferma_app::platform::overview::last_menu() == ["New Tab", "New Window"]),
+        act("New Tab from it", || ferma_app::platform::overview::choose(0)),
+        until("two tabs", || tabs().len() == 2),
+        act("the button of all sessions", || {
+            ferma_app::platform::overview::forget_menu();
+            let (x, y) = button("sessions").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("this window's sessions, by their names", || {
+            let m = ferma_app::platform::overview::last_menu();
+            m.first().is_some_and(|h| h == "This Window") && m.len() == 3
+        }),
+        act("the first one chosen", || ferma_app::platform::overview::choose(1)),
+        until("in front", || active() == tabs()[0]),
     ]
 }
 
