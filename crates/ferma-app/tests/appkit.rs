@@ -60,6 +60,7 @@ struct Scenario {
 }
 
 const SCENARIOS: &[Scenario] = &[
+    Scenario { name: "updates_turn_off_in_the_file", config: "", steps: updates_turn_off_in_the_file },
     Scenario { name: "the_only_tab_stays_in_its_window", config: "", steps: the_only_tab_stays_in_its_window },
     Scenario {
         name: "a_dragged_tab_follows_the_pointer_and_can_leave_the_window",
@@ -150,7 +151,6 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: a_failed_update_says_why_and_gives_the_release_page,
     },
-    Scenario { name: "updates_turn_off_in_settings", config: "", steps: updates_turn_off_in_settings },
     Scenario { name: "update_works_while_a_check_runs", config: "", steps: update_works_while_a_check_runs },
     Scenario { name: "a_new_window_shows_the_offer", config: "", steps: a_new_window_shows_the_offer },
     Scenario {
@@ -1193,9 +1193,9 @@ fn a_failed_update_says_why_and_gives_the_release_page() -> Vec<Step> {
     ]
 }
 
-fn updates_turn_off_in_settings() -> Vec<Step> {
-    // FR-UPD-1, FR-CFG-6: the Updates box of Notifications writes updates.check; the offer
-    // goes and no check runs after it (the one 10 s after the start may run before).
+fn updates_turn_off_in_the_file() -> Vec<Step> {
+    // FR-UPD-1, NFR-SEC-5: updates.check is set in the file only (no box in Settings). Written
+    // there by hand it applies when Ferma comes to the front: the offer goes and no check runs.
     use ferma_app::platform::update;
     let calls = std::rc::Rc::new(std::cell::Cell::new(0));
     let (c1, c2) = (calls.clone(), calls.clone());
@@ -1206,12 +1206,12 @@ fn updates_turn_off_in_settings() -> Vec<Step> {
             update::check();
         }),
         until("the offer", || buttons().contains(&"Update".to_string())),
-        act("open Settings", || {
-            app::with(|a| a.show_settings(None));
+        act("updates.check = false written by hand, Ferma in front", || {
+            let text = config_text();
+            // At the top: below a [table] the line would belong to it.
+            std::fs::write(config_file(), format!("updates.check = false\n{text}")).unwrap();
+            app::later_all(|a| a.check_settings_file());
         }),
-        until("the settings window", || shown().first().is_some_and(|w| w.settings_open)),
-        act("Updates off", || app::later_settings(|a| a.settings_debug_set("update_check", "off"))),
-        until("written to the file", || !ferma_config::load().0.update_check),
         until("the offer goes", || banner().is_none()),
         act("a check", move || {
             c1.set(updater_calls().lines().count());
@@ -1877,13 +1877,25 @@ fn no_menu_bar_item_unless_asked() -> Vec<Step> {
 }
 
 fn no_check_when_updates_are_off() -> Vec<Step> {
-    // FR-UPD-1: updates.check = false asks nothing of the network.
+    // FR-UPD-1, NFR-SEC-5: updates.check = false asks nothing of the network. It is set in the
+    // file only (no box in Settings): Settings saving something else leaves it as written.
     use ferma_app::platform::update;
     vec![
         until("the first tab", || tabs().len() == 1),
         act("a check", update::check),
         pause(800),
         check("ferma-update not run", || updater_calls().is_empty()),
+        act("Settings, another font", || {
+            app::with(|a| a.show_settings(None));
+            app::later_settings(|a| a.settings_debug_set("font", "PT Mono"));
+        }),
+        until("written to the file", || config_text().contains("PT Mono")),
+        check("updates.check stays off in it", || {
+            config_text().contains("updates.check = false") && !ferma_config::load().0.update_check
+        }),
+        act("a check", update::check),
+        pause(800),
+        check("still no ferma-update", || updater_calls().is_empty()),
     ]
 }
 
