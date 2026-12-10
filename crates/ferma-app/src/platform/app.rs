@@ -3318,19 +3318,23 @@ impl App {
             self.ghost_show(id, at, width);
         } else {
             self.ghost_hide();
-            // Its place: as many shown tabs before it as have their middle at or left of its middle
-            // (held at the right end, it goes past the last one).
+            // Its place: as many shown tabs before it as have their middle left of its middle. Held
+            // at an end its middle meets that of the tab there: it goes past it (first or last).
             let mid = left + width / 2.0;
             let first = self.bar_geo.tabs.first().map_or(0, |t| t.0);
+            let now = self.shared.lock().unwrap().tabs.iter().position(|t| t.id == id).map(|i| i as u32);
+            let here = now.unwrap_or(0) as usize;
             let before = self
                 .bar_geo
                 .tabs
                 .iter()
                 .filter(|t| self.hits.iter().any(|h| h.index == t.0 && h.id != id))
-                .filter(|t| (t.1.0 + t.1.1) / 2.0 <= mid)
+                .filter(|t| {
+                    let m = (t.1.0 + t.1.1) / 2.0;
+                    if t.0 < here { m < mid } else { m <= mid }
+                })
                 .count();
             let target = (first + before) as u32;
-            let now = self.shared.lock().unwrap().tabs.iter().position(|t| t.id == id).map(|i| i as u32);
             if now.is_some_and(|n| n != target) && self.drag_sent != Some(target) {
                 self.drag_sent = Some(target);
                 self.send(&Msg::TabMove { session: id, index: target });
