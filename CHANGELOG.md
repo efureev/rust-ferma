@@ -13,6 +13,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 - The light of the close button of a tab in the back is the round one of the tab in front, not a wide rectangle over its
   number.
+- A tab dragged in the bar moved the whole window instead of moving among the tabs (out of full screen).
+- A tab running a command that prints nothing (`sleep`) went between ● and ○: it stays ● while the command runs (by the
+  shell's marks). A command of 5 s or more (was 10) that ends in a tab in the back gets its ✓.
 
 ## [0.1.14] — 2026-12-10
 

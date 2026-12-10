@@ -148,7 +148,7 @@ pub enum News {
 }
 
 /// A command this long or longer that ends in a tab in the back is news (✓).
-pub const LONG_MS: u32 = 10_000;
+pub const LONG_MS: u32 = 5_000;
 
 /// Watches the commands of tabs for news: a command that ends while its tab is in the back.
 #[derive(Clone, Debug, Default)]
@@ -189,7 +189,7 @@ impl Watch {
 
 /// A tab's mark and its colour from the theme's colours of kinds (`draw::Kind as usize`),
 /// the most urgent first: waiting for the user, a program that failed, news, a bell, at
-/// work, at rest.
+/// work (a command running, or output coming), at rest.
 pub fn tab_mark(
     t: &crate::draw::Tab,
     news: Option<News>,
@@ -206,6 +206,8 @@ pub fn tab_mark(
         _ if attention => ("●", k(Kind::Security)),
         _ if news == Some(News::Done) => ("✓", k(Kind::Done)),
         Status::TurnDone => ("✓", k(Kind::Done)),
+        // A command runs (the shell's marks say so): at work, output or none (`sleep`).
+        _ if t.running.is_some() => ("●", k(Kind::Progress)),
         Status::Working => ("●", k(Kind::Progress)),
         Status::Exited => ("■", k(Kind::Info)),
         Status::Idle => ("○", k(Kind::Info)),

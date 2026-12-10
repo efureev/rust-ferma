@@ -34,7 +34,8 @@ tabs, buttons and information panels, a professional look in the themes of Ferma
   are one, and a line of the theme's colour of progress along its top. Its name is typed in a field in the tab (FR-TAB-6).
 - **Marks**, most urgent first, in the theme's colours of kinds (ADR-0019): ◆ waiting for the user, ▲ a failed program
   (a session that ended with an error, or a command that failed in a tab in the back, until the tab is shown), ● a bell,
-  ✓ a long command (10 s or more) that ended in a tab in the back, or an agent's turn done, ● at work, ○ at rest. "Failed"
+  ✓ a long command (5 s or more) that ended in a tab in the back, or an agent's turn done, ● at work (a command
+  running by the shell's marks, output or none, or output coming), ○ at rest. "Failed"
   and "done" in the back come from the shell's marks (ADR-0016): without them there are none.
 - **Layers of their own, pictures off the main thread.** The bar is a `CALayer` over the Metal layer with a layer per
   tab, button and pill. Grounds, the line of the tab in front, the separators and hovers are layer colours: a hover is a
@@ -46,7 +47,8 @@ tabs, buttons and information panels, a professional look in the themes of Ferma
 - **No frame of the terminal for the bar.** The frame no longer draws a tab bar; a change of tabs (a status, a title,
   a tab in another window), a hover, a rename, a bell's flash draw no frame. What the bar shows is hashed in place on each call (no
   allocation): a frame of output finds it as before and does nothing more.
-- **Mouse.** A press on the empty bar drags the window (`performWindowDragWithEvent`, run by the view outside the
+- **Mouse.** The view never lets AppKit move the window by itself (`mouseDownCanMoveWindow` is no: under the title
+  bar's place a drag of a tab would move the window). A press on the empty bar drags the window (`performWindowDragWithEvent`, run by the view outside the
   app's borrow); a double click there does what System Settings say of a title bar (zoom, minimize or nothing). A
   double click on a tab renames it; a drag reorders (FR-TAB-7) or carries it to another window, as before. The bar of a
   window in the back takes the first click, as a title bar does; the pointer leaving the window takes the bar's hover

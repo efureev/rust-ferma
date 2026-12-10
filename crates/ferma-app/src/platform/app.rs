@@ -109,6 +109,8 @@ pub struct Seen {
     pub lights: Option<(f32, f32, f32, f32)>,
     /// How many pictures the bar has asked for so far.
     pub bar_jobs: u64,
+    /// A drag on the view may move the window (AppKit asks the view).
+    pub view_moves_window: bool,
     /// Tabs in the bar: id, left and right edge, left edge of the close button (pixels).
     pub bar: Vec<(u32, f32, f32, f32)>,
     /// A tab is being renamed (FR-TAB-6).
@@ -210,6 +212,7 @@ pub fn seen() -> Vec<Seen> {
                     tab_marks: a.tab_marks.clone(),
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
+                    view_moves_window: a.view.as_ref().is_some_and(|v| v.mouseDownCanMoveWindow()),
                     renaming: a.renaming.as_ref().map(|r| r.id),
                     drawable: a.layer.as_ref().map_or((0.0, 0.0), |l| {
                         let s = l.drawableSize();
@@ -3044,6 +3047,7 @@ impl App {
         (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover).hash(&mut h);
         for t in &s.tabs {
             (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, &t.last).hash(&mut h);
+            t.running.as_ref().map(|r| &r.0).hash(&mut h);
         }
         self.renaming.as_ref().map(|r| (r.id, &r.text, r.selected)).hash(&mut h);
         self.bell_flash.hash(&mut h);

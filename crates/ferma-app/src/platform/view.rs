@@ -52,6 +52,14 @@ define_class!(
             })
         }
 
+        /// ADR-0020: the content is under the title bar's place: a drag on the view never moves
+        /// the window by itself (a tab is dragged to reorder); the empty bar moves it on purpose
+        /// (`performWindowDragWithEvent`).
+        #[unsafe(method(mouseDownCanMoveWindow))]
+        fn mouse_down_can_move_window(&self) -> bool {
+            false
+        }
+
         /// The pointer left the view: the bar's hover goes.
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
