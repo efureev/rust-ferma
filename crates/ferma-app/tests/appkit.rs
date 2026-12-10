@@ -362,8 +362,19 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_right_click_on_the_message_stays_with_it,
     },
     Scenario {
+        name: "a_copy_of_ones_own_is_quiet_and_one_out_of_the_blue_names_its_tab",
+        config: "",
+        steps: a_copy_of_ones_own_is_quiet_and_one_out_of_the_blue_names_its_tab,
+    },
+    Scenario {
+        name: "a_copy_is_told_every_time_or_never_as_set",
+        config: "",
+        steps: a_copy_is_told_every_time_or_never_as_set,
+    },
+    Scenario {
         name: "a_message_with_a_button_outlasts_others",
-        config: "history.warm_mb = 1\n",
+        // The copy must make a card: one right after a key is only a word in the line.
+        config: "history.warm_mb = 1\nclipboard_notice = \"always\"\n",
         steps: a_message_with_a_button_outlasts_others,
     },
     Scenario { name: "a_fermad_of_another_version_is_named", config: "", steps: a_fermad_of_another_version_is_named },
@@ -3315,6 +3326,70 @@ fn a_right_click_on_the_message_stays_with_it() -> Vec<Step> {
             press("ctrl+c");
             type_text("printf '\\033[?1000l'\n");
         }),
+    ]
+}
+
+fn a_copy_of_ones_own_is_quiet_and_one_out_of_the_blue_names_its_tab() -> Vec<Step> {
+    // NFR-SEC-3, FR-VT-7 (owner's review): a program's copy right after the user's key in the
+    // tab is a word in the session line for a moment, no card; one with no such action gets a
+    // card that names the tab and goes by itself; copies in a row make one card.
+    let quiet = || line().1.contains("Copied 2 characters");
+    vec![
+        until("the prompt", prompt),
+        act("a copy right after Enter", || type_text("printf '\\033]52;c;aGkK\\a'\n")),
+        until("a word in the line", quiet),
+        check("no card", || banner().is_none()),
+        check("on the clipboard", || clipboard().as_deref() == Some("hi\n")),
+        Step::Until("the word goes".into(), Box::new(move || !quiet()), Duration::from_secs(4)),
+        act("a copy 3 s after the last key", || type_text("sleep 3; printf '\\033]52;c;YQpiCmMK\\a'\n")),
+        Step::Until(
+            "a card naming the tab".into(),
+            Box::new(|| banner().is_some_and(|b| b.contains("in tab 1") && b.contains("copied 3 lines"))),
+            Duration::from_secs(8),
+        ),
+        check("no word in the line", || !line().1.contains("Copied")),
+        check("on the clipboard", || clipboard().as_deref() == Some("a\nb\nc\n")),
+        Step::Until("it goes by itself".into(), Box::new(|| banner().is_none()), Duration::from_secs(10)),
+        act("two copies in a row, out of the blue", || {
+            type_text("sleep 3; printf '\\033]52;c;eA==\\a'; sleep 0.3; printf '\\033]52;c;eXk=\\a'\n")
+        }),
+        Step::Until(
+            "one card for both".into(),
+            Box::new(|| banner().is_some_and(|b| b.contains("copied 2 times") && b.contains("2 characters"))),
+            Duration::from_secs(8),
+        ),
+        check("the last one on the clipboard", || clipboard().as_deref() == Some("yy")),
+    ]
+}
+
+fn a_copy_is_told_every_time_or_never_as_set() -> Vec<Step> {
+    // NFR-SEC-3: clipboard_notice = "always" gives a card even right after a key; "never" says
+    // nothing (the copy is still made). Changed by hand in the file, as the window applies it.
+    fn set(v: &str) {
+        let text = config_text();
+        let text = text.lines().filter(|l| !l.starts_with("clipboard_notice")).collect::<Vec<_>>().join("\n");
+        std::fs::write(config_file(), format!("clipboard_notice = \"{v}\"\n{text}\n")).unwrap();
+        app::with(|a| a.check_settings_file());
+    }
+    vec![
+        until("the prompt", prompt),
+        act("always", || set("always")),
+        act("a copy right after Enter", || type_text("printf '\\033]52;c;aGkK\\a'\n")),
+        until("a card all the same", || banner().is_some_and(|b| b.contains("copied 2 characters"))),
+        check("no word in the line", || !line().1.contains("Copied")),
+        act("never; the card closed", || {
+            set("never");
+            press("cmd+.");
+        }),
+        until("no card", || banner().is_none()),
+        act("a copy out of the blue", || type_text("sleep 3; printf '\\033]52;c;eHl6\\a'\n")),
+        Step::Until(
+            "on the clipboard".into(),
+            Box::new(|| clipboard().as_deref() == Some("xyz")),
+            Duration::from_secs(8),
+        ),
+        pause(500),
+        check("nothing said", || banner().is_none() && !line().1.contains("Copied")),
     ]
 }
 
