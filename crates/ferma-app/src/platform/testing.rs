@@ -386,3 +386,15 @@ pub fn app_click(wid: usize, x: f32, y: f32) {
         }
     }
 }
+
+/// Ferma comes to the front as macOS tells it: the notification its app delegate hears
+/// (the settings file read again, the daily check of updates).
+pub fn become_active() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: AppKit's notification name constant, posted on the main thread with the app.
+    unsafe {
+        objc2_foundation::NSNotificationCenter::defaultCenter()
+            .postNotificationName_object(objc2_app_kit::NSApplicationDidBecomeActiveNotification, Some(&app));
+    }
+}

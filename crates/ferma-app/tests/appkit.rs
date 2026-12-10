@@ -60,6 +60,11 @@ struct Scenario {
 }
 
 const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "coming_to_the_front_reads_the_file_then_checks_once",
+        config: "",
+        steps: coming_to_the_front_reads_the_file_then_checks_once,
+    },
     Scenario { name: "updates_turn_off_in_the_file", config: "", steps: updates_turn_off_in_the_file },
     Scenario { name: "the_only_tab_stays_in_its_window", config: "", steps: the_only_tab_stays_in_its_window },
     Scenario {
@@ -1219,6 +1224,65 @@ fn updates_turn_off_in_the_file() -> Vec<Step> {
         }),
         pause(800),
         check("ferma-update not run", move || updater_calls().lines().count() == c2.get()),
+    ]
+}
+
+fn coming_to_the_front_reads_the_file_then_checks_once() -> Vec<Step> {
+    // FR-UPD-1, NFR-SEC-5, review: Ferma comes to the front (as macOS tells it): the settings
+    // file is read first, then the daily check. No check before the first one (10 s after the
+    // start); off in the file — none; on — exactly one for two comings in a row; while the
+    // app is busy as it comes to the front, the check waits for it, it is not lost.
+    use ferma_app::platform::testing::become_active;
+    fn checks() -> usize {
+        updater_calls().lines().filter(|l| l.starts_with("check")).count()
+    }
+    // The last check a day ago and more.
+    fn stale() {
+        let p = home_file("Library/Application Support/Ferma/update-state");
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "skipped=\nlast_check=0\n").unwrap();
+    }
+    fn updates(on: bool) {
+        let text = config_text();
+        let text = text.strip_prefix("updates.check = false\n").unwrap_or(&text).to_string();
+        let text = if on { text } else { format!("updates.check = false\n{text}") };
+        std::fs::write(config_file(), text).unwrap();
+    }
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("in front before the first check", || {
+            stale();
+            become_active();
+        }),
+        pause(800),
+        check("no check before the first one", || checks() == 0),
+        Step::Until(
+            "the first check, 10 s after the start".into(),
+            Box::new(|| checks() == 1),
+            Duration::from_secs(14),
+        ),
+        pause(500),
+        act("off in the file, in front", || {
+            updates(false);
+            stale();
+            become_active();
+        }),
+        pause(800),
+        check("the file read first: no check", || checks() == 1),
+        act("on again, in front twice", || {
+            updates(true);
+            stale();
+            become_active();
+            become_active();
+        }),
+        pause(1200),
+        check("exactly one check", || checks() == 2),
+        act("in front while the app is busy", || {
+            stale();
+            app::with(|_| become_active());
+        }),
+        pause(1200),
+        check("the check waited for it, not lost", || checks() == 3),
     ]
 }
 
