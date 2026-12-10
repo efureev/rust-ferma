@@ -367,6 +367,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_copy_of_ones_own_is_quiet_and_one_out_of_the_blue_names_its_tab,
     },
     Scenario {
+        name: "a_copys_card_waits_behind_a_warning_and_for_the_window_to_be_seen",
+        config: "",
+        steps: a_copys_card_waits_behind_a_warning_and_for_the_window_to_be_seen,
+    },
+    Scenario {
         name: "a_copy_is_told_every_time_or_never_as_set",
         config: "",
         steps: a_copy_is_told_every_time_or_never_as_set,
@@ -3376,6 +3381,38 @@ fn a_copy_of_ones_own_is_quiet_and_one_out_of_the_blue_names_its_tab() -> Vec<St
             Box::new(|| banner().is_some_and(|b| b.contains("copied 5 characters"))),
             Duration::from_secs(6),
         ),
+    ]
+}
+
+fn a_copys_card_waits_behind_a_warning_and_for_the_window_to_be_seen() -> Vec<Step> {
+    // NFR-SEC-3, review: a card of a copy out of the blue went by its timer while a warning
+    // stood in front of it (lost unseen), and in a window that could not be seen its timer woke
+    // the app every 6 s. Now only the card in front goes by itself, and a hidden window holds
+    // the card with no timer until it is shown, then gives it its whole time.
+    let copy_card = || banner().is_some_and(|b| b.contains("copied 2 characters"));
+    vec![
+        until("the prompt", prompt),
+        act("a copy out of the blue", || type_text("sleep 3; printf '\\033]52;c;aGkK\\a'\n")),
+        Step::Until("its card".into(), Box::new(copy_card), Duration::from_secs(8)),
+        act("a warning in front of it", || {
+            std::fs::write(config_file(), format!("no_such_key = 1\n{}", config_text())).unwrap();
+            app::with(|a| a.check_settings_file());
+        }),
+        until("the warning", || banner().is_some_and(|b| b.contains("not used"))),
+        pause(7000),
+        act("the warning closed", || press("cmd+.")),
+        until("the copy's card is back", copy_card),
+        act("the window hidden", || {
+            app::with(|a| a.hide_window());
+        }),
+        pause(7000),
+        act("shown again", || {
+            app::with(|a| a.show_window());
+        }),
+        until("the card is still there", copy_card),
+        pause(3000),
+        check("for its whole time again", copy_card),
+        Step::Until("then it goes".into(), Box::new(|| banner().is_none()), Duration::from_secs(6)),
     ]
 }
 
