@@ -70,19 +70,41 @@ impl Geometry {
 pub fn layout(i: Input) -> Geometry {
     let mut x = if i.lights { LIGHTS } else { EDGE };
     let mut right = (i.width - RIGHT).max(x);
-    // The chip gives way first when a tab (with the button of the rest, if there are more),
-    // "+" and a place to drag would not fit; then the button of all sessions.
+    // The chip gives way first, then the button of all sessions, when that lets every tab show
+    // at its narrowest; when not even that is enough, they stay (the tabs that do not fit go
+    // under a button anyway), unless one tab with that button would not fit beside them.
     let fixed = BUTTON + MENU + GAP + DRAG_MIN;
+    let all = i.tabs.max(1) as f64 * TAB_MIN;
     let least = match i.tabs {
         0 | 1 => TAB_MIN,
         n => (n as f64 * TAB_MIN).min(TAB_MIN + OVERFLOW),
-    } + fixed;
-    let chip = i.chip.filter(|w| right - w - GAP - x >= least).map(|w| {
+    };
+    let room = |chip: bool, sessions: bool| {
+        right
+            - x
+            - fixed
+            - if chip { i.chip.map_or(0.0, |w| w + GAP) } else { 0.0 }
+            - if sessions { BUTTON + GAP } else { 0.0 }
+    };
+    let (keep_chip, keep_sessions) = if room(true, true) >= all {
+        (true, true)
+    } else if room(false, true) >= all {
+        (false, true)
+    } else if room(false, false) >= all {
+        (false, false)
+    } else if room(true, true) >= least {
+        (true, true)
+    } else if room(false, true) >= least {
+        (false, true)
+    } else {
+        (false, false)
+    };
+    let chip = i.chip.filter(|_| keep_chip).map(|w| {
         let s = (right - w, right);
         right -= w + GAP;
         s
     });
-    let sessions = (right - x - BUTTON - GAP >= least).then(|| {
+    let sessions = keep_sessions.then(|| {
         let s = (x, x + BUTTON);
         x += BUTTON + GAP;
         s

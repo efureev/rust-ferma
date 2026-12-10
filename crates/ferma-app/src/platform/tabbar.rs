@@ -14,7 +14,7 @@ use ferma_render::tabbar::{BarIcon, TAB_CLOSE, TAB_PAD_RIGHT, TabSpec};
 use crate::tabbar::{BAR, BUTTON, Geometry, MENU, Span};
 
 /// What the pointer is over in the bar.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Part {
     Sessions,
     Plus,
@@ -46,6 +46,7 @@ pub struct Colors {
 /// A tab as the bar shows it; the spec's size is the bar's to set.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabView {
+    pub id: u32,
     pub index: usize,
     pub spec: TabSpec,
     pub active: bool,
@@ -78,6 +79,7 @@ pub enum Which {
 }
 
 /// A picture to draw off the main thread, for a place in the bar.
+#[derive(Clone)]
 pub enum Job {
     Tab(usize, u64, TabSpec),
     Icon(Which, u64, BarIcon, Rgba, f64, f64),
@@ -90,8 +92,75 @@ pub enum Drawn {
     Picture(Which, u64, Option<CFRetained<CGImage>>, f64),
 }
 
-/// Draws a batch of pictures: called on a thread of its own (Core Graphics and Core Text
-/// only).
+/// The pictures of the bar travel from their thread to the main one.
+struct SendDrawn(Vec<Drawn>);
+// SAFETY: they hold CGImages, immutable and safe to use from any thread (Core Graphics
+// documents them so); they are only handed over.
+unsafe impl Send for SendDrawn {}
+
+/// Batches of pictures of a window's bar, on their way to the bar's thread.
+type Batches = std::sync::mpsc::Sender<(usize, Vec<Job>)>;
+
+thread_local! {
+    static WORKER: std::cell::RefCell<Option<Batches>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Asks for pictures of window `wid`'s bar: one thread draws them for every window, started
+/// the first time and waiting for work after (no CPU at rest). Batches that came while it drew
+/// are merged, the newest picture of each place kept (a live resize asks for many).
+pub fn submit(wid: usize, jobs: Vec<Job>) {
+    WORKER.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel::<(usize, Vec<Job>)>();
+            if std::thread::Builder::new().name("ferma-bar".into()).spawn(move || work(rx)).is_ok() {
+                *w = Some(tx);
+            }
+        }
+        if let Some(tx) = w.as_ref() {
+            let _ = tx.send((wid, jobs));
+        }
+    });
+}
+
+/// Where a job draws, to keep the newest of each.
+fn place(j: &Job) -> (u8, usize) {
+    match j {
+        Job::Tab(slot, ..) => (0, *slot),
+        Job::Icon(w, ..) | Job::Pill(w, ..) => (1, *w as usize),
+    }
+}
+
+fn work(rx: std::sync::mpsc::Receiver<(usize, Vec<Job>)>) {
+    while let Ok(first) = rx.recv() {
+        let mut batches = vec![first];
+        while let Ok(more) = rx.try_recv() {
+            batches.push(more);
+        }
+        // The newest job of each place of each window.
+        let mut latest: Vec<(usize, Job)> = Vec::new();
+        for (wid, jobs) in batches {
+            for j in jobs {
+                let key = (wid, place(&j));
+                latest.retain(|(w, old)| (*w, place(old)) != key);
+                latest.push((wid, j));
+            }
+        }
+        let mut wids: Vec<usize> = latest.iter().map(|(w, _)| *w).collect();
+        wids.sort_unstable();
+        wids.dedup();
+        for wid in wids {
+            let jobs: Vec<Job> = latest.iter().filter(|(w, _)| *w == wid).map(|(_, j)| j.clone()).collect();
+            let done = SendDrawn(draw(jobs));
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let done = done;
+                super::app::later_window(wid, move |a| a.bar_drawn(done.0));
+            });
+        }
+    }
+}
+
+/// Draws a batch of pictures: called on the bar's thread (Core Graphics and Core Text only).
 pub fn draw(jobs: Vec<Job>) -> Vec<Drawn> {
     use ferma_render::tabbar::{icon_picture, pill_picture, tab_picture};
     jobs.into_iter()
@@ -109,6 +178,8 @@ pub fn draw(jobs: Vec<Job>) -> Vec<Drawn> {
 }
 
 struct Slot {
+    /// The session whose tab it shows: another one clears its picture until its own comes.
+    id: u32,
     ground: Retained<CALayer>,
     label: Retained<CALayer>,
     close: Retained<CALayer>,
@@ -277,7 +348,7 @@ impl Bar {
             set_image(&close, self.close_image.as_deref(), s.scale);
             let accent = sublayer(&ground);
             let separator = sublayer(&ground);
-            self.slots.push(Slot { ground, label, close, accent, separator, spec: None, job: 0 });
+            self.slots.push(Slot { id: 0, ground, label, close, accent, separator, spec: None, job: 0 });
         }
         for (i, slot) in self.slots.iter_mut().enumerate() {
             let place = s.tabs.get(i).and_then(|t| s.geo.tabs.iter().find(|g| g.0 == t.index).map(|g| (t, g.1)));
@@ -296,6 +367,16 @@ impl Bar {
                 _ => c.bar,
             };
             let close_hover = s.hover == Some(Part::Close(t.index));
+            // The close button of a tab in the back shows over its number: on the tab's ground.
+            let close_ground = if close_hover {
+                Some(c.separator)
+            } else if t.active {
+                None
+            } else {
+                Some(ground)
+            };
+            let other = slot.id != t.id;
+            slot.id = t.id;
             still(|| {
                 slot.ground.setHidden(false);
                 slot.ground.setFrame(rect(x0, 0.0, w, BAR));
@@ -311,8 +392,12 @@ impl Bar {
             });
             soft(|| {
                 slot.ground.setBackgroundColor(Some(&color(ground)));
-                slot.close.setBackgroundColor(close_hover.then(|| color(c.hover)).as_deref());
+                slot.close.setBackgroundColor(close_ground.map(color).as_deref());
             });
+            if other {
+                // Not another tab's title while this one's is drawn.
+                still(|| set_image(&slot.label, None, s.scale));
+            }
             let spec = TabSpec { width: w, height: BAR, scale: s.scale, ..t.spec.clone() };
             if slot.spec.as_ref() != Some(&spec) {
                 self.jobs += 1;

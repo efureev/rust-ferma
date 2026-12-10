@@ -18,6 +18,10 @@ pub const BAR: f64 = 38.0;
 pub const TAB_PAD_LEFT: f64 = 12.0;
 pub const TAB_PAD_RIGHT: f64 = 8.0;
 pub const TAB_CLOSE: f64 = 16.0;
+/// The part of a tab a click closes it in: its close button and a little round it.
+pub const TAB_CLOSE_ROOM: f64 = TAB_PAD_RIGHT + TAB_CLOSE + 2.0;
+/// A tab narrower than this shows no ⌘ number: its title needs the room.
+pub const NUMBER_MIN_WIDTH: f64 = 150.0;
 const TAB_GAP: f64 = 7.0;
 const TITLE_SIZE: f64 = 12.5;
 const SMALL_SIZE: f64 = 11.0;
@@ -47,6 +51,9 @@ pub struct TabSpec {
     pub number_color: Rgba,
     /// The tab in front: its title in the emphasized system font.
     pub strong: bool,
+    /// Room is kept for the close button (the tab in front, where it always shows); on
+    /// another tab it shows over the number under the pointer.
+    pub close_room: bool,
     pub edit: Option<EditSpec>,
     /// Size in points, and pixels a point.
     pub width: f64,
@@ -136,7 +143,7 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
         draw_at(c, &mark, x, centred(h, metrics(&mark)), s.mark_color);
     }
     x += mark_w + TAB_GAP;
-    let right = w - TAB_PAD_RIGHT - TAB_CLOSE - TAB_GAP;
+    let right = if s.close_room { w - TAB_PAD_RIGHT - TAB_CLOSE - TAB_GAP } else { w - TAB_PAD_RIGHT - 2.0 };
     let title_font = font(TITLE_SIZE, s.strong)?;
     if let Some(e) = &s.edit {
         // A field from after the mark to the close button's place.
@@ -162,7 +169,7 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
         }
     } else {
         let mut end = right;
-        if let Some(n) = s.number {
+        if let Some(n) = s.number.filter(|_| w >= NUMBER_MIN_WIDTH) {
             let num = line(&format!("⌘{n}"), &small)?;
             let nw = width_of(&num).ceil();
             draw_at(c, &num, right - nw, centred(h, metrics(&num)), s.number_color);
@@ -249,6 +256,7 @@ mod tests {
             number: Some(1),
             number_color: Rgba::rgb(0x5c, 0x63, 0x70),
             strong: true,
+            close_room: true,
             edit: None,
             width,
             height: BAR,

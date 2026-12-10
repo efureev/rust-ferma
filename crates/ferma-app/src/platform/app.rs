@@ -2007,14 +2007,15 @@ impl App {
         if let Ok(t) = dispatch2::DispatchTime::try_from(BELL_FLASH) {
             let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, move |a| a.bell_off(id)));
         }
-        self.redraw(false);
+        // ADR-0020: the flash is a colour of the tab's layer: no frame.
+        self.bar_sync();
     }
 
     /// The end of a flash: the tab is drawn as before, if anyone can see it.
     pub fn bell_off(&mut self, session: u32) {
         let Some(i) = self.bell_flash.iter().position(|&id| id == session) else { return };
         self.bell_flash.remove(i);
-        self.redraw(false);
+        self.bar_sync();
     }
 
     /// FR-AG-5: notify when the session is not in front of the user, at most every N seconds.
@@ -2570,9 +2571,14 @@ impl App {
             w.system_dark = dark;
             w.show_values(&self.config);
         }
-        // ADR-0020: the bar takes the colours of the new appearance; so does the line.
+        // ADR-0020: the bar takes the colours of the new appearance; so does the line. AppKit lays
+        // the title bar out again for it, now and once more after this: the window buttons go
+        // back to the middle of the bar both times.
         self.bar_sync();
         self.place_line();
+        self.place_window_buttons();
+        let wid = self.wid;
+        dispatch2::DispatchQueue::main().exec_async(move || later_window(wid, |a| a.place_window_buttons()));
         self.redraw(false);
     }
 
@@ -3004,8 +3010,7 @@ impl App {
         let shared = std::sync::Arc::clone(&self.shared);
         let s = shared.lock().unwrap();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover.map(part_code))
-            .hash(&mut h);
+        (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover).hash(&mut h);
         for t in &s.tabs {
             (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, &t.last).hash(&mut h);
         }
@@ -3040,7 +3045,7 @@ impl App {
         let geo =
             crate::tabbar::layout(crate::tabbar::Input { width, lights, tabs: s.tabs.len(), active, chip: chip_w });
         let px = |v: f64| (v * scale) as f32;
-        let close_w = ferma_render::tabbar::TAB_PAD_RIGHT + ferma_render::tabbar::TAB_CLOSE + 2.0;
+        let close_w = ferma_render::tabbar::TAB_CLOSE_ROOM;
         self.hits = geo
             .tabs
             .iter()
@@ -3050,6 +3055,7 @@ impl App {
             })
             .collect();
         let dim_number = crate::theme::mix(t.bar_dim, t.bar, 0.6);
+        let tab_count = s.tabs.len();
         let mut marks = Vec::with_capacity(geo.tabs.len());
         let views: Vec<super::tabbar::TabView> = geo
             .tabs
@@ -3068,6 +3074,7 @@ impl App {
                     selection: t.selection,
                 });
                 Some(super::tabbar::TabView {
+                    id: tab.id,
                     index: i,
                     active: is_active,
                     flash: self.bell_flash.contains(&tab.id),
@@ -3077,9 +3084,11 @@ impl App {
                         mark_color,
                         title: tab.title.clone(),
                         title_color: if is_active || tab.activity { t.bar_text } else { t.bar_dim },
-                        number: (i < 9).then_some(i + 1),
+                        // Cmd+1…8 go to those tabs, Cmd+9 to the last one.
+                        number: if i < 8 { Some(i + 1) } else { (i + 1 == tab_count).then_some(9) },
                         number_color: dim_number,
                         strong: is_active,
+                        close_room: is_active,
                         edit,
                         width: 0.0,
                         height: crate::tabbar::BAR,
@@ -3093,22 +3102,13 @@ impl App {
         let state = super::tabbar::State { geo: &geo, tabs: views, colors, scale, width, chip, hover: self.bar_hover };
         let wid = self.wid;
         if let Some(bar) = self.bar.as_mut() {
-            bar.sync(&state, &mut |jobs| {
-                let _ = std::thread::Builder::new().name("ferma-bar".into()).spawn(move || {
-                    let done = super::tabbar::draw(jobs);
-                    let done = SendDrawn(done);
-                    dispatch2::DispatchQueue::main().exec_async(move || {
-                        let done = done;
-                        later_window(wid, move |a| a.bar_drawn(done.0));
-                    });
-                });
-            });
+            bar.sync(&state, &mut |jobs| super::tabbar::submit(wid, jobs));
         }
         self.bar_geo = geo;
     }
 
     /// Pictures of the bar came back from their thread.
-    fn bar_drawn(&mut self, done: Vec<super::tabbar::Drawn>) {
+    pub(crate) fn bar_drawn(&mut self, done: Vec<super::tabbar::Drawn>) {
         let relayout = self.bar.as_mut().is_some_and(|b| b.drawn(done));
         if relayout {
             // The chip's real width: the tabs make room for it.
@@ -3116,6 +3116,19 @@ impl App {
             self.bar_sync();
         }
         self.write_snapshot();
+    }
+
+    /// ADR-0020: a press of `e` is on the tab bar (the view takes the first click there, as a
+    /// title bar does: a window in the back is clicked and dragged at once).
+    pub fn in_bar(&self, e: &NSEvent) -> bool {
+        self.point_px(e).1 < self.layout.bar_h
+    }
+
+    /// The pointer left the window: nothing of the bar stays lit under it.
+    pub fn mouse_left(&mut self) {
+        if self.hover_tab.take().is_some() | self.bar_hover.take().is_some() {
+            self.bar_sync();
+        }
     }
 
     /// For the tests: the centres of the bar's buttons, in pixels.
@@ -4011,8 +4024,9 @@ impl App {
             return Part::Chip;
         }
         let Some(&(index, (_, x1))) = g.tabs.iter().find(|t| inside(t.1)) else { return Part::Empty };
-        let id = self.shared.lock().unwrap().tabs.get(index).map(|t| t.id);
-        let close = x >= x1 - ferma_render::tabbar::TAB_PAD_RIGHT - ferma_render::tabbar::TAB_CLOSE - 2.0;
+        // The tab as the bar shows it (its last layout), not as the list may be by now.
+        let id = self.hits.iter().find(|h| h.index == index).map(|h| h.id);
+        let close = x >= x1 - ferma_render::tabbar::TAB_CLOSE_ROOM;
         // The close button shows on the tab in front and on the one under the pointer, not on
         // one being renamed.
         let shown = id.is_some_and(|id| {
@@ -4024,7 +4038,7 @@ impl App {
     fn tab_bar_mouse(&mut self, x: f32, kind: MouseKind, clicks: isize) {
         use super::tabbar::Part;
         let part = self.bar_part(x);
-        let tab_id = |a: &Self, i: usize| a.shared.lock().unwrap().tabs.get(i).map(|t| t.id);
+        let tab_id = |a: &Self, i: usize| a.hits.iter().find(|h| h.index == i).map(|h| h.id);
         let wid = self.wid;
         match kind {
             MouseKind::Move => {
@@ -4063,7 +4077,8 @@ impl App {
                     let Some(id) = tab_id(self, i) else { return };
                     if clicks == 2 {
                         // FR-TAB-6: rename in place; Enter keeps, Esc cancels, empty resets.
-                        let title = self.shared.lock().unwrap().tabs.get(i).map(|t| t.title.clone());
+                        let title =
+                            self.shared.lock().unwrap().tabs.iter().find(|t| t.id == id).map(|t| t.title.clone());
                         self.renaming = Some(state::NameEdit::new(id, title.unwrap_or_default()));
                         self.bar_sync();
                         return;
@@ -4534,27 +4549,6 @@ fn parse_frame(text: &str) -> Option<(f64, f64, f64, f64)> {
     }
 }
 
-/// ADR-0020: the pictures of the bar travel from their thread to the main one.
-struct SendDrawn(Vec<super::tabbar::Drawn>);
-// SAFETY: they hold CGImages, which are immutable and safe to use from any thread (Core
-// Graphics documents them so); they are only handed over.
-unsafe impl Send for SendDrawn {}
-
-/// A number for what the pointer is over in the bar, to hash it.
-fn part_code(p: super::tabbar::Part) -> u64 {
-    use super::tabbar::Part;
-    match p {
-        Part::Sessions => 1,
-        Part::Plus => 2,
-        Part::Menu => 3,
-        Part::Overflow => 4,
-        Part::Chip => 5,
-        Part::Empty => 6,
-        Part::Tab(i) => 100 + i as u64 * 2,
-        Part::Close(i) => 101 + i as u64 * 2,
-    }
-}
-
 /// ADR-0020: the bar's colours from the theme: its ground, the tab in front in the terminal's
 /// ground, a hover a step toward the text, the accent the theme's colour of progress.
 fn bar_colors(t: &Theme) -> super::tabbar::Colors {
@@ -4598,9 +4592,12 @@ fn chip_runs(c: &draw::Chip, t: &Theme) -> Vec<(String, ferma_render::Rgba)> {
 /// ADR-0020: a double click on the empty bar does what System Settings says of a title bar's
 /// (Desktop & Dock: zoom, or minimize, or nothing).
 fn title_bar_double_click(wid: usize) {
-    let action = objc2_foundation::NSUserDefaults::standardUserDefaults()
-        .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
-        .map(|s| s.to_string());
+    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    // The setting of macOS 11 on; before it, a yes or no for minimizing.
+    let action =
+        defaults.stringForKey(&NSString::from_str("AppleActionOnDoubleClick")).map(|s| s.to_string()).or_else(|| {
+            defaults.boolForKey(&NSString::from_str("AppleMiniaturizeOnDoubleClick")).then(|| "Minimize".to_string())
+        });
     let Some(w) = with_window(wid, |a| a.window.clone()).flatten() else { return };
     match action.as_deref() {
         Some("Minimize") => w.performMiniaturize(None),

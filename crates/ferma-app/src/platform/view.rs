@@ -35,6 +35,20 @@ define_class!(
     pub struct FermaView;
 
     impl FermaView {
+        /// ADR-0020: a click on the tab bar of a window in the back acts at once (and a drag of
+        /// its empty part moves it), as on a title bar; elsewhere the first click only brings
+        /// the window forward.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, event: Option<&NSEvent>) -> bool {
+            event.is_some_and(|e| app::with_window(*self.ivars(), |a| a.in_bar(e)).unwrap_or(false))
+        }
+
+        /// The pointer left the view: the bar's hover goes.
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            app::with_window(*self.ivars(), |a| a.mouse_left());
+        }
+
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
             true
@@ -332,7 +346,23 @@ impl FermaView {
     pub fn new(mtm: MainThreadMarker, frame: NSRect, wid: usize) -> Retained<FermaView> {
         let this = Self::alloc(mtm).set_ivars(wid);
         // SAFETY: NSView's designated initializer.
-        unsafe { msg_send![super(this), initWithFrame: frame] }
+        let view: Retained<FermaView> = unsafe { msg_send![super(this), initWithFrame: frame] };
+        // ADR-0020: the view hears the pointer leave it (the bar is the window's top edge now).
+        let options = objc2_app_kit::NSTrackingAreaOptions::MouseEnteredAndExited
+            | objc2_app_kit::NSTrackingAreaOptions::ActiveAlways
+            | objc2_app_kit::NSTrackingAreaOptions::InVisibleRect;
+        // SAFETY: the view owns the area and outlives it; InVisibleRect keeps it the view's size.
+        let area = unsafe {
+            objc2_app_kit::NSTrackingArea::initWithRect_options_owner_userInfo(
+                <objc2_app_kit::NSTrackingArea as objc2::AllocAnyThread>::alloc(),
+                NSRect::ZERO,
+                options,
+                Some(&view),
+                None,
+            )
+        };
+        view.addTrackingArea(&area);
+        view
     }
 }
 
