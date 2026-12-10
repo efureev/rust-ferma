@@ -41,6 +41,8 @@ pub struct Colors {
     pub flash: Rgba,
     pub icon: Rgba,
     pub pill: Rgba,
+    /// The outline of a tab being dragged.
+    pub lift: Rgba,
 }
 
 /// A tab as the bar shows it; the spec's size is the bar's to set.
@@ -473,6 +475,10 @@ impl Bar {
                 // the window: pale, its copy goes with the pointer.
                 slot.ground.setZPosition(if dragged.is_some() { 5.0 } else { 0.0 });
                 slot.ground.setCornerRadius(if dragged.is_some() { 7.0 } else { 0.0 });
+                // A quiet outline in the theme's colour of progress: the lifted tab reads in any
+                // theme, its round corners too.
+                slot.ground.setBorderWidth(if dragged.is_some() { 1.0 } else { 0.0 });
+                slot.ground.setBorderColor(Some(&color(c.lift)));
                 slot.ground.setShadowOpacity(if dragged.is_some_and(|d| !d.2) { 0.35 } else { 0.0 });
                 slot.ground.setShadowRadius(8.0);
                 slot.ground.setShadowOffset(CGSize::new(0.0, if flipped { 3.0 } else { -3.0 }));
@@ -637,7 +643,8 @@ impl Bar {
     /// it is lifted (dragged).
     pub fn tab_frame(&self, id: u32, scale: f64) -> Option<(Pixels, bool)> {
         let slot = self.slots.iter().find(|s| s.id == id && !s.ground.isHidden())?;
-        let lifted = slot.ground.zPosition() > 0.0;
+        // Lifted: above the others and outlined.
+        let lifted = slot.ground.zPosition() > 0.0 && slot.ground.borderWidth() > 0.0;
         // The model frame (where it goes), not a frame halfway through a slide.
         Some((self.pixels(&slot.ground, scale)?, lifted))
     }

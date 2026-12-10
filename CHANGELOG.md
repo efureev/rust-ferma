@@ -19,7 +19,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - The light of the close button of a tab in the back is the round one of the tab in front, not a wide rectangle over its
   number.
 - A tab dragged in the bar moved the whole window instead of moving among the tabs (out of full screen). Now it is
-  lifted and follows the pointer, the others sliding aside; taken out of the window, its copy follows the pointer.
+  lifted, outlined in a quiet colour of the theme, and follows the pointer, the others sliding aside; taken out of the window, its copy follows the pointer.
 - Tabs closed one after another under a pointer standing still: the tab that slid under it now shows its close button.
 - A tab running a command that prints nothing (`sleep`) went between ● and ○: it stays ● while the command runs (by the
   shell's marks). Any command that ends in a tab in the back gets its ✓ (before, only one of 10 s or more did).

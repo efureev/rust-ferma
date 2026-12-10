@@ -3159,6 +3159,7 @@ impl App {
             colors.flash,
             colors.icon,
             colors.pill,
+            colors.lift,
         ] {
             c.0.hash(&mut h);
         }
@@ -4908,6 +4909,7 @@ fn bar_colors(t: &Theme) -> super::tabbar::Colors {
         flash: mix(t.notice_kinds[Kind::Warning as usize], t.bar, 0.3),
         icon: t.bar_dim,
         pill: mix(t.bar_text, t.bar, 0.08),
+        lift: t.tab_lift(),
     }
 }
 

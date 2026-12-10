@@ -118,6 +118,16 @@ impl Theme {
         }
     }
 
+    /// ADR-0020: the outline of a tab being dragged: the theme's colour of progress mixed into
+    /// the tab's ground, as little as reads against both it and the bar (2:1), so it is quiet
+    /// and clear in every theme.
+    pub fn tab_lift(&self) -> Rgba {
+        let accent = self.notice_kinds[4];
+        let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+        let reads = |m: Rgba| contrast(c3(m), c3(self.background)).min(contrast(c3(m), c3(self.bar))) >= 2.0;
+        (6..=20).map(|k| mix(accent, self.background, k as f32 * 0.05)).find(|&m| reads(m)).unwrap_or(accent)
+    }
+
     fn color(&self, c: Color, default: Rgba) -> Rgba {
         match c.kind() {
             ColorKind::Default => default,
@@ -151,4 +161,24 @@ impl Theme {
 pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let m = |x: u8, y: u8| (x as f32 * t + y as f32 * (1.0 - t)).round() as u8;
     Rgba([m(a.0[0], b.0[0]), m(a.0[1], b.0[1]), m(a.0[2], b.0[2]), 255])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_outline_of_a_dragged_tab_reads_in_every_theme_and_is_quiet() {
+        // ADR-0020, the owner: a dragged tab is outlined, not loud, clear in every theme.
+        for e in ferma_config::themes::list() {
+            let c =
+                ferma_config::Config { theme: ferma_config::ThemeName::parse_id(&e.id).unwrap(), ..Default::default() };
+            let t = Theme::from_config(&c);
+            let l = t.tab_lift();
+            let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+            let (bg, bar) = (contrast(c3(l), c3(t.background)), contrast(c3(l), c3(t.bar)));
+            assert!(bg.min(bar) >= 2.0, "{}: {bg:.2} {bar:.2}", e.id);
+            assert!(bg.min(bar) < 2.6, "{}: not quiet: {bg:.2} {bar:.2}", e.id);
+        }
+    }
 }
