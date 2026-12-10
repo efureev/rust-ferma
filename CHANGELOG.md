@@ -22,7 +22,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   lifted and follows the pointer, the others sliding aside; taken out of the window, its copy follows the pointer.
 - Tabs closed one after another under a pointer standing still: the tab that slid under it now shows its close button.
 - A tab running a command that prints nothing (`sleep`) went between ● and ○: it stays ● while the command runs (by the
-  shell's marks). Any command that ends in a tab in the back gets its ✓ (it took 10 s or more).
+  shell's marks). Any command that ends in a tab in the back gets its ✓ (before, only one of 10 s or more did).
 
 ## [0.1.14] — 2026-12-10
 
