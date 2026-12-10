@@ -2,7 +2,7 @@
 
 **English** · [Русский](README.ru.md)
 
-![Ferma: tabs with sessions and agent statuses, fermactl list and fermactl stats](docs/img/hero.png)
+![Ferma: tabs with agent statuses and command results in the title bar, command marks, the session line, fermactl stats](docs/img/hero.png)
 
 A terminal emulator for macOS written in Rust, built for long-running console commands and AI agents (Claude Code).
 The focus: a small memory footprint, high speed and zero cost when idle. Sessions run in the background
