@@ -107,6 +107,8 @@ pub struct Seen {
     pub tab_grounds: Vec<([u8; 4], bool)>,
     pub tab_marks: Vec<&'static str>,
     pub lights: Option<(f32, f32, f32, f32)>,
+    /// How many pictures the bar has asked for so far.
+    pub bar_jobs: u64,
     /// Tabs in the bar: id, left and right edge, left edge of the close button (pixels).
     pub bar: Vec<(u32, f32, f32, f32)>,
     /// A tab is being renamed (FR-TAB-6).
@@ -207,6 +209,7 @@ pub fn seen() -> Vec<Seen> {
                     tab_grounds: a.bar.as_ref().map_or_else(Vec::new, |b| b.tab_grounds()),
                     tab_marks: a.tab_marks.clone(),
                     lights: a.lights_frame(),
+                    bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
                     renaming: a.renaming.as_ref().map(|r| r.id),
                     drawable: a.layer.as_ref().map_or((0.0, 0.0), |l| {
                         let s = l.drawableSize();
@@ -3001,7 +3004,8 @@ impl App {
     /// of output (most calls) finds it as before and does nothing more, nothing allocated.
     fn bar_sync(&mut self) {
         use std::hash::{Hash, Hasher};
-        if self.bar.is_none() {
+        // A window no one sees asks for no pictures; it catches up when shown (a redraw).
+        if self.bar.is_none() || !self.window_shown || !self.visible {
             return;
         }
         let scale = f64::from(self.scale());
@@ -4033,9 +4037,14 @@ impl App {
         let id = self.hits.iter().find(|h| h.index == index).map(|h| h.id);
         let close = x >= x1 - ferma_render::tabbar::TAB_CLOSE_ROOM;
         // The close button shows on the tab in front and on the one under the pointer, not on
-        // one being renamed. A click is under the pointer: after a tab closes, the next one slid
-        // under it closes with the next click, as in Safari.
-        let shown = id.is_some_and(|id| self.renaming.as_ref().is_none_or(|r| r.id != id));
+        // one being renamed. In the key window a click is under the pointer: after a tab closes,
+        // the next one slid under it closes with the next click, as in Safari. A window in the
+        // back hears no moves: there a tab in the back shows no close button, and a click on its
+        // number opens it.
+        let shown = id.is_some_and(|id| {
+            (id == self.active() || self.hover_tab == Some(id) || self.focused)
+                && self.renaming.as_ref().is_none_or(|r| r.id != id)
+        });
         if close && shown { Part::Close(index) } else { Part::Tab(index) }
     }
 

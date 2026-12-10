@@ -347,6 +347,8 @@ impl Bar {
             label.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
             let close = sublayer(&ground);
             close.setCornerRadius(4.0);
+            // SAFETY: a constant of Core Animation.
+            close.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityRight });
             set_image(&close, self.close_image.as_deref(), s.scale);
             let accent = sublayer(&ground);
             let separator = sublayer(&ground);
@@ -365,6 +367,8 @@ impl Bar {
                 }
                 slot.spec = None;
                 slot.id = 0;
+                // A picture still on its way is for no one now.
+                slot.job = 0;
                 continue;
             };
             let w = x1 - x0;
@@ -389,8 +393,11 @@ impl Bar {
                 slot.ground.setHidden(false);
                 slot.ground.setFrame(rect(x0, 0.0, w, BAR));
                 slot.label.setFrame(rect(0.0, 0.0, w, BAR));
-                let cx = w - TAB_PAD_RIGHT - TAB_CLOSE;
-                slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), TAB_CLOSE, TAB_CLOSE));
+                // On a tab in the back the button shows over its number: wide enough to cover it,
+                // its × where the front tab has it.
+                let cw = if t.active { TAB_CLOSE } else { TAB_CLOSE + 10.0 };
+                let cx = w - TAB_PAD_RIGHT - cw;
+                slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), cw, TAB_CLOSE));
                 slot.close.setHidden(!(t.active || t.hover) || t.spec.edit.is_some());
                 slot.accent.setFrame(rect(0.0, y(0.0, 2.0), w, 2.0));
                 slot.accent.setBackgroundColor(Some(&color(c.accent)));
@@ -541,6 +548,11 @@ impl Bar {
         // SAFETY: only the address of the contents object is read, to compare it.
         let picture = unsafe { p.layer.contents() }.map_or(0, |c| (&*c as *const objc2::runtime::AnyObject) as usize);
         (frame, picture)
+    }
+
+    /// For the tests: how many pictures the bar has asked for so far.
+    pub fn jobs(&self) -> u64 {
+        self.jobs
     }
 
     /// For the tests: the bar's frame, and how many tabs have their picture in place.
