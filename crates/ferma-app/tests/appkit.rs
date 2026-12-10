@@ -1277,20 +1277,23 @@ fn an_install_killed_midway_says_so() -> Vec<Step> {
     // FR-UPD-1: ferma-update killed after a step (Activity Monitor, out of memory): the
     // window says so and is not left installing for good.
     use ferma_app::platform::update;
+    thread_local! {
+        /// Notifications sent before the check.
+        static POSTS_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    fn posts() -> usize {
+        ferma_app::platform::notify::POSTS.load(std::sync::atomic::Ordering::Relaxed)
+    }
     vec![
         until("the first tab", || tabs().len() == 1),
         act("a newer release, a check", || {
-            FRAMES_AT
-                .with(|f| f.set(ferma_app::platform::notify::POSTS.load(std::sync::atomic::Ordering::Relaxed) as u64));
+            POSTS_AT.set(posts());
             std::fs::write(home_file("updater-mode"), "dies").unwrap();
             update::check();
         }),
         until("the offer", || buttons().contains(&"Update".to_string())),
         // The owner: a new release is told in the window only, not by a notification of macOS.
-        check("no notification for it", || {
-            ferma_app::platform::notify::POSTS.load(std::sync::atomic::Ordering::Relaxed) as u64
-                == FRAMES_AT.with(|f| f.get())
-        }),
+        check("no notification for it", || posts() == POSTS_AT.get()),
         act("Update", update::install),
         until("said", || banner().is_some_and(|b| b.contains("ended without an outcome"))),
         act("×, a check", || {
@@ -1300,6 +1303,8 @@ fn an_install_killed_midway_says_so() -> Vec<Step> {
             update::check();
         }),
         until("offered again", || buttons().contains(&"Update".to_string())),
+        // Nor later (one sent after the offer, as a delayed one would be).
+        check("still none", || posts() == POSTS_AT.get()),
     ]
 }
 
