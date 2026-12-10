@@ -2,7 +2,8 @@
 
 **English** · [Русский](settings.ru.md)
 
-Ferma → Settings… (Cmd+,) groups the settings in panes (all but `updates.check`, which is in the file only): Appearance, Colors, Keyboard, Shell, History and
+Ferma → Settings… (Cmd+,) groups the settings in panes (all but `updates.check`, which is in the file
+only): Appearance, Colors, Keyboard, Shell, History and
 Notifications (with the menu bar item). Changes apply without a restart and go to `~/.config/ferma/config.toml`, where only the changed
 lines are rewritten; comments stay. An edit of the file by hand applies when Ferma comes to the front.
 

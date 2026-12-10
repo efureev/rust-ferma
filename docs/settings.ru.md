@@ -2,7 +2,8 @@
 
 [English](settings.md) · **Русский**
 
-Ferma → Settings… (Cmd+,) собирает настройки по разделам (все, кроме `updates.check` — он только в файле): Appearance, Colors, Keyboard, Shell, History и
+Ferma → Settings… (Cmd+,) собирает настройки по разделам (все, кроме `updates.check` — он только в
+файле): Appearance, Colors, Keyboard, Shell, History и
 Notifications (со значком в строке меню). Изменения действуют без перезапуска и попадают в `~/.config/ferma/config.toml`, где переписываются только
 изменённые строки; комментарии остаются. Правка файла руками применяется, когда Ferma выходит на передний план.
 
