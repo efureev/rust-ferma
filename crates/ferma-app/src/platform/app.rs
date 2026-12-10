@@ -3292,8 +3292,12 @@ impl App {
     /// list); out of the window a copy of it follows the pointer and the tab pales in the bar.
     fn tab_drag(&mut self, e: &NSEvent, x: f32) {
         let Some(id) = self.drag_tab else { return };
-        // The window's only tab has nowhere to go: it stays where it is (the owner).
+        // The window's only tab has nowhere to go: it stays where it is (the owner); one lifted
+        // when the other tab went settles.
         if self.tab_count() <= 1 {
+            if self.dragging {
+                self.drag_end();
+            }
             return;
         }
         let s = self.scale();
@@ -4032,6 +4036,9 @@ impl App {
             self.tab_drag(e, x);
             return;
         }
+        // Only a tab that was dragged (lifted, past the slop) goes anywhere on its release: not
+        // the window's only tab, nor a press that hardly moved.
+        let dragged = self.dragging;
         if kind == MouseKind::Up && (self.dragging || self.drag_at.is_some()) {
             self.drag_end();
         }
@@ -4040,6 +4047,7 @@ impl App {
         // its window it goes to the window there or a new one (FR-WIN-4).
         if kind == MouseKind::Up
             && let Some(id) = self.drag_tab.take()
+            && dragged
             && !self.selecting
             && let Some(w) = &self.window
         {
@@ -4913,7 +4921,7 @@ fn bar_colors(t: &Theme) -> super::tabbar::Colors {
         flash: mix(t.notice_kinds[Kind::Warning as usize], t.bar, 0.3),
         icon: t.bar_dim,
         pill: mix(t.bar_text, t.bar, 0.08),
-        lift: t.tab_lift(),
+        lift: t.tab_lift,
     }
 }
 

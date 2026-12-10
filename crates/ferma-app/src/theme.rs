@@ -26,6 +26,8 @@ pub struct Theme {
     pub notice_title: Rgba,
     pub notice_text: Rgba,
     pub notice_kinds: [Rgba; 7],
+    /// ADR-0020: the outline of a tab being dragged (`tab_lift`).
+    pub tab_lift: Rgba,
     /// FR-HIS-6: matches of the find bar on the screen, the current one, and its text.
     pub found: Rgba,
     pub found_current: Rgba,
@@ -90,7 +92,8 @@ impl Theme {
         }
         // Chosen for a theme of Ferma, else made from the palette.
         let n = t.notice.unwrap_or_else(|| ferma_config::themes::notice_colors(&t));
-        Theme {
+        let mut theme = Theme {
+            tab_lift: Rgba::default(),
             dark: t.dark,
             notice_card: rgb(n.card),
             notice_title: rgb(n.title),
@@ -115,17 +118,9 @@ impl Theme {
             } else {
                 t.foreground
             }),
-        }
-    }
-
-    /// ADR-0020: the outline of a tab being dragged: the theme's colour of progress mixed into
-    /// the tab's ground, as little as reads against both it and the bar (2:1), so it is quiet
-    /// and clear in every theme.
-    pub fn tab_lift(&self) -> Rgba {
-        let accent = self.notice_kinds[4];
-        let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
-        let reads = |m: Rgba| contrast(c3(m), c3(self.background)).min(contrast(c3(m), c3(self.bar))) >= 2.0;
-        (6..=20).map(|k| mix(accent, self.background, k as f32 * 0.05)).find(|&m| reads(m)).unwrap_or(accent)
+        };
+        theme.tab_lift = tab_lift(&theme);
+        theme
     }
 
     fn color(&self, c: Color, default: Rgba) -> Rgba {
@@ -157,6 +152,22 @@ impl Theme {
     }
 }
 
+/// ADR-0020: the outline of a tab being dragged: the theme's colour of progress mixed into
+/// the tab's ground, as little as reads against both it and the bar (2:1), so it is quiet and
+/// clear. A ground as light as that colour (a theme of one's own) takes black or white
+/// instead, as little of it as reads.
+fn tab_lift(t: &Theme) -> Rgba {
+    let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+    let reads = |m: Rgba| contrast(c3(m), c3(t.background)).min(contrast(c3(m), c3(t.bar)));
+    let toward = |to: Rgba| (6..=20).map(|k| mix(to, t.background, k as f32 * 0.05)).find(|&m| reads(m) >= 2.0);
+    let (black, white) = (Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255));
+    toward(t.notice_kinds[crate::draw::Kind::Progress as usize])
+        .or_else(|| toward(black))
+        .or_else(|| toward(white))
+        // Nothing reads at 2:1 (a bar far from the ground): the pole that reads best.
+        .unwrap_or(if reads(black) >= reads(white) { black } else { white })
+}
+
 /// `a` weighted by `t`, `b` by 1 - t.
 pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let m = |x: u8, y: u8| (x as f32 * t + y as f32 * (1.0 - t)).round() as u8;
@@ -174,11 +185,30 @@ mod tests {
             let c =
                 ferma_config::Config { theme: ferma_config::ThemeName::parse_id(&e.id).unwrap(), ..Default::default() };
             let t = Theme::from_config(&c);
-            let l = t.tab_lift();
+            let l = t.tab_lift;
             let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
             let (bg, bar) = (contrast(c3(l), c3(t.background)), contrast(c3(l), c3(t.bar)));
             assert!(bg.min(bar) >= 2.0, "{}: {bg:.2} {bar:.2}", e.id);
             assert!(bg.min(bar) < 2.6, "{}: not quiet: {bg:.2} {bar:.2}", e.id);
+        }
+    }
+
+    #[test]
+    fn the_outline_reads_on_a_ground_of_ones_own() {
+        // ADR-0020, review: a ground of [colors] as light as the colour of progress showed no
+        // outline (1.0:1). Greys, in a light and a dark theme, with the bar as Ferma makes it.
+        let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+        for dark in [false, true] {
+            for v in (0..=255u16).step_by(5) {
+                let v = v as u8;
+                let mut t = Theme::from_config(&ferma_config::Config::default());
+                t.dark = dark;
+                t.background = Rgba::rgb(v, v, v);
+                t.bar = mix(Rgba::rgb(0, 0, 0), t.background, if dark { 0.27 } else { 0.08 });
+                let l = super::tab_lift(&t);
+                let read = contrast(c3(l), c3(t.background)).min(contrast(c3(l), c3(t.bar)));
+                assert!(read >= 2.0, "grey {v} dark {dark}: {read:.2}");
+            }
         }
     }
 }
