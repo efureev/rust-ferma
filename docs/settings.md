@@ -21,6 +21,8 @@ editor = ""                 # Cmd+click on a path whose default app would not ju
 cursor_blink = false        # cursor blinking, only while the window has focus
 status_line = true          # the session line under the terminal: folder, git branch, commands (FR-WIN-6)
 bell_sound = false          # BEL plays the alert sound too (the tab flashes either way), once a second at most
+clipboard_notice = "unexpected"  # a program's copy (OSC 52): right after your key or click a word in the session
+                            # line, otherwise a card naming the program and the tab; "always": a card, "never": nothing
 notifications.enabled = true
 notifications.min_interval = 30   # seconds between notifications of one tab
 updates.check = true        # look for a new Ferma once a day and offer it; nothing is installed without Update.

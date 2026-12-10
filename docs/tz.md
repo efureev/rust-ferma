@@ -132,7 +132,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-VT-6 (M).** Terminal responses: DA1, DA2, DSR 5 and 6, DECRQM for supported modes, XTVERSION,
   OSC 10/11 (query of text and background colors).
 - **FR-VT-7 (M).** OSC: 0/1/2 — title, 7 — working folder, 8 — hyperlinks, 9 and 777 — notifications,
-  52 — write to the clipboard (with a brief notification on the tab; reading is forbidden). Limit — 1 MB; in the first
+  52 — write to the clipboard from the tab in front (told as NFR-SEC-3 says; reading is forbidden). Limit — 1 MB; in the first
   version about 48 KB of text, because the parser's OSC buffer is 64 KiB (docs/memory-model.md, section 10). OSC 133 (prompt marks) — S.
 - **FR-VT-8 (M).** kitty keyboard protocol: query, enable and disable (CSI ? u, CSI > u, CSI < u),
   the "disambiguate escape codes" flag — this is enough for Shift+Enter. Other flags — S.
@@ -336,7 +336,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 |---|---|
 | NFR-SEC-1 | `fermad` socket: directory 0700, socket 0600, peer UID check (`getpeereid`) |
 | NFR-SEC-2 | History files: directory 0700, files 0600, deleted together with the session |
-| NFR-SEC-3 | OSC 52: reading the clipboard is forbidden; writing is allowed, no more than 1 MB (in the first version about 48 KB), each time with a notification on the tab; can be disabled in the settings |
+| NFR-SEC-3 | OSC 52: reading the clipboard is forbidden; writing is allowed, no more than 1 MB (in the first version about 48 KB), and is told every time: a copy within 2 s of the user's key, click or paste in that tab with a word in the session line for 1.5 s; any other with a card that names the program and the tab and goes by itself after 6 s (copies in a row make one card). `clipboard_notice`: a card every time, or nothing |
 | NFR-SEC-4 | Terminal responses do not return output-controlled data to the PTY (the window title is not reported: CSI 21 t is not supported) |
 | NFR-SEC-5 | The only network requests of Ferma are the release check of FR-UPD-1 and the download the user asked for with Update; no telemetry; `updates.check = false` turns the check off |
 

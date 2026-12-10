@@ -320,7 +320,8 @@ impl Kind {
     pub fn lasts(self) -> Option<std::time::Duration> {
         match self {
             Kind::Done => Some(std::time::Duration::from_millis(3500)),
-            Kind::Info => Some(std::time::Duration::from_secs(6)),
+            // NFR-SEC-3: a program's copy to the clipboard is told, then goes.
+            Kind::Info | Kind::Security => Some(std::time::Duration::from_secs(6)),
             _ => None,
         }
     }

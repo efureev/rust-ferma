@@ -978,6 +978,13 @@ pub struct App {
     line_hover: bool,
     /// A press on the line: its drag and release are the line's too.
     line_press: bool,
+    /// NFR-SEC-3: the tab of the user's last key, click or paste and when: a program's copy
+    /// soon after it is the user's own.
+    user_at: Option<(u32, Instant)>,
+    /// The tab whose clipboard card is in front and how many copies it tells.
+    clip_card: Option<(u32, u32)>,
+    /// The quiet word of a copy in the session line, until when.
+    copied: Option<(String, Instant)>,
     /// That press was on the folder: its release there opens it.
     line_press_path: bool,
     /// Ticks of an older running time end on their own; when the one timer is due.
@@ -1144,6 +1151,9 @@ impl App {
             line_path: None,
             line_hover: false,
             line_press: false,
+            user_at: None,
+            clip_card: None,
+            copied: None,
             line_press_path: false,
             line_gen: 0,
             notices: Default::default(),
@@ -1831,17 +1841,13 @@ impl App {
                     }
                 }
                 Note::Clipboard { session, data } => {
-                    // OSC 52 write (FR-VT-7): allowed with a notice, and only from the
-                    // tab in front of the user; background tabs cannot replace it.
+                    // OSC 52 write (FR-VT-7): allowed, and only from the tab in front of the
+                    // user; background tabs cannot replace it. How it is told: NFR-SEC-3.
                     if session == self.active() && self.window_shown {
-                        set_clipboard(&String::from_utf8_lossy(&data));
-                        let n =
-                            self.shared.lock().unwrap().tabs.iter().position(|t| t.id == session).map_or(0, |i| i + 1);
-                        self.banners.say(Banner::with(
-                            draw::Topic::Clipboard,
-                            format!("A program copied to the clipboard: the one in tab {n}, {} bytes. Paste them only if you expect them.", data.len()),
-                            &[],
-                        ));
+                        let text = String::from_utf8_lossy(&data);
+                        set_clipboard(&text);
+                        self.tell_copy(session, &text);
+                        visual = true;
                     }
                 }
                 Note::Confirm { session, what } => confirms.push(Ask::Tab { session, what }),
@@ -2541,7 +2547,55 @@ impl App {
         if self.selection.is_some() && !self.selecting {
             self.selection = None;
         }
+        self.user_acted();
         self.send(&Msg::Input { session: active, bytes });
+    }
+
+    /// NFR-SEC-3: a program in tab `session` (in front) copied `text`. Right after the user's
+    /// own action there it is a word in the session line (a card that goes by itself without the
+    /// line); otherwise a card that names the program and the tab, one for copies in a row.
+    fn tell_copy(&mut self, session: u32, text: &str) {
+        let since = self.user_at.filter(|(s, _)| *s == session).map(|(_, at)| at.elapsed());
+        let amount = crate::clipboard::amount(text);
+        match crate::clipboard::tell(self.config.clipboard_notice, since) {
+            crate::clipboard::Tell::Nothing => {}
+            crate::clipboard::Tell::Quiet if self.layout.line_h > 0.0 => {
+                self.copied = Some((crate::clipboard::quiet(&amount), Instant::now() + crate::clipboard::QUIET));
+                self.place_line();
+            }
+            crate::clipboard::Tell::Quiet => {
+                self.banners.say(Banner::text(crate::clipboard::quiet(&amount)).kind(draw::Kind::Done));
+            }
+            crate::clipboard::Tell::Card => {
+                let (number, program, name) = {
+                    let s = self.shared.lock().unwrap();
+                    let i = s.tabs.iter().position(|t| t.id == session);
+                    let tab = i.map(|i| &s.tabs[i]);
+                    let program = tab.and_then(|t| t.running.as_ref()).map(|r| r.0.clone()).unwrap_or_default();
+                    (i.map_or(0, |i| i + 1), program, tab.map(|t| t.title.clone()).unwrap_or_default())
+                };
+                let shown = self.banners.shown().is_some_and(|b| b.topic == draw::Topic::Clipboard);
+                let times = match self.clip_card {
+                    Some((s, n)) if s == session && shown => n + 1,
+                    _ => 1,
+                };
+                self.clip_card = Some((session, times));
+                let who = crate::clipboard::who(&program, &name, number);
+                self.banners.say(Banner::with(
+                    draw::Topic::Clipboard,
+                    crate::clipboard::card(&who, &amount, times),
+                    &[],
+                ));
+            }
+        }
+    }
+
+    /// NFR-SEC-3: the user did something in the tab in front (a key, a click, a paste, Cmd+C).
+    fn user_acted(&mut self) {
+        let active = self.active();
+        if active != 0 {
+            self.user_at = Some((active, Instant::now()));
+        }
     }
 
     /// Cmd+← and Cmd+→ (FR-IN-12): Ctrl+A and Ctrl+E, the start and the end of the line in
@@ -2568,6 +2622,8 @@ impl App {
     // ---- commands ----
 
     pub fn copy(&mut self) {
+        // Cmd+C over a program's own selection (Claude Code): the program copies.
+        self.user_acted();
         let Some(sel) = self.selection else { return };
         let (a, b) = sel.ordered();
         let request = self.next_request;
@@ -2603,6 +2659,7 @@ impl App {
         if active == 0 {
             return;
         }
+        self.user_acted();
         if let Some((session, end)) = self.paste.push(active, bytes) {
             self.send(&Msg::Input { session, bytes: end });
         }
@@ -3753,7 +3810,18 @@ impl App {
         let ground = t.bar;
         let cols = ((l.width - 2.0 * l.pad) / l.cell_w).floor().max(0.0) as usize;
         let home = ferma_pty_home(&tab.cwd);
-        let line = crate::status::line(&tab, &home, cols, Instant::now(), &colors, self.line_hover);
+        let now = Instant::now();
+        let mut line = crate::status::line(&tab, &home, cols, now, &colors, self.line_hover);
+        // NFR-SEC-3: a copy of the user's own, told for a moment in place of the right side.
+        if let Some((word, until)) = self.copied.clone() {
+            if until > now {
+                crate::status::note(&mut line, &word, cols, &colors);
+                let left = until - now;
+                line.tick = Some(line.tick.map_or(left, |t| t.min(left)));
+            } else {
+                self.copied = None;
+            }
+        }
         // Under the hairline the frame draws over the line's top (draw::draw).
         let rule = (l.pad / 6.0).round().max(1.0);
         let h = (l.line_h - rule).round().max(0.0) as usize;
@@ -4063,6 +4131,9 @@ impl App {
     pub fn mouse(&mut self, e: &NSEvent, kind: MouseKind) {
         let (x, y) = self.point_px(e);
         self.pointer = Some((x, y));
+        if matches!(kind, MouseKind::Down | MouseKind::Drag | MouseKind::Up) && y >= self.layout.bar_h {
+            self.user_acted();
+        }
         // ADR-0020: a tab pressed is dragged wherever the pointer goes, in the bar or out of it.
         // A move with no button or a new press means its release never came here (a question
         // took it): the drag is over, the tab settles.

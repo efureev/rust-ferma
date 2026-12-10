@@ -113,6 +113,26 @@ pub fn line(tab: &Tab, home: &str, cols: usize, now: Instant, c: &Colors, hover:
     out
 }
 
+/// `word` in place of the right side for a moment (a copy, NFR-SEC-3): a mark, then the word.
+/// The left side gives way as for the right one (`line`).
+pub fn note(line: &mut Line, word: &str, cols: usize, c: &Colors) {
+    line.right.clear();
+    push(&mut line.right, "✓ ", c.ok);
+    push(&mut line.right, word, c.text);
+    push(&mut line.right, " ", c.dim);
+    if line.left.len() + gap(&line.right) + line.right.len() > cols {
+        let room = cols.saturating_sub(line.right.len() + GAP);
+        line.left.truncate(room);
+        if line.left.len() == room && room > 0 && left_wide_at(&line.left, room - 1) {
+            line.left.pop();
+        }
+        line.path = line.path.map(|(a, b)| (a.min(room), b.min(room)));
+        if line.right.len() > cols {
+            line.right.truncate(cols);
+        }
+    }
+}
+
 /// Room between the sides: none when the right one is empty.
 fn gap(right: &Cells) -> usize {
     if right.is_empty() { 0 } else { GAP }
@@ -313,5 +333,18 @@ mod tests {
         let l = line(&tab("/tmp/世界"), "", 80, Instant::now(), &C, false);
         assert_eq!(l.left.len(), " /tmp/".len() + 4 + "   ⎇ main".chars().count());
         assert_eq!(l.path, Some((1, 10)));
+    }
+
+    #[test]
+    fn a_copy_takes_the_right_side_for_a_moment_and_the_left_gives_way() {
+        // NFR-SEC-3: the quiet word of a copy.
+        let mut l = line(&tab("/tmp/proj"), "", 80, Instant::now(), &C, false);
+        note(&mut l, "Copied 3 lines", 80, &C);
+        assert_eq!(text(&l.right), "✓ Copied 3 lines ");
+        assert_eq!(l.right[0].1, C.ok);
+        let mut l = line(&tab("/tmp/a-very-long-folder-name"), "", 30, Instant::now(), &C, false);
+        note(&mut l, "Copied 3 lines", 30, &C);
+        assert!(l.left.len() + GAP + l.right.len() <= 30, "{}|{}", text(&l.left), text(&l.right));
+        assert_eq!(text(&l.right), "✓ Copied 3 lines ");
     }
 }

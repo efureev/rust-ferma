@@ -9,6 +9,14 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- A program's copy to the clipboard (OSC 52, as Claude Code copies a selection) no longer leaves a card that stays.
+  Right after your own key, click or paste in the tab it is a word in the session line for a moment, "✓ Copied 3
+  lines"; a copy you did not ask for gets a card that names the program and the tab, "claude in tab 2 (api agent)
+  copied 3 lines", and goes by itself; copies in a row make one card (NFR-SEC-3). Settings → Notifications, or
+  `clipboard_notice` in the file: a card every time, or nothing.
+
 ## [0.1.17] — 2026-12-10
 
 ### Added

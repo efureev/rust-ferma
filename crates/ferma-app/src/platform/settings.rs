@@ -17,7 +17,7 @@ use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol,
 
 use crate::theme::Theme;
 use ferma_config::themes::ThemeEntry;
-use ferma_config::{Config, OptionAsMeta, ThemeName};
+use ferma_config::{ClipboardNotice, Config, OptionAsMeta, ThemeName};
 
 use super::app;
 
@@ -165,6 +165,7 @@ pub struct SettingsWindow {
     notifications: Retained<NSButton>,
     notify_interval: Retained<NSTextField>,
     bell_sound: Retained<NSButton>,
+    clipboard: Retained<NSPopUpButton>,
     menu_bar_icon: Retained<NSButton>,
     shell_integration: Retained<NSButton>,
 }
@@ -341,6 +342,7 @@ fn set_on(b: &NSButton, value: bool) {
     b.setState(if value { NSControlStateValueOn } else { NSControlStateValueOff });
 }
 
+const CLIPS: [ClipboardNotice; 3] = [ClipboardNotice::Unexpected, ClipboardNotice::Always, ClipboardNotice::Never];
 const METAS: [OptionAsMeta; 4] = [OptionAsMeta::Left, OptionAsMeta::Right, OptionAsMeta::Both, OptionAsMeta::None];
 
 impl SettingsWindow {
@@ -458,6 +460,8 @@ impl SettingsWindow {
         let notify_interval = r.field("At most one per tab every:", 56.0, "seconds");
         let bell_sound = r.checkbox("Bell:", "Play the alert sound");
         r.note("The tab flashes either way.");
+        let clipboard = r.popup("A program copies:", &["Card when I did not ask", "Card every time", "Say nothing"]);
+        r.note("Copies you make show in the session line.");
         let menu_bar_icon = r.checkbox("Menu bar:", "Show working sessions in the menu bar");
         let notify = r;
 
@@ -518,6 +522,7 @@ impl SettingsWindow {
             notifications,
             notify_interval,
             bell_sound,
+            clipboard,
             menu_bar_icon,
             shell_integration,
         };
@@ -550,6 +555,11 @@ impl SettingsWindow {
             "status_line" => set_on(&self.status_line, value == "on"),
             "command" => self.command.setStringValue(&s),
             "bell_sound" => set_on(&self.bell_sound, value == "on"),
+            "clipboard_notice" => self.clipboard.selectItemAtIndex(match value {
+                "always" => 1,
+                "never" => 2,
+                _ => 0,
+            }),
             "menu_bar_icon" => set_on(&self.menu_bar_icon, value == "on"),
             "shell_integration" => set_on(&self.shell_integration, value == "on"),
             "editor" => self.editor.setStringValue(&s),
@@ -653,6 +663,7 @@ impl SettingsWindow {
         self.cold_total_mb.setEnabled(c.history_disk);
         set_on(&self.notifications, c.notifications);
         set_on(&self.bell_sound, c.bell_sound);
+        self.clipboard.selectItemAtIndex(CLIPS.iter().position(|m| *m == c.clipboard_notice).unwrap_or(0) as isize);
         set_on(&self.menu_bar_icon, c.menu_bar_icon);
         set_on(&self.shell_integration, c.shell_integration);
         self.notify_interval.setEnabled(c.notifications);
@@ -680,6 +691,7 @@ impl SettingsWindow {
         c.history_disk = on(&self.disk);
         c.notifications = on(&self.notifications);
         c.bell_sound = on(&self.bell_sound);
+        c.clipboard_notice = CLIPS[usize::try_from(self.clipboard.indexOfSelectedItem()).unwrap_or(0).min(2)];
         c.menu_bar_icon = on(&self.menu_bar_icon);
         c.shell_integration = on(&self.shell_integration);
         // A colour the well shows unchanged stays as it was: the file only gets what was chosen.

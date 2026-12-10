@@ -160,7 +160,6 @@ stretched. Three rules on top of the rules above:
 | Measurements in CI: `criterion` against the `main` baseline, a nightly setup on a Mac | A regression over 5% fails the check (NFR-MAINT-5) |
 | A Homebrew cask and a DMG; the signed and notarized zip is there already (`scripts/bundle.sh`) | `brew install --cask ferma` installs the latest version |
 | Deferred 2026-12-10. The AppKit scenario `the_tab_bar_is_the_title_bar` failed once in a full run ("it is in front, not closed") while another app (Safari) was in front, and passed alone: find the cause | Passes 10 full runs in a row with another app in front |
-| Deferred 2026-12-10. By hand: Option+← and Option+→ in Claude Code with the kitty keyboard protocol on (Ferma sends `CSI 98;3u`); fish 4 is checked | A word left and right in its prompt |
 | A project page: what it is, the table of measurements, a short video of agent statuses | The README and the page show the same numbers, linked to the method |
 
 ## 6. Later

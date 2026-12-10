@@ -18,6 +18,18 @@ pub enum OptionAsMeta {
     None,
 }
 
+/// NFR-SEC-3: what the window says when a program writes to the clipboard (OSC 52).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipboardNotice {
+    /// A copy right after the user's key, click or paste in that tab is told quietly in the
+    /// session line; one with no such action, on a card.
+    Unexpected,
+    /// A card every time.
+    Always,
+    /// Nothing.
+    Never,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ThemeName {
     /// Ferma Dark, `theme = "dark"`.
@@ -292,6 +304,8 @@ pub struct Config {
     pub shell_integration: bool,
     /// FR-VT-12: BEL plays the system sound besides flashing the tab.
     pub bell_sound: bool,
+    /// NFR-SEC-3: how a program's write to the clipboard is told.
+    pub clipboard_notice: ClipboardNotice,
     /// FR-AG-5: at most one notification per session in this many seconds.
     pub notify_interval: f64,
     /// FR-CFG-5: shortcuts of [keys], later lines over earlier ones.
@@ -379,6 +393,7 @@ impl Default for Config {
             menu_bar_icon: false,
             shell_integration: true,
             bell_sound: false,
+            clipboard_notice: ClipboardNotice::Unexpected,
             notify_interval: 30.0,
             keys: Vec::new(),
         }
@@ -611,6 +626,14 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("menu_bar_icon", Bool(b)) => c.menu_bar_icon = b,
         ("shell_integration", Bool(b)) => c.shell_integration = b,
         ("bell_sound", Bool(b)) => c.bell_sound = b,
+        ("clipboard_notice", Str(s)) => {
+            c.clipboard_notice = match s.as_str() {
+                "unexpected" => ClipboardNotice::Unexpected,
+                "always" => ClipboardNotice::Always,
+                "never" => ClipboardNotice::Never,
+                _ => return false,
+            }
+        }
         ("notifications.min_interval", Num(n)) if (0.0..=3600.0).contains(&n) => c.notify_interval = n,
         (k, Str(s)) if k.starts_with("keys.") => {
             let (Some(shortcut), Some(action)) = (Shortcut::parse(&k["keys.".len()..]), KeyAction::parse(&s)) else {
@@ -662,6 +685,14 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ("cursor_blink".into(), b(c.cursor_blink)),
         ("status_line".into(), b(c.status_line)),
         ("bell_sound".into(), b(c.bell_sound)),
+        (
+            "clipboard_notice".into(),
+            s(match c.clipboard_notice {
+                ClipboardNotice::Unexpected => "unexpected",
+                ClipboardNotice::Always => "always",
+                ClipboardNotice::Never => "never",
+            }),
+        ),
         (
             "option_as_meta".into(),
             s(match c.option_as_meta {
@@ -1099,6 +1130,7 @@ mod tests {
             command: vec!["claude".into(), "--resume".into()],
             editor: "code -g \"{file}\":{line}:{column}".into(),
             bell_sound: true,
+            clipboard_notice: ClipboardNotice::Never,
             cursor_blink: true,
             status_line: false,
             history_rows: 4000,
