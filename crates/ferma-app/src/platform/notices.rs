@@ -89,6 +89,9 @@ pub struct Notices {
     jobs: u64,
     /// Ticks of an older timer of a card that goes by itself end on their own.
     pub timer: u64,
+    /// NFR-SEC-3: a card of a program's copy whose time ran out while the window could not be
+    /// seen: its time starts again once it can (no timer meanwhile).
+    pub unseen: Option<Banner>,
     pub press: bool,
     hovered: Option<(usize, Option<Hit>)>,
     dim: Option<Retained<CALayer>>,

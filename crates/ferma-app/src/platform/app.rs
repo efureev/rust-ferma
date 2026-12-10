@@ -983,8 +983,8 @@ pub struct App {
     user_at: Option<(u32, Instant)>,
     /// The tab whose clipboard card is in front and how many copies it tells.
     clip_card: Option<(u32, u32)>,
-    /// The quiet word of a copy in the session line, until when.
-    copied: Option<(String, Instant)>,
+    /// The quiet word of a copy in the session line: its tab, the word, until when.
+    copied: Option<(u32, String, Instant)>,
     /// That press was on the folder: its release there opens it.
     line_press_path: bool,
     /// Ticks of an older running time end on their own; when the one timer is due.
@@ -1457,6 +1457,9 @@ impl App {
         }
         self.window_shown = !hidden;
         self.visible = !hidden;
+        if !hidden {
+            self.seen_again();
+        }
         self.update_layout();
         let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
         self.sent_size = None;
@@ -1669,6 +1672,9 @@ impl App {
         self.blink_restart();
         // FR-WIN-6: a hidden window's running time stops; seen again, it is told afresh.
         self.place_line();
+        if visible && self.window_shown {
+            self.seen_again();
+        }
         if visible {
             // Draw what accumulated and give the credit back.
             self.redraw(false);
@@ -2561,7 +2567,8 @@ impl App {
         match crate::clipboard::tell(self.config.clipboard_notice, since) {
             crate::clipboard::Tell::Nothing => {}
             crate::clipboard::Tell::Quiet if self.layout.line_h > 0.0 => {
-                self.copied = Some((crate::clipboard::quiet(&amount), Instant::now() + crate::clipboard::QUIET));
+                self.copied =
+                    Some((session, crate::clipboard::quiet(&amount), Instant::now() + crate::clipboard::QUIET));
                 self.place_line();
             }
             crate::clipboard::Tell::Quiet => {
@@ -2575,18 +2582,18 @@ impl App {
                     let program = tab.and_then(|t| t.running.as_ref()).map(|r| r.0.clone()).unwrap_or_default();
                     (i.map_or(0, |i| i + 1), program, tab.map(|t| t.title.clone()).unwrap_or_default())
                 };
-                let shown = self.banners.shown().is_some_and(|b| b.topic == draw::Topic::Clipboard);
+                // Its card still there, in front or waiting behind another: one card for both.
+                let there = self.banners.has(draw::Topic::Clipboard);
                 let times = match self.clip_card {
-                    Some((s, n)) if s == session && shown => n + 1,
+                    Some((s, n)) if s == session && there => n + 1,
                     _ => 1,
                 };
                 self.clip_card = Some((session, times));
                 let who = crate::clipboard::who(&program, &name, number);
-                self.banners.say(Banner::with(
-                    draw::Topic::Clipboard,
-                    crate::clipboard::card(&who, &amount, times),
-                    &[],
-                ));
+                let (title, text) = crate::clipboard::card(&who, &amount, times);
+                let mut card = Banner::with(draw::Topic::Clipboard, "", &[]);
+                (card.title, card.text, card.sep) = (title, text, ": ");
+                self.banners.say(card);
             }
         }
     }
@@ -3700,17 +3707,29 @@ impl App {
     }
 
     fn notice_timeout(&mut self, tick: u64, banner: &Banner) {
-        if tick == self.notices.timer {
-            // NFR-SEC-3: a program's copy is not told to nobody: while the window cannot be
-            // seen its card waits for another while.
-            if banner.kind == draw::Kind::Security && !(self.window_shown && self.visible) {
-                if let Some(after) = banner.kind.lasts() {
-                    self.notice_time(super::notices::Lasts { banner: banner.clone(), after });
-                }
-                return;
-            }
-            self.banners.close_this(banner);
-            self.notices_sync();
+        // Only the card in front goes by its time: one that another took the place of waits,
+        // and gets a time of its own when it is in front again (review: a copy's card behind a
+        // warning was dropped unseen).
+        if tick != self.notices.timer || self.banners.shown() != Some(banner) {
+            return;
+        }
+        // NFR-SEC-3: a program's copy is not told to nobody: while the window cannot be seen
+        // its card stays, with no timer, until it can (`seen_again`).
+        if banner.kind == draw::Kind::Security && !(self.window_shown && self.visible) {
+            self.notices.unseen = Some(banner.clone());
+            return;
+        }
+        self.banners.close_this(banner);
+        self.notices_sync();
+    }
+
+    /// The window can be seen again: a copy's card that waited for it gets its whole time now.
+    fn seen_again(&mut self) {
+        if let Some(b) = self.notices.unseen.take()
+            && self.banners.shown() == Some(&b)
+            && let Some(after) = b.kind.lasts()
+        {
+            self.notice_time(super::notices::Lasts { banner: b, after });
         }
     }
 
@@ -3823,8 +3842,10 @@ impl App {
         let now = Instant::now();
         let mut line = crate::status::line(&tab, &home, cols, now, &colors, self.line_hover);
         // NFR-SEC-3: a copy of the user's own, told for a moment in place of the right side.
-        if let Some((word, until)) = self.copied.clone() {
-            if until > now {
+        if let Some((session, word, until)) = self.copied.clone() {
+            if session != tab.id {
+                // Another tab in front: its line shows no copy of this one.
+            } else if until > now {
                 crate::status::note(&mut line, &word, cols, &colors);
                 let left = until - now;
                 line.tick = Some(line.tick.map_or(left, |t| t.min(left)));

@@ -47,9 +47,10 @@ pub fn amount(text: &str) -> String {
 /// Who wrote: the program running in the tab and the tab by its number and name, e.g.
 /// "claude in tab 2 (api agent)". The name is left out when it is the program's own.
 pub fn who(program: &str, tab_name: &str, number: usize) -> String {
-    // Short enough for the card's title (draw::split_message keeps one of up to 60 characters).
-    let program = short(program.trim(), 14);
-    let name = short(tab_name.trim(), 16);
+    // Names a program can set (a tab's title by OSC 0): no control or direction marks, which
+    // would reorder the rest of the line; short enough for a line of the card.
+    let program = short(clean(program).trim(), 14);
+    let name = short(clean(tab_name).trim(), 16);
     let prog = if program.is_empty() { "A program".to_string() } else { program.clone() };
     if name.is_empty() || name == program {
         format!("{prog} in tab {number}")
@@ -58,15 +59,26 @@ pub fn who(program: &str, tab_name: &str, number: usize) -> String {
     }
 }
 
-/// The card: what happened (the title, up to ": ") and what it means.
-pub fn card(who: &str, amount: &str, times: u32) -> String {
+/// The card: what happened (its title) and what it means (its text). Given apart, not split
+/// at a ": " that a tab's name may hold.
+pub fn card(who: &str, amount: &str, times: u32) -> (String, String) {
     if times > 1 {
-        format!(
-            "{who} copied {times} times: the last time {amount}, now on the clipboard. Paste only if you expected it."
+        (
+            format!("{who} copied {times} times"),
+            format!("The last time {amount}, now on the clipboard. Paste only if you expected it."),
         )
     } else {
-        format!("{who} copied {amount}: now on the clipboard. Paste only if you expected it.")
+        (format!("{who} copied {amount}"), "Now on the clipboard. Paste only if you expected it.".into())
     }
+}
+
+/// Without control characters and the marks that change the direction of text.
+fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect()
 }
 
 /// The quiet word in the session line.
@@ -115,17 +127,16 @@ mod tests {
         assert_eq!(who("", "shell", 3), "A program in tab 3 (shell)");
         assert_eq!(who("", "", 3), "A program in tab 3");
         assert_eq!(who("claude", &"x".repeat(40), 1), format!("claude in tab 1 ({}…)", "x".repeat(15)));
-        let c = card("claude in tab 2 (api agent)", "3 lines", 1);
-        let (title, text, _) = crate::draw::split_message(&c);
+        let (title, text) = card("claude in tab 2 (api agent)", "3 lines", 1);
         assert_eq!(title, "claude in tab 2 (api agent) copied 3 lines");
-        assert_eq!(text, "now on the clipboard. Paste only if you expected it.");
-        let (title, text, _) = crate::draw::split_message(&card("vim in tab 1", "4 characters", 3));
+        assert_eq!(text, "Now on the clipboard. Paste only if you expected it.");
+        let (title, text) = card("vim in tab 1", "4 characters", 3);
         assert_eq!(title, "vim in tab 1 copied 3 times");
-        assert!(text.starts_with("the last time 4 characters"), "{text}");
-        // The longest names still make a title of its own.
-        let long = who(&"p".repeat(30), &"n".repeat(30), 12);
-        let (title, text, _) = crate::draw::split_message(&card(&long, "999 lines", 1));
-        assert!(title.chars().count() <= 60 && !text.is_empty(), "{title}");
+        assert!(text.starts_with("The last time 4 characters"), "{text}");
+        // Review: a tab's name with ": " keeps the title whole; control and direction marks go.
+        let (title, _) = card(&who("sh", "ok: tests", 1), "2 lines", 1);
+        assert_eq!(title, "sh in tab 1 (ok: tests) copied 2 lines");
+        assert_eq!(who("sh", "a\u{202E}b\nc\u{2066}", 1), "sh in tab 1 (abc)");
         assert_eq!(quiet("3 lines"), "Copied 3 lines");
     }
 }

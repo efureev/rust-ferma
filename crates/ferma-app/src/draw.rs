@@ -415,6 +415,11 @@ impl Banners {
         self.shown.iter().chain(rest.into_iter().take(2)).collect()
     }
 
+    /// A message on `topic` is in front or waits.
+    pub fn has(&self, topic: Topic) -> bool {
+        self.shown.iter().chain(&self.waiting).any(|b| b.topic == topic)
+    }
+
     /// `b` goes, shown or waiting (a message that went by itself).
     pub fn close_this(&mut self, b: &Banner) {
         if self.shown.as_ref() == Some(b) {
