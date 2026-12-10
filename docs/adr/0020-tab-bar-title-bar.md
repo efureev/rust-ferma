@@ -34,7 +34,7 @@ tabs, buttons and information panels, a professional look in the themes of Ferma
   are one, and a line of the theme's colour of progress along its top. Its name is typed in a field in the tab (FR-TAB-6).
 - **Marks**, most urgent first, in the theme's colours of kinds (ADR-0019): ◆ waiting for the user, ▲ a failed program
   (a session that ended with an error, or a command that failed in a tab in the back, until the tab is shown), ● a bell,
-  ✓ a long command (5 s or more) that ended in a tab in the back, or an agent's turn done, ● at work (a command
+  ✓ a command that ended in a tab in the back (any length: the user started it and went on), or an agent's turn done, ● at work (a command
   running by the shell's marks, output or none, or output coming), ○ at rest. "Failed"
   and "done" in the back come from the shell's marks (ADR-0016): without them there are none.
 - **Layers of their own, pictures off the main thread.** The bar is a `CALayer` over the Metal layer with a layer per

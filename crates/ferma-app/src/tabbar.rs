@@ -140,15 +140,12 @@ pub fn layout(i: Input) -> Geometry {
 }
 
 /// News a tab in the back has for the user until it is shown (ADR-0020): its last command
-/// failed, or a long one ended.
+/// failed, or ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum News {
     Failed,
     Done,
 }
-
-/// A command this long or longer that ends in a tab in the back is news (✓).
-pub const LONG_MS: u32 = 5_000;
 
 /// Watches the commands of tabs for news: a command that ends while its tab is in the back.
 #[derive(Clone, Debug, Default)]
@@ -174,10 +171,11 @@ impl Watch {
                 Some((_, code, _)) if *code != 0 => {
                     self.news.insert(t.id, News::Failed);
                 }
-                Some((_, _, ms)) if *ms >= LONG_MS => {
+                // Any command that ends in a tab in the back: the user started it and went on.
+                Some(_) => {
                     self.news.insert(t.id, News::Done);
                 }
-                _ => {}
+                None => {}
             }
         }
     }
@@ -240,7 +238,8 @@ mod tests {
         w.update(&[tab(1, None), tab(2, Some(("cargo", 101, 900))), tab(3, Some(("ls", 0, 4)))], 2);
         assert_eq!(w.news(2), None, "shown: gone");
         assert_eq!(w.news(3), Some(News::Done), "a short command after it leaves the news");
-        // The owner: `sleep 6` in a tab in the back showed no ✓.
+        // The owner: `sleep 6` in a tab in the back showed no ✓; no length makes a command news,
+        // its end in a tab in the back does.
         w.update(&[tab(1, None), tab(2, Some(("sleep", 0, 6_000))), tab(3, Some(("ls", 0, 4)))], 1);
         assert_eq!(w.news(2), Some(News::Done));
     }
