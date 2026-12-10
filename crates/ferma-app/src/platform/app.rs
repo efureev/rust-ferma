@@ -911,6 +911,8 @@ pub struct App {
     /// The press now coming was the first click of a window that was not key (AppKit asked
     /// `acceptsFirstMouse`): the user saw no close button on a tab in the back.
     pub first_click: bool,
+    /// What the news of tabs was last worked out from, while the window is not seen.
+    watch_seen: Option<u64>,
     /// FR-WIN-6: the session line's two sides, layers of their own over its ground in the
     /// frame; a picture is made again only when its text changes (ADR-0018).
     line_left: Option<Retained<objc2_quartz_core::CALayer>>,
@@ -1066,6 +1068,7 @@ impl App {
             tab_marks: Vec::new(),
             drag_window: false,
             first_click: false,
+            watch_seen: None,
             line_left: None,
             line_right: None,
             line_keys: [None, None],
@@ -1847,11 +1850,14 @@ impl App {
             let waiting = s.tabs.iter().filter(|t| t.status == Status::Waiting).count();
             (title, waiting, s.tabs.is_empty())
         };
+        // Only a new title lays the title bar out again: the window buttons go back to its centre.
         if let Some(w) = &self.window {
-            w.setTitle(&NSString::from_str(if title.is_empty() { "Ferma" } else { &title }));
+            let title = if title.is_empty() { "Ferma" } else { &title };
+            if w.title().to_string() != title {
+                w.setTitle(&NSString::from_str(title));
+                self.place_window_buttons();
+            }
         }
-        // A new title lays the title bar out again: the window buttons go back to its centre.
-        self.place_window_buttons();
         let _ = waiting;
         later_global(set_badge);
         self.window_id = self.shared.lock().unwrap().window;
@@ -3014,8 +3020,19 @@ impl App {
             return;
         }
         if !self.window_shown || !self.visible {
+            // Only when the tabs' commands or the active one changed (hashed in place).
+            use std::hash::{Hash, Hasher};
             let s = self.shared.lock().unwrap();
-            self.tab_watch.update(&s.tabs, s.active);
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            s.active.hash(&mut h);
+            for t in &s.tabs {
+                (t.id, &t.last).hash(&mut h);
+            }
+            let key = h.finish();
+            if self.watch_seen != Some(key) {
+                self.watch_seen = Some(key);
+                self.tab_watch.update(&s.tabs, s.active);
+            }
             return;
         }
         let scale = f64::from(self.scale());
