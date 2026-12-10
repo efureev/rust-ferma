@@ -72,6 +72,17 @@ define_class!(
             app::show_background();
         }
 
+        /// ADR-0020: the menu beside "+".
+        #[unsafe(method(newTabHere:))]
+        fn newTabHere(&self, _sender: Option<&AnyObject>) {
+            app::new_tab_in(MENU_WID.with(Cell::get));
+        }
+
+        #[unsafe(method(newWindowHere:))]
+        fn newWindowHere(&self, _sender: Option<&AnyObject>) {
+            app::open_new_window(0);
+        }
+
         /// From the menu bar: Ferma in front, with a window.
         #[unsafe(method(showFerma:))]
         fn showFerma(&self, _sender: Option<&AnyObject>) {
@@ -254,6 +265,65 @@ pub fn pop_background_menu(wid: usize) {
     let Some((view, at)) = anchor else { return };
     // Tracks the mouse until the menu closes: never called inside the app's borrow.
     let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
+}
+
+/// A menu of the bar opens under its button (`part`: see `app::bar_anchor`); the tests
+/// look at it instead.
+fn pop_under(menu: &NSMenu, wid: usize, part: &str) {
+    MENU_WID.with(|w| w.set(wid));
+    if HOLD_MENUS.load(Ordering::Relaxed) {
+        hold(menu);
+        return;
+    }
+    let Some((view, at)) = app::bar_anchor(wid, part) else { return };
+    // Tracks the mouse until the menu closes: never called inside the app's borrow.
+    let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
+}
+
+/// ADR-0020: the bar's button of all sessions: those of this window, then of the others (shown
+/// or in the background); a choice shows the session wherever it is.
+pub fn pop_sessions_menu(wid: usize) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let items = app::all_tabs(wid);
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    let here = items.iter().filter(|(h, _)| *h).count();
+    if here > 0 {
+        menu.addItem(&header(mtm, "This Window"));
+    }
+    for (i, (h, it)) in items.iter().enumerate() {
+        if !*h && (i == 0 || items[i - 1].0) {
+            if i > 0 {
+                menu.addItem(&NSMenuItem::separatorItem(mtm));
+            }
+            menu.addItem(&header(mtm, "Other Windows"));
+        }
+        let detail = format!("{} · {}", folder(&it.cwd), status_word(it.status));
+        menu.addItem(&session_item(mtm, it, &detail, sel!(focusSession:)));
+    }
+    pop_under(&menu, wid, "sessions");
+}
+
+/// ADR-0020: the tabs of this window, for the button of those that do not fit in the bar.
+pub fn pop_tabs_menu(wid: usize) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    for it in &app::window_tabs(wid) {
+        let detail = format!("{} · {}", folder(&it.cwd), status_word(it.status));
+        menu.addItem(&session_item(mtm, it, &detail, sel!(focusSession:)));
+    }
+    pop_under(&menu, wid, "overflow");
+}
+
+/// ADR-0020: the menu beside "+": a new tab or a new window.
+pub fn pop_new_menu(wid: usize) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    menu.addItem(&action(mtm, "New Tab", sel!(newTabHere:)));
+    menu.addItem(&action(mtm, "New Window", sel!(newWindowHere:)));
+    pop_under(&menu, wid, "menu");
 }
 
 fn titles(menu: &NSMenu) -> Vec<String> {

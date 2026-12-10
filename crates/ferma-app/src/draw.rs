@@ -6,7 +6,7 @@ use ferma_core::{Attrs, CellKind, CursorShape, RowFlags, UnderlineStyle};
 use ferma_proto::{Mirror, Status};
 use ferma_render::{BOLD, ITALIC, Renderer, Rgba};
 
-use crate::theme::{Theme, mix};
+use crate::theme::Theme;
 
 /// Window geometry in pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +31,8 @@ impl Layout {
     /// With the session line under the grid (FR-WIN-6) when `line`.
     pub fn with_line(width: f32, height: f32, cell: (f32, f32), scale: f32, line: bool) -> Layout {
         let pad = (6.0 * scale).round();
-        let bar_h = (cell.1 + 10.0 * scale).round();
+        // ADR-0020: the tab bar is the title bar, its height the same at any font size.
+        let bar_h = (crate::tabbar::BAR as f32 * scale).round();
         let line_h = if line { (cell.1 + 8.0 * scale).round() } else { 0.0 };
         // fermad keeps screens within 1000 x 500 (ferma_proto MAX_COLS/MAX_ROWS); a
         // larger window would ask for a size it never gets, frame after frame.
@@ -136,24 +137,14 @@ pub struct Frame<'a> {
     pub mirror: &'a Mirror,
     pub theme: &'a Theme,
     pub layout: Layout,
-    pub tabs: &'a [Tab],
-    pub active: u32,
-    pub hover_tab: Option<u32>,
     pub selection: Option<Selection>,
     pub focused: bool,
     pub cursor_on: bool,
     /// IME composition shown at the cursor.
     pub marked: &'a str,
-    /// A tab being renamed and the name typed so far (FR-TAB-6).
-    /// The tab being renamed, its name so far, and whether that name is selected.
-    pub renaming: Option<(u32, &'a str, bool)>,
     /// FR-IN-10, FR-IN-11: the link under the pointer while Cmd is held, from its first to
     /// its last cell (absolute row, column); it is underlined.
     pub link: Option<CellSpan>,
-    /// FR-VT-12: tabs lit for a moment after a BEL.
-    pub flash: &'a [u32],
-    /// FR-TAB-13: cells kept free at the right end of the bar for the chip's layer.
-    pub chip_cells: usize,
     /// FR-HIS-6: the find bar, when open, and the matches on the screen.
     pub find: Option<FindBar<'a>>,
 }
@@ -246,13 +237,6 @@ impl Chip {
             .map(|(i, c)| (c, if self.waiting_from.is_some_and(|w| i >= w) { WAITING } else { text }));
         mark.chain([(' ', text)]).chain(rest).collect()
     }
-}
-
-/// Where the chip is in the bar, in pixels: its left and right edge.
-pub fn chip_span(l: &Layout, c: &Chip) -> (f32, f32) {
-    let total = ((l.width - 2.0 * l.pad) / l.cell_w).max(0.0) as usize;
-    let x0 = l.pad + total.saturating_sub(c.cells()) as f32 * l.cell_w;
-    (x0, x0 + c.cells().min(total) as f32 * l.cell_w)
 }
 
 const WORKING: Rgba = Rgba::rgb(0x61, 0xaf, 0xef);
@@ -491,106 +475,6 @@ impl Banners {
 /// Cells from the first to the last, each as (absolute row, column).
 pub type CellSpan = ((u64, usize), (u64, usize));
 
-fn status_mark(t: &Tab) -> (&'static str, Rgba) {
-    match t.status {
-        Status::Working => ("●", WORKING),
-        Status::Waiting => ("◆", WAITING),
-        Status::TurnDone => ("✓", DONE),
-        Status::Idle => ("○", Rgba::rgb(0x80, 0x80, 0x80)),
-        Status::Exited if t.exit_code == 0 => ("■", Rgba::rgb(0x80, 0x80, 0x80)),
-        Status::Exited => ("✗", Rgba::rgb(0xe0, 0x6c, 0x75)),
-        Status::Unknown => (" ", Rgba::rgb(0x80, 0x80, 0x80)),
-    }
-}
-
-/// Tab widths in cells (FR-TAB-8): shrink to a minimum, then scroll so that the
-/// active tab stays visible. Returns (first visible index, width of each tab).
-pub fn tab_strip(n: usize, active: usize, avail: usize) -> (usize, usize) {
-    const MIN: usize = 12;
-    const MAX: usize = 32;
-    if n == 0 {
-        return (0, MIN);
-    }
-    // At huge font sizes even one tab of the minimum width may not fit.
-    let w = (avail / n).clamp(MIN.min(avail.max(1)), MAX.max(MIN.min(avail.max(1))));
-    let fit = (avail / w).max(1);
-    let first = if active < fit { 0 } else { active + 1 - fit };
-    (first.min(n.saturating_sub(fit)), w)
-}
-
-fn draw_tabs(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
-    let l = f.layout;
-    let t = f.theme;
-    r.fill_px(0.0, 0.0, l.width, l.bar_h, t.bar);
-    let y_pad = ((l.bar_h - l.cell_h) / 2.0).floor();
-    r.set_origin(l.pad, y_pad);
-    let total = ((l.width - 2.0 * l.pad) / l.cell_w) as usize;
-    // FR-TAB-13: the chip is a layer of its own over the bar; the frame only leaves it its
-    // place, and the tabs take the rest, one cell away from it.
-    let avail = total - f.chip_cells.min(total);
-    let active = f.tabs.iter().position(|x| x.id == f.active).unwrap_or(0);
-    let (first, w) = tab_strip(f.tabs.len(), active, avail);
-    let mut col = 0;
-    for (i, tab) in f.tabs.iter().enumerate().skip(first) {
-        if col + w > avail {
-            break;
-        }
-        let is_active = tab.id == f.active;
-        let x0 = l.pad + col as f32 * l.cell_w;
-        if f.flash.contains(&tab.id) {
-            r.fill_px(x0, 0.0, w as f32 * l.cell_w, l.bar_h, mix(Rgba::rgb(0xff, 0x9e, 0x3d), t.bar, 0.7));
-        } else if is_active {
-            r.fill_px(x0, 0.0, w as f32 * l.cell_w, l.bar_h, t.bar_active);
-        } else if tab.attention {
-            r.fill_px(x0, 0.0, w as f32 * l.cell_w, l.bar_h, mix(Rgba::rgb(0xff, 0x9e, 0x3d), t.bar, 0.25));
-        }
-        let (mark, color) = status_mark(tab);
-        r.text(col + 1, 0, mark, 0, color);
-        let fg = if is_active || tab.activity { t.bar_text } else { t.bar_dim };
-        let hovered = f.hover_tab == Some(tab.id);
-        let room = w.saturating_sub(4 + if hovered { 2 } else { 0 });
-        // The label is drawn character by character: no strings built per frame.
-        let number = (i < 9).then(|| char::from_digit(i as u32 + 1, 10).unwrap_or(' '));
-        let renaming = f.renaming.filter(|(id, ..)| *id == tab.id).map(|(_, n, sel)| (n, sel));
-        {
-            let chars = || -> Box<dyn Iterator<Item = char>> {
-                match renaming {
-                    Some((name, _)) => Box::new(name.chars().chain(std::iter::once('▏'))),
-                    None => Box::new(number.into_iter().chain(number.map(|_| ' ')).chain(tab.title.chars())),
-                }
-            };
-            let (shown, cut) = fit_label(chars().count(), room);
-            // A selected name is drawn as selected text: typing replaces it.
-            if let Some((name, true)) = renaming {
-                r.fill_cells(col + 3, 0, name.chars().count().min(shown), t.selection);
-            }
-            for (c, ch) in (col + 3..).zip(chars()).take(shown) {
-                let mut b = [0u8; 4];
-                r.text(c, 0, ch.encode_utf8(&mut b), if is_active { BOLD } else { 0 }, fg);
-            }
-            if cut && room > 0 {
-                r.text(col + 3 + room - 1, 0, "…", 0, fg);
-            }
-        }
-        if hovered && w >= 6 {
-            r.text(col + w - 2, 0, "×", 0, t.bar_text);
-        }
-        if tab.activity && !is_active && w >= 4 {
-            r.text(col + w - 1, 0, "•", 0, t.bar_text);
-        }
-        // Separator.
-        r.fill_px(x0 + w as f32 * l.cell_w - 1.0, y_pad, 1.0, l.cell_h, t.bar_dim);
-        hits.push(TabHit {
-            id: tab.id,
-            index: i,
-            x0,
-            x1: x0 + w as f32 * l.cell_w,
-            close_x0: x0 + w.saturating_sub(3) as f32 * l.cell_w,
-        });
-        col += w;
-    }
-}
-
 /// A command mark is drawn beside this row (FR-HIS-8): its command runs or has ended.
 pub fn has_mark(flags: RowFlags) -> bool {
     flags.contains(RowFlags::PROMPT) && (flags.contains(RowFlags::DONE) || flags.contains(RowFlags::RUNNING))
@@ -624,12 +508,6 @@ fn draw_marks(r: &mut Renderer, f: &Frame<'_>) {
 }
 
 /// Draws a whole frame; `hits` gets where the tabs are (reused between frames).
-/// How many characters of a tab label `len` long go into `room` cells, and whether
-/// "…" ends it: a label that does not fit gives its last cell to "…" alone.
-fn fit_label(len: usize, room: usize) -> (usize, bool) {
-    if len > room { (room.saturating_sub(1), true) } else { (len, false) }
-}
-
 /// What the cursor picture shows: made again only when any of this changes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CursorKey {
@@ -678,13 +556,12 @@ pub fn cursor_spot(m: &Mirror, l: &Layout, t: &Theme) -> Option<CursorSpot> {
     })
 }
 
-pub fn draw(r: &mut Renderer, f: &Frame<'_>, hits: &mut Vec<TabHit>) {
+pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
     let l = f.layout;
     let t = f.theme;
     let m = f.mirror;
     r.begin(l.width, l.height, t.background);
-    hits.clear();
-    draw_tabs(r, f, hits);
+    // ADR-0020: the tab bar is layers of its own over the frame; the frame leaves its place.
     draw_marks(r, f);
     // FR-WIN-6: the ground of the session line and a hairline over it; its text is on layers
     // of its own (ADR-0018), so a change of it draws no frame.
@@ -1010,25 +887,6 @@ mod tests {
         assert_eq!(Chip::new(3, 1, 0, 0, fits * 3 - 1).unwrap().text, "3");
     }
 
-    #[test]
-    fn the_chip_ends_at_the_right_edge_of_the_bar() {
-        let l = Layout {
-            width: 1000.0,
-            height: 600.0,
-            pad: 10.0,
-            cell_w: 10.0,
-            cell_h: 20.0,
-            bar_h: 30.0,
-            line_h: 0.0,
-            cols: 98,
-            rows: 28,
-        };
-        let c = Chip::new(3, 0, 1, 0, 98).unwrap();
-        let (x0, x1) = chip_span(&l, &c);
-        assert_eq!(x1, 990.0, "the right edge of the last cell before the padding");
-        assert_eq!(x1 - x0, c.cells() as f32 * 10.0);
-    }
-
     use super::*;
 
     fn mirror_of(bytes: &[u8], cols: usize, rows: usize) -> Mirror {
@@ -1154,31 +1012,6 @@ mod tests {
         b.say(Banner::with(Topic::Connection, "Connected to fermad again", &[]).kind(Kind::Done));
         b.close();
         assert!(b.shown().is_none(), "{:?}", b.shown().map(|x| x.whole()));
-    }
-
-    #[test]
-    fn a_cut_label_leaves_the_last_cell_to_the_ellipsis() {
-        // FR-TAB-8: "…" overlapped the last character shown.
-        assert_eq!(fit_label(12, 5), (4, true));
-        assert_eq!(fit_label(5, 5), (5, false));
-        assert_eq!(fit_label(3, 0), (0, true));
-    }
-
-    #[test]
-    fn active_tab_stays_visible() {
-        // FR-TAB-8: 50 tabs in 120 columns.
-        let (first, w) = tab_strip(50, 49, 120);
-        assert_eq!(w, 12);
-        assert!(first + 120 / w > 49 && first <= 49);
-        assert_eq!(tab_strip(3, 0, 120), (0, 32));
-        assert_eq!(tab_strip(50, 0, 120).0, 0);
-    }
-
-    #[test]
-    fn tab_bar_fits_even_at_huge_fonts() {
-        // Review: fewer than 12 columns showed no tab at all.
-        assert_eq!(tab_strip(3, 2, 8), (2, 8));
-        assert_eq!(tab_strip(1, 0, 5), (0, 5));
     }
 
     #[test]

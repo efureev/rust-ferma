@@ -9,6 +9,16 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- **The tab bar is the title bar** (ADR-0020): one bar of 38 points with the window buttons in it, the tabs in the
+  system font (centred, ⌘1…⌘9, the one in front in the terminal's colour), a button of all sessions of every window,
+  "+" with a menu (New Tab, New Window), the chip of background sessions as a pill, "+N" for tabs that do not fit. About
+  a row more for the terminal. A tab in the back marks a command that failed (▲) or a long one that ended (✓) until it
+  is shown. The bar is layers of its own drawn off the main thread: a change of tabs or a hover draws no frame. A double
+  click on the empty bar now does what System Settings say of a title bar (zoom or minimize) instead of opening a tab:
+  "+" does that.
+
 ## [0.1.13] — 2026-12-10
 
 ### Changed

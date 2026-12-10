@@ -7,6 +7,7 @@ mod boxes;
 mod font;
 pub mod notice;
 pub mod png;
+pub mod tabbar;
 
 use std::collections::HashMap;
 use std::ptr::NonNull;

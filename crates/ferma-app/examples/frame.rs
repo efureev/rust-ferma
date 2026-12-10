@@ -1,11 +1,11 @@
 //! Renders a recorded byte stream as the window would show it:
 //! cargo run -p ferma-app --example frame -- <recording> <out.png> [COLSxROWS]
 //! FERMA_FRAME_FIND=<query>: with the find bar open (FR-HIS-6), its first match current.
-use ferma_app::draw::{Frame, Layout, SelectMode, Selection, Tab, draw};
+use ferma_app::draw::{Frame, Layout, SelectMode, Selection, draw};
 // FERMA_FRAME_FIND uses ferma_app::find and ferma_core::find by path.
 use ferma_app::theme::Theme;
 use ferma_core::{Config, NoScrollback, Terminal};
-use ferma_proto::{FrameReader, Mirror, Msg, Status, TableMark, ViewInfo, encode_screen};
+use ferma_proto::{FrameReader, Mirror, Msg, TableMark, ViewInfo, encode_screen};
 use ferma_render::{Renderer, png};
 
 fn main() {
@@ -35,12 +35,6 @@ fn main() {
     let width = cols as f32 * cell.0 + 2.0 * probe.pad;
     let height = rows as f32 * cell.1 + probe.bar_h + 2.0 * probe.pad;
     let layout = Layout::new(width, height, cell, scale);
-    let tabs = vec![
-        Tab { id: 1, title: "vim — grid.rs".into(), status: Status::Working, ..Tab::default() },
-        Tab { id: 2, title: "claude".into(), status: Status::Waiting, attention: true, ..Tab::default() },
-        Tab { id: 3, title: "~/projects — zsh".into(), status: Status::Idle, activity: true, ..Tab::default() },
-        Tab { id: 4, title: "cargo test".into(), status: Status::Exited, exit_code: 101, ..Tab::default() },
-    ];
     let sel = Selection {
         anchor: (mirror.abs_row(2), 4),
         head: (mirror.abs_row(3), 20),
@@ -65,17 +59,11 @@ fn main() {
         mirror: &mirror,
         theme: &theme,
         layout,
-        tabs: &tabs,
-        active: 1,
-        hover_tab: Some(3),
         selection: if query.is_some() { None } else { Some(sel) },
         focused: true,
         cursor_on: true,
         marked: "",
-        renaming: None,
         link: None,
-        flash: &[],
-        chip_cells: 0,
         find: query.as_deref().map(|q| ferma_app::draw::FindBar {
             text: q,
             marked: "",
@@ -84,7 +72,7 @@ fn main() {
             spans: &spans,
         }),
     };
-    draw(&mut r, &frame, &mut Vec::new());
+    draw(&mut r, &frame);
     let rgba = r.render_to_rgba().unwrap();
     std::fs::write(&args[2], png::encode_rgba(width as usize, height as usize, &rgba)).unwrap();
     println!("{}x{} px, grid {}x{}", width, height, layout.cols, layout.rows);

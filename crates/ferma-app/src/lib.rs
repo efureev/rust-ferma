@@ -9,4 +9,5 @@ pub mod links;
 pub mod platform;
 pub mod state;
 pub mod status;
+pub mod tabbar;
 pub mod theme;

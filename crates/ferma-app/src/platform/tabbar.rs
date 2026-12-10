@@ -1,0 +1,481 @@
+//! The tab bar in the title bar (ADR-0020): layers of their own over the Metal layer. Their
+//! grounds are layer colours (a hover changes a colour, nothing is drawn); their pictures
+//! (a tab's mark, title and number, the icons, the chip) are drawn off the main thread in one
+//! batch and put in place when they come back. No frame of the terminal draws the bar.
+
+use objc2::rc::Retained;
+use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGColor, CGImage};
+use objc2_quartz_core::{CALayer, CATransaction};
+
+use ferma_render::Rgba;
+use ferma_render::tabbar::{BarIcon, TAB_CLOSE, TAB_PAD_RIGHT, TabSpec};
+
+use crate::tabbar::{BAR, BUTTON, Geometry, MENU, Span};
+
+/// What the pointer is over in the bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Sessions,
+    Plus,
+    Menu,
+    Overflow,
+    Chip,
+    /// A tab, by its place in the whole list, and its close button.
+    Tab(usize),
+    Close(usize),
+    /// The empty bar: it drags the window.
+    Empty,
+}
+
+/// The bar's colours, from the theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Colors {
+    pub bar: Rgba,
+    /// The tab in front: the terminal's ground, so the two are one.
+    pub active: Rgba,
+    pub hover: Rgba,
+    pub separator: Rgba,
+    pub rule: Rgba,
+    pub accent: Rgba,
+    pub flash: Rgba,
+    pub icon: Rgba,
+    pub pill: Rgba,
+}
+
+/// A tab as the bar shows it; the spec's size is the bar's to set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabView {
+    pub index: usize,
+    pub spec: TabSpec,
+    pub active: bool,
+    pub flash: bool,
+    pub hover: bool,
+}
+
+/// What the bar shows now.
+pub struct State<'a> {
+    pub geo: &'a Geometry,
+    pub tabs: Vec<TabView>,
+    pub colors: Colors,
+    pub scale: f64,
+    pub width: f64,
+    /// The chip's runs of text and their colours.
+    pub chip: Option<Vec<(String, Rgba)>>,
+    pub hover: Option<Part>,
+}
+
+/// Which icon or pill layer a picture is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    Sessions,
+    Plus,
+    Menu,
+    Overflow,
+    Chip,
+    /// The close button of every tab.
+    Close,
+}
+
+/// A picture to draw off the main thread, for a place in the bar.
+pub enum Job {
+    Tab(usize, u64, TabSpec),
+    Icon(Which, u64, BarIcon, Rgba, f64, f64),
+    Pill(Which, u64, Vec<(String, Rgba)>, Rgba, f64, f64),
+}
+
+/// A picture back from its thread.
+pub enum Drawn {
+    Tab(usize, u64, Option<CFRetained<CGImage>>),
+    Picture(Which, u64, Option<CFRetained<CGImage>>, f64),
+}
+
+/// Draws a batch of pictures: called on a thread of its own (Core Graphics and Core Text
+/// only).
+pub fn draw(jobs: Vec<Job>) -> Vec<Drawn> {
+    use ferma_render::tabbar::{icon_picture, pill_picture, tab_picture};
+    jobs.into_iter()
+        .map(|j| match j {
+            Job::Tab(slot, job, spec) => Drawn::Tab(slot, job, tab_picture(&spec)),
+            Job::Icon(w, job, icon, color, size, scale) => {
+                Drawn::Picture(w, job, icon_picture(icon, color, size, scale), size)
+            }
+            Job::Pill(w, job, runs, ground, h, scale) => match pill_picture(&runs, ground, h, scale) {
+                Some((image, width)) => Drawn::Picture(w, job, Some(image), width),
+                None => Drawn::Picture(w, job, None, 0.0),
+            },
+        })
+        .collect()
+}
+
+struct Slot {
+    ground: Retained<CALayer>,
+    label: Retained<CALayer>,
+    close: Retained<CALayer>,
+    accent: Retained<CALayer>,
+    separator: Retained<CALayer>,
+    spec: Option<TabSpec>,
+    job: u64,
+}
+
+/// An icon or a pill whose picture is drawn off the main thread.
+struct Picture {
+    which: Which,
+    ground: Retained<CALayer>,
+    layer: Retained<CALayer>,
+    key: String,
+    job: u64,
+    /// Its width in points once drawn (the chip's text decides it).
+    width: f64,
+    /// The width the key asks for was drawn.
+    drawn: bool,
+}
+
+pub struct Bar {
+    root: Retained<CALayer>,
+    rule: Retained<CALayer>,
+    slots: Vec<Slot>,
+    pictures: Vec<Picture>,
+    close_key: String,
+    close_job: u64,
+    close_image: Option<CFRetained<CGImage>>,
+    scale: f64,
+    jobs: u64,
+    flipped: bool,
+}
+
+fn color(c: Rgba) -> CFRetained<CGColor> {
+    let f = |v: u8| f64::from(v) / 255.0;
+    CGColor::new_srgb(f(c.0[0]), f(c.0[1]), f(c.0[2]), f(c.0[3]))
+}
+
+fn sublayer(parent: &CALayer) -> Retained<CALayer> {
+    let l = CALayer::new();
+    parent.addSublayer(&l);
+    l
+}
+
+fn set_image(l: &CALayer, image: Option<&CGImage>, scale: f64) {
+    // SAFETY: a CGImage is a Core Foundation object, toll-free an Objective-C object, which is
+    // what CALayer.contents takes.
+    let contents = image.map(|i| unsafe { &*(i as *const CGImage).cast::<objc2::runtime::AnyObject>() });
+    // SAFETY: contents accepts a CGImage or nothing.
+    unsafe { l.setContents(contents) };
+    l.setContentsScale(scale);
+}
+
+/// Layer changes without Core Animation's implicit animations.
+fn still(f: impl FnOnce()) {
+    CATransaction::begin();
+    CATransaction::setDisableActions(true);
+    f();
+    CATransaction::commit();
+}
+
+/// A change of colour that eases in, as AppKit's hovers do.
+fn soft(f: impl FnOnce()) {
+    CATransaction::begin();
+    CATransaction::setAnimationDuration(0.12);
+    f();
+    CATransaction::commit();
+}
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
+    CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
+}
+
+/// A frame in pixels from the view's top left (x, y, width, height), for the tests.
+pub type Pixels = (f32, f32, f32, f32);
+
+impl Bar {
+    /// The bar's layers, over `parent` (the view's Metal layer).
+    pub fn new(parent: &CALayer) -> Bar {
+        let root = CALayer::new();
+        root.setZPosition(2.0);
+        root.setMasksToBounds(true);
+        still(|| root.setHidden(true));
+        parent.addSublayer(&root);
+        let rule = sublayer(&root);
+        let pictures = [Which::Sessions, Which::Plus, Which::Menu, Which::Overflow, Which::Chip]
+            .into_iter()
+            .map(|which| {
+                let ground = sublayer(&root);
+                ground.setCornerRadius(if matches!(which, Which::Chip | Which::Overflow) { 12.0 } else { 7.0 });
+                let layer = sublayer(&ground);
+                // SAFETY: a constant of Core Animation.
+                layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
+                still(|| ground.setHidden(true));
+                Picture { which, ground, layer, key: String::new(), job: 0, width: 0.0, drawn: false }
+            })
+            .collect();
+        Bar {
+            root,
+            rule,
+            slots: Vec::new(),
+            pictures,
+            close_key: String::new(),
+            close_job: 0,
+            close_image: None,
+            scale: 1.0,
+            jobs: 0,
+            flipped: parent.isGeometryFlipped(),
+        }
+    }
+
+    fn picture(&self, w: Which) -> Option<&Picture> {
+        self.pictures.iter().find(|p| p.which == w)
+    }
+
+    /// The chip's width in points: as drawn when its text is the same, else a guess until
+    /// its picture comes (the bar is laid out again then).
+    pub fn chip_width(&self, runs: &[(String, Rgba)]) -> f64 {
+        let key = format!("{runs:?}");
+        match self.picture(Which::Chip) {
+            Some(p) if p.drawn && p.key.starts_with(&key) => p.width,
+            _ => {
+                let chars: usize = runs.iter().map(|r| r.0.chars().count()).sum();
+                (chars as f64 * 7.0 + 18.0 + 5.0 * runs.len().saturating_sub(1) as f64).ceil()
+            }
+        }
+    }
+
+    /// Puts the bar in its state; pictures that must change go to `spawn` (drawn off the main
+    /// thread, put in place by `drawn`). Nothing changes when nothing did.
+    pub fn sync(&mut self, s: &State<'_>, spawn: &mut dyn FnMut(Vec<Job>)) {
+        let mut jobs = Vec::new();
+        let c = s.colors;
+        self.scale = s.scale;
+        let parent = self.root.superlayer();
+        let flipped = parent.as_ref().is_some_and(|p| p.isGeometryFlipped());
+        self.flipped = flipped;
+        let parent_h = parent.as_ref().map_or(BAR, |p| p.bounds().size.height);
+        // A y from the top of the bar, as its layers place it.
+        let y = |top: f64, h: f64| if flipped { top } else { BAR - top - h };
+        let hair = 1.0 / s.scale.max(1.0);
+        still(|| {
+            self.root.setHidden(false);
+            self.root.setFrame(rect(0.0, if flipped { 0.0 } else { parent_h - BAR }, s.width, BAR));
+            self.root.setBackgroundColor(Some(&color(c.bar)));
+            self.rule.setFrame(rect(0.0, y(BAR - hair, hair), s.width, hair));
+            self.rule.setBackgroundColor(Some(&color(c.rule)));
+        });
+        // The close button's picture, one for every tab.
+        let close_key = format!("{:?}{}", c.icon, s.scale);
+        if self.close_key != close_key {
+            self.jobs += 1;
+            self.close_key = close_key;
+            self.close_job = self.jobs;
+            jobs.push(Job::Icon(Which::Close, self.jobs, BarIcon::Close, c.icon, TAB_CLOSE, s.scale));
+        }
+        while self.slots.len() < s.tabs.len() {
+            let ground = sublayer(&self.root);
+            let label = sublayer(&ground);
+            // SAFETY: a constant of Core Animation.
+            label.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
+            let close = sublayer(&ground);
+            close.setCornerRadius(4.0);
+            set_image(&close, self.close_image.as_deref(), s.scale);
+            let accent = sublayer(&ground);
+            let separator = sublayer(&ground);
+            self.slots.push(Slot { ground, label, close, accent, separator, spec: None, job: 0 });
+        }
+        for (i, slot) in self.slots.iter_mut().enumerate() {
+            let place = s.tabs.get(i).and_then(|t| s.geo.tabs.iter().find(|g| g.0 == t.index).map(|g| (t, g.1)));
+            let Some((t, (x0, x1))) = place else {
+                if !slot.ground.isHidden() {
+                    still(|| slot.ground.setHidden(true));
+                }
+                slot.spec = None;
+                continue;
+            };
+            let w = x1 - x0;
+            let ground = match () {
+                _ if t.flash => c.flash,
+                _ if t.active => c.active,
+                _ if t.hover => c.hover,
+                _ => c.bar,
+            };
+            let close_hover = s.hover == Some(Part::Close(t.index));
+            still(|| {
+                slot.ground.setHidden(false);
+                slot.ground.setFrame(rect(x0, 0.0, w, BAR));
+                slot.label.setFrame(rect(0.0, 0.0, w, BAR));
+                let cx = w - TAB_PAD_RIGHT - TAB_CLOSE;
+                slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), TAB_CLOSE, TAB_CLOSE));
+                slot.close.setHidden(!(t.active || t.hover) || t.spec.edit.is_some());
+                slot.accent.setFrame(rect(0.0, y(0.0, 2.0), w, 2.0));
+                slot.accent.setBackgroundColor(Some(&color(c.accent)));
+                slot.accent.setHidden(!t.active);
+                slot.separator.setFrame(rect(w - hair, 0.0, hair, BAR));
+                slot.separator.setBackgroundColor(Some(&color(c.separator)));
+            });
+            soft(|| {
+                slot.ground.setBackgroundColor(Some(&color(ground)));
+                slot.close.setBackgroundColor(close_hover.then(|| color(c.hover)).as_deref());
+            });
+            let spec = TabSpec { width: w, height: BAR, scale: s.scale, ..t.spec.clone() };
+            if slot.spec.as_ref() != Some(&spec) {
+                self.jobs += 1;
+                slot.job = self.jobs;
+                slot.spec = Some(spec.clone());
+                jobs.push(Job::Tab(i, self.jobs, spec));
+            }
+        }
+        // The buttons, the button of the tabs that do not fit, and the chip.
+        let overflow_runs = vec![(format!("+{}", s.geo.overflow.map_or(0, |o| o.1)), c.icon)];
+        let parts: [(Which, Option<Span>, Part); 5] = [
+            (Which::Sessions, s.geo.sessions, Part::Sessions),
+            (Which::Plus, Some(s.geo.plus), Part::Plus),
+            (Which::Menu, Some(s.geo.menu), Part::Menu),
+            (Which::Overflow, s.geo.overflow.map(|o| o.0), Part::Overflow),
+            (Which::Chip, s.geo.chip, Part::Chip),
+        ];
+        for (which, span, part) in parts {
+            let Some(p) = self.pictures.iter_mut().find(|p| p.which == which) else { continue };
+            let Some((x0, x1)) = span else {
+                if !p.ground.isHidden() {
+                    still(|| p.ground.setHidden(true));
+                }
+                continue;
+            };
+            let (h, key, job) = match which {
+                Which::Chip | Which::Overflow => {
+                    let runs =
+                        if which == Which::Chip { s.chip.clone().unwrap_or_default() } else { overflow_runs.clone() };
+                    let ground = if which == Which::Chip { c.pill } else { Rgba([0, 0, 0, 0]) };
+                    let key = format!("{runs:?}{ground:?}{}", s.scale);
+                    (24.0, key, Job::Pill(which, 0, runs, ground, 24.0, s.scale))
+                }
+                _ => {
+                    let (icon, size) = match which {
+                        Which::Sessions => (BarIcon::Sessions, BUTTON),
+                        Which::Plus => (BarIcon::Plus, BUTTON),
+                        _ => (BarIcon::Chevron, MENU),
+                    };
+                    let key = format!("{icon:?}{:?}{}", c.icon, s.scale);
+                    (
+                        if which == Which::Menu { BUTTON } else { size },
+                        key,
+                        Job::Icon(which, 0, icon, c.icon, size, s.scale),
+                    )
+                }
+            };
+            let w = x1 - x0;
+            let hovered = s.hover == Some(part) && which != Which::Chip;
+            still(|| {
+                p.ground.setHidden(false);
+                p.ground.setFrame(rect(x0, y((BAR - h) / 2.0, h), w, h));
+                p.layer.setFrame(rect(0.0, 0.0, w, h));
+            });
+            soft(|| p.ground.setBackgroundColor(hovered.then(|| color(c.hover)).as_deref()));
+            if p.key != key {
+                self.jobs += 1;
+                p.key = key;
+                p.job = self.jobs;
+                p.drawn = false;
+                jobs.push(match job {
+                    Job::Pill(w, _, r, g, h, sc) => Job::Pill(w, self.jobs, r, g, h, sc),
+                    Job::Icon(w, _, i, col, size, sc) => Job::Icon(w, self.jobs, i, col, size, sc),
+                    j => j,
+                });
+            }
+        }
+        if !jobs.is_empty() {
+            spawn(jobs);
+        }
+    }
+
+    /// Pictures came back: each goes in place if it is still the one wanted. True when the
+    /// chip's width changed (the bar is laid out again).
+    pub fn drawn(&mut self, done: Vec<Drawn>) -> bool {
+        let mut relayout = false;
+        let scale = self.scale;
+        for d in done {
+            match d {
+                Drawn::Tab(i, job, image) => {
+                    if let Some(slot) = self.slots.get(i).filter(|s| s.job == job) {
+                        still(|| set_image(&slot.label, image.as_deref(), scale));
+                    }
+                }
+                Drawn::Picture(Which::Close, job, image, _) => {
+                    if job == self.close_job {
+                        for slot in &self.slots {
+                            still(|| set_image(&slot.close, image.as_deref(), scale));
+                        }
+                        self.close_image = image;
+                    }
+                }
+                Drawn::Picture(which, job, image, width) => {
+                    if let Some(p) = self.pictures.iter_mut().find(|p| p.which == which && p.job == job) {
+                        still(|| set_image(&p.layer, image.as_deref(), scale));
+                        if which == Which::Chip && (p.width - width).abs() > 0.5 {
+                            relayout = true;
+                        }
+                        p.width = width;
+                        p.drawn = true;
+                    }
+                }
+            }
+        }
+        relayout
+    }
+
+    /// For the tests: a layer's frame in pixels from the top left of the view.
+    fn pixels(&self, l: &CALayer, scale: f64) -> Option<Pixels> {
+        if l.isHidden() {
+            return None;
+        }
+        let parent = self.root.superlayer()?;
+        let r = l.convertRect_toLayer(l.bounds(), Some(&parent));
+        let h = parent.bounds().size.height;
+        let y = if parent.isGeometryFlipped() { r.origin.y } else { h - r.origin.y - r.size.height };
+        Some((
+            (r.origin.x * scale) as f32,
+            (y * scale) as f32,
+            (r.size.width * scale) as f32,
+            (r.size.height * scale) as f32,
+        ))
+    }
+
+    /// For the tests: where the chip's layer is, and which picture it holds (its address).
+    pub fn chip_frame(&self, scale: f64) -> (Option<Pixels>, usize) {
+        let Some(p) = self.picture(Which::Chip) else { return (None, 0) };
+        let frame = if p.ground.isHidden() { None } else { self.pixels(&p.layer, scale) };
+        // SAFETY: only the address of the contents object is read, to compare it.
+        let picture = unsafe { p.layer.contents() }.map_or(0, |c| (&*c as *const objc2::runtime::AnyObject) as usize);
+        (frame, picture)
+    }
+
+    /// For the tests: the bar's frame, and how many tabs have their picture in place.
+    pub fn frame(&self, scale: f64) -> (Option<Pixels>, usize) {
+        // SAFETY: only whether there are contents is read.
+        let drawn =
+            self.slots.iter().filter(|s| !s.ground.isHidden() && unsafe { s.label.contents() }.is_some()).count();
+        (self.pixels(&self.root, scale), drawn)
+    }
+
+    /// For the tests: the ground colour of each shown tab, left to right, and whether its close
+    /// button shows.
+    pub fn tab_grounds(&self) -> Vec<([u8; 4], bool)> {
+        self.slots
+            .iter()
+            .filter(|s| !s.ground.isHidden())
+            .map(|s| {
+                let c = s.ground.backgroundColor();
+                let comps = c.as_deref().map_or([0.0; 4], |c| {
+                    let n = CGColor::number_of_components(Some(c));
+                    let p = CGColor::components(Some(c));
+                    let mut out = [0.0, 0.0, 0.0, 1.0];
+                    if !p.is_null() {
+                        for (k, o) in out.iter_mut().enumerate().take(n.min(4)) {
+                            // SAFETY: `n` components are there.
+                            *o = unsafe { *p.add(k) };
+                        }
+                    }
+                    out
+                });
+                (comps.map(|v| (v * 255.0).round() as u8), !s.close.isHidden())
+            })
+            .collect()
+    }
+}

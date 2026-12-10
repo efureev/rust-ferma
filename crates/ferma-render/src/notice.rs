@@ -86,7 +86,7 @@ fn fonts() -> Option<Fonts> {
 }
 
 /// `text` in `font`, its colour taken from the context (set before drawing).
-fn attributed(text: &str, font: &CTFont) -> Option<CFRetained<CFAttributedString>> {
+pub(crate) fn attributed(text: &str, font: &CTFont) -> Option<CFRetained<CFAttributedString>> {
     let string = CFString::from_str(text);
     // SAFETY: static CoreText keys; the values are the CF objects the keys document.
     unsafe {
@@ -143,29 +143,29 @@ fn lines(text: &str, font: &CTFont, width: f64, max: usize) -> Vec<CFRetained<CT
     out
 }
 
-fn width_of(line: &CTLine) -> f64 {
+pub(crate) fn width_of(line: &CTLine) -> f64 {
     // SAFETY: a valid line; null pointers ask for no metrics.
     unsafe { line.typographic_bounds(std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) }
 }
 
-fn rounded(rect: CGRect, r: f64) -> CFRetained<CGPath> {
+pub(crate) fn rounded(rect: CGRect, r: f64) -> CFRetained<CGPath> {
     // SAFETY: no transform; the radius is under half of either side.
     unsafe {
         CGPath::with_rounded_rect(rect, r.min(rect.size.width / 2.0), r.min(rect.size.height / 2.0), std::ptr::null())
     }
 }
 
-fn fill(ctx: &CGContext, path: &CGPath, c: [f64; 4]) {
+pub(crate) fn fill(ctx: &CGContext, path: &CGPath, c: [f64; 4]) {
     CGContext::add_path(Some(ctx), Some(path));
     CGContext::set_rgb_fill_color(Some(ctx), c[0], c[1], c[2], c[3]);
     CGContext::fill_path(Some(ctx));
 }
 
-fn rgb(c: Rgba, alpha: f64) -> [f64; 4] {
+pub(crate) fn rgb(c: Rgba, alpha: f64) -> [f64; 4] {
     [f64::from(c.0[0]) / 255.0, f64::from(c.0[1]) / 255.0, f64::from(c.0[2]) / 255.0, alpha]
 }
 
-fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
+pub(crate) fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
     CGRect::new(CGPoint::new(x, y), CGSize::new(w, h))
 }
 
@@ -299,7 +299,7 @@ fn contrast(a: Rgba, b: Rgba) -> f64 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-fn stroke(c: &CGContext, points: &[(f64, f64)], color: [f64; 4], width: f64) {
+pub(crate) fn stroke(c: &CGContext, points: &[(f64, f64)], color: [f64; 4], width: f64) {
     CGContext::begin_path(Some(c));
     for (i, &(x, y)) in points.iter().enumerate() {
         if i == 0 {

@@ -112,6 +112,11 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Click a tab | Go to it |
 | Drag a tab | Reorder |
 | Double click a tab | Rename: Enter keeps, Esc cancels, an empty name brings back the old one |
-| Double click an empty place | New tab |
+| Click + | New tab |
+| Click the chevron beside + | New Tab, New Window |
+| Click the button of all sessions (left of the tabs) | Every session of every window; a choice shows it |
+| Click +N (tabs that do not fit) | The window's tabs; a choice shows it |
+| Drag the empty bar | Move the window |
+| Double click the empty bar | What System Settings say of a title bar: zoom, minimize or nothing |
 | ✕ on a tab | Close |
 | Click the "… in background" chip | The sessions of hidden windows; Open Here moves a session to this window |

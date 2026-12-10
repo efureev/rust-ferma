@@ -9,6 +9,7 @@ pub mod notify;
 pub mod overview;
 pub mod settings;
 pub mod start;
+mod tabbar;
 #[cfg(feature = "appkit-tests")]
 pub mod testing;
 pub mod timing;

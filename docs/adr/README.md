@@ -26,3 +26,4 @@ is not deleted: its status is changed and a link to the new one is added.
 | [0017](0017-history-search.md) | History search in fermad, a find bar in the frame |
 | [0018](0018-session-line.md) | The session line: text on layers of its own, news from the shell's marks |
 | [0019](0019-notices.md) | Messages as cards on layers of their own, drawn off the main thread |
+| [0020](0020-tab-bar-title-bar.md) | The tab bar in the title bar: layers of their own, drawn off the main thread |

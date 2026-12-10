@@ -11,7 +11,8 @@ use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
     NSBackingStoreType, NSBeep, NSCursor, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeFileURL,
-    NSPasteboardTypeString, NSView, NSWindow, NSWindowOcclusionState, NSWindowStyleMask, NSWindowTabbingMode,
+    NSPasteboardTypeString, NSView, NSWindow, NSWindowButton, NSWindowOcclusionState, NSWindowStyleMask,
+    NSWindowTabbingMode, NSWindowTitleVisibility,
 };
 use objc2_core_foundation::CGSize;
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString};
@@ -97,6 +98,15 @@ pub struct Seen {
     pub grid: (f32, f32),
     pub cell: (f32, f32),
     pub bar_h: f32,
+    /// ADR-0020: the bar's layer (pixels from the view's top left) and how many tabs have
+    /// their picture; the centres of its buttons by name; each shown tab's ground colour and
+    /// whether its close button shows; the window's close button, as AppKit places it.
+    pub bar_layer: Option<(f32, f32, f32, f32)>,
+    pub bar_drawn: usize,
+    pub bar_buttons: Vec<(&'static str, f32, f32)>,
+    pub tab_grounds: Vec<([u8; 4], bool)>,
+    pub tab_marks: Vec<&'static str>,
+    pub lights: Option<(f32, f32, f32, f32)>,
     /// Tabs in the bar: id, left and right edge, left edge of the close button (pixels).
     pub bar: Vec<(u32, f32, f32, f32)>,
     /// A tab is being renamed (FR-TAB-6).
@@ -191,6 +201,12 @@ pub fn seen() -> Vec<Seen> {
                     cell: (a.layout.cell_w, a.layout.cell_h),
                     bar_h: a.layout.bar_h,
                     bar: a.hits.iter().map(|h| (h.id, h.x0, h.x1, h.close_x0)).collect(),
+                    bar_layer: a.bar.as_ref().and_then(|b| b.frame(f64::from(a.scale())).0),
+                    bar_drawn: a.bar.as_ref().map_or(0, |b| b.frame(f64::from(a.scale())).1),
+                    bar_buttons: a.bar_buttons(),
+                    tab_grounds: a.bar.as_ref().map_or_else(Vec::new, |b| b.tab_grounds()),
+                    tab_marks: a.tab_marks.clone(),
+                    lights: a.lights_frame(),
                     renaming: a.renaming.as_ref().map(|r| r.id),
                     drawable: a.layer.as_ref().map_or((0.0, 0.0), |l| {
                         let s = l.drawableSize();
@@ -203,19 +219,9 @@ pub fn seen() -> Vec<Seen> {
                     flashing: a.bell_flash.clone(),
                     frames: a.frames,
                     link: a.hover_link.as_ref().map(|h| (h.target.to_string(), (h.from, h.to))),
-                    chip_ground: a.chip_key.as_ref().map(|k| k.colors.0.0),
-                    chip_layer: a.chip_layer.as_ref().filter(|l| !l.isHidden()).map(|l| {
-                        let f = l.frame();
-                        let s = f64::from(a.scale());
-                        let (x, y, w, h) = (f.origin.x * s, f.origin.y * s, f.size.width * s, f.size.height * s);
-                        (x as f32, y as f32, w as f32, h as f32)
-                    }),
-                    // SAFETY: only the address of the contents object is read, to compare it.
-                    chip_picture: a
-                        .chip_layer
-                        .as_ref()
-                        .and_then(|l| unsafe { l.contents() })
-                        .map_or(0, |c| (&*c as *const objc2::runtime::AnyObject) as usize),
+                    chip_ground: a.chip.as_ref().map(|_| bar_colors(&a.theme).pill.0),
+                    chip_layer: a.bar.as_ref().and_then(|b| b.chip_frame(f64::from(a.scale())).0),
+                    chip_picture: a.bar.as_ref().map_or(0, |b| b.chip_frame(f64::from(a.scale())).1),
                     line: (a.line_keys.iter().any(Option::is_some)).then(|| {
                         let text = |k: &Option<LineKey>| {
                             k.as_ref()
@@ -248,9 +254,9 @@ pub fn seen() -> Vec<Seen> {
                             })
                         })
                     }),
-                    chip: a.chip.as_ref().map(|c| {
-                        let (x0, x1) = draw::chip_span(&a.layout, c);
-                        (format!("{} {}", c.mark, c.text), x0, x1)
+                    chip: a.chip.as_ref().zip(a.bar_geo.chip).map(|(c, (x0, x1))| {
+                        let s = a.scale();
+                        (format!("{} {}", c.mark, c.text), x0 as f32 * s, x1 as f32 * s)
                     }),
                     offset: s.mirror.offset,
                     marks: (0..s.mirror.rows)
@@ -639,15 +645,6 @@ struct LineKey {
     font_size: u32,
 }
 
-#[derive(Clone, PartialEq)]
-struct ChipKey {
-    chip: draw::Chip,
-    size: (usize, usize),
-    colors: (ferma_render::Rgba, ferma_render::Rgba),
-    font: String,
-    font_size: u32,
-}
-
 /// After a change of tabs, statuses or windows: the Dock badge counts waiting tabs of every
 /// window (FR-AG-6); shown windows tell in their chip what goes on in hidden ones
 /// (FR-TAB-13); the menu bar item counts what works or waits (FR-AG-9).
@@ -738,13 +735,53 @@ pub fn show_background() {
 /// Where the chip's menu opens: under the chip, in the window's view.
 pub fn chip_anchor(wid: usize) -> Option<(Retained<NSView>, NSPoint)> {
     with_window(wid, |a| {
-        let c = a.chip.as_ref()?;
-        let (x0, _) = draw::chip_span(&a.layout, c);
-        let s = a.scale();
+        a.chip.as_ref()?;
+        let (x0, _) = a.bar_geo.chip?;
         let view: Retained<NSView> = Retained::into_super(a.view.clone()?);
-        Some((view, NSPoint::new(f64::from(x0 / s), f64::from(a.layout.bar_h / s))))
+        Some((view, NSPoint::new(x0, crate::tabbar::BAR)))
     })
     .flatten()
+}
+
+/// ADR-0020: where a menu of the bar opens: under its button (`sessions`, `menu` — beside
+/// "+" — or `overflow`).
+pub fn bar_anchor(wid: usize, part: &str) -> Option<(Retained<NSView>, NSPoint)> {
+    with_window(wid, |a| {
+        let g = &a.bar_geo;
+        let x0 = match part {
+            "sessions" => g.sessions?.0,
+            "menu" => g.plus.0,
+            _ => g.overflow?.0.0,
+        };
+        let view: Retained<NSView> = Retained::into_super(a.view.clone()?);
+        Some((view, NSPoint::new(x0, crate::tabbar::BAR)))
+    })
+    .flatten()
+}
+
+/// ADR-0020: every session of every window, for the bar's button of all sessions; each with
+/// the number of its window (1 for this one).
+pub fn all_tabs(wid: usize) -> Vec<(bool, super::overview::Item)> {
+    APPS.with(|c| {
+        let Ok(apps) = c.try_borrow() else { return Vec::new() };
+        let mut out: Vec<(bool, super::overview::Item)> = Vec::new();
+        for a in apps.iter().flatten().filter(|a| a.connected || a.reconnecting) {
+            out.extend(a.items().into_iter().map(|i| (a.wid == wid, i)));
+        }
+        // This window's first.
+        out.sort_by_key(|(here, _)| !*here);
+        out
+    })
+}
+
+/// ADR-0020: the tabs of window `wid`, for the button of those that do not fit.
+pub fn window_tabs(wid: usize) -> Vec<super::overview::Item> {
+    with_window(wid, |a| a.items()).unwrap_or_default()
+}
+
+/// A new tab in window `wid` (the menu beside "+").
+pub fn new_tab_in(wid: usize) {
+    later_window(wid, |a| a.new_tab());
 }
 
 enum EndChoice {
@@ -857,9 +894,17 @@ pub struct App {
     /// FR-VT-11, NFR-IDLE-2: while the cursor blinks it is this layer over the Metal frame,
     /// and a blink only hides or shows it: no frame is drawn.
     cursor_layer: Option<Retained<objc2_quartz_core::CALayer>>,
-    /// FR-TAB-13: the chip, a layer of its own over the tab bar, and what its picture shows.
-    chip_layer: Option<Retained<objc2_quartz_core::CALayer>>,
-    chip_key: Option<ChipKey>,
+    /// ADR-0020: the tab bar in the title bar, layers of their own; where its parts are, what
+    /// the pointer is over, what was shown last (nothing is done when nothing changed), the
+    /// news of tabs in the back, and a press that drags the window (done by the view, outside
+    /// the app's borrow).
+    bar: Option<super::tabbar::Bar>,
+    bar_geo: crate::tabbar::Geometry,
+    bar_hover: Option<super::tabbar::Part>,
+    bar_seen: Option<u64>,
+    tab_watch: crate::tabbar::Watch,
+    tab_marks: Vec<&'static str>,
+    pub drag_window: bool,
     /// FR-WIN-6: the session line's two sides, layers of their own over its ground in the
     /// frame; a picture is made again only when its text changes (ADR-0018).
     line_left: Option<Retained<objc2_quartz_core::CALayer>>,
@@ -899,8 +944,6 @@ pub struct App {
     hover_tab: Option<u32>,
     /// FR-TAB-13: what goes on in hidden windows, and its chip in the bar.
     bg_counts: (usize, usize, usize, usize),
-    /// What the tab bar showed in the last tab list (bar_hash).
-    bar_hash: u64,
     /// A connection to fermad is being sought (`reconnect`).
     reconnecting: bool,
     chip: Option<draw::Chip>,
@@ -1009,8 +1052,13 @@ impl App {
             last_frame: Instant::now(),
             rest_scheduled: false,
             cursor_layer: None,
-            chip_layer: None,
-            chip_key: None,
+            bar: None,
+            bar_geo: crate::tabbar::Geometry::default(),
+            bar_hover: None,
+            bar_seen: None,
+            tab_watch: crate::tabbar::Watch::default(),
+            tab_marks: Vec::new(),
+            drag_window: false,
             line_left: None,
             line_right: None,
             line_keys: [None, None],
@@ -1039,7 +1087,6 @@ impl App {
             hits: Vec::new(),
             hover_tab: None,
             bg_counts: (0, 0, 0, 0),
-            bar_hash: 0,
             reconnecting: false,
             chip: None,
             bell_flash: Vec::new(),
@@ -1213,10 +1260,12 @@ impl App {
 
     pub fn open_window(&mut self) {
         let mtm = self.mtm;
+        // ADR-0020: the content goes under the title bar; the tab bar takes its place.
         let style = NSWindowStyleMask::Titled
             | NSWindowStyleMask::Closable
             | NSWindowStyleMask::Miniaturizable
-            | NSWindowStyleMask::Resizable;
+            | NSWindowStyleMask::Resizable
+            | NSWindowStyleMask::FullSizeContentView;
         // The first window starts where it was left (NFR-PERF-8): made at another size,
         // it is laid out twice, once more when the autosaved frame is applied below.
         let saved = if self.cascade_from.is_none() { saved_frame(MAIN_FRAME) } else { None };
@@ -1236,6 +1285,9 @@ impl App {
             w
         };
         window.setTitle(&NSString::from_str("Ferma"));
+        // The title is not shown but kept: Mission Control, the Window menu and the Dock use it.
+        window.setTitlebarAppearsTransparent(true);
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTabbingMode(NSWindowTabbingMode::Disallowed);
         window.setContentMinSize(NSSize::new(320.0, 160.0));
         let view = FermaView::new(mtm, rect, self.wid);
@@ -1248,13 +1300,9 @@ impl App {
         cursor.setZPosition(1.0);
         layer.addSublayer(&cursor);
         self.cursor_layer = Some(cursor);
-        // FR-TAB-13: the chip goes on its own layer, its round ends in its picture: a change
-        // of it draws no frame.
-        let chip = objc2_quartz_core::CALayer::new();
-        chip.setHidden(true);
-        chip.setZPosition(1.0);
-        layer.addSublayer(&chip);
-        self.chip_layer = Some(chip);
+        // ADR-0020: the tab bar (and the chip of FR-TAB-13 in it): layers of their own, a change
+        // of them draws no frame.
+        self.bar = Some(super::tabbar::Bar::new(&layer));
         // FR-WIN-6: the session line's sides.
         let sides = [objc2_quartz_core::CALayer::new(), objc2_quartz_core::CALayer::new()];
         for s in &sides {
@@ -1296,6 +1344,7 @@ impl App {
             self.timing.screen = Some(if first { "first_screen" } else { "window_screen" });
         }
         self.show_window();
+        self.place_window_buttons();
         timing::mark(if self.wid == 0 { "window_shown" } else { "new_window_shown" });
         // FR-UPD-1: an offer or an install made before this window opened shows here too.
         super::update::greet(self);
@@ -1355,6 +1404,7 @@ impl App {
         if self.notices.any() {
             self.notices_sync();
         }
+        self.bar_sync();
     }
 
     /// Tells fermad the grid size of the active session: when the window size
@@ -1382,9 +1432,9 @@ impl App {
     pub fn resized(&mut self) {
         self.update_layout();
         self.sync_size();
-        // The chip's long text needs room: a narrow bar gets the number alone; its layer
-        // moves with the right edge. One frame either way.
-        let _ = self.update_chip();
+        // The chip's long text needs room: a narrow bar gets the number alone.
+        self.update_chip();
+        self.place_window_buttons();
         self.redraw(false);
     }
 
@@ -1426,6 +1476,28 @@ impl App {
     pub fn say(&mut self, b: Banner) {
         self.banners.say(b);
         self.notices_sync();
+    }
+
+    /// For the AppKit tests: the whole window as AppKit draws it (its title bar's buttons
+    /// too; the Metal frame and its layers are not in it), as a PNG at `path`.
+    #[cfg(feature = "appkit-tests")]
+    pub fn window_png(&self, path: &str) {
+        let Some(w) = &self.window else { return };
+        // SAFETY: the window's frame view, read on the main thread while the window lives.
+        let Some(frame_view) = (unsafe { w.contentView().and_then(|v| v.superview()) }) else { return };
+        let bounds = frame_view.bounds();
+        let Some(rep) = frame_view.bitmapImageRepForCachingDisplayInRect(bounds) else { return };
+        frame_view.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        // SAFETY: an empty dictionary of properties is allowed.
+        let data = unsafe {
+            rep.representationUsingType_properties(
+                objc2_app_kit::NSBitmapImageFileType::PNG,
+                &objc2_foundation::NSDictionary::new(),
+            )
+        };
+        if let Some(d) = data {
+            let _ = std::fs::write(path, d.to_vec());
+        }
     }
 
     /// For the AppKit tests: a message taken back, as the window would.
@@ -1500,6 +1572,8 @@ impl App {
         if self.notices.seen() != Some(self.banners.version()) {
             self.notices_sync();
         }
+        // ADR-0020: the tab bar follows the tabs; nothing is done when they are as before.
+        self.bar_sync();
         // A covered window draws nothing (NFR-IDLE-3); a debug snapshot draws anyway.
         let debug = std::env::var_os("FERMA_DEBUG_SNAPSHOT").is_some();
         if !self.window_shown || (!self.visible && !debug) {
@@ -1539,17 +1613,11 @@ impl App {
             mirror: &s.mirror,
             theme: &self.theme,
             layout: self.layout,
-            tabs: &s.tabs,
-            active: s.active,
-            hover_tab: self.hover_tab,
             selection: self.selection,
             focused: self.focused && !in_bar,
             cursor_on: !layered && !self.blink_off,
             marked: if in_bar { "" } else { &self.marked },
-            renaming: self.renaming.as_ref().map(|e| (e.id, e.text.as_str(), e.selected)),
             link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
-            flash: &self.bell_flash,
-            chip_cells: self.chip.as_ref().map_or(0, |c| c.cells() + 1),
             find: self.find.as_ref().map(|f| draw::FindBar {
                 text: &f.text,
                 marked: find_marked,
@@ -1558,10 +1626,10 @@ impl App {
                 spans: &self.find_spans,
             }),
         };
-        draw::draw(&mut self.renderer, &frame, &mut self.hits);
+        draw::draw(&mut self.renderer, &frame);
         if self.renderer.take_atlas_reset() {
             // The glyph atlas started over mid-frame: draw it again with fresh places.
-            draw::draw(&mut self.renderer, &frame, &mut self.hits);
+            draw::draw(&mut self.renderer, &frame);
             self.renderer.take_atlas_reset();
         }
         let cursor = if layered { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
@@ -1734,11 +1802,9 @@ impl App {
         }
         if tabs_changed {
             self.tabs_changed();
-            // A tab list comes after a change anywhere (a status in another window): the
-            // bar is drawn again only when what it shows changed.
-            let h = self.bar_hash();
-            visual |= h != self.bar_hash;
-            self.bar_hash = h;
+            // ADR-0020: the bar is layers of its own: a change of tabs (a status, a title, in
+            // another window too) puts them right with no frame; nothing when it shows the same.
+            self.bar_sync();
         }
         if screen || tabs_changed {
             self.sync_size();
@@ -1767,19 +1833,6 @@ impl App {
         confirms
     }
 
-    /// What the tab bar shows, as one number: the tabs, their titles and marks, the
-    /// active one. Hashed in place, nothing allocated.
-    fn bar_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let s = self.shared.lock().unwrap();
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        s.active.hash(&mut h);
-        for t in &s.tabs {
-            (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention).hash(&mut h);
-        }
-        h.finish()
-    }
-
     fn tabs_changed(&mut self) {
         let (title, waiting, empty) = {
             let s = self.shared.lock().unwrap();
@@ -1790,6 +1843,8 @@ impl App {
         if let Some(w) = &self.window {
             w.setTitle(&NSString::from_str(if title.is_empty() { "Ferma" } else { &title }));
         }
+        // A new title lays the title bar out again: the window buttons go back to its centre.
+        self.place_window_buttons();
         let _ = waiting;
         later_global(set_badge);
         self.window_id = self.shared.lock().unwrap().window;
@@ -2110,7 +2165,7 @@ impl App {
                 123 | 124 => edit.deselect(),
                 _ => return KeyOutcome::Interpret,
             }
-            self.redraw(false);
+            self.bar_sync();
             return KeyOutcome::Handled;
         }
         // FR-HIS-6: typing goes into the find bar while it has the focus.
@@ -2233,7 +2288,7 @@ impl App {
     pub fn insert_text(&mut self, text: &str) {
         if let Some(edit) = &mut self.renaming {
             edit.insert(text);
-            self.redraw(false);
+            self.bar_sync();
             return;
         }
         if let Some(f) = self.find.as_ref().filter(|f| f.focused) {
@@ -2264,7 +2319,7 @@ impl App {
         if let Some(edit) = &mut self.renaming {
             if selector.starts_with("move") {
                 edit.deselect();
-                self.redraw(false);
+                self.bar_sync();
             }
             return;
         }
@@ -2515,8 +2570,8 @@ impl App {
             w.system_dark = dark;
             w.show_values(&self.config);
         }
-        // FR-TAB-13: the chip takes the colours of the new appearance; so does the line.
-        self.place_chip();
+        // ADR-0020: the bar takes the colours of the new appearance; so does the line.
+        self.bar_sync();
         self.place_line();
         self.redraw(false);
     }
@@ -2724,7 +2779,7 @@ impl App {
         // FR-TAB-13: the chip takes the colours of the new theme (with a new font, `font_step`
         // below makes it once at the new size).
         if !font {
-            self.place_chip();
+            self.bar_sync();
             self.place_line();
         }
         // FR-AG-9: the menu bar item follows its setting.
@@ -2822,7 +2877,7 @@ impl App {
         }
         // The layers over the frame: the blinking cursor, the chip (FR-TAB-13).
         if (self.cursor_key.is_some() && !self.blink_off)
-            || self.chip_key.is_some()
+            || self.bar.is_some()
             || self.line_keys.iter().any(Option::is_some)
             || self.notices.any()
         {
@@ -2917,27 +2972,221 @@ impl App {
             return;
         }
         self.bg_counts = counts;
-        if self.update_chip() {
-            self.redraw(false);
+        self.update_chip();
+    }
+
+    /// Makes the chip for the counts and the width (ADR-0020: a layer in the bar; no frame).
+    fn update_chip(&mut self) {
+        // About a character of the bar's font in 7 points: the long text when it takes at most a
+        // third of the bar.
+        let avail = (f64::from(self.layout.width) / f64::from(self.scale()) / 7.0) as usize;
+        let (n, waiting, working, done) = self.bg_counts;
+        let chip = draw::Chip::new(n, waiting, working, done, avail);
+        if chip != self.chip {
+            self.chip = chip;
+            self.bar_sync();
         }
     }
 
-    /// Makes the chip for the counts and the width; true when its width changed (the tabs
-    /// move: a frame is due).
-    fn update_chip(&mut self) -> bool {
-        let l = self.layout;
-        let avail = if l.cell_w > 0.0 { ((l.width - 2.0 * l.pad) / l.cell_w).max(0.0) as usize } else { 0 };
-        let (n, waiting, working, done) = self.bg_counts;
-        let chip = draw::Chip::new(n, waiting, working, done, avail);
-        // Only a change of its width moves the tabs and needs a frame (the caller draws it);
-        // the layer is placed first, so that frame (and a debug snapshot of it) shows it too.
-        let reflow = chip.as_ref().map(draw::Chip::cells) != self.chip.as_ref().map(draw::Chip::cells);
-        let changed = chip != self.chip;
-        self.chip = chip;
-        if changed || self.chip.is_some() {
-            self.place_chip();
+    // ---- the tab bar (ADR-0020) ----
+
+    /// The bar as the tabs, the pointer and the window are now: its layers are put in place and
+    /// its pictures asked for off the main thread. A hash of what it shows comes first: a frame
+    /// of output (most calls) finds it as before and does nothing more, nothing allocated.
+    fn bar_sync(&mut self) {
+        use std::hash::{Hash, Hasher};
+        if self.bar.is_none() {
+            return;
         }
-        reflow
+        let scale = f64::from(self.scale());
+        let width = f64::from(self.layout.width) / scale;
+        let lights = !self.window.as_ref().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen));
+        let shared = std::sync::Arc::clone(&self.shared);
+        let s = shared.lock().unwrap();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover.map(part_code))
+            .hash(&mut h);
+        for t in &s.tabs {
+            (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, &t.last).hash(&mut h);
+        }
+        self.renaming.as_ref().map(|r| (r.id, &r.text, r.selected)).hash(&mut h);
+        self.bell_flash.hash(&mut h);
+        self.chip.as_ref().map(|c| (&c.text, c.mark, c.waiting_from)).hash(&mut h);
+        let colors = bar_colors(&self.theme);
+        for c in [
+            colors.bar,
+            colors.active,
+            colors.hover,
+            colors.separator,
+            colors.rule,
+            colors.accent,
+            colors.flash,
+            colors.icon,
+            colors.pill,
+        ] {
+            c.0.hash(&mut h);
+        }
+        let key = h.finish();
+        if self.bar_seen == Some(key) {
+            return;
+        }
+        self.bar_seen = Some(key);
+        self.tab_watch.update(&s.tabs, s.active);
+        let t = &self.theme;
+        let kinds = t.notice_kinds;
+        let chip = self.chip.as_ref().map(|c| chip_runs(c, t));
+        let chip_w = chip.as_ref().zip(self.bar.as_ref()).map(|(r, b)| b.chip_width(r));
+        let active = s.tabs.iter().position(|x| x.id == s.active).unwrap_or(0);
+        let geo =
+            crate::tabbar::layout(crate::tabbar::Input { width, lights, tabs: s.tabs.len(), active, chip: chip_w });
+        let px = |v: f64| (v * scale) as f32;
+        let close_w = ferma_render::tabbar::TAB_PAD_RIGHT + ferma_render::tabbar::TAB_CLOSE + 2.0;
+        self.hits = geo
+            .tabs
+            .iter()
+            .filter_map(|&(i, (x0, x1))| {
+                let tab = s.tabs.get(i)?;
+                Some(TabHit { id: tab.id, index: i, x0: px(x0), x1: px(x1), close_x0: px(x1 - close_w) })
+            })
+            .collect();
+        let dim_number = crate::theme::mix(t.bar_dim, t.bar, 0.6);
+        let mut marks = Vec::with_capacity(geo.tabs.len());
+        let views: Vec<super::tabbar::TabView> = geo
+            .tabs
+            .iter()
+            .filter_map(|&(i, _)| {
+                let tab = s.tabs.get(i)?;
+                let is_active = tab.id == s.active;
+                let (mark, mark_color) =
+                    crate::tabbar::tab_mark(tab, self.tab_watch.news(tab.id), tab.attention && !is_active, &kinds);
+                marks.push(mark);
+                let edit = self.renaming.as_ref().filter(|r| r.id == tab.id).map(|r| ferma_render::tabbar::EditSpec {
+                    text: r.text.clone(),
+                    selected: r.selected,
+                    ground: t.background,
+                    border: kinds[Kind::Progress as usize],
+                    selection: t.selection,
+                });
+                Some(super::tabbar::TabView {
+                    index: i,
+                    active: is_active,
+                    flash: self.bell_flash.contains(&tab.id),
+                    hover: self.hover_tab == Some(tab.id),
+                    spec: ferma_render::tabbar::TabSpec {
+                        mark,
+                        mark_color,
+                        title: tab.title.clone(),
+                        title_color: if is_active || tab.activity { t.bar_text } else { t.bar_dim },
+                        number: (i < 9).then_some(i + 1),
+                        number_color: dim_number,
+                        strong: is_active,
+                        edit,
+                        width: 0.0,
+                        height: crate::tabbar::BAR,
+                        scale,
+                    },
+                })
+            })
+            .collect();
+        drop(s);
+        self.tab_marks = marks;
+        let state = super::tabbar::State { geo: &geo, tabs: views, colors, scale, width, chip, hover: self.bar_hover };
+        let wid = self.wid;
+        if let Some(bar) = self.bar.as_mut() {
+            bar.sync(&state, &mut |jobs| {
+                let _ = std::thread::Builder::new().name("ferma-bar".into()).spawn(move || {
+                    let done = super::tabbar::draw(jobs);
+                    let done = SendDrawn(done);
+                    dispatch2::DispatchQueue::main().exec_async(move || {
+                        let done = done;
+                        later_window(wid, move |a| a.bar_drawn(done.0));
+                    });
+                });
+            });
+        }
+        self.bar_geo = geo;
+    }
+
+    /// Pictures of the bar came back from their thread.
+    fn bar_drawn(&mut self, done: Vec<super::tabbar::Drawn>) {
+        let relayout = self.bar.as_mut().is_some_and(|b| b.drawn(done));
+        if relayout {
+            // The chip's real width: the tabs make room for it.
+            self.bar_seen = None;
+            self.bar_sync();
+        }
+        self.write_snapshot();
+    }
+
+    /// For the tests: the centres of the bar's buttons, in pixels.
+    fn bar_buttons(&self) -> Vec<(&'static str, f32, f32)> {
+        let s = self.scale();
+        let g = &self.bar_geo;
+        let y = self.layout.bar_h / 2.0;
+        let mid = |sp: crate::tabbar::Span| ((sp.0 + sp.1) / 2.0) as f32 * s;
+        let mut out = vec![("plus", mid(g.plus), y), ("menu", mid(g.menu), y)];
+        if let Some(sp) = g.sessions {
+            out.push(("sessions", mid(sp), y));
+        }
+        if let Some((sp, _)) = g.overflow {
+            out.push(("overflow", mid(sp), y));
+        }
+        if let Some(sp) = g.chip {
+            out.push(("chip", mid(sp), y));
+        }
+        let empty = (g.menu.1 + crate::tabbar::DRAG_MIN / 2.0) as f32 * s;
+        if g.is_empty_at(f64::from(empty / s)) {
+            out.push(("empty", empty, y));
+        }
+        out
+    }
+
+    /// For the tests: the window's close button as AppKit has it, in pixels from the view's
+    /// top left.
+    fn lights_frame(&self) -> Option<(f32, f32, f32, f32)> {
+        let w = self.window.as_ref()?;
+        let b = w.standardWindowButton(NSWindowButton::CloseButton)?;
+        if b.isHidden() {
+            return None;
+        }
+        let view = self.view.as_ref()?;
+        let r = view.convertRect_fromView(b.bounds(), Some(&b));
+        let s = self.scale();
+        let y = if view.isFlipped() { r.origin.y } else { view.bounds().size.height - r.origin.y - r.size.height };
+        Some((r.origin.x as f32 * s, y as f32 * s, r.size.width as f32 * s, r.size.height as f32 * s))
+    }
+
+    /// ADR-0020: the window buttons in the middle of the bar's height, from its left edge (not
+    /// in full screen, where AppKit keeps them in a bar of its own). AppKit lays the title
+    /// bar out again on a resize or a new title: this follows each.
+    fn place_window_buttons(&self) {
+        let Some(w) = &self.window else { return };
+        if w.styleMask().contains(NSWindowStyleMask::FullScreen) {
+            return;
+        }
+        let buttons = [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton];
+        let Some(close) = w.standardWindowButton(buttons[0]) else { return };
+        // SAFETY: the views AppKit holds the buttons in, read on the main thread while the
+        // window lives.
+        let (title_bar, container) = unsafe { (close.superview(), close.superview().and_then(|v| v.superview())) };
+        let Some(container) = container else { return };
+        let bar = crate::tabbar::BAR;
+        let mut r = container.frame();
+        r.size.height = bar;
+        r.origin.y = w.frame().size.height - bar;
+        container.setFrame(r);
+        if let Some(title_bar) = title_bar {
+            let mut t = title_bar.frame();
+            t.size.height = bar;
+            t.origin.y = 0.0;
+            title_bar.setFrame(t);
+        }
+        for (i, kind) in buttons.into_iter().enumerate() {
+            if let Some(b) = w.standardWindowButton(kind) {
+                let f = b.frame();
+                b.setFrameOrigin(NSPoint::new(13.0 + 20.0 * i as f64, ((bar - f.size.height) / 2.0).round()));
+            }
+        }
     }
 
     // ---- notices (ADR-0019) ----
@@ -3283,65 +3532,6 @@ impl App {
         }
     }
 
-    /// The chip's layer: its picture made again only when its text, colours or size
-    /// change; otherwise only moved (a resize).
-    fn place_chip(&mut self) {
-        let Some(cl) = self.chip_layer.clone() else { return };
-        let Some(c) = self.chip.as_ref().filter(|_| self.window_shown) else {
-            if self.chip_key.take().is_some() {
-                with_no_animation(|| cl.setHidden(true));
-            }
-            return;
-        };
-        let l = self.layout;
-        let (x0, x1) = draw::chip_span(&l, c);
-        let inset = ((l.bar_h - l.cell_h) / 4.0).round();
-        let (w, h) = ((x1 - x0).round().max(0.0) as usize, (l.bar_h - 2.0 * inset).round().max(0.0) as usize);
-        // The font too: another with the same cell size draws other glyphs. Compared in
-        // place, nothing allocated: this runs on every resize event.
-        let (colors, font_size) = ((self.theme.bar_active, self.theme.bar_text), self.font_size.to_bits());
-        let same = self.chip_key.as_ref().is_some_and(|k| {
-            k.chip == *c
-                && k.size == (w, h)
-                && k.colors == colors
-                && k.font == self.config.font
-                && k.font_size == font_size
-        });
-        let scale = f64::from(self.scale());
-        if !same {
-            let key = ChipKey { chip: c.clone(), size: (w, h), colors, font: self.config.font.clone(), font_size };
-            // The rounded ends are in the picture (clear outside): no mask for the compositor.
-            let chars = c.chars(colors.1);
-            let Some(image) = self.renderer.label_picture(w, h, colors.0, l.cell_w.round() as usize, &chars) else {
-                self.chip_key = None;
-                with_no_animation(|| cl.setHidden(true));
-                return;
-            };
-            // SAFETY: a CGImage is a Core Foundation object, toll-free an Objective-C object,
-            // which is what CALayer.contents takes.
-            let contents: &objc2::runtime::AnyObject =
-                unsafe { &*(&*image as *const objc2_core_graphics::CGImage).cast::<objc2::runtime::AnyObject>() };
-            with_no_animation(|| {
-                // SAFETY: contents accepts a CGImage.
-                unsafe { cl.setContents(Some(contents)) };
-                cl.setContentsScale(scale);
-            });
-            self.chip_key = Some(key);
-        }
-        let (x, y, w, h) = (f64::from(x0) / scale, f64::from(inset) / scale, w as f64 / scale, h as f64 / scale);
-        let parent_h = self.layer.as_ref().map_or(0.0, |l| l.bounds().size.height);
-        let flipped = self.layer.as_ref().is_some_and(|l| l.isGeometryFlipped());
-        let y = if flipped { y } else { parent_h - y - h };
-        let frame = objc2_core_foundation::CGRect::new(
-            objc2_core_foundation::CGPoint::new(x, y),
-            objc2_core_foundation::CGSize::new(w, h),
-        );
-        with_no_animation(|| {
-            cl.setFrame(frame);
-            cl.setHidden(false);
-        });
-    }
-
     /// Where a tab let go at `at` (screen points) lands in this window: a place in the
     /// tab bar, or the end when it falls elsewhere on the window.
     fn drop_index(&self, at: NSPoint) -> Option<u32> {
@@ -3577,7 +3767,11 @@ impl App {
         };
         if kind == MouseKind::Move {
             self.hover_mark(x, y);
-            let mut changed = self.hover_tab.take().is_some();
+            // ADR-0020: off the bar, its hover goes (a colour of its layers, no frame).
+            if self.hover_tab.take().is_some() | self.bar_hover.take().is_some() {
+                self.bar_sync();
+            }
+            let mut changed = false;
             // FR-IN-11: with Cmd held the link under the pointer is underlined; without Cmd
             // nothing is looked for.
             changed |= if flags.contains(NSEventModifierFlags::Command) {
@@ -3795,51 +3989,98 @@ impl App {
         }
     }
 
-    fn tab_bar_mouse(&mut self, x: f32, kind: MouseKind, clicks: isize) {
-        // FR-TAB-13: the chip lists the sessions of hidden windows. Its menu tracks the
-        // mouse: it opens after this event, outside the app's borrow.
-        if kind == MouseKind::Down
-            && let Some(c) = &self.chip
-            && let (x0, x1) = draw::chip_span(&self.layout, c)
-            && x >= x0
-            && x < x1
-        {
-            let wid = self.wid;
-            dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_background_menu(wid));
-            return;
+    /// ADR-0020: what the bar has at `x` (pixels).
+    fn bar_part(&self, x: f32) -> super::tabbar::Part {
+        use super::tabbar::Part;
+        let g = &self.bar_geo;
+        let x = f64::from(x) / f64::from(self.scale());
+        let inside = |s: crate::tabbar::Span| x >= s.0 && x < s.1;
+        if g.sessions.is_some_and(inside) {
+            return Part::Sessions;
         }
-        let hit = self.hits.iter().find(|h| x >= h.x0 && x < h.x1).copied();
+        if inside(g.plus) {
+            return Part::Plus;
+        }
+        if inside(g.menu) {
+            return Part::Menu;
+        }
+        if g.overflow.is_some_and(|o| inside(o.0)) {
+            return Part::Overflow;
+        }
+        if g.chip.is_some_and(inside) {
+            return Part::Chip;
+        }
+        let Some(&(index, (_, x1))) = g.tabs.iter().find(|t| inside(t.1)) else { return Part::Empty };
+        let id = self.shared.lock().unwrap().tabs.get(index).map(|t| t.id);
+        let close = x >= x1 - ferma_render::tabbar::TAB_PAD_RIGHT - ferma_render::tabbar::TAB_CLOSE - 2.0;
+        // The close button shows on the tab in front and on the one under the pointer, not on
+        // one being renamed.
+        let shown = id.is_some_and(|id| {
+            (id == self.active() || self.hover_tab == Some(id)) && self.renaming.as_ref().is_none_or(|r| r.id != id)
+        });
+        if close && shown { Part::Close(index) } else { Part::Tab(index) }
+    }
+
+    fn tab_bar_mouse(&mut self, x: f32, kind: MouseKind, clicks: isize) {
+        use super::tabbar::Part;
+        let part = self.bar_part(x);
+        let tab_id = |a: &Self, i: usize| a.shared.lock().unwrap().tabs.get(i).map(|t| t.id);
+        let wid = self.wid;
         match kind {
             MouseKind::Move => {
-                let id = hit.map(|h| h.id);
-                if id != self.hover_tab {
-                    self.hover_tab = id;
-                    self.redraw(false);
-                }
-            }
-            MouseKind::Down => {
-                let Some(h) = hit else {
-                    if clicks == 2 {
-                        self.new_tab();
-                    }
-                    return;
+                let id = match part {
+                    Part::Tab(i) | Part::Close(i) => tab_id(self, i),
+                    _ => None,
                 };
-                if x >= h.close_x0 && self.hover_tab == Some(h.id) {
-                    self.send(&Msg::TabClose { session: h.id, force: false });
-                    return;
+                if id != self.hover_tab || Some(part) != self.bar_hover {
+                    self.hover_tab = id;
+                    self.bar_hover = Some(part);
+                    self.bar_sync();
                 }
-                if clicks == 2 {
-                    // FR-TAB-6: rename in place; Enter keeps, Esc cancels, empty resets.
-                    let title = self.shared.lock().unwrap().tabs.iter().find(|t| t.id == h.id).map(|t| t.title.clone());
-                    self.renaming = Some(state::NameEdit::new(h.id, title.unwrap_or_default()));
-                    self.redraw(false);
-                    return;
-                }
-                self.drag_tab = Some(h.id);
-                self.activate(h.id);
             }
+            MouseKind::Down => match part {
+                // FR-TAB-13: the chip lists the sessions of hidden windows. Menus track the mouse:
+                // they open after this event, outside the app's borrow.
+                Part::Chip => {
+                    dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_background_menu(wid));
+                }
+                Part::Sessions => {
+                    dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_sessions_menu(wid));
+                }
+                Part::Menu => {
+                    dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_new_menu(wid));
+                }
+                Part::Overflow => {
+                    dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_tabs_menu(wid));
+                }
+                Part::Plus => self.new_tab(),
+                Part::Close(i) => {
+                    if let Some(id) = tab_id(self, i) {
+                        self.send(&Msg::TabClose { session: id, force: false });
+                    }
+                }
+                Part::Tab(i) => {
+                    let Some(id) = tab_id(self, i) else { return };
+                    if clicks == 2 {
+                        // FR-TAB-6: rename in place; Enter keeps, Esc cancels, empty resets.
+                        let title = self.shared.lock().unwrap().tabs.get(i).map(|t| t.title.clone());
+                        self.renaming = Some(state::NameEdit::new(id, title.unwrap_or_default()));
+                        self.bar_sync();
+                        return;
+                    }
+                    self.drag_tab = Some(id);
+                    self.activate(id);
+                }
+                // The empty bar is the title bar: a press drags the window (the view does it,
+                // outside the app's borrow), a double click does what the system says.
+                Part::Empty if clicks == 2 => {
+                    dispatch2::DispatchQueue::main().exec_async(move || title_bar_double_click(wid));
+                }
+                Part::Empty => self.drag_window = true,
+            },
             MouseKind::Drag => {
                 // FR-TAB-7: reorder by dragging.
+                let hit = self.hits.iter().find(|h| x >= h.x0 && x < h.x1).copied();
                 if let (Some(id), Some(h)) = (self.drag_tab, hit)
                     && h.id != id
                 {
@@ -4290,6 +4531,81 @@ fn parse_frame(text: &str) -> Option<(f64, f64, f64, f64)> {
     match v[..] {
         [x, y, w, h] if v.iter().all(|n| n.is_finite()) && w > 0.0 && h > 0.0 => Some((x, y, w, h)),
         _ => None,
+    }
+}
+
+/// ADR-0020: the pictures of the bar travel from their thread to the main one.
+struct SendDrawn(Vec<super::tabbar::Drawn>);
+// SAFETY: they hold CGImages, which are immutable and safe to use from any thread (Core
+// Graphics documents them so); they are only handed over.
+unsafe impl Send for SendDrawn {}
+
+/// A number for what the pointer is over in the bar, to hash it.
+fn part_code(p: super::tabbar::Part) -> u64 {
+    use super::tabbar::Part;
+    match p {
+        Part::Sessions => 1,
+        Part::Plus => 2,
+        Part::Menu => 3,
+        Part::Overflow => 4,
+        Part::Chip => 5,
+        Part::Empty => 6,
+        Part::Tab(i) => 100 + i as u64 * 2,
+        Part::Close(i) => 101 + i as u64 * 2,
+    }
+}
+
+/// ADR-0020: the bar's colours from the theme: its ground, the tab in front in the terminal's
+/// ground, a hover a step toward the text, the accent the theme's colour of progress.
+fn bar_colors(t: &Theme) -> super::tabbar::Colors {
+    use crate::theme::mix;
+    super::tabbar::Colors {
+        bar: t.bar,
+        active: t.background,
+        hover: mix(t.bar_text, t.bar, 0.07),
+        separator: mix(t.bar_text, t.bar, 0.10),
+        rule: t.rule,
+        accent: t.notice_kinds[Kind::Progress as usize],
+        flash: mix(t.notice_kinds[Kind::Warning as usize], t.bar, 0.3),
+        icon: t.bar_dim,
+        pill: mix(t.bar_text, t.bar, 0.08),
+    }
+}
+
+/// The chip's text in runs of the theme's colours: its mark, the count, the part about waiting
+/// sessions.
+fn chip_runs(c: &draw::Chip, t: &Theme) -> Vec<(String, ferma_render::Rgba)> {
+    let k = |kind: Kind| t.notice_kinds[kind as usize];
+    let mark = match c.mark {
+        "◆" => k(Kind::Warning),
+        "●" => k(Kind::Progress),
+        "✓" => k(Kind::Done),
+        _ => k(Kind::Info),
+    };
+    let mut runs = vec![(c.mark.to_string(), mark)];
+    match c.waiting_from {
+        Some(at) => {
+            let head: String = c.text.chars().take(at).collect();
+            let tail: String = c.text.chars().skip(at).collect();
+            runs.push((head.trim_end().to_string(), t.bar_text));
+            runs.push((tail, k(Kind::Warning)));
+        }
+        None => runs.push((c.text.clone(), t.bar_text)),
+    }
+    runs
+}
+
+/// ADR-0020: a double click on the empty bar does what System Settings says of a title bar's
+/// (Desktop & Dock: zoom, or minimize, or nothing).
+fn title_bar_double_click(wid: usize) {
+    let action = objc2_foundation::NSUserDefaults::standardUserDefaults()
+        .stringForKey(&NSString::from_str("AppleActionOnDoubleClick"))
+        .map(|s| s.to_string());
+    let Some(w) = with_window(wid, |a| a.window.clone()).flatten() else { return };
+    match action.as_deref() {
+        Some("Minimize") => w.performMiniaturize(None),
+        Some("None") => {}
+        _ => w.performZoom(None),
     }
 }
 

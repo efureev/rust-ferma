@@ -63,6 +63,13 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             app::with_window(*self.ivars(), |a| a.mouse(event, app::MouseKind::Down));
+            // ADR-0020: a press on the empty tab bar drags the window, as a title bar does; the
+            // drag tracks the mouse, so it runs here, outside the app's borrow.
+            if app::with_window(*self.ivars(), |a| std::mem::take(&mut a.drag_window)).unwrap_or(false)
+                && let Some(w) = self.window()
+            {
+                w.performWindowDragWithEvent(event);
+            }
         }
 
         #[unsafe(method(mouseDragged:))]
@@ -345,6 +352,18 @@ define_class!(
     unsafe impl NSWindowDelegate for WindowDelegate {
         #[unsafe(method(windowDidResize:))]
         fn windowDidResize(&self, _n: &NSNotification) {
+            app::later_window(*self.ivars(), |a| a.resized());
+        }
+
+        /// ADR-0020: in full screen the tab bar starts at the edge (AppKit keeps the window
+        /// buttons in a bar of its own there); out of it, they are put back in the tab bar.
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn windowDidEnterFullScreen(&self, _n: &NSNotification) {
+            app::later_window(*self.ivars(), |a| a.resized());
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn windowDidExitFullScreen(&self, _n: &NSNotification) {
             app::later_window(*self.ivars(), |a| a.resized());
         }
 

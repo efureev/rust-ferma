@@ -345,7 +345,9 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
   `CURSOR_STEADY`) gets one. Measured (docs/testing.md): a blinking window keeps ~45 MB footprint, as a still one;
   when the frame itself blinked it kept ~140 MB, since Metal frees its graphics memory only about a second after the
   last frame.
-- The tab bar, banners and confirmations are drawn with the same cell grid in the same font (ADR-0003, ADR-0004).
+- Confirmations are drawn with the same cell grid in the same font (ADR-0003, ADR-0004). The tab bar is in the title
+  bar's place, layers of its own with pictures drawn off the main thread in the system font (ADR-0020); messages are
+  cards on layers of their own (ADR-0019).
 - A frame is drawn only on change. If the window is minimized or covered (`Occluded`), there are no frames
   (NFR-IDLE-3).
 
@@ -425,8 +427,9 @@ that hides (`Detach`) stops being the one new sessions of `fermactl new` go to. 
 counted; when one window connects again the others that gave up connect too, and a hidden one whose group the new
 fermad does not have (sessions lost) gets an empty tab list for `WindowBind` and closes.
 
-A window draws a frame on a message of fermad only when something it shows changed: its screen, its tab bar (a hash
-of the tabs, their marks and the active one), a link under the pointer, a message. A status or a notification of a
+A window draws a frame on a message of fermad only when something it shows changed: its screen, a link under the
+pointer. Its tab bar is layers of its own (ADR-0020): a change of tabs puts them right with no frame (a hash of what
+it shows, nothing done when it is the same). A status or a notification of a
 session in another window draws nothing: with a session of a hidden window going between working and idle every
 second, a shown window drew 11–13 frames in 10 s and now draws none.
 
