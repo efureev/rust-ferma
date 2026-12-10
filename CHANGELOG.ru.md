@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.18] — 2026-12-10
+
 ### Изменено
 
 - Копирование программой в буфер обмена (OSC 52 — так Claude Code копирует выделенное) больше не оставляет висящую
@@ -274,7 +276,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.17...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.18...HEAD
+[0.1.18]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.18
 [0.1.17]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.17
 [0.1.16]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.16
 [0.1.15]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.15
