@@ -60,6 +60,7 @@ struct Scenario {
 }
 
 const SCENARIOS: &[Scenario] = &[
+    Scenario { name: "the_only_tab_stays_in_its_window", config: "", steps: the_only_tab_stays_in_its_window },
     Scenario {
         name: "a_dragged_tab_follows_the_pointer_and_can_leave_the_window",
         config: "",
@@ -662,6 +663,69 @@ fn a_dragged_tab_follows_the_pointer_and_can_leave_the_window() -> Vec<Step> {
             shown().len() == 2
                 && shown().iter().all(|s| s.ghost.is_none())
                 && shown().iter().map(|s| s.tabs.len()).sum::<usize>() == 2
+        }),
+    ]
+}
+
+fn the_only_tab_stays_in_its_window() -> Vec<Step> {
+    // ADR-0020, review: the window's only tab, not lifted, still went to another window when
+    // let go over it. Two windows of one tab each side by side; A's tab pressed, taken over B,
+    // let go: it stays. The windows go back where they were (their place is saved).
+    use objc2_app_kit::{NSEventModifierFlags as F, NSEventType as T};
+    thread_local! {
+        static PLACES: std::cell::RefCell<Vec<objc2_foundation::NSRect>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn win(i: usize) -> objc2::rc::Retained<objc2_app_kit::NSWindow> {
+        app::window_point(shown()[i].wid, 0.0, 0.0).unwrap().0
+    }
+    vec![
+        until("the shell", prompt),
+        act("New Window", || app::open_new_window(0)),
+        until("two windows of one tab each", || {
+            shown().len() == 2 && shown().iter().all(|w| w.tabs.len() == 1 && w.bar_drawn == 1)
+        }),
+        act("side by side", || {
+            let (a, b) = (win(0), win(1));
+            PLACES.with(|p| *p.borrow_mut() = vec![a.frame(), b.frame()]);
+            let vis = a.screen().unwrap().visibleFrame();
+            let (fa, fb) = (a.frame(), b.frame());
+            a.setFrameOrigin(objc2_foundation::NSPoint::new(
+                vis.origin.x,
+                vis.origin.y + vis.size.height - fa.size.height,
+            ));
+            b.setFrameOrigin(objc2_foundation::NSPoint::new(
+                vis.origin.x + vis.size.width - fb.size.width,
+                vis.origin.y + vis.size.height - fb.size.height - 40.0,
+            ));
+        }),
+        pause(500),
+        act("A's only tab pressed, taken over B, let go", || {
+            let a = &shown()[0];
+            let (_, x0, x1, _) = a.bar[0];
+            let y = a.bar_h / 2.0;
+            let m = |x: f32, y: f32, k: T| ferma_app::platform::testing::mouse(a.wid, x, y, k, 1, F::empty());
+            m((x0 + x1) / 2.0, y, T::LeftMouseDown);
+            m((x0 + x1) / 2.0 + 10.0, y, T::LeftMouseDragged);
+            let (aw, bw) = (win(0), win(1));
+            let (fa, fb) = (aw.frame(), bw.frame());
+            let at = objc2_foundation::NSPoint::new(
+                (fa.origin.x + fa.size.width).max(fb.origin.x) + 30.0,
+                fb.origin.y + fb.size.height - 15.0,
+            );
+            // Screen points to A's view, in pixels from its top left.
+            let p = aw.convertPointFromScreen(at);
+            let s = aw.backingScaleFactor() as f32;
+            let (vx, vy) = (p.x as f32 * s, (fa.size.height - p.y) as f32 * s);
+            m(vx, vy, T::LeftMouseDragged);
+            m(vx, vy, T::LeftMouseUp);
+        }),
+        pause(1500),
+        check("it stayed in its window", || shown().len() == 2 && shown().iter().all(|w| w.tabs.len() == 1)),
+        act("the windows back where they were", || {
+            let places = PLACES.with(|p| p.borrow().clone());
+            for (i, f) in places.iter().enumerate() {
+                win(i).setFrame_display(*f, true);
+            }
         }),
     ]
 }
