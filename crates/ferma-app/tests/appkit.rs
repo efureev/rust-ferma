@@ -60,6 +60,16 @@ struct Scenario {
 }
 
 const SCENARIOS: &[Scenario] = &[
+    Scenario {
+        name: "a_dragged_tab_follows_the_pointer_and_can_leave_the_window",
+        config: "",
+        steps: a_dragged_tab_follows_the_pointer_and_can_leave_the_window,
+    },
+    Scenario {
+        name: "a_busy_tab_can_go_on_in_the_background",
+        config: "",
+        steps: a_busy_tab_can_go_on_in_the_background,
+    },
     Scenario { name: "tabs_open_switch_and_close", config: "", steps: tabs_open_switch_and_close },
     Scenario { name: "a_busy_tab_asks_before_it_closes", config: "", steps: a_busy_tab_asks_before_it_closes },
     Scenario { name: "windows_take_and_merge_tabs", config: "", steps: windows_take_and_merge_tabs },
@@ -474,7 +484,8 @@ fn a_busy_tab_asks_before_it_closes() -> Vec<Step> {
         pause(800),
         act("Cmd+W", || press("cmd+w")),
         until("the question", modal_open),
-        act("Cancel", || answer_modal(false)),
+        // Close, Keep in Background, Cancel.
+        act("Cancel", || answer_modal_button(2)),
         until("the question is gone", || !modal_open()),
         pause(500),
         check("the tab stays", || tabs().len() == 2),
@@ -482,6 +493,118 @@ fn a_busy_tab_asks_before_it_closes() -> Vec<Step> {
         until("the question", modal_open),
         act("Close", || answer_modal(true)),
         until("the tab is gone", || tabs() == [1]),
+    ]
+}
+
+fn a_busy_tab_can_go_on_in_the_background() -> Vec<Step> {
+    // FR-TAB-3, FR-TAB-13, the owner: Cmd+W on a tab with work offers what closing the window
+    // does: Keep in Background. The tab leaves the window, its program goes on, the chip
+    // says so and Open Here brings it back.
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("Cmd+T", || press("cmd+t")),
+        until("two tabs", || tabs().len() == 2 && active() == tabs()[1]),
+        act("start sleep in the new tab", || {
+            app::with(|a| a.insert_text("sleep 100\r"));
+        }),
+        pause(800),
+        act("Cmd+W", || press("cmd+w")),
+        until("the question", modal_open),
+        act("Keep in Background", || answer_modal_button(1)),
+        until("the tab left the window, the chip says it goes on", || {
+            tabs().len() == 1 && chip().is_some_and(|c| c.0.contains("1 in background"))
+        }),
+        check("no window shown for it", || shown().len() == 1),
+        act("the chip, Open Here", || {
+            ferma_app::platform::overview::hold_menus();
+            ferma_app::platform::overview::forget_menu();
+            let (_, x0, x1) = chip().unwrap();
+            click(wid(), (x0 + x1) / 2.0, shown()[0].bar_h / 2.0, 1);
+        }),
+        until("its menu", || ferma_app::platform::overview::last_menu().len() >= 2),
+        act("the session", || ferma_app::platform::overview::choose(1)),
+        until("back in the window, its program still there", || {
+            tabs().len() == 2 && chip().is_none() && screen().iter().any(|l| l.contains("sleep 100"))
+        }),
+    ]
+}
+
+fn a_dragged_tab_follows_the_pointer_and_can_leave_the_window() -> Vec<Step> {
+    // ADR-0020, FR-TAB-7, FR-WIN-4, the owner: tabs moved with no sign of it, and a tab taken
+    // out of the window showed nothing under the pointer. A dragged tab is lifted and follows
+    // the pointer, the others make room; out of the window a copy of it follows the pointer.
+    use objc2_app_kit::{NSEventModifierFlags as F, NSEventType as T};
+    fn w() -> app::Seen {
+        shown().into_iter().next().unwrap()
+    }
+    fn at(x: f32, kind: T) {
+        let y = w().bar_h / 2.0;
+        ferma_app::platform::testing::mouse(wid(), x, y, kind, 1, F::empty());
+    }
+    thread_local! {
+        static FIRST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static X0: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    }
+    vec![
+        until("the shell", prompt),
+        act("two more tabs, the first in front", || {
+            press("cmd+t");
+            press("cmd+t");
+            press("cmd+1");
+        }),
+        until("three, drawn, the first in front", || tabs().len() == 3 && w().bar_drawn == 3 && active() == tabs()[0]),
+        act("the first tab pressed and moved a little", || {
+            FIRST.set(tabs()[0]);
+            let (_, x0, x1, _) = w().bar[0];
+            X0.set(x0);
+            let mid = (x0 + x1) / 2.0;
+            at(mid, T::LeftMouseDown);
+            at(mid + 40.0, T::LeftMouseDragged);
+        }),
+        until("lifted, under the pointer", || {
+            w().dragged.is_some_and(|(f, lifted)| lifted && (f.0 - (X0.get() + 40.0)).abs() <= 2.0)
+        }),
+        check("still the first in the list", || tabs()[0] == FIRST.get()),
+        act("over the third tab", || {
+            let (_, x0, x1, _) = w().bar[2];
+            at((x0 + x1) / 2.0 + 20.0, T::LeftMouseDragged);
+        }),
+        until("it went past the others: last in the list, still lifted", || {
+            tabs()[2] == FIRST.get() && w().dragged.is_some_and(|d| d.1)
+        }),
+        act("let go", || {
+            let (_, x0, x1, _) = w().bar[2];
+            at((x0 + x1) / 2.0, T::LeftMouseUp);
+        }),
+        until("it settles in its place, not lifted", || {
+            let s = w();
+            let (_, x0, _, _) = s.bar[2];
+            s.dragged.is_none() && s.tab_grounds.len() == 3 && s.bar[2].0 == FIRST.get() && x0 > 0.0
+        }),
+        act("the last tab pressed and taken out of the window", || {
+            let (_, x0, x1, _) = w().bar[2];
+            at((x0 + x1) / 2.0, T::LeftMouseDown);
+            at((x0 + x1) / 2.0 + 10.0, T::LeftMouseDragged);
+            let width = w().frame.0;
+            ferma_app::platform::testing::mouse(
+                wid(),
+                width + 300.0,
+                w().bar_h + 200.0,
+                T::LeftMouseDragged,
+                1,
+                F::empty(),
+            );
+        }),
+        until("its copy follows the pointer, the tab pales in the bar", || w().ghost.is_some()),
+        act("let go out of the window", || {
+            let width = w().frame.0;
+            ferma_app::platform::testing::mouse(wid(), width + 300.0, w().bar_h + 200.0, T::LeftMouseUp, 1, F::empty());
+        }),
+        until("a new window with the tab, the copy gone", || {
+            shown().len() == 2
+                && shown().iter().all(|s| s.ghost.is_none())
+                && shown().iter().map(|s| s.tabs.len()).sum::<usize>() == 3
+        }),
     ]
 }
 
@@ -2262,6 +2385,21 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
             let s = w();
             let bg = s.background;
             s.tab_grounds.get(1).is_some_and(|g| g.0[..3] == bg[..3]) && s.tab_grounds[0].0[..3] != bg[..3]
+        }),
+        // The owner: closed one after another under a pointer standing still, the tab that slid
+        // under it showed no close button.
+        act("a third tab, then the first in front", || {
+            press("cmd+t");
+            press("cmd+1");
+        }),
+        until("three, the first in front", || tabs().len() == 3 && w().bar_drawn == 3 && active() == tabs()[0]),
+        act("the pointer on the close button of the second tab, a click", || {
+            let (_, _, x1, close) = w().bar[1];
+            hover(wid(), (close + x1) / 2.0, w().bar_h / 2.0);
+            click(wid(), (close + x1) / 2.0, w().bar_h / 2.0, 1);
+        }),
+        until("two tabs, the one now under the pointer shows its close button", || {
+            tabs().len() == 2 && w().tab_grounds.get(1).is_some_and(|g| g.1)
         }),
         act("its close button", || {
             let (_, _, x1, close) = w().bar[1];
