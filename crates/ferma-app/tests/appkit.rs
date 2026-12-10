@@ -2245,6 +2245,16 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
             click(wid(), x, y, 1);
         }),
         until("two tabs, the new one in front", || tabs().len() == 2 && active() == tabs()[1] && w().bar_drawn == 2),
+        // The owner: the light of the close button of a tab in the back was a wide rectangle, not
+        // the round one of the tab in front.
+        act("the pointer on the close button of the tab in the back", || {
+            let (_, _, x1, close) = w().bar[0];
+            hover(wid(), (close + x1) / 2.0, w().bar_h / 2.0);
+        }),
+        until("its button as the front tab's, lit", || {
+            let g = w().tab_grounds;
+            g.len() == 2 && g[0].1 && g[1].1 && g[0].2 == g[1].2
+        }),
         check("the tab in front in the terminal's ground", || {
             let s = w();
             let bg = s.background;

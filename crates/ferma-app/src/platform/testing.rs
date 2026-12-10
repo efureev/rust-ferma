@@ -333,6 +333,10 @@ thread_local! {
 /// a click on it would; `close_other_window` takes it away.
 pub fn other_window_key() {
     let Some(mtm) = MainThreadMarker::new() else { return };
+    // The app in front first: with another app in front no window of this one is key, and a
+    // click on it only brings the app forward (what the step is about needs the app active).
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
     let rect = objc2_foundation::NSRect::new(
         objc2_foundation::NSPoint::new(50.0, 50.0),
         objc2_foundation::NSSize::new(200.0, 100.0),
