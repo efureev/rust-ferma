@@ -2275,6 +2275,26 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
         }),
         act("the first one chosen", || ferma_app::platform::overview::choose(1)),
         until("in front", || active() == tabs()[0]),
+        // Review: a bell in the tab in the back lit it with a frame of the terminal.
+        act("frames now", || FRAMES_AT.with(|f| f.set(w().frames))),
+        act("a bell in the tab in the back", || send_to(tabs()[1], b"printf '\\a'\n")),
+        until("it flashes", || w().flashing.contains(&tabs()[1])),
+        until("and stops", || w().flashing.is_empty()),
+        check("no frame of the terminal for it", || w().frames == FRAMES_AT.with(|f| f.get())),
+        // Review: AppKit lays the title bar out again for a new appearance: the window buttons
+        // stayed at the top until the next resize.
+        act("the system goes dark", || start::set_appearance(true)),
+        pause(600),
+        check("the window buttons still in the middle of the bar", || {
+            let s = w();
+            s.lights.is_some_and(|(_, y, _, bh)| ((y + bh / 2.0) - s.bar_h / 2.0).abs() <= 2.0)
+        }),
+        act("the system goes light", || start::set_appearance(false)),
+        pause(600),
+        check("and again", || {
+            let s = w();
+            s.lights.is_some_and(|(_, y, _, bh)| ((y + bh / 2.0) - s.bar_h / 2.0).abs() <= 2.0)
+        }),
     ]
 }
 

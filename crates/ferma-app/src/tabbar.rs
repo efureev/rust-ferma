@@ -306,6 +306,18 @@ mod tests {
     }
 
     #[test]
+    fn a_narrow_window_gives_up_the_chip_before_a_tab() {
+        // ADR-0020, review: with the chip three of five tabs showed, without it all five fit.
+        let g = layout(Input { width: 756.0, lights: true, tabs: 5, active: 0, chip: Some(110.0) });
+        assert_eq!((g.tabs.len(), g.overflow, g.chip), (5, None, None), "{g:?}");
+        let g = layout(Input { width: 400.0, lights: true, tabs: 2, active: 1, chip: None });
+        assert_eq!((g.tabs.len(), g.overflow), (2, None), "the sessions button gives way: {g:?}");
+        // Many tabs in a wide window: hiding the chip would not show them all; it stays.
+        let g = layout(Input { width: 1400.0, lights: true, tabs: 30, active: 0, chip: Some(110.0) });
+        assert!(g.chip.is_some() && g.sessions.is_some() && g.overflow.is_some(), "{g:?}");
+    }
+
+    #[test]
     fn full_screen_starts_at_the_edge() {
         let g = layout(Input { lights: false, ..input(960.0, 2, 0) });
         assert!(g.sessions.is_some_and(|s| s.0 < 20.0));
