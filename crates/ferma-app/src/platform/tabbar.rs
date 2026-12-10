@@ -427,7 +427,10 @@ impl Bar {
             let dragged = s.drag.filter(|d| d.0 == t.id);
             let show_close = (t.active || t.hover) && t.spec.edit.is_none() && dragged.is_none();
             let other = slot.id != t.id;
-            let was_there = !slot.ground.isHidden() && !other;
+            // It slides only to another place at the same width: a resize sets tabs at once (their
+            // titles are drawn for the new width at once too).
+            let was_there =
+                !slot.ground.isHidden() && !other && (slot.ground.bounds().size.width - (x1 - x0)).abs() < 0.5;
             slot.id = t.id;
             // A dragged tab follows the pointer; the others slide to their places.
             let frame = rect(dragged.map_or(x0, |d| d.1), 0.0, w, BAR);

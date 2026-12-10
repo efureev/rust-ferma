@@ -1118,7 +1118,16 @@ impl Daemon {
                     let tabs = &mut self.windows[to].tabs;
                     let at = (index as usize).min(tabs.len());
                     tabs.insert(at, session);
-                    self.last_window = id;
+                    // A hidden window takes a tab (Keep in Background of a tab) but is no place
+                    // for new sessions (FR-TAB-13): those stay with the window used before.
+                    let hidden = self.windows[to]
+                        .client
+                        .and_then(|c| self.clients.get(c))
+                        .and_then(Option::as_ref)
+                        .is_some_and(|c| c.hidden);
+                    if !hidden {
+                        self.last_window = id;
+                    }
                     self.activate(session);
                     self.tell_window_again(id);
                 }

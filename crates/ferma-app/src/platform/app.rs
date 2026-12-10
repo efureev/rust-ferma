@@ -606,8 +606,9 @@ pub fn drop_tab(wid: usize, session: u32, at: NSPoint, top: isize) {
         let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
         match target {
             Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
-            // Its only tab: a new window would leave this one empty for nothing.
-            None if me.tab_count() > 1 => open_new_window(session),
+            // Its only tab: a new window would leave this one empty for nothing; a tab that
+            // ended during the drag goes nowhere (a new window would start a new shell).
+            None if me.tab_count() > 1 && me.has_tab(session) => open_new_window(session),
             None => {}
         }
     });
@@ -1538,6 +1539,11 @@ impl App {
 
     pub fn focus_changed(&mut self, focused: bool) {
         self.focused = focused;
+        // ADR-0020: a drag cut short by another app or window settles.
+        if !focused && (self.dragging || self.drag_at.is_some()) {
+            self.drag_tab = None;
+            self.drag_end();
+        }
         // Cmd+Tab away: the release of Cmd goes to the other app.
         if !focused {
             self.clear_link();
@@ -3334,7 +3340,11 @@ impl App {
     /// The copy of tab `id` that follows the pointer out of the window (`at`: screen points),
     /// in a window of its own: no frame, no shadow of AppKit's taken from the terminal.
     fn ghost_show(&mut self, id: u32, at: NSPoint, width: f64) {
-        let Some((picture, _)) = self.bar.as_ref().and_then(|b| b.drag_picture(id)) else { return };
+        // The tab ended meanwhile: nothing to carry.
+        let Some((picture, _)) = self.bar.as_ref().and_then(|b| b.drag_picture(id)) else {
+            self.ghost_hide();
+            return;
+        };
         let bar = crate::tabbar::BAR;
         let ground = self.theme.background;
         let scale = f64::from(self.scale());
@@ -3385,10 +3395,13 @@ impl App {
     }
 
     fn ghost_hide(&self) {
-        if let Some((w, _)) = &self.ghost
+        if let Some((w, layer)) = &self.ghost
             && w.isVisible()
         {
             w.orderOut(None);
+            // Its picture let go until the next drag.
+            // SAFETY: no contents is allowed.
+            with_no_animation(|| unsafe { layer.setContents(None) });
         }
     }
 
@@ -3983,6 +3996,16 @@ impl App {
         let (x, y) = self.point_px(e);
         self.pointer = Some((x, y));
         // ADR-0020: a tab pressed is dragged wherever the pointer goes, in the bar or out of it.
+        // A move with no button or a new press means its release never came here (a question
+        // took it): the drag is over, the tab settles.
+        if matches!(kind, MouseKind::Move | MouseKind::Down | MouseKind::RightDown)
+            && (self.drag_tab.is_some() || self.dragging)
+        {
+            self.drag_tab = None;
+            if self.dragging || self.drag_at.is_some() {
+                self.drag_end();
+            }
+        }
         if kind == MouseKind::Drag && self.drag_tab.is_some() {
             self.tab_drag(e, x);
             return;
