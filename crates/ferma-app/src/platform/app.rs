@@ -3031,6 +3031,11 @@ impl App {
         ] {
             c.0.hash(&mut h);
         }
+        // The colours of the marks, the name field and the titles too.
+        let th = &self.theme;
+        for c in th.notice_kinds.iter().chain([&th.selection, &th.bar_text, &th.bar_dim, &th.background]) {
+            c.0.hash(&mut h);
+        }
         let key = h.finish();
         if self.bar_seen == Some(key) {
             return;
@@ -4028,10 +4033,9 @@ impl App {
         let id = self.hits.iter().find(|h| h.index == index).map(|h| h.id);
         let close = x >= x1 - ferma_render::tabbar::TAB_CLOSE_ROOM;
         // The close button shows on the tab in front and on the one under the pointer, not on
-        // one being renamed.
-        let shown = id.is_some_and(|id| {
-            (id == self.active() || self.hover_tab == Some(id)) && self.renaming.as_ref().is_none_or(|r| r.id != id)
-        });
+        // one being renamed. A click is under the pointer: after a tab closes, the next one slid
+        // under it closes with the next click, as in Safari.
+        let shown = id.is_some_and(|id| self.renaming.as_ref().is_none_or(|r| r.id != id));
         if close && shown { Part::Close(index) } else { Part::Tab(index) }
     }
 

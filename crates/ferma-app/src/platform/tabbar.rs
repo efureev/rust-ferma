@@ -196,8 +196,10 @@ struct Picture {
     layer: Retained<CALayer>,
     key: String,
     job: u64,
-    /// Its width in points once drawn (the chip's text decides it).
+    /// Its width in points once drawn (the chip's text decides it), and the width the bar was
+    /// last laid out with.
     width: f64,
+    laid: f64,
     /// The width the key asks for was drawn.
     drawn: bool,
 }
@@ -276,7 +278,7 @@ impl Bar {
                 // SAFETY: a constant of Core Animation.
                 layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
                 still(|| ground.setHidden(true));
-                Picture { which, ground, layer, key: String::new(), job: 0, width: 0.0, drawn: false }
+                Picture { which, ground, layer, key: String::new(), job: 0, width: 0.0, laid: 0.0, drawn: false }
             })
             .collect();
         Bar {
@@ -354,9 +356,15 @@ impl Bar {
             let place = s.tabs.get(i).and_then(|t| s.geo.tabs.iter().find(|g| g.0 == t.index).map(|g| (t, g.1)));
             let Some((t, (x0, x1))) = place else {
                 if !slot.ground.isHidden() {
-                    still(|| slot.ground.setHidden(true));
+                    // Hidden, and its picture let go: a wide window that closed many tabs keeps
+                    // no memory for them.
+                    still(|| {
+                        slot.ground.setHidden(true);
+                        set_image(&slot.label, None, s.scale);
+                    });
                 }
                 slot.spec = None;
+                slot.id = 0;
                 continue;
             };
             let w = x1 - x0;
@@ -395,8 +403,10 @@ impl Bar {
                 slot.close.setBackgroundColor(close_ground.map(color).as_deref());
             });
             if other {
-                // Not another tab's title while this one's is drawn.
+                // Not another tab's title while this one's is drawn, and its own asked for even
+                // when it would look the same (two tabs of one folder).
                 still(|| set_image(&slot.label, None, s.scale));
+                slot.spec = None;
             }
             let spec = TabSpec { width: w, height: BAR, scale: s.scale, ..t.spec.clone() };
             if slot.spec.as_ref() != Some(&spec) {
@@ -446,6 +456,7 @@ impl Bar {
                 }
             };
             let w = x1 - x0;
+            p.laid = w;
             let hovered = s.hover == Some(part) && which != Which::Chip;
             still(|| {
                 p.ground.setHidden(false);
@@ -493,7 +504,8 @@ impl Bar {
                 Drawn::Picture(which, job, image, width) => {
                     if let Some(p) = self.pictures.iter_mut().find(|p| p.which == which && p.job == job) {
                         still(|| set_image(&p.layer, image.as_deref(), scale));
-                        if which == Which::Chip && (p.width - width).abs() > 0.5 {
+                        // Laid out by a guess or an older picture: again, by this one.
+                        if which == Which::Chip && (p.laid - width).abs() > 0.5 {
                             relayout = true;
                         }
                         p.width = width;
