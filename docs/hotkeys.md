@@ -110,7 +110,8 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Action | What it does |
 |---|---|
 | Click a tab | Go to it |
-| Drag a tab | Reorder |
+| Drag a tab | Reorder: the tab is lifted and follows the pointer |
+| Drag a tab out of the window | Its copy follows the pointer; let go over another window, it goes there, elsewhere a new window |
 | Double click a tab | Rename: Enter keeps, Esc cancels, an empty name brings back the old one |
 | Click + | New tab |
 | Click the chevron beside + | New Tab, New Window |

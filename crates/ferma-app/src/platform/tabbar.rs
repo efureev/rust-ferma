@@ -64,6 +64,11 @@ pub struct State<'a> {
     /// The chip's runs of text and their colours.
     pub chip: Option<Vec<(String, Rgba)>>,
     pub hover: Option<Part>,
+    /// A tab being dragged: its session, its left edge in points (it follows the pointer), and
+    /// whether the pointer is out of the window (it is carried away: dimmed in the bar).
+    pub drag: Option<(u32, f64, bool)>,
+    /// Reduce Motion: the tabs jump to their places instead of sliding.
+    pub reduce_motion: bool,
 }
 
 /// Which icon or pill layer a picture is for.
@@ -247,6 +252,14 @@ fn still(f: impl FnOnce()) {
     CATransaction::commit();
 }
 
+/// Tabs sliding to their places (a close, a reorder): eased, as AppKit's tab bars do.
+fn glide(f: impl FnOnce()) {
+    CATransaction::begin();
+    CATransaction::setAnimationDuration(0.18);
+    f();
+    CATransaction::commit();
+}
+
 /// A change of colour that eases in, as AppKit's hovers do.
 fn soft(f: impl FnOnce()) {
     CATransaction::begin();
@@ -342,21 +355,49 @@ impl Bar {
             self.close_job = self.jobs;
             jobs.push(Job::Icon(Which::Close, self.jobs, BarIcon::Close, c.icon, TAB_CLOSE, s.scale));
         }
-        while self.slots.len() < s.tabs.len() {
-            let ground = sublayer(&self.root);
-            let label = sublayer(&ground);
-            // SAFETY: a constant of Core Animation.
-            label.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
-            let cover = sublayer(&ground);
-            let close = sublayer(&ground);
-            close.setCornerRadius(4.0);
-            set_image(&close, self.close_image.as_deref(), s.scale);
-            let accent = sublayer(&ground);
-            let separator = sublayer(&ground);
-            self.slots.push(Slot { id: 0, ground, label, cover, close, accent, separator, spec: None, job: 0 });
+        // A slot (its layers) per tab, kept by the tab's session: a tab that moves (a reorder, a
+        // tab closed before it) slides there with its picture; a new tab takes a free slot.
+        let mut owner: Vec<Option<usize>> = vec![None; self.slots.len()];
+        let mut placed: Vec<bool> = vec![false; s.tabs.len()];
+        for (vi, t) in s.tabs.iter().enumerate() {
+            if let Some(si) = self.slots.iter().position(|sl| sl.id != 0 && sl.id == t.id)
+                && owner[si].is_none()
+            {
+                owner[si] = Some(vi);
+                placed[vi] = true;
+            }
+        }
+        for (vi, done) in placed.iter_mut().enumerate() {
+            if *done {
+                continue;
+            }
+            let si = match owner.iter().position(Option::is_none) {
+                Some(si) => si,
+                None => {
+                    let ground = sublayer(&self.root);
+                    let label = sublayer(&ground);
+                    // SAFETY: a constant of Core Animation.
+                    label.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
+                    let cover = sublayer(&ground);
+                    let close = sublayer(&ground);
+                    close.setCornerRadius(4.0);
+                    set_image(&close, self.close_image.as_deref(), s.scale);
+                    let accent = sublayer(&ground);
+                    let separator = sublayer(&ground);
+                    still(|| ground.setHidden(true));
+                    self.slots.push(Slot { id: 0, ground, label, cover, close, accent, separator, spec: None, job: 0 });
+                    owner.push(None);
+                    self.slots.len() - 1
+                }
+            };
+            owner[si] = Some(vi);
+            *done = true;
         }
         for (i, slot) in self.slots.iter_mut().enumerate() {
-            let place = s.tabs.get(i).and_then(|t| s.geo.tabs.iter().find(|g| g.0 == t.index).map(|g| (t, g.1)));
+            let place = owner[i].and_then(|vi| {
+                let t = &s.tabs[vi];
+                s.geo.tabs.iter().find(|g| g.0 == t.index).map(|g| (t, g.1))
+            });
             let Some((t, (x0, x1))) = place else {
                 if !slot.ground.isHidden() {
                     // Hidden, and its picture let go: a wide window that closed many tabs keeps
@@ -383,12 +424,28 @@ impl Bar {
             // The close button lights round as on the tab in front; on a tab in the back it shows
             // over its number, a cover of the tab's ground under it.
             let close_ground = close_hover.then_some(c.separator);
-            let show_close = (t.active || t.hover) && t.spec.edit.is_none();
+            let dragged = s.drag.filter(|d| d.0 == t.id);
+            let show_close = (t.active || t.hover) && t.spec.edit.is_none() && dragged.is_none();
             let other = slot.id != t.id;
+            let was_there = !slot.ground.isHidden() && !other;
             slot.id = t.id;
+            // A dragged tab follows the pointer; the others slide to their places.
+            let frame = rect(dragged.map_or(x0, |d| d.1), 0.0, w, BAR);
+            if was_there && dragged.is_none() && !s.reduce_motion {
+                still(|| slot.ground.setHidden(false));
+                glide(|| slot.ground.setFrame(frame));
+            } else {
+                still(|| {
+                    slot.ground.setHidden(false);
+                    slot.ground.setFrame(frame);
+                });
+            }
+            if dragged.is_some() && slot.ground.zPosition() == 0.0 {
+                // Lifted: last among its siblings, drawn over the others whatever reads zPosition.
+                let root = self.root.clone();
+                still(|| root.addSublayer(&slot.ground));
+            }
             still(|| {
-                slot.ground.setHidden(false);
-                slot.ground.setFrame(rect(x0, 0.0, w, BAR));
                 slot.label.setFrame(rect(0.0, 0.0, w, BAR));
                 let cx = w - TAB_PAD_RIGHT - TAB_CLOSE;
                 slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), TAB_CLOSE, TAB_CLOSE));
@@ -404,12 +461,22 @@ impl Bar {
                 slot.cover.setHidden(!show_close || t.active);
                 slot.accent.setFrame(rect(0.0, y(0.0, 2.0), w, 2.0));
                 slot.accent.setBackgroundColor(Some(&color(c.accent)));
-                slot.accent.setHidden(!t.active);
+                // The line of the tab in front goes while it is lifted (its corners are round).
+                slot.accent.setHidden(!t.active || dragged.is_some());
                 slot.separator.setFrame(rect(w - hair, 0.0, hair, BAR));
                 slot.separator.setBackgroundColor(Some(&color(c.separator)));
+                slot.separator.setHidden(dragged.is_some());
+                // Lifted while dragged: above the others, a shadow, round corners; carried out of
+                // the window: pale, its copy goes with the pointer.
+                slot.ground.setZPosition(if dragged.is_some() { 5.0 } else { 0.0 });
+                slot.ground.setCornerRadius(if dragged.is_some() { 7.0 } else { 0.0 });
+                slot.ground.setShadowOpacity(if dragged.is_some_and(|d| !d.2) { 0.35 } else { 0.0 });
+                slot.ground.setShadowRadius(8.0);
+                slot.ground.setShadowOffset(CGSize::new(0.0, if flipped { 3.0 } else { -3.0 }));
+                slot.ground.setOpacity(if dragged.is_some_and(|d| d.2) { 0.35 } else { 1.0 });
             });
             soft(|| {
-                slot.ground.setBackgroundColor(Some(&color(ground)));
+                slot.ground.setBackgroundColor(Some(&color(if dragged.is_some() { c.active } else { ground })));
                 slot.close.setBackgroundColor(close_ground.map(color).as_deref());
                 slot.cover.setBackgroundColor(Some(&color(ground)));
             });
@@ -554,6 +621,24 @@ impl Bar {
         (frame, picture)
     }
 
+    /// The picture of tab `id` (its mark and title) and its width in points: the copy that goes
+    /// with the pointer when the tab is carried out of the window.
+    pub fn drag_picture(&self, id: u32) -> Option<(Retained<objc2::runtime::AnyObject>, f64)> {
+        let slot = self.slots.iter().find(|s| s.id == id && !s.ground.isHidden())?;
+        // SAFETY: reads the contents object the layer holds (a CGImage set by `set_image`).
+        let contents = unsafe { slot.label.contents() }?;
+        Some((contents, slot.ground.bounds().size.width))
+    }
+
+    /// For the tests: the frame of tab `id` in pixels from the view's top left, and whether
+    /// it is lifted (dragged).
+    pub fn tab_frame(&self, id: u32, scale: f64) -> Option<(Pixels, bool)> {
+        let slot = self.slots.iter().find(|s| s.id == id && !s.ground.isHidden())?;
+        let lifted = slot.ground.zPosition() > 0.0;
+        // The model frame (where it goes), not a frame halfway through a slide.
+        Some((self.pixels(&slot.ground, scale)?, lifted))
+    }
+
     /// For the tests: how many pictures the bar has asked for so far.
     pub fn jobs(&self) -> u64 {
         self.jobs
@@ -570,9 +655,10 @@ impl Bar {
     /// For the tests: the ground colour of each shown tab, left to right, whether its close
     /// button shows, and the button's width in points (its light is that wide).
     pub fn tab_grounds(&self) -> Vec<([u8; 4], bool, f64)> {
-        self.slots
-            .iter()
-            .filter(|s| !s.ground.isHidden())
+        let mut shown: Vec<&Slot> = self.slots.iter().filter(|s| !s.ground.isHidden()).collect();
+        shown.sort_by(|a, b| a.ground.frame().origin.x.total_cmp(&b.ground.frame().origin.x));
+        shown
+            .into_iter()
             .map(|s| {
                 let c = s.ground.backgroundColor();
                 let comps = c.as_deref().map_or([0.0; 4], |c| {

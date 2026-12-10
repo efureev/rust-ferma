@@ -111,6 +111,10 @@ pub struct Seen {
     pub bar_jobs: u64,
     /// A drag on the view may move the window (AppKit asks the view).
     pub view_moves_window: bool,
+    /// The tab being dragged: its frame (pixels) and whether it is lifted; the copy that
+    /// follows the pointer out of the window, when shown (its frame in screen points).
+    pub dragged: Option<((f32, f32, f32, f32), bool)>,
+    pub ghost: Option<(f64, f64, f64, f64)>,
     /// Tabs in the bar: id, left and right edge, left edge of the close button (pixels).
     pub bar: Vec<(u32, f32, f32, f32)>,
     /// A tab is being renamed (FR-TAB-6).
@@ -213,6 +217,11 @@ pub fn seen() -> Vec<Seen> {
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
                     view_moves_window: a.view.as_ref().is_some_and(|v| v.mouseDownCanMoveWindow()),
+                    dragged: a.drag_tab.and_then(|id| a.bar.as_ref()?.tab_frame(id, f64::from(a.scale()))),
+                    ghost: a.ghost.as_ref().filter(|g| g.0.isVisible()).map(|g| {
+                        let f = g.0.frame();
+                        (f.origin.x, f.origin.y, f.size.width, f.size.height)
+                    }),
                     renaming: a.renaming.as_ref().map(|r| r.id),
                     drawable: a.layer.as_ref().map_or((0.0, 0.0), |l| {
                         let s = l.drawableSize();
@@ -357,11 +366,13 @@ pub fn wake(wid: usize) {
     let asks = with_window(wid, |a| a.on_network()).unwrap_or_default();
     for ask in asks {
         match ask {
-            Ask::Tab { session, what } => {
-                if confirm_close(&what) {
+            Ask::Tab { session, what } => match confirm_close(&what) {
+                EndChoice::End => {
                     with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
                 }
-            }
+                EndChoice::Keep => keep_in_background(wid, session),
+                EndChoice::Cancel => {}
+            },
             Ask::End { all, what } => {
                 let how = match confirm_end(all, &what) {
                     EndChoice::End => EndHow::Force,
@@ -443,12 +454,18 @@ pub fn ask_quit() -> bool {
 /// non-zero takes that tab into it, otherwise it shows a window no one shows yet
 /// or a new one with a shell.
 pub fn open_new_window(adopt: u32) {
+    open_window_with(adopt, false);
+}
+
+/// `hidden`: the window takes the tab `adopt` and stays in the background, never shown
+/// until asked (Keep in Background of a tab).
+fn open_window_with(adopt: u32, hidden: bool) {
     timing::mark("window_request");
     dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else { return };
         // A window kept in the background hides with its tabs: Cmd+N brings it back
         // instead of starting another shell next to tabs nobody sees.
-        if adopt == 0 {
+        if adopt == 0 && !hidden {
             let shown = APPS.with(|c| {
                 let Ok(mut b) = c.try_borrow_mut() else { return false };
                 let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
@@ -483,6 +500,7 @@ pub fn open_new_window(adopt: u32) {
         let cascade = with(|a| a.window.as_ref().map(|w| w.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0)))).flatten();
         let mut app = App::new(mtm, config, Vec::new(), shared, writer, wid);
         app.adopt = adopt;
+        app.start_hidden = hidden;
         app.cascade_from = cascade;
         app.system_dark = dark;
         install(app);
@@ -824,14 +842,43 @@ fn confirm_end(all: bool, what: &[String]) -> EndChoice {
     }
 }
 
-fn confirm_close(what: &str) -> bool {
-    let Some(mtm) = MainThreadMarker::new() else { return false };
+/// A tab with work is closed (Cmd+W, its ×): stop it, keep it going in the background (as
+/// the window's Keep in Background), or nothing. Esc is Cancel.
+fn confirm_close(what: &str) -> EndChoice {
+    let Some(mtm) = MainThreadMarker::new() else { return EndChoice::Cancel };
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str("Close this tab?"));
-    alert.setInformativeText(&NSString::from_str(&format!("“{what}” is still running in it and will be stopped.")));
+    alert.setInformativeText(&NSString::from_str(&format!(
+        "“{what}” is still running in it.\n\n“Close” stops it. “Keep in Background”: the tab leaves the window and goes \
+         on; the “in background” chip at the right of the tab bar brings it back."
+    )));
     alert.addButtonWithTitle(&NSString::from_str("Close"));
+    alert.addButtonWithTitle(&NSString::from_str("Keep in Background"));
     alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    alert.runModal() == NSAlertFirstButtonReturn
+    match alert.runModal() {
+        r if r == NSAlertFirstButtonReturn => EndChoice::End,
+        r if r == NSAlertFirstButtonReturn + 1 => EndChoice::Keep,
+        _ => EndChoice::Cancel,
+    }
+}
+
+/// A tab of window `wid` goes on in the background: into a hidden window (one kept in the
+/// background, else a new one that never shows), told in the chip of the shown windows
+/// (FR-TAB-13).
+pub fn keep_in_background(wid: usize, session: u32) {
+    later_global(move |apps| {
+        let hidden = apps
+            .iter()
+            .flatten()
+            .filter(|a| a.wid != wid && a.window.is_some() && !a.window_shown && a.connected && a.window_id != 0)
+            .map(|a| (a.window_id, a.tab_count() as u32))
+            .next();
+        let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
+        match hidden {
+            Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
+            None => open_window_with(session, true),
+        }
+    });
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -973,6 +1020,20 @@ pub struct App {
     /// A press with Cmd on a link: neither it nor its release goes to the program.
     link_press: bool,
     drag_tab: Option<u32>,
+    /// Made to keep a tab in the background: it takes the tab and never shows on its own.
+    start_hidden: bool,
+    /// Where the last event of the mouse in this window was (pixels of the view).
+    pointer: Option<(f32, f32)>,
+    /// ADR-0020: a tab dragged: where the press was (pixels), where in the tab it was taken
+    /// (points from its left edge), whether it moved past the slop, where its left edge is now
+    /// and whether the pointer is out of the window, the place last asked of fermad, and the
+    /// window of the copy that follows the pointer out of the window.
+    drag_press: (f32, f32),
+    drag_grab: f64,
+    dragging: bool,
+    drag_at: Option<(f64, bool)>,
+    drag_sent: Option<u32>,
+    ghost: Option<(Retained<NSWindow>, Retained<objc2_quartz_core::CALayer>)>,
     scroll_accum: f64,
     next_request: u32,
     copy_request: Option<u32>,
@@ -1110,6 +1171,14 @@ impl App {
             link_probe: None,
             link_press: false,
             drag_tab: None,
+            start_hidden: false,
+            pointer: None,
+            drag_press: (0.0, 0.0),
+            drag_grab: 0.0,
+            dragging: false,
+            drag_at: None,
+            drag_sent: None,
+            ghost: None,
             scroll_accum: 0.0,
             next_request: 1,
             copy_request: None,
@@ -1365,15 +1434,23 @@ impl App {
 
     pub fn show_window(&mut self) {
         let Some(w) = self.window.clone() else { return };
-        w.makeKeyAndOrderFront(None);
-        NSApplication::sharedApplication(self.mtm).activate();
-        self.window_shown = true;
-        self.visible = true;
+        // A window made to keep a tab in the background takes it and stays hidden.
+        let hidden = std::mem::take(&mut self.start_hidden);
+        if !hidden {
+            w.makeKeyAndOrderFront(None);
+            NSApplication::sharedApplication(self.mtm).activate();
+        }
+        self.window_shown = !hidden;
+        self.visible = !hidden;
         self.update_layout();
         let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
         self.sent_size = None;
         let adopt = std::mem::take(&mut self.adopt);
         self.send(&Msg::WindowAttach { window: self.window_id, adopt, cols, rows });
+        if hidden {
+            // Its tabs go on with no frames (NFR-IDLE-3), as a window kept in the background.
+            self.send(&Msg::Detach);
+        }
         // FR-TAB-13: this window's tabs are no longer in the background.
         later_global(set_badge);
     }
@@ -3045,6 +3122,7 @@ impl App {
         let s = shared.lock().unwrap();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover).hash(&mut h);
+        (self.drag_tab, self.drag_at.map(|(x, out)| (x.to_bits(), out))).hash(&mut h);
         for t in &s.tabs {
             (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, &t.last).hash(&mut h);
             t.running.as_ref().map(|r| &r.0).hash(&mut h);
@@ -3139,12 +3217,44 @@ impl App {
             .collect();
         drop(s);
         self.tab_marks = marks;
-        let state = super::tabbar::State { geo: &geo, tabs: views, colors, scale, width, chip, hover: self.bar_hover };
+        let drag = self.drag_tab.zip(self.drag_at).map(|(id, (x, out))| (id, x, out));
+        let reduce_motion = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        let state = super::tabbar::State {
+            geo: &geo,
+            tabs: views,
+            colors,
+            scale,
+            width,
+            chip,
+            hover: self.bar_hover,
+            drag,
+            reduce_motion,
+        };
         let wid = self.wid;
         if let Some(bar) = self.bar.as_mut() {
             bar.sync(&state, &mut |jobs| super::tabbar::submit(wid, jobs));
         }
         self.bar_geo = geo;
+        // The tabs moved under a pointer that stands still (a tab closed, another slid in): what
+        // is under it now is lit, its close button shown, as a move of the mouse would.
+        if self.focused && self.drag_tab.is_none() {
+            let under = self.pointer_px().filter(|&(_, y)| y >= 0.0 && y < self.layout.bar_h).map(|(x, _)| {
+                let part = self.bar_part(x);
+                let id = match part {
+                    super::tabbar::Part::Tab(i) | super::tabbar::Part::Close(i) => {
+                        self.hits.iter().find(|h| h.index == i).map(|h| h.id)
+                    }
+                    _ => None,
+                };
+                (id, part)
+            });
+            let (id, part) = under.map_or((None, None), |(id, p)| (id, Some(p)));
+            if (id, part) != (self.hover_tab, self.bar_hover) {
+                self.hover_tab = id;
+                self.bar_hover = part;
+                self.bar_sync();
+            }
+        }
     }
 
     /// Pictures of the bar came back from their thread.
@@ -3158,6 +3268,136 @@ impl App {
         self.write_snapshot();
     }
 
+    /// ADR-0020: a pressed tab dragged to `x` (pixels): past a slop of 4 points it is lifted
+    /// and follows the pointer, the others making room (FR-TAB-7: fermad moves it in the
+    /// list); out of the window a copy of it follows the pointer and the tab pales in the bar.
+    fn tab_drag(&mut self, e: &NSEvent, x: f32) {
+        let Some(id) = self.drag_tab else { return };
+        let s = self.scale();
+        let y = self.pointer.map_or(0.0, |p| p.1);
+        if !self.dragging {
+            if (x - self.drag_press.0).abs() < 4.0 * s && (y - self.drag_press.1).abs() < 4.0 * s {
+                return;
+            }
+            self.dragging = true;
+        }
+        let Some(w) = self.window.clone() else { return };
+        let at = w.convertPointToScreen(e.locationInWindow());
+        let outside = !objc2_foundation::NSPointInRect(at, w.frame());
+        let width = self
+            .bar_geo
+            .tabs
+            .iter()
+            .find(|t| self.hits.iter().any(|h| h.id == id && h.index == t.0))
+            .map_or(crate::tabbar::TAB_MIN, |t| t.1.1 - t.1.0);
+        let (lo, hi) = match (self.bar_geo.tabs.first(), self.bar_geo.tabs.last()) {
+            (Some(a), Some(b)) => (a.1.0, (b.1.1 - width).max(a.1.0)),
+            _ => (0.0, 0.0),
+        };
+        let left = (f64::from(x) / f64::from(s) - self.drag_grab).clamp(lo, hi);
+        self.drag_at = Some((left, outside));
+        if outside {
+            self.ghost_show(id, at, width);
+        } else {
+            self.ghost_hide();
+            // Its place: as many shown tabs before it as have their middle at or left of its middle
+            // (held at the right end, it goes past the last one).
+            let mid = left + width / 2.0;
+            let first = self.bar_geo.tabs.first().map_or(0, |t| t.0);
+            let before = self
+                .bar_geo
+                .tabs
+                .iter()
+                .filter(|t| self.hits.iter().any(|h| h.index == t.0 && h.id != id))
+                .filter(|t| (t.1.0 + t.1.1) / 2.0 <= mid)
+                .count();
+            let target = (first + before) as u32;
+            let now = self.shared.lock().unwrap().tabs.iter().position(|t| t.id == id).map(|i| i as u32);
+            if now.is_some_and(|n| n != target) && self.drag_sent != Some(target) {
+                self.drag_sent = Some(target);
+                self.send(&Msg::TabMove { session: id, index: target });
+            }
+        }
+        self.bar_sync();
+    }
+
+    /// The drag is over (the release, in the window or out of it): the tab settles in its place,
+    /// the copy goes.
+    fn drag_end(&mut self) {
+        self.dragging = false;
+        self.drag_at = None;
+        self.drag_sent = None;
+        self.ghost_hide();
+        self.bar_sync();
+    }
+
+    /// The copy of tab `id` that follows the pointer out of the window (`at`: screen points),
+    /// in a window of its own: no frame, no shadow of AppKit's taken from the terminal.
+    fn ghost_show(&mut self, id: u32, at: NSPoint, width: f64) {
+        let Some((picture, _)) = self.bar.as_ref().and_then(|b| b.drag_picture(id)) else { return };
+        let bar = crate::tabbar::BAR;
+        let ground = self.theme.background;
+        let scale = f64::from(self.scale());
+        if self.ghost.is_none() {
+            let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, bar));
+            // SAFETY: the standard initializer; the window is kept in `self.ghost`.
+            let w = unsafe {
+                let w = NSWindow::initWithContentRect_styleMask_backing_defer(
+                    self.mtm.alloc::<NSWindow>(),
+                    rect,
+                    NSWindowStyleMask::Borderless,
+                    NSBackingStoreType::Buffered,
+                    false,
+                );
+                w.setReleasedWhenClosed(false);
+                w
+            };
+            w.setOpaque(false);
+            w.setBackgroundColor(Some(&objc2_app_kit::NSColor::clearColor()));
+            w.setHasShadow(true);
+            w.setIgnoresMouseEvents(true);
+            w.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+            let view = NSView::initWithFrame(self.mtm.alloc::<NSView>(), rect);
+            let layer = objc2_quartz_core::CALayer::new();
+            layer.setCornerRadius(7.0);
+            layer.setMasksToBounds(true);
+            view.setLayer(Some(&layer));
+            view.setWantsLayer(true);
+            w.setContentView(Some(&view));
+            self.ghost = Some((w, layer));
+        }
+        let Some((w, layer)) = &self.ghost else { return };
+        let f = |v: u8| f64::from(v) / 255.0;
+        let c = objc2_core_graphics::CGColor::new_srgb(f(ground.0[0]), f(ground.0[1]), f(ground.0[2]), 0.96);
+        with_no_animation(|| {
+            layer.setBackgroundColor(Some(&c));
+            // SAFETY: the contents object of the tab's own layer (a CGImage).
+            unsafe { layer.setContents(Some(&picture)) };
+            layer.setContentsScale(scale);
+            // SAFETY: a constant of Core Animation.
+            layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
+        });
+        let origin = NSPoint::new(at.x - self.drag_grab, at.y - bar / 2.0);
+        w.setFrame_display(NSRect::new(origin, NSSize::new(width, bar)), true);
+        if !w.isVisible() {
+            w.orderFront(None);
+        }
+    }
+
+    fn ghost_hide(&self) {
+        if let Some((w, _)) = &self.ghost
+            && w.isVisible()
+        {
+            w.orderOut(None);
+        }
+    }
+
+    /// Where the pointer is now, in pixels of the view: where the last event of the mouse in
+    /// this window was (a key window hears every move; None once it left the view).
+    fn pointer_px(&self) -> Option<(f32, f32)> {
+        self.pointer
+    }
+
     /// ADR-0020: a press of `e` is on the tab bar (the view takes the first click there, as a
     /// title bar does: a window in the back is clicked and dragged at once).
     pub fn in_bar(&self, e: &NSEvent) -> bool {
@@ -3166,6 +3406,7 @@ impl App {
 
     /// The pointer left the window: nothing of the bar stays lit under it.
     pub fn mouse_left(&mut self) {
+        self.pointer = None;
         if self.hover_tab.take().is_some() | self.bar_hover.take().is_some() {
             self.bar_sync();
         }
@@ -3740,6 +3981,15 @@ impl App {
 
     pub fn mouse(&mut self, e: &NSEvent, kind: MouseKind) {
         let (x, y) = self.point_px(e);
+        self.pointer = Some((x, y));
+        // ADR-0020: a tab pressed is dragged wherever the pointer goes, in the bar or out of it.
+        if kind == MouseKind::Drag && self.drag_tab.is_some() {
+            self.tab_drag(e, x);
+            return;
+        }
+        if kind == MouseKind::Up && (self.dragging || self.drag_at.is_some()) {
+            self.drag_end();
+        }
         let flags = modifier_flags(e);
         // A dragged tab ends with any button release, wherever it happens; let go outside
         // its window it goes to the window there or a new one (FR-WIN-4).
@@ -4131,6 +4381,12 @@ impl App {
                         return;
                     }
                     self.drag_tab = Some(id);
+                    self.drag_press = (x, self.pointer.map_or(0.0, |p| p.1));
+                    self.drag_grab = f64::from(x) / f64::from(self.scale())
+                        - self.bar_geo.tabs.iter().find(|t| t.0 == i).map_or(0.0, |t| t.1.0);
+                    self.dragging = false;
+                    self.drag_at = None;
+                    self.drag_sent = None;
                     self.activate(id);
                 }
                 // The empty bar is the title bar: a press drags the window (the view does it,
@@ -4140,15 +4396,6 @@ impl App {
                 }
                 Part::Empty => self.drag_window = true,
             },
-            MouseKind::Drag => {
-                // FR-TAB-7: reorder by dragging.
-                let hit = self.hits.iter().find(|h| x >= h.x0 && x < h.x1).copied();
-                if let (Some(id), Some(h)) = (self.drag_tab, hit)
-                    && h.id != id
-                {
-                    self.send(&Msg::TabMove { session: id, index: h.index as u32 });
-                }
-            }
             MouseKind::Up => self.drag_tab = None,
             _ => {}
         }

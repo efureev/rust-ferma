@@ -50,7 +50,12 @@ tabs, buttons and information panels, a professional look in the themes of Ferma
 - **Mouse.** The view never lets AppKit move the window by itself (`mouseDownCanMoveWindow` is no: under the title
   bar's place a drag of a tab would move the window). A press on the empty bar drags the window (`performWindowDragWithEvent`, run by the view outside the
   app's borrow); a double click there does what System Settings say of a title bar (zoom, minimize or nothing). A
-  double click on a tab renames it; a drag reorders (FR-TAB-7) or carries it to another window, as before. The bar of a
+  double click on a tab renames it. A drag of a tab (past 4 points) lifts it: above the others, round corners, a shadow,
+  it follows the pointer, and the others slide aside as fermad moves it in the list (FR-TAB-7). Out of the window a copy
+  of it (a borderless window of its own that takes no clicks) follows the pointer and the tab pales in the bar; let go
+  there, it goes to the window under the pointer or a new one (FR-WIN-4). A tab's layers stay with its session, so a
+  close or a reorder slides the tabs to their places (0.18 s; none under Reduce Motion); the tab under a pointer that
+  stands still shows its close button. The bar of a
   window in the back takes the first click, as a title bar does; the pointer leaving the window takes the bar's hover
   with it. Presses on the bar never reach the program.
 
