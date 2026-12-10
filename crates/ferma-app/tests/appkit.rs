@@ -255,6 +255,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: the_session_line_shows_the_folder_the_branch_and_the_commands,
     },
     Scenario {
+        name: "cmd_and_option_arrows_move_along_the_line_typed",
+        config: "command = [\"/bin/zsh\", \"-i\"]\n[x]\n",
+        steps: cmd_and_option_arrows_move_along_the_line_typed,
+    },
+    Scenario {
         name: "the_session_line_keeps_the_folder_of_a_pipeline_whose_first_command_ended",
         // An interactive zsh: job control gives the pipeline its own group. [x] takes BASE's
         // command line.
@@ -2331,6 +2336,67 @@ fn the_session_line_can_be_turned_off() -> Vec<Step> {
             // What is left under the grid is less than a row and the padding: no line there.
             let left = w.frame.1 - w.bar_h - w.screen.len() as f32 * w.cell.1;
             w.line.is_none() && w.line_frames == [None, None] && left < w.cell.1 + 2.0 * w.grid.0
+        }),
+    ]
+}
+
+fn cmd_and_option_arrows_move_along_the_line_typed() -> Vec<Step> {
+    // FR-IN-12: Option+← / Option+→ go word by word (parted by spaces) whichever Option is
+    // Meta; Cmd+← / Cmd+→ to the start and the end of the line, not while the find bar has the
+    // keys; on the alternate screen Cmd+← and Cmd+→ are Home and End, Option+← and Option+→
+    // Alt+arrows. zsh with the shell integration of Ferma.
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("zsh with the integration, a new tab", || {
+            let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../ferma-daemon/shell/ferma.zsh");
+            std::fs::write(home_file(".zshrc"), format!("PS1='$ '\nsource {script}\n")).unwrap();
+            press("cmd+t");
+        }),
+        Step::Until("its prompt".into(), Box::new(|| tabs().len() == 2 && prompt()), Duration::from_secs(10)),
+        act("Option+← twice, a letter", || {
+            type_text("echo aaa bbb/ccc.d ddd");
+            press("alt+left");
+            press("alt+left");
+            type_text("X\n");
+        }),
+        until("before the word", || row_of("aaa Xbbb/ccc.d ddd").is_some()),
+        act("Cmd+←, Option+→ twice, a letter", || {
+            type_text("echo one two");
+            press("cmd+left");
+            press("alt+right");
+            press("alt+right");
+            type_text("Z\n");
+        }),
+        until("after the second word", || row_of("oneZ two").is_some()),
+        act("Option+←, Cmd+→, a letter", || {
+            type_text("echo a b");
+            press("alt+left");
+            press("cmd+right");
+            type_text("c\n");
+        }),
+        until("at the end", || row_of("a bc").is_some()),
+        act("Cmd+← in the find bar", || {
+            type_text("echo xy");
+            press("cmd+f");
+            press("cmd+left");
+            press("escape");
+        }),
+        pause(300),
+        act("a letter, Enter", || type_text("Z\n")),
+        until("the line kept its cursor", || row_of("xyZ").is_some()),
+        act("the alternate screen", || type_text("printf '\\033[?1049h'; cat -v\n")),
+        until("it is there", || screen().iter().all(|r| r.is_empty())),
+        act("Cmd+←, Cmd+→, Option+←, Option+→ there", || {
+            press("cmd+left");
+            press("cmd+right");
+            press("alt+left");
+            press("alt+right");
+            press("enter");
+        }),
+        until("Home, End and Alt+arrows", || screen().iter().any(|r| r.contains("^[[H^[[F^[[1;3D^[[1;3C"))),
+        act("back", || {
+            press("ctrl+c");
+            type_text("printf '\\033[?1049l'\n");
         }),
     ]
 }

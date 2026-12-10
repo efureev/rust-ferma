@@ -4253,3 +4253,76 @@ fn a_prompt_helper_is_not_work() {
         }
     }
 }
+
+#[test]
+fn option_arrows_move_by_words_in_zsh_and_bash_and_a_binding_of_the_user_stays() {
+    // FR-IN-12: Ferma sends Option+← / Option+→ as Meta+B and Meta+F (ESC b, ESC f), as
+    // Alt+arrows on the alternate screen (tmux hands those on); the shell integration binds them
+    // in the emacs keymap to words: in zsh and bash 4+ parted by spaces (bash 3.2: the words of
+    // readline). Ctrl+A is what Cmd+← sends. A binding of the user's own stays, a macro of
+    // readline included; bash without line editing and with set -e lives. In the vi keymaps Esc
+    // pressed and then b x, by hand, are vi's as before: back a word, delete a character.
+    let script = format!("{}/shell/ferma.bash", env!("CARGO_MANIFEST_DIR"));
+    let eval = format!("eval \"$(cat {script})\"\n");
+    let ps1 = "PS1='$ '\n";
+    let left2: &[&[u8]] = &[b"echo aaa bbb/ccc.d ddd\x1bb\x1bbX\r"];
+    let right2: &[&[u8]] = &[b"echo one two\x01\x1bf\x1bfZ\r"];
+    let tmux: &[&[u8]] = &[b"echo aaa bbb/ccc.d ddd\x1b[1;3D\x1b[1;3DX\x01\x1b[1;3C\x1b[1;3CY\r"];
+    let vi: &[&[u8]] = &[b"echo aaa bbb", b"\x1b", b"b", b"x\r"];
+    // One Esc more, out of habit, then f b ("find b") and x.
+    let vi_twice: &[&[u8]] = &[b"echo aaa bbb", b"\x1b", b"\x1b", b"f", b"b", b"x\r"];
+    let mine: &[&[u8]] = &[b" ab\x1bbecho\r"];
+    let cyrillic: &[&[u8]] = &["echo ааа ббб/ввв ггг\x1bb\x1bbX\r".as_bytes()];
+    // (shell, its startup file, what goes after the prompt (pieces a moment apart), what the
+    // screen shows then)
+    let mut cases: Vec<(&str, String, &[&[u8]], &str)> = vec![
+        ("zsh", ps1.into(), left2, "\naaa Xbbb/ccc.d ddd\n"),
+        ("zsh", ps1.into(), right2, "\noneZ two\n"),
+        ("zsh", ps1.into(), tmux, "\naaaY Xbbb/ccc.d ddd\n"),
+        ("zsh", ps1.into(), cyrillic, "\nааа Xббб/ввв ггг\n"),
+        ("zsh", format!("{ps1}bindkey -v\n"), vi, "\naaa bb\n"),
+        ("zsh", format!("{ps1}bindkey -v\n"), vi_twice, "\naaa bb\n"),
+        ("zsh", format!("{ps1}bindkey '^[b' beginning-of-line\n"), mine, "\nab\n"),
+        ("/bin/bash", format!("{ps1}{eval}"), left2, "\naaa bbb/ccc.Xd ddd\n"),
+        ("/bin/bash", format!("{ps1}{eval}"), right2, "\noneZ two\n"),
+        ("/bin/bash", format!("{ps1}{eval}"), tmux, "\naaaY bbb/ccc.Xd ddd\n"),
+        ("/bin/bash", format!("{ps1}set -o vi\n{eval}"), vi, "\naaa bb\n"),
+        ("/bin/bash", format!("{ps1}bind '\"\\eb\": beginning-of-line'\n{eval}"), mine, "\nab\n"),
+        ("/bin/bash", format!("{ps1}bind '\"\\eb\": \"\\C-a\"'\n{eval}"), mine, "\nab\n"),
+        ("/bin/bash --noediting", format!("{ps1}set -e\n{eval}"), &[b"echo alive\r"], "\nalive\n"),
+    ];
+    if let Some(bash) = bash5() {
+        cases.push((bash, format!("{ps1}{eval}"), left2, "\naaa Xbbb/ccc.d ddd\n"));
+        cases.push((bash, format!("{ps1}{eval}"), right2, "\noneZ two\n"));
+        cases.push((bash, format!("{ps1}{eval}"), tmux, "\naaaY Xbbb/ccc.d ddd\n"));
+        cases.push((bash, format!("{ps1}set -o vi\n{eval}"), vi, "\naaa bb\n"));
+        cases.push((bash, format!("{ps1}set -o vi\n{eval}"), vi_twice, "\naaa bb\n"));
+    }
+    for (shell, rc, typed, shows) in cases {
+        // zsh: the default shell, with the marks loaded by Ferma itself.
+        let d = Daemon::start_env(&[], "", &[("SHELL", "/bin/zsh")]);
+        let path = d.dir.join(if shell == "zsh" { ".zshrc" } else { "bashrc" });
+        std::fs::write(&path, &rc).unwrap();
+        let mut c = d.conn(ClientKind::Ctl);
+        let mut argv: Vec<&str> = shell.split(' ').collect();
+        if shell == "zsh" {
+            argv.clear();
+        } else {
+            argv.extend(["--rcfile", path.to_str().unwrap(), "-i"]);
+        }
+        let id = new_session(&mut c, &argv);
+        let mut v = d.conn(ClientKind::Attach);
+        v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+        let mut m = Mirror::default();
+        screen_until(&mut v, &mut m, "$");
+        for (i, bytes) in typed.iter().enumerate() {
+            if i > 0 {
+                // Keys pressed by hand: quicker than the shell's wait for the rest of a sequence
+                // (zsh KEYTIMEOUT 0.4 s, readline keyseq-timeout 0.5 s), slower than one write.
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            c.send(&Msg::Input { session: id, bytes }).unwrap();
+        }
+        screen_until(&mut v, &mut m, shows);
+    }
+}
