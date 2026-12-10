@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.15] — 2026-12-10
+
 ### Добавлено
 
 - **«Keep in Background» для вкладки**: Cmd+W (или ×) на вкладке с работой предлагает его рядом с Close и Cancel, как
@@ -248,7 +250,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.14...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.15...HEAD
+[0.1.15]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.15
 [0.1.14]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.14
 [0.1.13]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.13
 [0.1.12]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.12
