@@ -104,7 +104,7 @@ pub struct Seen {
     pub bar_layer: Option<(f32, f32, f32, f32)>,
     pub bar_drawn: usize,
     pub bar_buttons: Vec<(&'static str, f32, f32)>,
-    pub tab_grounds: Vec<([u8; 4], bool)>,
+    pub tab_grounds: Vec<([u8; 4], bool, f64)>,
     pub tab_marks: Vec<&'static str>,
     pub lights: Option<(f32, f32, f32, f32)>,
     /// How many pictures the bar has asked for so far.

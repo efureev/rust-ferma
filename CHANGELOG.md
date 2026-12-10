@@ -9,6 +9,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- The light of the close button of a tab in the back is the round one of the tab in front, not a wide rectangle over its
+  number.
+
 ## [0.1.14] — 2026-12-10
 
 ### Changed

@@ -182,6 +182,8 @@ struct Slot {
     id: u32,
     ground: Retained<CALayer>,
     label: Retained<CALayer>,
+    /// Under the close button of a tab in the back: the tab's ground over its number.
+    cover: Retained<CALayer>,
     close: Retained<CALayer>,
     accent: Retained<CALayer>,
     separator: Retained<CALayer>,
@@ -345,14 +347,13 @@ impl Bar {
             let label = sublayer(&ground);
             // SAFETY: a constant of Core Animation.
             label.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
+            let cover = sublayer(&ground);
             let close = sublayer(&ground);
             close.setCornerRadius(4.0);
-            // SAFETY: a constant of Core Animation.
-            close.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityRight });
             set_image(&close, self.close_image.as_deref(), s.scale);
             let accent = sublayer(&ground);
             let separator = sublayer(&ground);
-            self.slots.push(Slot { id: 0, ground, label, close, accent, separator, spec: None, job: 0 });
+            self.slots.push(Slot { id: 0, ground, label, cover, close, accent, separator, spec: None, job: 0 });
         }
         for (i, slot) in self.slots.iter_mut().enumerate() {
             let place = s.tabs.get(i).and_then(|t| s.geo.tabs.iter().find(|g| g.0 == t.index).map(|g| (t, g.1)));
@@ -379,26 +380,28 @@ impl Bar {
                 _ => c.bar,
             };
             let close_hover = s.hover == Some(Part::Close(t.index));
-            // The close button of a tab in the back shows over its number: on the tab's ground.
-            let close_ground = if close_hover {
-                Some(c.separator)
-            } else if t.active {
-                None
-            } else {
-                Some(ground)
-            };
+            // The close button lights round as on the tab in front; on a tab in the back it shows
+            // over its number, a cover of the tab's ground under it.
+            let close_ground = close_hover.then_some(c.separator);
+            let show_close = (t.active || t.hover) && t.spec.edit.is_none();
             let other = slot.id != t.id;
             slot.id = t.id;
             still(|| {
                 slot.ground.setHidden(false);
                 slot.ground.setFrame(rect(x0, 0.0, w, BAR));
                 slot.label.setFrame(rect(0.0, 0.0, w, BAR));
-                // On a tab in the back the button shows over its number: wide enough to cover it,
-                // its × where the front tab has it.
-                let cw = if t.active { TAB_CLOSE } else { TAB_CLOSE + 10.0 };
-                let cx = w - TAB_PAD_RIGHT - cw;
-                slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), cw, TAB_CLOSE));
-                slot.close.setHidden(!(t.active || t.hover) || t.spec.edit.is_some());
+                let cx = w - TAB_PAD_RIGHT - TAB_CLOSE;
+                slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), TAB_CLOSE, TAB_CLOSE));
+                slot.close.setHidden(!show_close);
+                // Wide enough to hide the number, as high as the button.
+                let cover_w = TAB_CLOSE + 12.0;
+                slot.cover.setFrame(rect(
+                    w - TAB_PAD_RIGHT - cover_w,
+                    y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE),
+                    cover_w,
+                    TAB_CLOSE,
+                ));
+                slot.cover.setHidden(!show_close || t.active);
                 slot.accent.setFrame(rect(0.0, y(0.0, 2.0), w, 2.0));
                 slot.accent.setBackgroundColor(Some(&color(c.accent)));
                 slot.accent.setHidden(!t.active);
@@ -408,6 +411,7 @@ impl Bar {
             soft(|| {
                 slot.ground.setBackgroundColor(Some(&color(ground)));
                 slot.close.setBackgroundColor(close_ground.map(color).as_deref());
+                slot.cover.setBackgroundColor(Some(&color(ground)));
             });
             if other {
                 // Not another tab's title while this one's is drawn, and its own asked for even
@@ -563,9 +567,9 @@ impl Bar {
         (self.pixels(&self.root, scale), drawn)
     }
 
-    /// For the tests: the ground colour of each shown tab, left to right, and whether its close
-    /// button shows.
-    pub fn tab_grounds(&self) -> Vec<([u8; 4], bool)> {
+    /// For the tests: the ground colour of each shown tab, left to right, whether its close
+    /// button shows, and the button's width in points (its light is that wide).
+    pub fn tab_grounds(&self) -> Vec<([u8; 4], bool, f64)> {
         self.slots
             .iter()
             .filter(|s| !s.ground.isHidden())
@@ -583,7 +587,7 @@ impl Bar {
                     }
                     out
                 });
-                (comps.map(|v| (v * 255.0).round() as u8), !s.close.isHidden())
+                (comps.map(|v| (v * 255.0).round() as u8), !s.close.isHidden(), s.close.frame().size.width)
             })
             .collect()
     }
