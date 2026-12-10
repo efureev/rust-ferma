@@ -3359,6 +3359,23 @@ fn a_copy_of_ones_own_is_quiet_and_one_out_of_the_blue_names_its_tab() -> Vec<St
             Duration::from_secs(8),
         ),
         check("the last one on the clipboard", || clipboard().as_deref() == Some("yy")),
+        act("the card closed", || press("cmd+.")),
+        until("no card", || banner().is_none()),
+        // Security review: the wheel is no request to copy. A program that reports the mouse
+        // gets the wheel as its input; its copy right after is still out of the blue.
+        act("a program that reports the mouse, a copy later", || {
+            type_text("printf '\\033[?1000h'; sleep 3; printf '\\033]52;c;d2hlZWw=\\a'; printf '\\033[?1000l'\n")
+        }),
+        pause(2500),
+        act("the wheel just before the copy", || {
+            scroll(wid(), 3);
+            scroll(wid(), -3);
+        }),
+        Step::Until(
+            "a card all the same".into(),
+            Box::new(|| banner().is_some_and(|b| b.contains("copied 5 characters"))),
+            Duration::from_secs(6),
+        ),
     ]
 }
 
