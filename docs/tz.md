@@ -258,8 +258,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   version; a later one is offered again. Update downloads the release, checks its checksum, its signature (the same
   developer, notarized), its bundle and its version, and once Ferma has quit puts it in place of the app and starts it;
   the sessions go on (FR-SES-10). A failed install says why and offers the release page; a replacement that failed
-  after Ferma quit is told at its next start. `updates.check = false`
-  in the settings file (no box in Settings; on by default) turns the check off; a build without a Developer ID checks nothing.
+  after Ferma quit is told at its next start. `updates.check = false` in the settings file (no box in Settings; on by
+  default) turns the check off; a build without a Developer ID checks nothing.
 
 ## 6. Non-functional requirements
 
