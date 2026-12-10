@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.17] — 2026-12-10
+
 ### Добавлено
 
 - Cmd+← и Cmd+→ ведут в начало и конец набранной строки; Option+← и Option+→ (любая Option) — на слово влево и
@@ -264,7 +266,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.16...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.17...HEAD
+[0.1.17]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.17
 [0.1.16]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.16
 [0.1.15]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.15
 [0.1.14]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.14

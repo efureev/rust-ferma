@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.17] — 2026-12-10
+
 ### Added
 
 - Cmd+← and Cmd+→ go to the start and the end of the line typed; Option+← and Option+→ (either Option) go a word left
@@ -265,7 +267,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.16...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.17...HEAD
+[0.1.17]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.17
 [0.1.16]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.16
 [0.1.15]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.15
 [0.1.14]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.14
