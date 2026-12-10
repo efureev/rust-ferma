@@ -978,6 +978,7 @@ impl Daemon {
                 let w = self.attach_window(slot, window, adopt);
                 let id = self.windows[w].id;
                 if self.windows[w].tabs.is_empty()
+                    && adopt == 0
                     && let Err(e) = self.new_session(Vec::new(), None, String::new(), cols, rows, Some(id))
                 {
                     self.reply_error(slot, &format!("cannot start the shell: {e}"));
@@ -1349,6 +1350,11 @@ impl Daemon {
             self.windows[w].tabs.push(adopt);
             self.windows[w].active = adopt;
             w
+        } else if adopt != 0 {
+            // Made for a tab that ended meanwhile (Keep in Background, a tab carried out of its
+            // window): an empty window of its own, not another's, and no shell (`WindowAttach`):
+            // the window hears it has no tabs and goes.
+            self.add_window()
         } else if let Some(w) = self.windows.iter().position(|w| w.client.is_none() && (window == 0 || w.id == window))
         {
             w

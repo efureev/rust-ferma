@@ -851,7 +851,7 @@ fn confirm_close(what: &str) -> EndChoice {
     alert.setMessageText(&NSString::from_str("Close this tab?"));
     alert.setInformativeText(&NSString::from_str(&format!(
         "“{what}” is still running in it.\n\n“Close” stops it. “Keep in Background”: the tab leaves the window and goes \
-         on; the “in background” chip at the right of the tab bar brings it back."
+         on; the “in background” chip at the right of a tab bar, or the Dock icon when no window is left, brings it back."
     )));
     alert.addButtonWithTitle(&NSString::from_str("Close"));
     alert.addButtonWithTitle(&NSString::from_str("Keep in Background"));
@@ -875,6 +875,10 @@ pub fn keep_in_background(wid: usize, session: u32) {
             .map(|a| (a.window_id, a.tab_count() as u32))
             .next();
         let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
+        // Ended while asked: nothing to keep (a window made for it would start a shell).
+        if !me.has_tab(session) {
+            return;
+        }
         match hidden {
             Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
             None => open_window_with(session, true),
@@ -1457,6 +1461,7 @@ impl App {
     }
 
     pub fn hide_window(&mut self) {
+        self.ghost_hide();
         if let Some(w) = &self.window {
             w.orderOut(None);
         }
@@ -1936,6 +1941,13 @@ impl App {
             let waiting = s.tabs.iter().filter(|t| t.status == Status::Waiting).count();
             (title, waiting, s.tabs.is_empty())
         };
+        // ADR-0020: the tab being dragged ended: the drag is over, its copy goes.
+        if let Some(id) = self.drag_tab
+            && !self.has_tab(id)
+        {
+            self.drag_tab = None;
+            self.drag_end();
+        }
         // Only a new title lays the title bar out again: the window buttons go back to its centre.
         if let Some(w) = &self.window {
             let title = if title.is_empty() { "Ferma" } else { &title };
@@ -3872,6 +3884,7 @@ impl App {
     /// This window goes for good: its tabs move to window `into` in fermad, the
     /// connection closes and the network thread ends with it.
     fn close_for_good(&mut self, into: u32) {
+        self.ghost_hide();
         self.send(&Msg::WindowClose { into });
         self.closing = true;
         self.writer.shutdown();
@@ -4863,6 +4876,17 @@ fn parse_frame(text: &str) -> Option<(f64, f64, f64, f64)> {
     match v[..] {
         [x, y, w, h] if v.iter().all(|n| n.is_finite()) && w > 0.0 && h > 0.0 => Some((x, y, w, h)),
         _ => None,
+    }
+}
+
+impl Drop for App {
+    /// ADR-0020: the copy of a dragged tab is a window of its own: it goes with its window,
+    /// whatever ended the drag.
+    fn drop(&mut self) {
+        if let Some((w, _)) = self.ghost.take() {
+            w.orderOut(None);
+            w.close();
+        }
     }
 }
 
