@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.16] — 2026-12-10
+
 ### Changed
 
 - A new release is told only by the message at the bottom of the window, no longer by a notification of macOS.
@@ -257,7 +259,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.15...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.16...HEAD
+[0.1.16]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.16
 [0.1.15]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.15
 [0.1.14]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.14
 [0.1.13]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.13

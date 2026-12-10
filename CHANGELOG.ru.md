@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.16] — 2026-12-10
+
 ### Изменено
 
 - О новом выпуске говорит только сообщение внизу окна, уведомления macOS больше нет.
@@ -256,7 +258,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.15...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.16...HEAD
+[0.1.16]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.16
 [0.1.15]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.15
 [0.1.14]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.14
 [0.1.13]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.13
