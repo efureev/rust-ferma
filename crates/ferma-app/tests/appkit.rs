@@ -2275,6 +2275,28 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
         }),
         act("the first one chosen", || ferma_app::platform::overview::choose(1)),
         until("in front", || active() == tabs()[0]),
+        // Review round 2: the first of two tabs of the same title closed, the other one slid into
+        // its place and showed nothing: its picture was taken away and none asked for.
+        act("both named alike", || {
+            for id in tabs() {
+                send_to(id, b"printf '\\033]0;same\\007'\n");
+            }
+        }),
+        until("they are", || shown()[0].titles.iter().all(|t| t == "same") && w().bar_drawn == 2),
+        act("Cmd+1, Cmd+W", || {
+            press("cmd+1");
+            press("cmd+w");
+        }),
+        Step::Until(
+            "one tab, its picture there at once".into(),
+            Box::new(|| tabs().len() == 1 && w().bar_drawn == 1),
+            Duration::from_millis(1500),
+        ),
+        act("Cmd+T", || press("cmd+t")),
+        until("two again, both drawn", || tabs().len() == 2 && w().bar_drawn == 2),
+        act("the first in front again", || press("cmd+1")),
+        until("it is", || active() == tabs()[0]),
+        pause(800),
         // Review: a bell in the tab in the back lit it with a frame of the terminal.
         act("frames now", || FRAMES_AT.with(|f| f.set(w().frames))),
         act("a bell in the tab in the back", || send_to(tabs()[1], b"printf '\\a'\n")),
