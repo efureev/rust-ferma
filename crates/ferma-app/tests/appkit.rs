@@ -547,6 +547,18 @@ fn a_dragged_tab_follows_the_pointer_and_can_leave_the_window() -> Vec<Step> {
     }
     vec![
         until("the shell", prompt),
+        // The owner: the window's only tab stays where it is.
+        act("the only tab pressed and dragged", || {
+            let (_, x0, x1, _) = w().bar[0];
+            at((x0 + x1) / 2.0, T::LeftMouseDown);
+            at((x0 + x1) / 2.0 + 120.0, T::LeftMouseDragged);
+        }),
+        pause(300),
+        check("not lifted, not moved", || w().dragged.is_some_and(|(_, lifted)| !lifted) || w().dragged.is_none()),
+        act("let go", || {
+            let (_, x0, x1, _) = w().bar[0];
+            at((x0 + x1) / 2.0 + 120.0, T::LeftMouseUp);
+        }),
         act("two more tabs, the first in front", || {
             press("cmd+t");
             press("cmd+t");
