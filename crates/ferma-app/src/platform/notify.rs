@@ -92,7 +92,13 @@ pub fn setup() {
     );
 }
 
+/// For the AppKit tests: how many notifications went out.
+#[cfg(feature = "appkit-tests")]
+pub static POSTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 pub fn post(session: u32, title: &str, body: &str) {
+    #[cfg(feature = "appkit-tests")]
+    POSTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if !bundled() {
         eprintln!("ferma: notification (no app bundle): {title}: {body}");
         return;

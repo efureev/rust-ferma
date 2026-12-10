@@ -1280,13 +1280,16 @@ fn an_install_killed_midway_says_so() -> Vec<Step> {
     vec![
         until("the first tab", || tabs().len() == 1),
         act("a newer release, a check", || {
+            FRAMES_AT
+                .with(|f| f.set(ferma_app::platform::notify::POSTS.load(std::sync::atomic::Ordering::Relaxed) as u64));
             std::fs::write(home_file("updater-mode"), "dies").unwrap();
             update::check();
         }),
         until("the offer", || buttons().contains(&"Update".to_string())),
-        check("one notification a version, kept across starts", || {
-            std::fs::read_to_string(home_file("Library/Application Support/Ferma/update-state"))
-                .is_ok_and(|s| s.contains("notified=9.9.9"))
+        // The owner: a new release is told in the window only, not by a notification of macOS.
+        check("no notification for it", || {
+            ferma_app::platform::notify::POSTS.load(std::sync::atomic::Ordering::Relaxed) as u64
+                == FRAMES_AT.with(|f| f.get())
         }),
         act("Update", update::install),
         until("said", || banner().is_some_and(|b| b.contains("ended without an outcome"))),
