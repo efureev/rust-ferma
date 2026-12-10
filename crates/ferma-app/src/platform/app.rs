@@ -2238,6 +2238,7 @@ impl App {
     }
 
     pub fn key_down(&mut self, e: &NSEvent) -> KeyOutcome {
+        self.user_acted();
         // Shortcuts without Cmd come here rather than to performKeyEquivalent.
         if self.key_binding(e) {
             return KeyOutcome::Handled;
@@ -2424,6 +2425,7 @@ impl App {
     }
 
     pub fn insert_text(&mut self, text: &str) {
+        self.user_acted();
         if let Some(edit) = &mut self.renaming {
             edit.insert(text);
             self.bar_sync();
@@ -2547,7 +2549,6 @@ impl App {
         if self.selection.is_some() && !self.selecting {
             self.selection = None;
         }
-        self.user_acted();
         self.send(&Msg::Input { session: active, bytes });
     }
 
@@ -2590,7 +2591,8 @@ impl App {
         }
     }
 
-    /// NFR-SEC-3: the user did something in the tab in front (a key, a click, a paste, Cmd+C).
+    /// NFR-SEC-3: the user did something in the tab in front: a key, typed text, a press or a
+    /// release of the mouse, a paste, Cmd+C. Not the wheel (arrows for a full-screen program).
     fn user_acted(&mut self) {
         let active = self.active();
         if active != 0 {
@@ -3699,6 +3701,14 @@ impl App {
 
     fn notice_timeout(&mut self, tick: u64, banner: &Banner) {
         if tick == self.notices.timer {
+            // NFR-SEC-3: a program's copy is not told to nobody: while the window cannot be
+            // seen its card waits for another while.
+            if banner.kind == draw::Kind::Security && !(self.window_shown && self.visible) {
+                if let Some(after) = banner.kind.lasts() {
+                    self.notice_time(super::notices::Lasts { banner: banner.clone(), after });
+                }
+                return;
+            }
             self.banners.close_this(banner);
             self.notices_sync();
         }
@@ -4131,7 +4141,8 @@ impl App {
     pub fn mouse(&mut self, e: &NSEvent, kind: MouseKind) {
         let (x, y) = self.point_px(e);
         self.pointer = Some((x, y));
-        if matches!(kind, MouseKind::Down | MouseKind::Drag | MouseKind::Up) && y >= self.layout.bar_h {
+        // A press or a release in the terminal; not a drag, a move or the wheel.
+        if matches!(kind, MouseKind::Down | MouseKind::Up) && y >= self.layout.bar_h {
             self.user_acted();
         }
         // ADR-0020: a tab pressed is dragged wherever the pointer goes, in the bar or out of it.
