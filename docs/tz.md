@@ -177,6 +177,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   default text editor of macOS without it); a folder is shown in Finder. A relative path is looked for from the folders of the program in
   front and of the shell and from the folders above them. With Cmd held the path is underlined; without Cmd nothing
   is looked for.
+- **FR-IN-12 (S).** Moving along the line typed, as in a text field of macOS: Cmd+← and Cmd+→ go to its start and end
+  (Ctrl+A and Ctrl+E; Home and End on the alternate screen); Option+← and Option+→, with either Option, go a word left
+  and right (Meta+B and Meta+F; Alt+arrows on the alternate screen). The shell integration binds them to words parted
+  by spaces in zsh, by the words of the shell in bash 4 and later, unless the user bound something else to them.
 
 ### 5.5 Scrollback history
 

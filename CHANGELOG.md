@@ -9,6 +9,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- Cmd+← and Cmd+→ go to the start and the end of the line typed; Option+← and Option+→ (either Option) go a word left
+  and right, in zsh words parted by spaces (FR-IN-12). In vim and other full-screen programs Cmd+← and Cmd+→ are Home
+  and End. A key bound in your own `.zshrc`, `.bashrc` or `.inputrc` stays yours.
+
 ## [0.1.16] — 2026-12-10
 
 ### Changed

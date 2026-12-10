@@ -75,6 +75,8 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Shortcut | What it does |
 |---|---|
 | Option | The left Option works as Meta (`option_as_meta`: `left`, `right`, `both`, `none`); the other types special characters |
+| Cmd+←, Cmd+→ | To the start and the end of the line typed (Ctrl+A, Ctrl+E); Home and End in vim, less and other full-screen programs |
+| Option+←, Option+→ | A word left and right, either Option (Meta+B, Meta+F); in zsh words parted by spaces ([shell integration](settings.md#shell-integration)); Alt+arrows in full-screen programs |
 | Ctrl+letter | The control code in any layout: Ctrl+С on the Russian layout is Ctrl+C |
 | Ctrl+C | Also stops a paste that has not finished |
 | Any key | Closes a message at the bottom of the window, unless it has buttons |

@@ -629,3 +629,30 @@ elif [[ $- == *i* ]]; then
     _ferma_trapcheck
   fi
 fi
+# FR-IN-12: Ferma sends Option+← and Option+→ as Meta+B and Meta+F (ESC b, ESC f) on the main
+# screen, as Alt+arrows to a program on the alternate screen (tmux hands them on); in bash 4 and
+# later they go by the words of the shell (parted by spaces and | ; & < > ( )), in bash 3.2 by
+# those of readline. The emacs keymap only: in the vi ones ESC b is Esc pressed and then b. Only
+# where these keys do nothing or the plain word motion of readline's defaults: a function, a
+# macro or a bind -x of the user's stays (bash 3.2 does not list a bind -x). Not without line
+# editing (bind fails there, and set -e would end the shell).
+if [[ $- == *i* ]] && { [[ -o emacs ]] || [[ -o vi ]]; }; then
+  _ferma_words() {
+    local b k f l=backward-word r=forward-word
+    if ((BASH_VERSINFO[0] >= 4)); then
+      l=shell-backward-word r=shell-forward-word
+    fi
+    b="$(bind -m emacs -p 2>/dev/null; bind -m emacs -s 2>/dev/null; bind -m emacs -X 2>/dev/null)" || :
+    for k in '\eb' '\ef' '\e[1;3D' '\e[1;3C'; do
+      case $k in
+        *b | *D) f=$l ;;
+        *) f=$r ;;
+      esac
+      if [[ "$b" != *"\"$k\""* || "$b" == *"\"$k\": backward-word"* || "$b" == *"\"$k\": forward-word"* ]]; then
+        bind -m emacs "\"$k\": $f" 2>/dev/null || :
+      fi
+    done
+  }
+  _ferma_words
+  unset -f _ferma_words
+fi

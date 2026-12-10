@@ -2256,6 +2256,14 @@ impl App {
                 // FR-HIS-8: to the prompt above or below (fermad knows where they are).
                 126 => self.prompt_jump(true),
                 125 => self.prompt_jump(false),
+                // FR-IN-12: to the start and the end of the line typed.
+                123 | 124
+                    if !flags.intersects(
+                        NSEventModifierFlags::Shift | NSEventModifierFlags::Option | NSEventModifierFlags::Control,
+                    ) =>
+                {
+                    self.line_edge(e.keyCode() == 124)
+                }
                 _ => {}
             }
             return KeyOutcome::Handled;
@@ -2349,6 +2357,23 @@ impl App {
                 return KeyOutcome::Handled;
             }
         }
+        // FR-IN-12: Option+← and Option+→ move by words whichever Option is Meta. On the main
+        // screen they are Meta+B and Meta+F, the word motions every line editor knows (readline,
+        // libedit, zsh, fish; the shell integration makes them words parted by spaces); Alt+arrows
+        // would type ";3D" where nothing is bound to them. Programs on the alternate screen get
+        // Alt+arrows. With Shift: as before.
+        let word = matches!(key, Some(Key::Left | Key::Right))
+            && flags.contains(NSEventModifierFlags::Option)
+            && !mods.shift
+            && !mods.ctrl;
+        if word && !self.shared.lock().unwrap().mirror.modes.contains(Modes::ALT_SCREEN) {
+            let c = if key == Some(Key::Right) { 'f' } else { 'b' };
+            let mut out = Vec::new();
+            keys::encode(Key::Char(c), Mods { alt: true, ..Mods::default() }, self.key_modes(), &mut out);
+            self.input(&out);
+            return KeyOutcome::Handled;
+        }
+        let mods = if word { Mods { alt: true, ..mods } } else { mods };
         let key = match key {
             Some(k) => k,
             None if mods.ctrl || mods.alt => {
@@ -2517,6 +2542,27 @@ impl App {
             self.selection = None;
         }
         self.send(&Msg::Input { session: active, bytes });
+    }
+
+    /// Cmd+← and Cmd+→ (FR-IN-12): Ctrl+A and Ctrl+E, the start and the end of the line in
+    /// the shell and the line editors (readline, Claude Code); Home and End for a program on
+    /// the alternate screen (vim: Ctrl+A adds one to a number there). Not while the tab's name,
+    /// the find bar or a composition of the input method takes the keys.
+    fn line_edge(&mut self, end: bool) {
+        if self.renaming.is_some() || self.find.as_ref().is_some_and(|f| f.focused) || !self.marked.is_empty() {
+            return;
+        }
+        let alt_screen = self.shared.lock().unwrap().mirror.modes.contains(Modes::ALT_SCREEN);
+        let (key, mods) = match (alt_screen, end) {
+            (true, false) => (Key::Home, Mods::default()),
+            (true, true) => (Key::End, Mods::default()),
+            (false, false) => (Key::Char('a'), Mods { ctrl: true, ..Mods::default() }),
+            (false, true) => (Key::Char('e'), Mods { ctrl: true, ..Mods::default() }),
+        };
+        let mut out = Vec::new();
+        if keys::encode(key, mods, self.key_modes(), &mut out) {
+            self.input(&out);
+        }
     }
 
     // ---- commands ----

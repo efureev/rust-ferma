@@ -215,6 +215,17 @@ bash on macOS opens as a login shell and reads `~/.bash_profile`, not `~/.bashrc
 source `~/.bashrc`, put the line at the end of `~/.bash_profile`. The line makes an exported `PROMPT_COMMAND` not
 exported: shells started from the tab would get our commands without our functions.
 
+The integration also binds Option+← and Option+→ (FR-IN-12), which Ferma sends as Meta+B and Meta+F (`ESC b`,
+`ESC f`), and Alt+← and Alt+→ that tmux and other full-screen programs hand on: the cursor goes to the start of the
+word on its left and to the end of the word on its right. The emacs keymap only: in vi mode Option+← is Esc and then
+B, as in vi. In zsh only spaces part words, so `~/projects/ferma` is one word; bash 4 and later go by the words of
+the shell (spaces and `|`, `;`, `&`, `<`, `>`, brackets); bash 3.2 of macOS by those of readline, which stop at
+`/` and `.` too. Meta+B and Meta+F typed with the left Option go the same way. A key you bound yourself stays
+yours: the integration takes these keys only where nothing or a plain word motion is bound to them (bash 3.2 does
+not show a `bind -x` of yours, and replaces it). Without the integration, and in fish, Python and other line
+editors, Meta+B and Meta+F are their own word motions. Cmd+← and Cmd+→ need no integration: they are Ctrl+A and
+Ctrl+E, the start and the end of the line.
+
 The tooltip of a bar: "Done · 0.4 s", "Exit code 2 · 12.3 s", for a running command "Running · 1 min 01 s", how long
 it has run so far. Under a minute the time is in seconds with tenths, then "2 min 05 s", past an hour "1 h 03 min".
 The tooltip shows only over the bar and goes when the row moves from under the pointer. The code and the time do not
