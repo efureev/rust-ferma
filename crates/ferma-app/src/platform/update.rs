@@ -145,7 +145,8 @@ pub fn greet(a: &mut app::App) {
     }
 }
 
-/// The settings were applied: with updates off the offer goes (an install goes on).
+/// The settings were applied (a hand edit of the file, read when Ferma comes to the front):
+/// with updates off the offer goes (an install goes on).
 pub fn settings_applied(on: bool) {
     let offered = OFFER.with(|o| {
         let o = o.borrow();

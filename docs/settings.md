@@ -3,7 +3,7 @@
 **English** · [Русский](settings.ru.md)
 
 Ferma → Settings… (Cmd+,) groups every setting in panes: Appearance, Colors, Keyboard, Shell, History and
-Notifications (with Updates and the menu bar item). Changes apply without a restart and go to `~/.config/ferma/config.toml`, where only the changed
+Notifications (with the menu bar item). Changes apply without a restart and go to `~/.config/ferma/config.toml`, where only the changed
 lines are rewritten; comments stay. An edit of the file by hand applies when Ferma comes to the front.
 
 The file, every key is optional:
@@ -22,7 +22,8 @@ status_line = true          # the session line under the terminal: folder, git b
 bell_sound = false          # BEL plays the alert sound too (the tab flashes either way), once a second at most
 notifications.enabled = true
 notifications.min_interval = 30   # seconds between notifications of one tab
-updates.check = true        # look for a new Ferma once a day and offer it; nothing is installed without Update
+updates.check = true        # look for a new Ferma once a day and offer it; nothing is installed without Update.
+                            # In this file only (no box in Settings): false asks nothing of the network
 menu_bar_icon = false       # working and waiting sessions also in the menu bar (the Dock menu lists them always)
 shell_integration = true    # zsh of new tabs marks its commands for Cmd+↑/↓ (see Shell integration)
 

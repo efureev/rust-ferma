@@ -495,7 +495,8 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
 - **Outcome.** Every run of `ferma-update` ends on an outcome: one that ends without it (killed after a step) is
   an error, so the window never waits for good. × during an install keeps its next steps quiet; its outcome shows.
 - **Windows.** What the message says is kept: a window opened later shows it too; × closes it in every window. A
-  check that finds nothing newer and `updates.check = false` take the offer down; the message of an install (its
+  check that finds nothing newer and `updates.check = false` written in the file (read when Ferma comes to the front;
+  Settings has no box for it) take the offer down; the message of an install (its
   steps, its error) stays until it is closed, whatever a check finds meanwhile.
 - **Tests.** `FERMA_UPDATER` names another program, `FERMA_UPDATE_API` another release address,
   `FERMA_UPDATE_NO_LAUNCH` leaves the new app not started; `FERMA_UPDATE_TEAM` (the expected team, `adhoc` for an ad

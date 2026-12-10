@@ -2887,6 +2887,7 @@ impl App {
         if line && !font {
             self.resized();
         }
+        // FR-UPD-1: updates.check turned off in the file takes the offer down.
         super::update::settings_applied(self.config.update_check);
         // FR-TAB-13: the chip takes the colours of the new theme (with a new font, `font_step`
         // below makes it once at the new size).

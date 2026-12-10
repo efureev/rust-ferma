@@ -12,6 +12,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 ### Changed
 
 - A new release is told only by the message at the bottom of the window, no longer by a notification of macOS.
+- The Updates box is gone from Settings → Notifications: Ferma always looks for a new release. `updates.check = false`
+  in the settings file still turns the check off (no request to the network at all).
 
 ## [0.1.15] — 2026-12-10
 

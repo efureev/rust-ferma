@@ -165,7 +165,6 @@ pub struct SettingsWindow {
     notifications: Retained<NSButton>,
     notify_interval: Retained<NSTextField>,
     bell_sound: Retained<NSButton>,
-    update_check: Retained<NSButton>,
     menu_bar_icon: Retained<NSButton>,
     shell_integration: Retained<NSButton>,
 }
@@ -459,7 +458,6 @@ impl SettingsWindow {
         let notify_interval = r.field("At most one per tab every:", 56.0, "seconds");
         let bell_sound = r.checkbox("Bell:", "Play the alert sound");
         r.note("The tab flashes either way.");
-        let update_check = r.checkbox("Updates:", "Look for a new Ferma once a day");
         let menu_bar_icon = r.checkbox("Menu bar:", "Show working sessions in the menu bar");
         let notify = r;
 
@@ -520,7 +518,6 @@ impl SettingsWindow {
             notifications,
             notify_interval,
             bell_sound,
-            update_check,
             menu_bar_icon,
             shell_integration,
         };
@@ -553,7 +550,6 @@ impl SettingsWindow {
             "status_line" => set_on(&self.status_line, value == "on"),
             "command" => self.command.setStringValue(&s),
             "bell_sound" => set_on(&self.bell_sound, value == "on"),
-            "update_check" => set_on(&self.update_check, value == "on"),
             "menu_bar_icon" => set_on(&self.menu_bar_icon, value == "on"),
             "shell_integration" => set_on(&self.shell_integration, value == "on"),
             "editor" => self.editor.setStringValue(&s),
@@ -657,7 +653,6 @@ impl SettingsWindow {
         self.cold_total_mb.setEnabled(c.history_disk);
         set_on(&self.notifications, c.notifications);
         set_on(&self.bell_sound, c.bell_sound);
-        set_on(&self.update_check, c.update_check);
         set_on(&self.menu_bar_icon, c.menu_bar_icon);
         set_on(&self.shell_integration, c.shell_integration);
         self.notify_interval.setEnabled(c.notifications);
@@ -685,7 +680,6 @@ impl SettingsWindow {
         c.history_disk = on(&self.disk);
         c.notifications = on(&self.notifications);
         c.bell_sound = on(&self.bell_sound);
-        c.update_check = on(&self.update_check);
         c.menu_bar_icon = on(&self.menu_bar_icon);
         c.shell_integration = on(&self.shell_integration);
         // A colour the well shows unchanged stays as it was: the file only gets what was chosen.
