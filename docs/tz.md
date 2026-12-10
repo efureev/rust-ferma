@@ -253,8 +253,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 
 - **FR-UPD-1 (S).** Ferma looks for a newer release itself: 10 s after the start and, when it comes to the front, once
   a day. The check is one request to GitHub made by a program of its own (`ferma-update`) at background priority; the
-  window does not wait for it. A newer release is offered at the bottom of every window and once as a notification:
-  Update or Skip This Version. Nothing is installed without Update. Skip This Version says nothing more of that
+  window does not wait for it. A newer release is offered at the bottom of every window (not as a notification of
+  macOS): Update or Skip This Version. Nothing is installed without Update. Skip This Version says nothing more of that
   version; a later one is offered again. Update downloads the release, checks its checksum, its signature (the same
   developer, notarized), its bundle and its version, and once Ferma has quit puts it in place of the app and starts it;
   the sessions go on (FR-SES-10). A failed install says why and offers the release page; a replacement that failed

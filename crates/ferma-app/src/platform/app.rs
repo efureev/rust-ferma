@@ -2081,11 +2081,6 @@ impl App {
         self.config.update_check
     }
 
-    /// `notifications.enabled` of the settings: the update is told as a notification too.
-    pub fn notifications_on(&self) -> bool {
-        self.config.notifications
-    }
-
     pub fn take_update_down(&mut self) {
         self.banners.clear(draw::Topic::Update);
         self.redraw(false);

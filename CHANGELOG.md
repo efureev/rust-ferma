@@ -9,6 +9,10 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- A new release is told only by the message at the bottom of the window, no longer by a notification of macOS.
+
 ## [0.1.15] — 2026-12-10
 
 ### Added

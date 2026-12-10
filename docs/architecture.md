@@ -482,8 +482,8 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
 - **When.** 10 s after the start, and on `applicationDidBecomeActive` when the last check is a day old; no timer.
   `updates.check = false` or no `ferma-update` in the bundle: nothing. An error of the check says nothing.
 - **Offer.** A newer version that is not the skipped one: the message of topic `Update` in every window with Update
-  and Skip This Version, and one notification a version when notifications are on. The skipped version, the time of
-  the last check and the version notified are in `~/Library/Application Support/Ferma/update-state`.
+  and Skip This Version; no notification of macOS. The skipped version and the time of the last check are in
+  `~/Library/Application Support/Ferma/update-state`.
 - **Update.** `install` downloads and checks (sum, team of the signature, Gatekeeper, bundle id, version) and puts the
   app next to the old one as `.Ferma-X.Y.Z.app` (one left by an install that never came to the swap goes); its steps
   show in the message, at the normal priority: the user asked for it. A check meanwhile leaves it alone. On `ready`

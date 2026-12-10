@@ -1,8 +1,8 @@
 //! Updates in the window (FR-UPD-1, ADR-0015): the window runs `ferma-update` next to it at
 //! a low priority and reads its reports; the network, the download and the swap are that
 //! program's. A check 10 s after the start and, when Ferma comes to the front, once a day:
-//! no timer, nothing while idle. A new release is offered at the bottom of every window and
-//! once as a notification; Skip This Version quiets it until a later one.
+//! no timer, nothing while idle. A new release is offered at the bottom of every window (no
+//! notification of macOS); Skip This Version quiets it until a later one.
 
 use std::cell::RefCell;
 use std::io::BufRead;
@@ -11,7 +11,7 @@ use std::process::{Command, Stdio};
 
 use ferma_update::{Release, Report, should_offer};
 
-use super::{app, notify};
+use super::app;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DAY: u64 = 24 * 60 * 60;
@@ -55,9 +55,9 @@ fn updater() -> Option<PathBuf> {
     p.exists().then_some(p)
 }
 
-/// The skipped version, the time of the last check and the version a notification went out
-/// for, in a file of their own: state, not settings, so the settings file stays as the user
-/// wrote it.
+/// The skipped version and the time of the last check, in a file of their own: state, not
+/// settings, so the settings file stays as the user wrote it. A line of an older Ferma (the
+/// version a notification went out for) is left unread and goes at the next write.
 fn state_path() -> PathBuf {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     home.join("Library/Application Support/Ferma/update-state")
@@ -67,18 +67,13 @@ fn state_path() -> PathBuf {
 struct State {
     skipped: Option<String>,
     last_check: u64,
-    notified: Option<String>,
 }
 
 fn read_state() -> State {
     let text = std::fs::read_to_string(state_path()).unwrap_or_default();
     let get =
         |k: &str| text.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    State {
-        skipped: get("skipped="),
-        last_check: get("last_check=").and_then(|v| v.parse().ok()).unwrap_or(0),
-        notified: get("notified="),
-    }
+    State { skipped: get("skipped="), last_check: get("last_check=").and_then(|v| v.parse().ok()).unwrap_or(0) }
 }
 
 fn write_state(s: &State) {
@@ -86,12 +81,7 @@ fn write_state(s: &State) {
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let text = format!(
-        "skipped={}\nlast_check={}\nnotified={}\n",
-        s.skipped.as_deref().unwrap_or(""),
-        s.last_check,
-        s.notified.as_deref().unwrap_or("")
-    );
+    let text = format!("skipped={}\nlast_check={}\n", s.skipped.as_deref().unwrap_or(""), s.last_check);
     let _ = std::fs::write(p, text);
 }
 
@@ -279,14 +269,6 @@ fn checked(r: Report) {
     };
     let version = release.version.clone();
     OFFER.with(|o| o.borrow_mut().release = Some(release));
-    // One notification a version, not one a start: the message in the window stays.
-    let first = state.notified.as_deref() != Some(version.as_str());
-    if first {
-        write_state(&State { notified: Some(version.clone()), ..read_state() });
-    }
-    if first && app::with(|a| a.notifications_on()).unwrap_or(false) {
-        notify::post(0, "A new Ferma", &format!("Ferma {version} is out: Update is at the bottom of the window."));
-    }
     show(format!("Ferma {version} is out; this is {VERSION}."), Shown::Offer);
 }
 
