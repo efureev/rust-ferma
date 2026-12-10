@@ -908,6 +908,9 @@ pub struct App {
     tab_watch: crate::tabbar::Watch,
     tab_marks: Vec<&'static str>,
     pub drag_window: bool,
+    /// The press now coming was the first click of a window that was not key (AppKit asked
+    /// `acceptsFirstMouse`): the user saw no close button on a tab in the back.
+    pub first_click: bool,
     /// FR-WIN-6: the session line's two sides, layers of their own over its ground in the
     /// frame; a picture is made again only when its text changes (ADR-0018).
     line_left: Option<Retained<objc2_quartz_core::CALayer>>,
@@ -1062,6 +1065,7 @@ impl App {
             tab_watch: crate::tabbar::Watch::default(),
             tab_marks: Vec::new(),
             drag_window: false,
+            first_click: false,
             line_left: None,
             line_right: None,
             line_keys: [None, None],
@@ -3004,8 +3008,14 @@ impl App {
     /// of output (most calls) finds it as before and does nothing more, nothing allocated.
     fn bar_sync(&mut self) {
         use std::hash::{Hash, Hasher};
-        // A window no one sees asks for no pictures; it catches up when shown (a redraw).
-        if self.bar.is_none() || !self.window_shown || !self.visible {
+        // A window no one sees asks for no pictures; it catches up when shown (a redraw). The
+        // news of its tabs is kept meanwhile: a command that fails then is told when it shows.
+        if self.bar.is_none() {
+            return;
+        }
+        if !self.window_shown || !self.visible {
+            let s = self.shared.lock().unwrap();
+            self.tab_watch.update(&s.tabs, s.active);
             return;
         }
         let scale = f64::from(self.scale());
@@ -3740,6 +3750,9 @@ impl App {
                 self.redraw(false);
             }
             self.tab_bar_mouse(x, kind, e.clickCount());
+            if kind == MouseKind::Down {
+                self.first_click = false;
+            }
             return;
         }
         // FR-WIN-6: the session line takes its own presses and moves, and the drag and release
@@ -4042,7 +4055,7 @@ impl App {
         // back hears no moves: there a tab in the back shows no close button, and a click on its
         // number opens it.
         let shown = id.is_some_and(|id| {
-            (id == self.active() || self.hover_tab == Some(id) || self.focused)
+            (id == self.active() || self.hover_tab == Some(id) || (self.focused && !self.first_click))
                 && self.renaming.as_ref().is_none_or(|r| r.id != id)
         });
         if close && shown { Part::Close(index) } else { Part::Tab(index) }

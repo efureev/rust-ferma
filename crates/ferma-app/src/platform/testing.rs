@@ -323,3 +323,62 @@ pub fn set_clipboard(text: &str) {
     // SAFETY: a standard pasteboard type constant.
     pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
 }
+
+thread_local! {
+    static OTHER: std::cell::RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSWindow>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Another window of the app takes the keyboard (a window of Ferma is then in the back), as
+/// a click on it would; `close_other_window` takes it away.
+pub fn other_window_key() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let rect = objc2_foundation::NSRect::new(
+        objc2_foundation::NSPoint::new(50.0, 50.0),
+        objc2_foundation::NSSize::new(200.0, 100.0),
+    );
+    // SAFETY: the standard initializer; the window is kept in OTHER, not released on close.
+    let w = unsafe {
+        let w = objc2_app_kit::NSWindow::initWithContentRect_styleMask_backing_defer(
+            mtm.alloc::<objc2_app_kit::NSWindow>(),
+            rect,
+            objc2_app_kit::NSWindowStyleMask::Titled,
+            objc2_app_kit::NSBackingStoreType::Buffered,
+            false,
+        );
+        w.setReleasedWhenClosed(false);
+        w
+    };
+    w.makeKeyAndOrderFront(None);
+    OTHER.with(|o| *o.borrow_mut() = Some(w));
+}
+
+pub fn close_other_window() {
+    if let Some(w) = OTHER.with(|o| o.borrow_mut().take()) {
+        w.close();
+    }
+}
+
+/// A click at a point in pixels of window `wid` delivered as AppKit delivers a real one, by
+/// the application (`NSApp.sendEvent`): a window that is not key becomes key first and asks
+/// `acceptsFirstMouse`.
+pub fn app_click(wid: usize, x: f32, y: f32) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some((window, p)) = app::window_point(wid, x, y) else { return };
+    for kind in [NSEventType::LeftMouseDown, NSEventType::LeftMouseUp] {
+        let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind,
+            p,
+            NSEventModifierFlags::empty(),
+            0.0,
+            window.windowNumber(),
+            None,
+            0,
+            1,
+            1.0,
+        );
+        if let Some(e) = e {
+            NSApplication::sharedApplication(mtm).sendEvent(&e);
+        }
+    }
+}

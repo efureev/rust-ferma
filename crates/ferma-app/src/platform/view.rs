@@ -40,7 +40,16 @@ define_class!(
         /// the window forward.
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, event: Option<&NSEvent>) -> bool {
-            event.is_some_and(|e| app::with_window(*self.ivars(), |a| a.in_bar(e)).unwrap_or(false))
+            // AppKit asks this as a window that was not key is clicked, after making it key:
+            // the press that follows is told so (no close button was seen on a tab in the back).
+            event.is_some_and(|e| {
+                app::with_window(*self.ivars(), |a| {
+                    let on = a.in_bar(e);
+                    a.first_click = on;
+                    on
+                })
+                .unwrap_or(false)
+            })
         }
 
         /// The pointer left the view: the bar's hover goes.
