@@ -2227,6 +2227,9 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
                 && s.bar_drawn == 1
         }),
         check("the grid under it", || w().grid.1 >= w().bar_h),
+        // The owner: a drag of a tab moved the window (AppKit moves it by a view under the title
+        // bar's place that lets it).
+        check("a drag on the view never moves the window by itself", || !w().view_moves_window),
         check("the window buttons in its middle, left of the tabs", || {
             let s = w();
             let Some((x, y, bw, bh)) = s.lights else { return false };

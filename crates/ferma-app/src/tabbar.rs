@@ -240,6 +240,9 @@ mod tests {
         w.update(&[tab(1, None), tab(2, Some(("cargo", 101, 900))), tab(3, Some(("ls", 0, 4)))], 2);
         assert_eq!(w.news(2), None, "shown: gone");
         assert_eq!(w.news(3), Some(News::Done), "a short command after it leaves the news");
+        // The owner: `sleep 6` in a tab in the back showed no ✓.
+        w.update(&[tab(1, None), tab(2, Some(("sleep", 0, 6_000))), tab(3, Some(("ls", 0, 4)))], 1);
+        assert_eq!(w.news(2), Some(News::Done));
     }
 
     #[test]
@@ -254,6 +257,10 @@ mod tests {
         assert_eq!(tab_mark(&working, Some(News::Done), false, &kinds).0, "✓");
         let idle = crate::draw::Tab { status: Status::Idle, ..tab(1, None) };
         assert_eq!(tab_mark(&idle, None, false, &kinds).0, "○");
+        // The owner: `sleep` prints nothing, its tab went ● and ○ by turns; the shell's marks
+        // say a command runs.
+        let sleeping = crate::draw::Tab { running: Some(("sleep".into(), std::time::Instant::now())), ..idle };
+        assert_eq!(tab_mark(&sleeping, None, false, &kinds).0, "●");
     }
 
     fn input(width: f64, tabs: usize, active: usize) -> Input {
