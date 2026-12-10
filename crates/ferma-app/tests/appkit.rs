@@ -2297,18 +2297,18 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
         act("the first in front again", || press("cmd+1")),
         until("it is", || active() == tabs()[0]),
         pause(800),
-        // Review round 3: in a window that is not key (another app in front) a click on the number
-        // of a tab in the back, where its close button would be, closed it.
-        act("the window loses the focus", || {
-            app::with_window(wid(), |a| a.focus_changed(false));
-        }),
+        // Review rounds 3, 4: in a window that is not key a click on the number of a tab in the
+        // back, where its close button would be, closed it (AppKit makes the window key before
+        // the press reaches it). Clicked as AppKit delivers a real click.
+        act("another window key", ferma_app::platform::testing::other_window_key),
+        pause(500),
         act("a click where the second tab's close button would be", || {
             let (_, _, x1, close) = w().bar[1];
-            click(wid(), (close + x1) / 2.0, w().bar_h / 2.0, 1);
+            ferma_app::platform::testing::app_click(wid(), (close + x1) / 2.0, w().bar_h / 2.0);
         }),
         until("it is in front, not closed", || tabs().len() == 2 && active() == tabs()[1]),
-        act("the focus back, the first in front", || {
-            app::with_window(wid(), |a| a.focus_changed(true));
+        act("the other window gone, the first in front", || {
+            ferma_app::platform::testing::close_other_window();
             press("cmd+1");
         }),
         until("first", || active() == tabs()[0]),
