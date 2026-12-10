@@ -242,6 +242,11 @@ mod tests {
         // its end in a tab in the back does.
         w.update(&[tab(1, None), tab(2, Some(("sleep", 0, 6_000))), tab(3, Some(("ls", 0, 4)))], 1);
         assert_eq!(w.news(2), Some(News::Done));
+        // Shown (its news gone), then in the back again: a command of 3 ms is news too.
+        w.update(&[tab(1, None), tab(2, Some(("sleep", 0, 6_000))), tab(3, Some(("ls", 0, 4)))], 2);
+        assert_eq!(w.news(2), None);
+        w.update(&[tab(1, None), tab(2, Some(("true", 0, 3))), tab(3, Some(("ls", 0, 4)))], 1);
+        assert_eq!(w.news(2), Some(News::Done), "a command of 3 ms too");
     }
 
     #[test]
