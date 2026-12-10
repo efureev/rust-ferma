@@ -2297,6 +2297,22 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
         act("the first in front again", || press("cmd+1")),
         until("it is", || active() == tabs()[0]),
         pause(800),
+        // Review round 3: in a window that is not key (another app in front) a click on the number
+        // of a tab in the back, where its close button would be, closed it.
+        act("the window loses the focus", || {
+            app::with_window(wid(), |a| a.focus_changed(false));
+        }),
+        act("a click where the second tab's close button would be", || {
+            let (_, _, x1, close) = w().bar[1];
+            click(wid(), (close + x1) / 2.0, w().bar_h / 2.0, 1);
+        }),
+        until("it is in front, not closed", || tabs().len() == 2 && active() == tabs()[1]),
+        act("the focus back, the first in front", || {
+            app::with_window(wid(), |a| a.focus_changed(true));
+            press("cmd+1");
+        }),
+        until("first", || active() == tabs()[0]),
+        pause(800),
         // Review: a bell in the tab in the back lit it with a frame of the terminal.
         act("frames now", || FRAMES_AT.with(|f| f.set(w().frames))),
         act("a bell in the tab in the back", || send_to(tabs()[1], b"printf '\\a'\n")),
@@ -2317,6 +2333,16 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
             let s = w();
             s.lights.is_some_and(|(_, y, _, bh)| ((y + bh / 2.0) - s.bar_h / 2.0).abs() <= 2.0)
         }),
+        // Review round 3: a window no one sees went on drawing pictures of its bar.
+        act("the window hidden, its tab renamed by its program", || {
+            FRAMES_AT.with(|f| f.set(app::seen()[0].bar_jobs));
+            let first = tabs()[0];
+            app::with_window(wid(), |a| a.hide_window());
+            send_to(first, b"printf '\\033]0;hidden\\007'\n");
+        }),
+        until("the title is known", || app::seen()[0].titles.first().is_some_and(|t| t == "hidden")),
+        pause(500),
+        check("no picture asked for it", || app::seen()[0].bar_jobs == FRAMES_AT.with(|f| f.get())),
     ]
 }
 
