@@ -90,6 +90,28 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   shown window: their number, how many wait for input and the mark of the most urgent. A click lists them; Open Here
   brings one into this window, Show Background Windows shows the hidden windows. The chip is a layer of its own: a
   change of it draws no frame.
+- **FR-TAB-14 (S).** Folder of new tabs and windows. Settings → Shell: New Tabs Open In and New Windows Open In, each
+  with three values — Same as Current Tab, Home Folder, Folder… (a folder from the standard open panel, shown beside
+  it with `~`). In the file — `new_tab_dir` and `new_window_dir`: `"current"`, `"home"` or a path, absolute or with
+  `~`; any other value is an erroneous key (FR-CFG-1). Defaults keep the old behaviour: tabs `"current"`, windows
+  `"home"`.
+  - **Where it applies.** Everything that opens the default shell without naming a folder: Cmd+T, the + button,
+    Shell → New Tab, Shell → New Window (Cmd+N), the menu items at + and in the Dock. It does not apply where the
+    folder is already named: `fermactl new` (the caller's folder or `--cwd`), reopening a closed tab, continuing where
+    Ferma left off, Move Tab to New Window.
+  - **The current tab** is the one in front in the window it is opened from; for a new window, the tab in front in
+    the frontmost window. No window shown (all kept in the background, opened from the Dock) — the last active tab;
+    no sessions — the home folder. The tab's folder is as in FR-TAB-2; for an ended session, the last one known.
+  - **ssh.** OSC 7 with a foreign host is not the tab's folder: there is no such folder on this Mac, and one with the
+    same name (`/tmp`) is not it. Our host is empty, `localhost` or this Mac's name (any case, with `.local` or
+    without). Then the folder of the foreground process is taken — where `ssh` was started.
+  - **The folder is missing**, not a folder or not permitted — the home folder. For a folder of one's own (Folder…)
+    also a message at the bottom of the window with a Settings… button — once per value, not per tab; a vanished
+    folder of the current tab is silent.
+  - **Nothing waits.** A network disk that does not answer holds up neither the event loop of `fermad`, nor other
+    sessions' output, nor the reply to the window; a tab with such a folder opens in the home folder. A new tab and
+    window are no slower than NFR-PERF-8; the folder is found only at the moment of opening, nothing is polled when
+    idle.
 
 ### 5.2 Sessions and processes
 
@@ -244,7 +266,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   key: a warning in the window and the default value; when the file is read again, the value in force stays.
 - **FR-CFG-2 (M).** Configurable: font and size, theme (a gallery of built-in themes, Classic with the colours of
   xterm among them, and your own from `.itermcolors` files and Alacritty themes; 16-color palette, text, background,
-  cursor and selection colors over the theme; text of a built-in theme on its background at WCAG AA contrast or more), default command, Option as Meta, history budgets,
+  cursor and selection colors over the theme; text of a built-in theme on its background at WCAG AA contrast or more), default command, folder of new tabs and windows (FR-TAB-14), Option as Meta, history budgets,
   termination timeouts, notifications.
 - **FR-CFG-3 (S).** Applying changes without a restart.
 - **FR-CFG-4 (S).** The theme follows the system appearance.
