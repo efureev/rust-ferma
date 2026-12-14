@@ -4,6 +4,7 @@
 mod daemon;
 mod folder;
 mod place;
+mod save;
 mod search;
 mod session;
 mod shell;

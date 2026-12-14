@@ -25,7 +25,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   "in background", and Enter brings it into the window you are in, without showing the others kept there.
 - **New Tab in Folder…** (FR-WIN-7): in the palette, the folders of the open tabs, recent ones, home and Choose in
   Finder…; Enter opens a tab there, Option+Enter a window, Cmd+Enter Claude Code. A folder that is gone, or on a disk
-  that does not answer, opens no tab and says so (a window opens where new windows do). Typing "new tab" now finds New Tab first.
+  that does not answer, opens no tab and says so (a window opens where new windows do). Typing "new tab" now finds
+  New Tab first.
+- **Save History to File…** (FR-HIS-7): in the palette, the whole history of the tab, from every tier, as plain text
+  into a file picked on a save sheet: no escape sequences, wrapped lines joined back. fermad writes it on a thread
+  without loading the history into memory; the file is readable by you only. A message says how many lines went where.
 
 ## [0.1.20] — 2026-12-14
 

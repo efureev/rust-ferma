@@ -139,6 +139,13 @@ impl Daemon {
             std::thread::sleep(Duration::from_millis(2));
         }
         self.after_output(Instant::now());
+        // FR-HIS-7: saves stop and take their temporary files away; the window says nothing of
+        // a save the new fermad does not know.
+        for c in self.clients.iter_mut().flatten() {
+            if let Some(save) = c.save.take() {
+                save.finish();
+            }
+        }
         // The history thread finishes its writes and deletions: it does not survive exec.
         let end = Instant::now() + Duration::from_secs(2);
         while !self.worker.idle() && Instant::now() < end {

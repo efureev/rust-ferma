@@ -146,6 +146,18 @@ pub fn answer_sheet(wid: usize, first: bool) -> bool {
     true
 }
 
+/// Save on the save sheet of window `wid`, with the name and folder it shows (a scenario's
+/// folder: FERMA_TEST_SAVE_DIR); false when there is no save sheet.
+pub fn save_sheet(wid: usize) -> bool {
+    let Some((window, _)) = app::window_point(wid, 0.0, 0.0) else { return false };
+    let Some(sheet) = window.attachedSheet() else { return false };
+    if sheet.clone().downcast::<objc2_app_kit::NSSavePanel>().is_err() {
+        return false;
+    }
+    window.endSheet_returnCode(&sheet, objc2_app_kit::NSModalResponseOK);
+    true
+}
+
 /// Answers the open modal dialog with its button number `n`, from 0 (a three-button question).
 pub fn answer_modal_button(n: isize) {
     let Some(mtm) = MainThreadMarker::new() else { return };

@@ -734,6 +734,39 @@ fn search_finds_a_word_broken_by_the_edge_of_the_window_and_of_a_block() {
 }
 
 #[test]
+fn the_history_goes_into_a_file_as_text_oldest_first() {
+    // FR-HIS-7: every tier, in order; escapes out; a line wrapped at the edge (and of a block)
+    // joined back; trailing spaces and the empty lines at the end out.
+    let worker = Worker::start(Box::new(|| {}));
+    let budgets = Budgets { warm: 64 * 1024, cold: 1024 * 1024 * 1024, disk: true };
+    let mut h = History::new(9, temp_dir("write-text"), budgets, Some(worker));
+    let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
+    for i in 0..60_000 {
+        t.advance(format!("\x1b[3{}mline {i:06}\x1b[0m tail\r\n", i % 8).as_bytes(), &mut h);
+    }
+    t.advance(format!("{}AB end   \r\n\r\n\r\n", "x".repeat(39)).as_bytes(), &mut h);
+    // Two more lines: "last" goes off the terminal's two rows into the history.
+    t.advance(b"last\r\n\r\n\r\n", &mut h);
+    settle(&mut h);
+    assert!(!h.cold.is_empty() && !h.warm.is_empty());
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let mut out = Vec::new();
+    let done = h.search_source().write_text(&mut out, &stop).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines[..60_000].iter().enumerate().all(|(i, l)| *l == format!("line {i:06} tail")));
+    assert_eq!(lines[60_000], format!("{}AB end", "x".repeat(39)), "joined back, no trailing spaces");
+    assert_eq!(lines[60_001..], ["", "", "last"], "empty lines kept between text, none at the end");
+    assert_eq!(done, search::Written { lines: lines.len() as u64, lost: 0, stopped: false });
+    assert!(!text.contains('\x1b'));
+    // Stopped: nothing more.
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    let mut out = Vec::new();
+    assert!(h.search_source().write_text(&mut out, &stop).unwrap().stopped);
+    assert!(out.is_empty());
+}
+
+#[test]
 fn search_stops_when_told() {
     let mut h = History::new(1, temp_dir("search-stop"), Budgets::default(), None);
     feed(&mut h, 0..5000);

@@ -75,8 +75,9 @@ Platform crates (`objc2-*`, `rustix`) do not get into `ferma-core`, `ferma-histo
 | I/O (main) | `mio::Poll`: PTYs of all sessions, listening socket, client sockets, SIGCHLD, `Waker` | Data, connection, signal, nearest deadline |
 | History | Recompressing blocks into zstd and appending to segment files, deleting files | A job in the bounded queue (32); reports completion via `mio::Waker` |
 | Search (FR-HIS-6) | One per open search of a window: reads the history from the newest rows, hands matches over in batches (ADR-0017) | Lives from `Search` to its end or the next query; wakes the loop via `mio::Waker` at most every 50 ms |
+| Save (FR-HIS-7) | One per save of a window: writes the history as text from the oldest rows, block by block, into a temporary file renamed into place | Lives from `SaveHistory` to its end, or stops at the next block when the window goes; wakes the loop once, at the end |
 
-`fermad` has no other threads (a search thread exists only while a window searches). The memory pressure handler is called by libdispatch on its own thread: it only
+`fermad` has no other threads (a search or save thread exists only while a window searches or saves). The memory pressure handler is called by libdispatch on its own thread: it only
 sets a flag and wakes the loop via `Waker` (section 4.6). Process resource accounting (FR-SES-8) is not
 `fermad`'s: the window samples the process trees itself (below, 6.8), so a walk of the process list never holds up
 output.
@@ -232,6 +233,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `WindowBind { window }` | A hidden window binds its group again after a reconnect, without a screen: it is told its tabs, nothing is shown, activated, resized or marked seen, and new sessions do not go there (FR-TAB-13; protocol 12) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
+| `SaveHistory { session, path }` | The whole history of the session as text into the file at `path` (FR-HIS-7), on a thread; answered by `HistorySaved { session, lines, lost, path, error }` (lines written and blocks lost, or why there is no file) |
 | `WindowAttachIn { window, adopt, cols, rows, cwd }` | As `WindowAttach`, and a new window's first tab starts in `cwd` instead of the folder of the settings (New Tab in Folder… with Option); a folder that is not usable: the settings' folder, and `Error` |
 | `SetMuted { session, muted }` | The tab posts no notifications and is not counted on the Dock, or does again (FR-AG-10); fermad keeps the flag and every window hears it as bit 2 of the flags of `SessionInfo` |
 | `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |

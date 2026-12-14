@@ -292,6 +292,16 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   without a capital letter, a line wrapped by the edge of the window is one line; 1 GB of history in under 2 s, the
   window does not freeze; refined in ADR-0017.
 - **FR-HIS-7 (S).** Export of session history to a text file.
+  - **Save History to File…** in the palette (FR-WIN-7): a save sheet of the window, then the whole history of the tab
+    in front, every tier, oldest first, ending with the screen: plain text, no escape sequences, a line wrapped over
+    the edge of the screen joined back, trailing spaces and the empty lines at the end left out. A message says how
+    many lines went where; one that says what went wrong when it fails (blocks that could not be read are counted).
+  - `fermad` writes the file on a thread of its own, from the blocks as they are (no copy of the history in memory),
+    into a temporary file renamed into place when done: a failure leaves no half file. The file is the user's only
+    (0600): a history holds what was typed. The tab and the window go on meanwhile; one save at a time per window. A file that
+    is a symbolic link is written where it points. While a full-screen program shows (the alternate screen), the
+    file ends with its frame, as the search sees it (FR-HIS-6). A save under way when fermad hands over to a new
+    version (FR-UPD-1) stops and leaves nothing.
 - **FR-HIS-8 (S).** Jumping between prompts using OSC 133 marks: Cmd+↑/↓ go to the previous and next prompt in
   every tier; each command shows whether it ran, ended well or failed, and its exit code and duration on hover. zsh and
   fish 4 give the marks by themselves, bash and fish 3 by one line (`fermactl shell-integration`); refined in ADR-0016.

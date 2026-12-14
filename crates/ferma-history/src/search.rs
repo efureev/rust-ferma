@@ -48,6 +48,17 @@ pub struct Source {
     parts: Vec<Part>,
 }
 
+/// How a write of the history as text ended (FR-HIS-7).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    /// Lines written.
+    pub lines: u64,
+    /// Blocks that could not be read (deleted under the budget, damaged).
+    pub lost: u32,
+    /// Stopped before the newest row (the window that asked went away).
+    pub stopped: bool,
+}
+
 /// How a scan ended.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Scanned {
@@ -191,6 +202,79 @@ impl Source {
         }
         flush(&mut carry, needle, &mut w, out);
         done
+    }
+}
+
+impl Source {
+    /// FR-HIS-7: every row as plain text, oldest first, into `out`: escape sequences out, a
+    /// line wrapped over the edge of the screen (or of a block) joined back, spaces at the end
+    /// of a line and the empty lines at the end left out. Block by block, buffers reused: the
+    /// history is never in memory whole. Stops when `stop` is set.
+    pub fn write_text(&self, out: &mut dyn io::Write, stop: &AtomicBool) -> io::Result<Written> {
+        let (mut buf, mut z) = (Vec::new(), Vec::new());
+        let mut open: Option<(u32, File)> = None;
+        let mut dec = zstd::bulk::Decompressor::new().ok();
+        let mut rows = Vec::new();
+        let mut done = Written::default();
+        let mut line = String::new();
+        // Empty lines held back: written only when text comes after them.
+        let mut blank = 0u64;
+        let mut end_line = |line: &mut String, out: &mut dyn io::Write, done: &mut Written| -> io::Result<()> {
+            let text = line.trim_end();
+            if text.is_empty() {
+                blank += 1;
+            } else {
+                for _ in 0..std::mem::take(&mut blank) {
+                    out.write_all(b"\n")?;
+                    done.lines += 1;
+                }
+                out.write_all(text.as_bytes())?;
+                out.write_all(b"\n")?;
+                done.lines += 1;
+            }
+            line.clear();
+            Ok(())
+        };
+        for p in &self.parts {
+            if stop.load(Ordering::Relaxed) {
+                done.stopped = true;
+                return Ok(done);
+            }
+            let raw: &[u8] = match &p.data {
+                Data::Raw(r) => r,
+                Data::Lz4 { lz4, raw_len } => {
+                    buf.resize(*raw_len as usize, 0);
+                    match lz4_flex::block::decompress_into(lz4, &mut buf) {
+                        Ok(n) => &buf[..n],
+                        Err(_) => &[],
+                    }
+                }
+                Data::Cold(c) => match read_cold(&self.dir, c, &mut open, &mut z, &mut buf, dec.as_mut()) {
+                    Ok(()) => &buf,
+                    Err(_) => &[],
+                },
+            };
+            if raw.is_empty() {
+                // A lost block: the line it ends is not joined with what comes after.
+                done.lost += 1;
+                if !line.is_empty() {
+                    end_line(&mut line, out, &mut done)?;
+                }
+                continue;
+            }
+            block_rows(raw, &mut rows);
+            for r in &rows {
+                line.push_str(&crate::row::row_text(&raw[r.0 as usize..r.1 as usize]));
+                if r.2 & WRAPPED == 0 {
+                    end_line(&mut line, out, &mut done)?;
+                }
+            }
+        }
+        if !line.is_empty() {
+            end_line(&mut line, out, &mut done)?;
+        }
+        out.flush()?;
+        Ok(done)
     }
 }
 

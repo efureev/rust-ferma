@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 19;
+pub const VERSION: u16 = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -536,6 +536,12 @@ pub enum Msg<'a> {
         cwd: &'a str,
         argv: List<'a>,
     },
+    /// FR-HIS-7: the whole history of `session` as text into the file at `path` (absolute),
+    /// written by fermad on a thread; answered by `HistorySaved`.
+    SaveHistory {
+        session: u32,
+        path: &'a str,
+    },
     /// FR-AG-10: the tab posts notifications again (false) or not (true).
     SetMuted {
         session: u32,
@@ -667,6 +673,15 @@ pub enum Msg<'a> {
     },
     /// No session is left (the user closed the last one): the window app quits (FR-WIN-3).
     NoSessions,
+    /// FR-HIS-7: a `SaveHistory` is done: so many lines into `path`, so many blocks lost; or
+    /// `error` (not empty) says why there is no file.
+    HistorySaved {
+        session: u32,
+        lines: u64,
+        lost: u32,
+        path: &'a str,
+        error: &'a str,
+    },
 }
 
 mod ty {
@@ -710,6 +725,8 @@ mod ty {
     pub const TAB_NEW_WITH: u16 = 37;
     pub const SET_MUTED: u16 = 38;
     pub const WINDOW_ATTACH_IN: u16 = 39;
+    pub const SAVE_HISTORY: u16 = 40;
+    pub const HISTORY_SAVED: u16 = 41;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -764,6 +781,8 @@ impl<'a> Msg<'a> {
             Msg::TabNewWith { .. } => TAB_NEW_WITH,
             Msg::SetMuted { .. } => SET_MUTED,
             Msg::WindowAttachIn { .. } => WINDOW_ATTACH_IN,
+            Msg::SaveHistory { .. } => SAVE_HISTORY,
+            Msg::HistorySaved { .. } => HISTORY_SAVED,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -881,6 +900,17 @@ impl<'a> Msg<'a> {
                 put_u16(out, rows);
                 put_str(out, cwd);
                 argv.encode(out);
+            }
+            Msg::SaveHistory { session, path } => {
+                put_u32(out, session);
+                put_str(out, path);
+            }
+            Msg::HistorySaved { session, lines, lost, path, error } => {
+                put_u32(out, session);
+                put_u64(out, lines);
+                put_u32(out, lost);
+                put_str(out, path);
+                put_str(out, error);
             }
             Msg::WindowAttachIn { window, adopt, cols, rows, cwd } => {
                 put_u32(out, window);
@@ -1047,6 +1077,14 @@ impl<'a> Msg<'a> {
             WINDOW_CLOSE => Msg::WindowClose { into: d.u32()? },
             TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
             TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, cwd: d.str()?, argv: List::decode(d)? },
+            SAVE_HISTORY => Msg::SaveHistory { session: d.u32()?, path: d.str()? },
+            HISTORY_SAVED => Msg::HistorySaved {
+                session: d.u32()?,
+                lines: d.u64()?,
+                lost: d.u32()?,
+                path: d.str()?,
+                error: d.str()?,
+            },
             WINDOW_ATTACH_IN => {
                 Msg::WindowAttachIn { window: d.u32()?, adopt: d.u32()?, cols: d.u16()?, rows: d.u16()?, cwd: d.str()? }
             }

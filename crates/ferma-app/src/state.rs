@@ -15,6 +15,13 @@ use crate::draw::Tab;
 #[derive(Debug)]
 pub enum Note {
     Bell(u32),
+    /// FR-HIS-7: a history saved into a file, or why not (`error` not empty).
+    HistorySaved {
+        lines: u64,
+        lost: u32,
+        path: String,
+        error: String,
+    },
     Notification {
         session: u32,
         title: String,
@@ -187,6 +194,9 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         Msg::Ended { all, kept } => s.notes.push(Note::Ended { all, kept }),
         Msg::NoSessions => s.notes.push(Note::NoSessions),
         Msg::Error { text } => s.notes.push(Note::Error(text.into())),
+        Msg::HistorySaved { lines, lost, path, error, .. } => {
+            s.notes.push(Note::HistorySaved { lines, lost, path: path.into(), error: error.into() })
+        }
         Msg::PasteTaken { session } => s.notes.push(Note::PasteTaken(session)),
         _ => {}
     }

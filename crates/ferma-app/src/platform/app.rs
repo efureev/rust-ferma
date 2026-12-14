@@ -1972,6 +1972,7 @@ impl App {
                     }
                 }
                 Note::Error(e) => self.banners.say(Banner::text(e).kind(Kind::Error)),
+                Note::HistorySaved { lines, lost, path, error } => self.history_saved(lines, lost, &path, &error),
                 Note::Notice { session, kind, detail } => self.history_notice(session, kind, &detail),
                 Note::Disconnected => {
                     self.connected = false;
@@ -4024,6 +4025,66 @@ impl App {
         self.send(&Msg::TabNewWith { cols, rows, cwd: &path, argv: argv.as_list() });
     }
 
+    /// FR-HIS-7: Save History to File…: a file picked on a save sheet of the window; fermad
+    /// writes the history of the tab in front then (as it was when the sheet opened).
+    fn save_history(&mut self) {
+        let Some(window) = self.window.clone() else { return };
+        let session = self.active();
+        if session == 0 {
+            return;
+        }
+        let title = self.shared.lock().unwrap().tabs.iter().find(|t| t.id == session).map(|t| t.title.clone());
+        // A name a file can have: no "/" or ":", not too long.
+        let name: String = title
+            .unwrap_or_default()
+            .chars()
+            .map(|c| if matches!(c, '/' | ':') || c.is_control() { '-' } else { c })
+            .take(80)
+            .collect();
+        let name = format!("{} history.txt", if name.trim().is_empty() { "Ferma" } else { name.trim() });
+        let panel = objc2_app_kit::NSSavePanel::savePanel(self.mtm);
+        panel.setNameFieldStringValue(&NSString::from_str(&name));
+        panel.setCanCreateDirectories(true);
+        panel.setPrompt(Some(&NSString::from_str("Save")));
+        // The window's scenarios save into their own folder, never into the user's.
+        #[cfg(feature = "appkit-tests")]
+        if let Ok(dir) = std::env::var("FERMA_TEST_SAVE_DIR") {
+            panel.setDirectoryURL(Some(&objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&dir))));
+        }
+        let wid = self.wid;
+        let picked = panel.clone();
+        let done = block2::RcBlock::new(move |response: isize| {
+            if response != objc2_app_kit::NSModalResponseOK {
+                return;
+            }
+            let path = picked.URL().and_then(|u| u.path()).map(|p| p.to_string());
+            if let Some(path) = path {
+                later_window(wid, move |a| a.send(&Msg::SaveHistory { session, path: &path }));
+            }
+        });
+        // A sheet, not a modal loop: this runs inside the app's borrow.
+        panel.beginSheetModalForWindow_completionHandler(&window, &done);
+    }
+
+    /// FR-HIS-7: what fermad says of a save.
+    fn history_saved(&mut self, lines: u64, lost: u32, path: &str, error: &str) {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let shown = crate::palette::tilde(path, &[&home]);
+        if !error.is_empty() {
+            // The reason in the title's room, the path after it (a long one would fill the title).
+            self.banners.say(Banner::text(format!("History not saved: {error} — {shown}")).kind(Kind::Error));
+        } else {
+            let lines = if lines == 1 { "1 line".to_string() } else { format!("{lines} lines") };
+            let lost = match lost {
+                0 => String::new(),
+                1 => "; 1 block could not be read".into(),
+                n => format!("; {n} blocks could not be read"),
+            };
+            self.banners.say(Banner::text(format!("History saved: {lines} to {shown}{lost}")).kind(Kind::Done));
+        }
+        self.notices_sync();
+    }
+
     /// Choose in Finder…: a folder picked on a sheet of the window, then as Enter said.
     fn choose_folder(&mut self, how: crate::palette::Open) {
         let Some(window) = self.window.clone() else { return };
@@ -4555,6 +4616,7 @@ impl App {
             }
             Act::Folder(path) => self.open_in_folder(path, how),
             Act::ChooseFolder => self.choose_folder(how),
+            Act::SaveHistory => self.save_history(),
             Act::SettingsPanes | Act::SessionOverview | Act::NewTabInFolder => {}
         }
     }

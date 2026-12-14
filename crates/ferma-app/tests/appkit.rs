@@ -332,6 +332,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
     Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
     Scenario { name: "agent_hooks_go_in_after_a_yes", config: "", steps: agent_hooks_go_in_after_a_yes },
+    Scenario { name: "the_history_goes_into_a_file", config: "", steps: the_history_goes_into_a_file },
     Scenario {
         name: "new_tab_in_folder_opens_a_tab_the_agent_and_a_window",
         config: "new_tab_dir = \"home\"\nnew_window_dir = \"home\"\n",
@@ -4032,6 +4033,50 @@ fn new_tab_in_folder_opens_a_tab_the_agent_and_a_window() -> Vec<Step> {
     ]
 }
 
+fn the_history_goes_into_a_file() -> Vec<Step> {
+    // FR-HIS-7: Save History to File… opens a save sheet; Save writes the whole history of the
+    // tab as text, the screen last; a message says how many lines went where.
+    // The sheet's own name ("<title> history.txt") in the scenario's folder.
+    fn file() -> PathBuf {
+        let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+        std::fs::read_dir(&home)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().ends_with(" history.txt"))
+            .unwrap_or_else(|| home.join("none"))
+    }
+    vec![
+        until("the prompt", prompt),
+        act("5000 lines", || type_text("seq 1 5000; echo done-$((40+2))\n")),
+        until("they ran", || screen().iter().any(|l| l == "done-42")),
+        act("Save History to File…", || {
+            app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+            app::later(|a| a.insert_text("save history"));
+            app::later(|a| a.command("insertNewline:"));
+        }),
+        until("the save sheet", || app::seen().first().is_some_and(|w| w.sheet)),
+        act("Save", || {
+            assert!(ferma_app::platform::testing::save_sheet(wid()));
+        }),
+        until("it says so", || banner().is_some_and(|b| b.contains("History saved") && b.contains(" history.txt"))),
+        check("every line, in order, the screen last", || {
+            let text = std::fs::read_to_string(file()).unwrap_or_default();
+            let lines: Vec<&str> = text.lines().collect();
+            let at = lines.iter().position(|l| *l == "1").unwrap_or(usize::MAX);
+            at != usize::MAX
+                && lines[at..at + 5000].iter().enumerate().all(|(i, l)| *l == (i + 1).to_string())
+                && lines.contains(&"done-42")
+                && !text.contains('\x1b')
+        }),
+        check("the user's only", || {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::metadata(file()).is_ok_and(|m| m.permissions().mode() & 0o777 == 0o600)
+        }),
+    ]
+}
+
 fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
     // FR-AG-3: Install Agent Hooks… shows what it adds on a sheet; Cancel writes nothing,
     // Install adds Ferma's hooks and leaves the user's own; a second time says they are there.
@@ -4392,6 +4437,8 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
         .env("HOME", &dir)
         // No real agent from a test: New Tab in Folder… with Cmd runs this script.
         .env("FERMA_TEST_AGENT", dir.join("agent.sh"))
+        // Nor a file saved into the user's folders: a save sheet opens in the scenario's.
+        .env("FERMA_TEST_SAVE_DIR", &dir)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

@@ -28,6 +28,8 @@ pub enum Act {
     Folder(String),
     /// The step's last row: a folder picked on a sheet of the window.
     ChooseFolder,
+    /// FR-HIS-7: the tab's whole history into a text file picked on a sheet.
+    SaveHistory,
     ShowFolder,
     CopyFolder,
     OpenFolderInEditor,
@@ -432,6 +434,14 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
             String::new(),
         );
     }
+    push(
+        Act::SaveHistory,
+        Group::Output,
+        "Save History to File…",
+        "the whole history of the tab, as text".into(),
+        "export scrollback log text output",
+        String::new(),
+    );
     for (name, group, title, detail, aliases) in ACTIONS {
         let a = key(name);
         let s = short(&a);
@@ -455,6 +465,8 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
         let name = format!("Settings: {pane}");
         push(Act::SettingsPane(i), Group::Ferma, &name, detail.to_string(), aliases, String::new());
     }
+    // Each group together, in the groups' order (an empty field shows a title per run).
+    out.sort_by_key(|c| c.group);
     out.extend(tab_commands(&ctx.tabs, false));
     out
 }
@@ -944,6 +956,19 @@ mod tests {
         assert_eq!(tilde("/Users/me", &["/Users/me"]), "~");
         assert_eq!(tilde("/Users/meow", &["/Users/me"]), "/Users/meow");
         assert_eq!(tilde("/private/var/h/x", &["/var/h", "/private/var/h"]), "~/x", "HOME through a link");
+    }
+
+    #[test]
+    fn each_group_shows_once_in_an_empty_field() {
+        // Review: a command pushed out of its group's run gave a second "# Tabs".
+        let cs = commands(&ctx(&[]));
+        let n = names(&cs, &rows(&cs, "", Mode::Commands, &[]));
+        let titles: Vec<&String> = n.iter().filter(|x| x.starts_with("# ")).collect();
+        let mut once = titles.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(titles.len(), once.len(), "{n:?}");
+        assert!(n.contains(&"Save History to File…".to_string()));
     }
 
     #[test]

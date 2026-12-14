@@ -171,7 +171,7 @@ stretched. Three rules on top of the rules above:
 | Panes within a tab | FR-TAB-11 | Each pane keeps a screen in the client only while seen (invariant 5) |
 | Pictures: the kitty protocol | FR-VT-16 | A memory budget of their own; old pictures go to disk. In the window, a texture only for a picture on screen: decoded once, volatile at rest like the glyph atlas, one instance in the frame |
 | Tabs and history after a reboot | FR-SES-11 | The cold tier is on disk already; the list of tabs and folders is needed |
-| Exporting history to a file | FR-HIS-7 | Streamed from every tier, never loaded into memory |
+| ~~Exporting history to a file~~ — done 2026-12-14: Save History to File… in the palette | FR-HIS-7 | Streamed from every tier, never loaded into memory |
 | Linux | — | Once the macOS version is stable; `fermad` and the core carry over, the window is new |
 | Deferred 2026-12-10. Input owned by Ferma, as in Warp: while the shell waits, the line is Ferma's editor and goes to the shell whole on Enter | FR-IN-12 | Only if the composer of section 3 is not enough: completion, history, line plugins (zsh-autosuggestions, fzf, vi mode) and ssh would have to be done anew |
 

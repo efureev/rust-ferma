@@ -169,6 +169,8 @@ struct Client {
     hidden: bool,
     /// The window's search through the history of the session it shows (FR-HIS-6).
     search: Option<crate::search::Search>,
+    /// FR-HIS-7: the window's save of a history into a file, while it runs.
+    save: Option<crate::save::Save>,
 }
 
 /// The tabs of one window, in order, and the one in front.
@@ -205,6 +207,7 @@ impl Client {
             notices_pending: false,
             hidden: false,
             search: None,
+            save: None,
         }
     }
 
@@ -401,6 +404,7 @@ impl Daemon {
                             s.history.collect();
                         }
                         self.search_news(Instant::now());
+                        self.save_news();
                         self.relieve_pressure();
                         self.enforce_cold_total();
                     }
@@ -681,6 +685,19 @@ impl Daemon {
                 let (session, id) = (s.session, s.id);
                 c.send(&Msg::SearchFound { session, id, total, done });
             }
+        }
+    }
+
+    /// FR-HIS-7: saves that ended, told to their windows.
+    fn save_news(&mut self) {
+        for c in self.clients.iter_mut().flatten() {
+            let Some(done) = c.save.as_ref().and_then(|s| s.done()) else { continue };
+            let Some(save) = c.save.take() else { continue };
+            let (lines, lost, error) = match done {
+                Ok(w) => (w.lines, w.lost, String::new()),
+                Err(e) => (0, 0, e),
+            };
+            c.send(&Msg::HistorySaved { session: save.session, lines, lost, path: &save.path, error: &error });
         }
     }
 
@@ -1027,6 +1044,31 @@ impl Daemon {
                 }
             }
             Msg::SearchStep { session, id, up } => self.search_step(slot, session, id, up),
+            // FR-HIS-7: one save at a time per window; the history as it is now.
+            Msg::SaveHistory { session, path } => {
+                let busy = self.client(slot).is_some_and(|c| c.save.is_some());
+                let source = self.session(session).map(|s| s.search_source());
+                let error = match (&source, busy) {
+                    (_, true) => Some("another save of this window is still going"),
+                    (None, _) => Some("no such tab"),
+                    _ if !std::path::Path::new(path).is_absolute() => Some("the path is not absolute"),
+                    _ => None,
+                };
+                if let Some(error) = error {
+                    self.reply(slot, &Msg::HistorySaved { session, lines: 0, lost: 0, path, error });
+                    return;
+                }
+                let w = std::sync::Arc::clone(&self.waker);
+                let wake: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+                    let _ = w.wake();
+                });
+                if let Some(source) = source {
+                    let save = crate::save::Save::start(session, path.to_string(), source, wake);
+                    if let Some(c) = self.client(slot) {
+                        c.save = Some(save);
+                    }
+                }
+            }
             Msg::CommandInfo { request, session, row } => {
                 let info = self.session(session).and_then(|s| command_info(s, row)).unwrap_or_default();
                 let exit = info.exit.unwrap_or(i32::MIN);

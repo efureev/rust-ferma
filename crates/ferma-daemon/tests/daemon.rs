@@ -4458,6 +4458,58 @@ fn a_tab_or_window_opens_in_the_folder_chosen() {
     assert!(told, "told");
 }
 
+fn saved(c: &mut Conn) -> (u64, u32, String, String) {
+    loop {
+        if let Msg::HistorySaved { lines, lost, path, error, .. } = c.recv().unwrap() {
+            return (lines, lost, path.to_string(), error.to_string());
+        }
+    }
+}
+
+#[test]
+fn a_history_is_saved_whole_as_text() {
+    // FR-HIS-7: every row, oldest first, the screen last; the file the user's only; a path
+    // that is not absolute, a tab that is not there, a folder that is not there: an error and
+    // no file.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "seq 1 30000; printf '\\033[31mend\\033[0m\\n'; sleep 30"]);
+    let mut m = Mirror::default();
+    c.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    screen_until(&mut c, &mut m, "end");
+    let file = d.dir.join("saved history.txt");
+    c.send(&Msg::SaveHistory { session: id, path: file.to_str().unwrap() }).unwrap();
+    let (lines, lost, path, error) = saved(&mut c);
+    assert_eq!(error, "");
+    assert_eq!((lines, lost, path.as_str()), (30_001, 0, file.to_str().unwrap()));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let want: String = (1..=30_000).map(|i| format!("{i}\n")).collect::<String>() + "end\n";
+    assert!(text == want, "{} lines, ends {:?}", text.lines().count(), &text[text.len().saturating_sub(40)..]);
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    let left: Vec<_> = std::fs::read_dir(&d.dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().contains("ferma-saving"))
+        .collect();
+    assert!(left.is_empty(), "no temporary file left");
+    // A link: written where it points, the link stays.
+    let real = d.dir.join("real.txt");
+    std::fs::write(&real, "old").unwrap();
+    let link = d.dir.join("link.txt");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    c.send(&Msg::SaveHistory { session: id, path: link.to_str().unwrap() }).unwrap();
+    assert_eq!(saved(&mut c).3, "");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link stays");
+    assert!(std::fs::read_to_string(&real).unwrap().starts_with("1\n2\n"));
+    for (session, path) in [(id, "relative.txt"), (9999, "/tmp/x.txt"), (id, "/no/such/dir/h.txt")] {
+        c.send(&Msg::SaveHistory { session, path }).unwrap();
+        let (_, _, _, error) = saved(&mut c);
+        assert!(!error.is_empty(), "{path}");
+        assert!(path == "/tmp/x.txt" || !std::path::Path::new(path).exists(), "{path}");
+    }
+}
+
 #[test]
 fn a_new_tab_or_window_takes_the_folder_of_the_current_tab() {
     // FR-TAB-14: Same as Current Tab — the folder the shell is in now; a new window takes the
