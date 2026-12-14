@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.20] — 2026-12-14
+
 ### Добавлено
 
 - **Палитра команд** (FR-WIN-7): Cmd+/ открывает над терминалом список команд, как список «/» у агентов, а сам «/»
@@ -306,7 +308,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.19...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.20...HEAD
+[0.1.20]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.20
 [0.1.19]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.19
 [0.1.18]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.18
 [0.1.17]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.17
