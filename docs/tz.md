@@ -65,9 +65,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   and its git branch; the command running with its time and how the last one ended (exit code, duration), from the
   shell's marks (FR-HIS-8). A click on the folder shows it in Finder, a right click offers to copy it. It costs no
   frame and no wakeup in idle (ADR-0018).
-- **FR-WIN-7 (S).** Command palette. Cmd+Shift+P (the `[keys]` action `command_palette`) opens a field and a list of
-  commands over the terminal, like the "/" list of Claude Code: name, description and shortcut. Typing filters by
-  name, description and aliases, the match highlighted; ↑ and ↓ select, Enter runs, Esc closes. Ferma itself does not
+- **FR-WIN-7 (S).** Command palette. Cmd+/ (the `[keys]` action `command_palette`; the "/" key of the US layout, so
+  it works in any layout) opens a field and a list of commands over the terminal, like the "/" list of Claude Code:
+  name, description and shortcut; Cmd+/ again closes it. Typing filters by name, description and aliases, the match
+  highlighted; ↑ and ↓ (and Ctrl+P, Ctrl+N) select, Tab completes a name or a path, Enter runs, Esc closes. Ferma itself does not
   take "/": the line being typed belongs to the shell and the program (paths such as `cd /usr`, search in vim and
   less, the commands of Claude Code itself), and a terminal does not know where that line starts.
   - **Where the commands come from.** The `[keys]` actions and the menu items, with no list of their own: a new action
@@ -83,8 +84,14 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     Folder… lists the folders of open tabs, recent ones, the home folder and Choose in Finder…; Enter opens a tab,
     Option+Enter a window, Cmd+Enter Claude Code in that folder. Change Theme… shows the theme at once, Esc puts the old
     one back.
-  - **Cmd+P** (`quick_open`) is the same panel for the tabs of all windows: search by name, folder and status, those
-    waiting for input on top.
+  - **Cmd+P** (`quick_open`) is the same panel opened at the search of the tabs of all windows: name, folder and
+    status, those waiting for input on top. The palette opened by Cmd+/ finds tabs too, in a group after the commands.
+  - **Other ways to open it.** A magnifier button in the tab bar right of "+ ⌄" (tooltip "Commands ⌘/"; always
+    visible, unlike the session line, which can be turned off); the item Window → Commands… with Cmd+/ (Help's search
+    finds it too); the first item of the "⌄" menu at "+" and of the terminal's context menu. The button is a layer of
+    the tab bar: hovering and clicking it draw no terminal frame.
+  - **Your own shortcuts.** Cmd+/ and Cmd+P can be rebound in `[keys]` (for example `"cmd+shift+p" = "command_palette"`
+    for VS Code habits).
   - **Costs nothing when closed.** The layer is made when it opens and goes when it closes; typing draws no terminal
     frame; a closed palette holds no memory and wakes nothing. VoiceOver reads the field and the selected row; with
     Reduce Motion the panel shows without animation.
