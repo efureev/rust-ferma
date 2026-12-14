@@ -133,8 +133,9 @@ a program that sends queries and does not read the replies does not grow `fermad
   OSC 7 with a host that is not this Mac (not empty, not `localhost`, not `gethostname` with `.local` or without)
   marks the session's folder foreign: the session line shows it, but a new tab does not take it. Whether a folder can
   be used (`folder::Folders`; a folder that may be entered, `access(X_OK)`): a path local all the way (`ferma_pty::local_path`) is looked at in place; any other by a
-  thread the loop waits for 0.2 s at most; a folder whose answer came late is never waited for again: the answer of its
-  last look is taken, and a new look goes out when the last one came back (at most 16 such folders). A start that cannot enter the folder (removed after the look, no permission) is made
+  thread the loop waits for 0.2 s at most. Yes comes only from a look made now (a disk may be gone since an older
+  one, and a start in a folder there would hang `fermad`); a folder whose look is still out is no folder, without a
+  wait (at most 16 looks out). A start that cannot enter the folder (removed after the look, no permission) is made
   again in the home folder. The window of the new tab hears of a folder of one's own that did not open by the event
   `Notice::FolderGone`, once until it next opens.
 
@@ -236,7 +237,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `FrameReady` | Frame credit |
 | `Copy { request, session, span }` | Get the selection text: absolute rows and columns, rectangular or not |
 | `ReloadSettings` | The settings file changed: read it again (section 6.7) |
-| `WindowFront` | The window came to the front: a new window takes the folder of the tab in front there (FR-TAB-14) |
+| `WindowFront` | The window came to the front: a new window takes the folder of the tab in front there, and `fermactl new` puts its tab there (FR-TAB-14) |
 | `RetryDisk` | After a disk failure the user asks to write history to disk again (NFR-REL-5) |
 | `Appearance { dark }` | The system appearance, for `theme = "system"` (section 6.7) |
 | `Upgrade { path }` | Hand every session over to the `fermad` at `path`; accepted before `Hello` (section 4.8) |
@@ -298,7 +299,8 @@ neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
   `NoSessions` to every window and the application quits; `fermad` goes on its own once the sessions are gone and no
   client is left (FR-SES-7). `Shutdown` sets `quit` first and sends no `NoSessions`: the window stays and says
   `fermad` stopped. `WindowClose { into }` ("Merge All Windows", moving tabs) appends the tabs to group `into`.
-- **Which window.** `fermactl new` adds the tab to the window used last, unless it is hidden (Keep in Background): a
+- **Which window.** `fermactl new` adds the tab to the window used last (the shown window that came to the front last,
+  `WindowFront`, or opened a tab), unless it is hidden (Keep in Background): a
   window that hides (`Detach`) hands "used last" to a shown window; a hidden window's group only changes its active
   tab, nothing is shown to it nor marked seen; `Focus` (`fermactl focus`, a notification click)
   is sent only to the window that has the tab, and a tab in a group no window shows moves into a shown window first.

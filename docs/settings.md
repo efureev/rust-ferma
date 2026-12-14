@@ -144,9 +144,9 @@ called from, or in `--cwd`.
 For a new window, the current tab is the one in front in the frontmost window; with no window, the tab shown last. A
 folder a shell named on another computer (ssh) is not taken here: the tab opens where `ssh` runs. A folder that is
 gone, is a file, or may not be entered gives the home folder. For a folder of your own (not "current") the window says
-so in a message with a Settings… button, once, until the folder opens again. A network disk that does not answer, or
-answers slowly, holds a new tab up for 0.2 s at most, and only the first one: the next ones do not wait for it — while
-it stays silent, they open in the home folder.
+so in a message with a Settings… button, once, until the folder opens again. A network disk that does not answer holds a new
+tab up for 0.2 s at most, and only the first one: while it stays silent, the next ones open in the home folder at
+once. A disk that answers, but slower than that, holds each new tab up for 0.2 s at most.
 
 ## Links and paths
 

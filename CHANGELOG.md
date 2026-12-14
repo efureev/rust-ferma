@@ -9,6 +9,10 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- A `fermactl new` tab opens in the frontmost window, not in the window where a tab was opened last (FR-TAB-14).
+
 ### Added
 
 - Settings → Shell: where new tabs and new windows open — in the folder of the current tab, the home folder or a

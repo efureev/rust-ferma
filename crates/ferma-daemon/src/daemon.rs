@@ -252,7 +252,8 @@ pub struct Daemon {
     /// clients, so a restarted app shows every window again (FR-TAB-9).
     windows: Vec<TabWindow>,
     next_window: u32,
-    /// Where a session started by `fermactl new` goes: the window used last.
+    /// Where a session started by `fermactl new` goes, and the window a new window takes its
+    /// folder from (FR-TAB-14): the shown window that came to the front last, or opened a tab.
     last_window: u32,
     next_id: u32,
     buf: Box<[u8]>,
@@ -1160,18 +1161,19 @@ impl Daemon {
             Msg::WindowClose { into } => self.close_window(slot, into),
             Msg::End { all, how } => self.end(slot, all, how),
             Msg::ReloadSettings => self.reload_settings(),
-            // NFR-REL-5: the user freed space or fixed the folder; disk history allowed by
-            // the settings is tried again.
-            // The failure is answered either way: told no more, even when the settings have
-            // turned the disk off since.
-            // FR-TAB-14: the window in front is the one a new window takes its folder from.
-            // A hidden window (FR-TAB-13) is no place for new sessions, whatever it says late.
+            // FR-TAB-14: the window in front is the one a new window takes its folder from, and
+            // where `fermactl new` puts its tab. A hidden window (FR-TAB-13) is no place for new
+            // sessions, whatever it says late.
             Msg::WindowFront => {
                 let hidden = self.clients.get(slot).and_then(Option::as_ref).is_none_or(|c| c.hidden);
                 if let Some(w) = self.client_window(slot).filter(|_| !hidden) {
                     self.last_window = self.windows[w].id;
                 }
             }
+            // NFR-REL-5: the user freed space or fixed the folder; disk history allowed by
+            // the settings is tried again.
+            // The failure is answered either way: told no more, even when the settings have
+            // turned the disk off since.
             Msg::RetryDisk => {
                 let allowed = self.settings.budgets.disk && self.settings.history_root.is_some();
                 for s in self.sessions.iter_mut().flatten() {

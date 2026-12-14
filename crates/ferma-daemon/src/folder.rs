@@ -5,26 +5,17 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::Duration;
 
-/// The longest a look at a folder that is not local holds the loop up: once, the first time.
+/// The longest a look at a folder that is not local holds the loop up.
 const WAIT: Duration = Duration::from_millis(200);
 
-/// Slow folders kept at most: each may have a thread a silent disk holds for good.
-const MAX_SLOW: usize = 16;
-
-/// A folder that is not local whose look once took longer than [`WAIT`]: it is never waited
-/// for again. Its answer is that of its last look; a new look goes out when one comes back.
-struct Slow {
-    dir: PathBuf,
-    /// The look still out, if any.
-    look: Option<Receiver<bool>>,
-    /// The answer of the last look that came back; none yet: no folder.
-    last: bool,
-}
+/// Looks still out at most: each is a thread a silent disk may hold for good.
+const MAX_PENDING: usize = 16;
 
 /// Looks at folders that are not local.
 #[derive(Default)]
 pub struct Folders {
-    slow: Vec<Slow>,
+    /// Looks that did not come back in time, still out.
+    pending: Vec<(PathBuf, Receiver<bool>)>,
     /// A folder just found usable, taken as such by the next look at it, once: the start of
     /// the session that follows does not look at a slow disk a second time.
     vouched: Option<PathBuf>,
@@ -35,19 +26,6 @@ fn enterable(dir: &Path) -> bool {
     dir.is_dir() && ferma_pty::can_enter(dir)
 }
 
-/// A look at `dir` on a thread of its own.
-fn look(dir: &Path) -> Option<Receiver<bool>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    let path = dir.to_path_buf();
-    std::thread::Builder::new()
-        .name("ferma-folder".into())
-        .spawn(move || {
-            let _ = tx.send(enterable(&path));
-        })
-        .ok()?;
-    Some(rx)
-}
-
 impl Folders {
     /// The next [`Folders::usable`] of `dir`, and only that one, answers yes without a look.
     pub fn vouch(&mut self, dir: &Path) {
@@ -56,8 +34,9 @@ impl Folders {
 
     /// Whether `dir` is a folder a session can start in. A folder that is local all the way
     /// is looked at here; any other (a network disk, an automount, a path that does not
-    /// resolve) by a thread, waited for at most [`WAIT`], and only the first time: a folder
-    /// whose look took longer is answered from its last look, never waited for again.
+    /// resolve) by a thread, waited for at most [`WAIT`]. Yes comes only from a look made now:
+    /// a disk may be gone since an older one, and a start in a folder there hangs. A folder
+    /// whose look has not come back is no folder, without a wait, until that look comes back.
     pub fn usable(&mut self, dir: &Path) -> bool {
         if self.vouched.take().is_some_and(|v| v == dir) {
             return true;
@@ -65,31 +44,23 @@ impl Folders {
         if let Some(real) = ferma_pty::local_path(dir) {
             return enterable(&real);
         }
-        if let Some(s) = self.slow.iter_mut().find(|s| s.dir == dir) {
-            match s.look.as_ref().map(Receiver::try_recv) {
-                Some(Err(TryRecvError::Empty)) => {}
-                Some(Ok(found)) => {
-                    s.last = found;
-                    s.look = look(dir);
-                }
-                None | Some(Err(TryRecvError::Disconnected)) => s.look = look(dir),
-            }
-            return s.last;
+        // Looks that came back make room; this folder's, still out, answers no at once.
+        self.pending.retain(|(_, rx)| matches!(rx.try_recv(), Err(TryRecvError::Empty)));
+        if self.pending.iter().any(|(p, _)| p == dir) || self.pending.len() >= MAX_PENDING {
+            return false;
         }
-        let Some(rx) = look(dir) else { return false };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = dir.to_path_buf();
+        let looked = std::thread::Builder::new().name("ferma-folder".into()).spawn(move || {
+            let _ = tx.send(enterable(&path));
+        });
+        if looked.is_err() {
+            return false;
+        }
         match rx.recv_timeout(WAIT) {
             Ok(found) => found,
             Err(RecvTimeoutError::Timeout) => {
-                // The oldest slow folder whose look came back makes room; with all of them
-                // still out, this one is no folder for now.
-                if self.slow.len() >= MAX_SLOW {
-                    let done = self.slow.iter().position(|s| {
-                        !matches!(s.look.as_ref().map(Receiver::try_recv), Some(Err(TryRecvError::Empty)))
-                    });
-                    let Some(i) = done else { return false };
-                    self.slow.remove(i);
-                }
-                self.slow.push(Slow { dir: dir.to_path_buf(), look: Some(rx), last: false });
+                self.pending.push((dir.to_path_buf(), rx));
                 false
             }
             Err(RecvTimeoutError::Disconnected) => false,
@@ -135,7 +106,7 @@ mod tests {
         assert!(!f.usable(&file), "a file is no folder");
         std::fs::remove_file(&file).unwrap();
         assert!(!f.usable(&file), "gone");
-        assert!(f.slow.is_empty(), "a missing folder answers at once");
+        assert!(f.pending.is_empty(), "a missing folder answers at once");
         std::fs::create_dir(&file).unwrap();
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(!f.usable(&file), "a folder it may not enter");
@@ -151,18 +122,26 @@ mod tests {
     }
 
     #[test]
-    fn a_slow_folder_is_answered_from_its_last_look() {
-        // A look that never comes back stands in for a silent disk.
+    fn a_look_that_came_back_late_says_no_until_a_new_one() {
+        // Review, round 3: an old yes for a disk gone since sent the start into a folder
+        // there, and a start there hangs fermad.
         let mut f = Folders::default();
         // Not local (it does not resolve), and nothing on the network is asked.
         let dir = std::env::temp_dir().join(format!("ferma-folder-silent-{}", std::process::id()));
         let (tx, rx) = std::sync::mpsc::channel();
-        f.slow.push(Slow { dir: dir.clone(), look: Some(rx), last: false });
+        f.pending.push((dir.clone(), rx));
         let at = std::time::Instant::now();
-        assert!(!f.usable(&dir), "no answer yet: no folder");
-        assert!(at.elapsed() < WAIT, "not waited for again");
+        assert!(!f.usable(&dir), "its look is out: no, at once");
+        assert!(at.elapsed() < WAIT);
         tx.send(true).unwrap();
-        assert!(f.usable(&dir), "the answer that came back");
-        assert!(f.slow[0].look.is_some(), "and a new look out");
+        assert!(!f.usable(&dir), "an old yes is no yes: looked at again, and it is not there");
+        assert!(f.pending.is_empty());
+        for i in 0..MAX_PENDING {
+            let (_tx, rx) = std::sync::mpsc::channel();
+            std::mem::forget(_tx);
+            f.pending.push((PathBuf::from(format!("/x/{i}")), rx));
+        }
+        assert!(!f.usable(&dir), "no new thread past the limit");
+        assert_eq!(f.pending.len(), MAX_PENDING);
     }
 }
