@@ -1065,14 +1065,25 @@ impl State {
         let (top, bottom) = (self.scroll_top, self.scroll_bottom);
         let n = n.min(bottom + 1 - top);
         let fill = self.cur.pen.erase;
-        if top == 0 && bottom == self.rows - 1 {
+        let rows = self.rows;
+        // FR-VT-17: a region from the first row on the main screen scrolls into the history,
+        // as the whole screen does (apt's progress on the last row; Alacritty and Ghostty).
+        if top == 0 && (bottom == rows - 1 || self.alt.is_none()) {
             let State { primary, alt, styles, graphemes, links, .. } = self;
             let grid = alt.as_mut().unwrap_or(primary);
             let mut evict = |abs: u64, cells: &[Cell], flags: RowFlags, used: usize| {
                 sink.evict(EvictedRow { abs, cells, used, flags, styles, graphemes, links });
             };
-            for _ in 0..n {
-                grid.push_line(fill, &mut evict);
+            if bottom == rows - 1 {
+                for _ in 0..n {
+                    grid.push_line(fill, &mut evict);
+                }
+            } else {
+                for _ in 0..n {
+                    grid.push_line_above(bottom, fill, &mut evict);
+                }
+                // The rows below the region stayed: n rows further from the history's start.
+                self.output_moved(bottom + 1 - n, rows - 1, n, false);
             }
             self.dirty_all();
         } else {

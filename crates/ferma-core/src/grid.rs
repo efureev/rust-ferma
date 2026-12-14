@@ -442,6 +442,22 @@ impl Grid {
         self.clear_row(last, fill);
     }
 
+    /// FR-VT-17: scrolls visible rows `0..=bottom` up by one into the history, as `push_line`
+    /// does the whole screen; the rows below `bottom` stay where they are.
+    pub(crate) fn push_line_above(&mut self, bottom: usize, fill: Cell, evict: Evict<'_>) {
+        self.push_line(fill, evict);
+        // The rows below went up with the screen: they come back down, and the row cleared at
+        // the end comes to the region's bottom. Usually one row (a progress line): swapped by
+        // slot number, without a rotation's calls. The flags stay, as `push_line` keeps them: a
+        // line wrapped at the region's bottom goes on in the row cleared there (FR-VT-13).
+        let base = self.len - self.rows;
+        self.permuted = true;
+        for y in (bottom + 1..self.rows).rev() {
+            let (a, b) = (self.pos(base + y), self.pos(base + y - 1));
+            self.slots.swap(a, b);
+        }
+    }
+
     /// Moves visible rows `top+n..=bottom` up by `n` and clears the freed rows. The row
     /// above the region and the last row moved lose what they went on into (FR-VT-13).
     pub(crate) fn region_up(&mut self, top: usize, bottom: usize, n: usize, fill: Cell) {

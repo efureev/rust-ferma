@@ -72,7 +72,9 @@ over it is cheap and rare, and copying rows between pages does not require re-en
   and a row's flags belong to its slot. Scrolling inside a region (DECSTBM, IL, DL, RI) rotates those numbers and
   clears the rows that come in, as Alacritty and Ghostty move row pointers; before, every row of the region was
   copied for each line, so a 40-row region cost forty row copies per newline. Until a region first scrolls, the
-  slots are the positions and the hot path does not read them.
+  slots are the positions and the hot path does not read them. A region from the first row on the main screen scrolls
+  into the history (FR-VT-17): the screen goes up a row as a whole, and the rows below the region (usually one, a
+  progress line) swap back down by slot number.
 - Each slot also keeps how many cells from the start may hold something (four bytes, as Alacritty's `occ`): past it
   every cell is empty. Clearing a row that scrolls in and reading a row out into history stop there, so a short line
   costs what its text costs, not the width of the window. Writing to a row raises the mark (printing to the end of its

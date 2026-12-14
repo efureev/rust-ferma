@@ -628,3 +628,24 @@ fn scrolling_down_moves_the_output_too() {
     let (from, end) = w.last_output().unwrap();
     assert_eq!(from, end, "SD 3: {:?}", rows_text(&w, from, end));
 }
+
+#[test]
+fn output_a_region_scrolls_into_the_history_is_all_copied() {
+    // FR-VT-17, FR-HIS-8: apt's region from the first row to the one above its progress line:
+    // the rows leaving its top go to the history and stay in the copy.
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ apt\r\n{C}\x1b[1;5r\x1b[6;1Hprogress\x1b[2;1H"));
+    let lines: Vec<String> = (1..=10).map(|i| format!("line{i}")).collect();
+    feed(&mut t, &lines.join("\r\n"));
+    feed(&mut t, &format!("\x1b[r\x1b[6;1H\r\n{}{A}$ ", d(0)));
+    let (from, end) = t.last_output().unwrap();
+    let mut want = lines.clone();
+    want.push("progress".into());
+    assert_eq!(rows_text(&t, from, end), want);
+    // Review: an ended output below such a region stays with its text: rows 1..=2, a region
+    // of rows 0..=1 scrolled once ("one" goes up, a new row opens above "two").
+    let mut u = term_with_history(20, 6, 100);
+    feed(&mut u, &format!("{A}$ x\r\n{C}one\r\ntwo\r\n{}{A}$ \x1b[1;2r\x1b[2;1H\n\x1b[r", d(0)));
+    let (from, end) = u.last_output().unwrap();
+    assert_eq!(rows_text(&u, from, end), ["one", "", "two"]);
+}

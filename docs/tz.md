@@ -283,6 +283,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-VT-14 (S).** Mouse reports: modes 1000, 1002, 1003, 1006.
 - **FR-VT-15 (S).** Box-drawing and block characters (U+2500–U+259F) are drawn programmatically, without gaps.
 - **FR-VT-16 (C).** Images (kitty protocol, sixel).
+- **FR-VT-17 (M).** A scroll region that begins on the screen's first row (DECSTBM; apt keeps its progress on the last
+  row so) scrolls into the history, as the whole screen does: a line feed at its bottom (LF, IND, NEL) and SU send the
+  rows leaving its top to the history, the rows below it stay. Only on the main screen (the alternate one has no
+  history) and only for scrolling: IL and DL move rows in place, as in Ghostty. A region below the first row scrolls
+  in place, as before. As Alacritty and Ghostty do.
 
 ### 5.4 Input, selection, clipboard
 
@@ -353,7 +358,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     says why and the clipboard stays as it was. A change of the window's width (lines laid out again) or the screen erased while the
     command runs (`clear` in it) keeps the right rows; Ctrl+L at the prompt erases the last output (a message says
     so). Output that scrolls in a region (DECSTBM: apt keeps its progress line so) or is moved by IL/DL keeps its rows;
-    lines scrolled out of a region (into no history) are gone from the screen and so from the copy. Its start gone from the history (its budget): what is left. An
+    lines scrolled out of a region below the first row (into no history, FR-VT-17) are gone from the screen and so
+    from the copy. Its start gone from the history (its budget): what is left. An
     update of Ferma without stopping the sessions forgets the last output; the next command is marked again.
   - **An agent's last answer.** In a tab of Claude Code with Ferma's hooks (FR-AG-3), ⇧⌘C copies the agent's last
     answer instead, while no command started after it (also once the agent itself ended, after /exit): the text the

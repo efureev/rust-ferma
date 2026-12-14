@@ -132,6 +132,59 @@ fn scroll_region_keeps_rows_outside() {
 }
 
 #[test]
+fn a_region_from_the_first_row_scrolls_into_history() {
+    // FR-VT-17: as apt keeps its progress on the last row; Alacritty and Ghostty do so.
+    let hist = |t: &ferma_core::Terminal| -> Vec<String> {
+        (0..t.history_len())
+            .map(|i| {
+                t.history_row(i).iter().map(|c| c.char().unwrap_or(' ')).collect::<String>().trim_end().to_string()
+            })
+            .collect()
+    };
+    let mut t = term_with_history(8, 5, 100);
+    feed(&mut t, "a\r\nb\r\nc\r\nd\x1b[5;1Hbar\x1b[1;4r\x1b[4;1H");
+    feed(&mut t, "\ne\r\nf");
+    assert_eq!(hist(&t), ["a", "b"], "LF at the region's bottom");
+    assert_eq!(screen(&t), "c\nd\ne\nf\nbar", "the row below stays");
+    // SU 2, and IND and NEL: the same.
+    feed(&mut t, "\x1b[2S\x1bD\x1bE");
+    assert_eq!(hist(&t), ["a", "b", "c", "d", "e", "f"]);
+    assert_eq!(screen(&t), "\n\n\n\nbar");
+    // SU larger than the region: the region's rows, no more.
+    let mut big = term_with_history(8, 5, 100);
+    feed(&mut big, "a\r\nb\r\nc\r\nd\r\nbar\x1b[1;3r\x1b[9S");
+    assert_eq!(hist(&big), ["a", "b", "c"]);
+    assert_eq!(screen(&big), "\n\n\nd\nbar");
+
+    // DL at the first row moves rows in place; a region below the first row scrolls in place;
+    // so does any region on the alternate screen.
+    let mut dl = term_with_history(8, 5, 100);
+    feed(&mut dl, "a\r\nb\r\nc\x1b[1;4r\x1b[1;1H\x1b[M");
+    assert_eq!((dl.history_len(), screen(&dl)), (0, "b\nc".to_string()));
+    let mut below = term_with_history(8, 5, 100);
+    feed(&mut below, "a\r\nb\r\nc\x1b[2;4r\x1b[4;1H\n\n");
+    assert_eq!(below.history_len(), 0);
+    let mut alt = term_with_history(8, 5, 100);
+    feed(&mut alt, "\x1b[?1049ha\r\nb\x1b[1;4r\x1b[4;1H\n\n\n");
+    assert_eq!(alt.history_len(), 0);
+    feed(&mut alt, "\x1b[r\x1b[?1049l");
+    assert_eq!(alt.history_len(), 0, "nothing of the alternate screen after it");
+
+    // Review: a line wrapped at the region's bottom stays one line in the history (FR-VT-13).
+    let mut w = term_with_history(8, 5, 100);
+    feed(&mut w, "\x1b[5;1Hbar\x1b[1;4r\x1b[4;1H0123456789ab\r\n\n\n\n");
+    let h = w.history_len();
+    assert_eq!(hist(&w)[h - 2..], ["01234567", "89ab"]);
+    assert!(w.history_row_flags(h - 2).contains(RowFlags::WRAPPED), "the wrap kept");
+    assert!(!w.history_row_flags(h - 1).contains(RowFlags::WRAPPED));
+
+    // Without history kept, the rows go as the whole screen's do.
+    let mut none = term_with_history(8, 5, 0);
+    feed(&mut none, "a\r\nb\r\nc\r\nd\x1b[5;1Hbar\x1b[1;4r\x1b[4;1H\n\n");
+    assert_eq!((none.history_len(), screen(&none)), (0, "c\nd\n\n\nbar".to_string()));
+}
+
+#[test]
 fn insert_and_delete_lines() {
     let mut t = term(3, 4);
     feed(&mut t, "1\r\n2\r\n3\r\n4\x1b[2;1H\x1b[L");

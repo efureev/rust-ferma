@@ -52,6 +52,13 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - **Close Other Tabs** (FR-TAB-3): in the palette, every other tab of the window closes; when work runs in any of them,
   one question names it first.
 
+### Fixed
+
+- **Output above a progress line stays in the history** (FR-VT-17): apt (over ssh) keeps its progress on the last row
+  and scrolls the rest in a region from the first row; the lines leaving its top were lost — now they go to the
+  history, as in Alacritty and Ghostty, and Copy Last Command Output gets them too. Scrolling such a region costs
+  about what scrolling the whole screen does.
+
 ## [0.1.20] — 2026-12-14
 
 ### Added
