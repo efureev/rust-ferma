@@ -65,6 +65,29 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   and its git branch; the command running with its time and how the last one ended (exit code, duration), from the
   shell's marks (FR-HIS-8). A click on the folder shows it in Finder, a right click offers to copy it. It costs no
   frame and no wakeup in idle (ADR-0018).
+- **FR-WIN-7 (S).** Command palette. Cmd+Shift+P (the `[keys]` action `command_palette`) opens a field and a list of
+  commands over the terminal, like the "/" list of Claude Code: name, description and shortcut. Typing filters by
+  name, description and aliases, the match highlighted; ↑ and ↓ select, Enter runs, Esc closes. Ferma itself does not
+  take "/": the line being typed belongs to the shell and the program (paths such as `cd /usr`, search in vim and
+  less, the commands of Claude Code itself), and a terminal does not know where that line starts.
+  - **Where the commands come from.** The `[keys]` actions and the menu items, with no list of their own: a new action
+    shows in the palette by itself, and each has a shortcut or a menu item. An empty field shows the ones run last,
+    then the groups: agents, tabs, output, folder, Ferma. A command whose feature does not exist yet comes with it.
+  - **The first 20.** Agents: Next Waiting Session, New Claude Code Tab Here (`claude` in the tab's folder), Session
+    Overview (FR-TAB-12), Install Agent Hooks…, Mute Tab. Tabs: New Tab in Folder…, Reopen Closed Tab, Rename Tab, Keep
+    Tab in Background (FR-TAB-10), Move Tab to New Window, Close Other Tabs. Output: Find in History (FR-HIS-6), Copy
+    Last Command Output, Save History to File…, Restart Tab Command (the own command of an ended tab, again in its
+    folder), Clear Screen and History. Folder: Show Folder in Finder, Open Folder in Editor. Ferma: Change Theme…,
+    Settings… (and straight to a pane: "settings shell").
+  - **A second step.** A command with a choice opens it in the same panel; ⌫ in an empty field goes back. New Tab in
+    Folder… lists the folders of open tabs, recent ones, the home folder and Choose in Finder…; Enter opens a tab,
+    Option+Enter a window, Cmd+Enter Claude Code in that folder. Change Theme… shows the theme at once, Esc puts the old
+    one back.
+  - **Cmd+P** (`quick_open`) is the same panel for the tabs of all windows: search by name, folder and status, those
+    waiting for input on top.
+  - **Costs nothing when closed.** The layer is made when it opens and goes when it closes; typing draws no terminal
+    frame; a closed palette holds no memory and wakes nothing. VoiceOver reads the field and the selected row; with
+    Reduce Motion the panel shows without animation.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from
