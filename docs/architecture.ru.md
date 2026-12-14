@@ -493,8 +493,8 @@ Windows. Новое окно встаёт каскадом от переднег
 ### 6.8 Палитра команд (FR-WIN-7)
 
 - **Модель** (`palette.rs`, чистые функции): команды — действия `[keys]` с именами их пунктов меню, несколько своих
-  (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab или Unmute Tab, папка в
-  Finder, её путь, папка в редакторе,
+  (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab или Unmute Tab, Keep Tab in
+  Background, папка в Finder, её путь, папка в редакторе,
   разделы Settings) и вкладки всех
   окон. Сочетание действия — то, что ему даёт `[keys]`, иначе меню, если `[keys]` не отдал его другому. Пустое поле
   показывает команды без сочетания, настройки одной строкой и вкладки (ждущие первыми), сверху — последние

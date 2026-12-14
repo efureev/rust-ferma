@@ -332,6 +332,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
     Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
     Scenario { name: "agent_hooks_go_in_after_a_yes", config: "", steps: agent_hooks_go_in_after_a_yes },
+    Scenario { name: "a_tab_kept_in_background_comes_back", config: "", steps: a_tab_kept_in_background_comes_back },
     Scenario { name: "the_overview_samples_only_while_open", config: "", steps: the_overview_samples_only_while_open },
     Scenario {
         name: "a_muted_tab_flashes_without_a_sound",
@@ -3869,6 +3870,55 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
             app::later_window(w, |a| a.command("cancelOperation:"));
         }),
         act("the loop ends", || type_text("kill %1 %2\n")),
+    ]
+}
+
+fn a_tab_kept_in_background_comes_back() -> Vec<Step> {
+    // FR-TAB-10: Keep Tab in Background takes the tab in front out of the window; the session
+    // runs on in a hidden window; Go to Tab… marks it and Enter brings it into this window. With
+    // the last tab the window closes and Ferma (the Dock icon) brings back the background tabs.
+    let kept = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let (k1, k2, k3, k4) = (kept.clone(), kept.clone(), kept.clone(), kept.clone());
+    let keep = || {
+        let w = wid();
+        app::later_window(w, |a| a.perform(ferma_config::KeyAction::CommandPalette));
+        app::later_window(w, |a| a.insert_text("keep tab in background"));
+        app::later_window(w, |a| a.command("insertNewline:"));
+    };
+    let hidden_with = |id: u32| app::seen().iter().any(|w| !w.shown && w.tabs.contains(&id));
+    vec![
+        until("the prompt", prompt),
+        act("a second tab", || app::later(|a| a.new_tab())),
+        until("two tabs", || tabs().len() == 2),
+        act("Keep Tab in Background", move || {
+            k1.set(active());
+            keep();
+        }),
+        until("one tab here, the other in a hidden window", move || {
+            tabs().len() == 1 && !tabs().contains(&k2.get()) && hidden_with(k2.get()) && shown().len() == 1
+        }),
+        until("the chip says so", || chip().is_some_and(|c| c.0.contains("1 in background"))),
+        act("Go to Tab…", || app::later(|a| a.perform(ferma_config::KeyAction::QuickOpen))),
+        until("it is marked", || {
+            shown().first().and_then(|w| w.palette_lines.clone()).is_some_and(|rows| {
+                rows.len() == 2 && rows[1].contains("in background") && !rows[0].contains("in background")
+            })
+        }),
+        act("↓, Enter", || {
+            app::later(|a| a.command("moveDown:"));
+            app::later(|a| a.command("insertNewline:"));
+        }),
+        until("back in this window, in front, no hidden window shown", move || {
+            tabs().len() == 2 && active() == k3.get() && shown().len() == 1 && !hidden_with(k3.get())
+        }),
+        act("Keep Tab in Background, twice: the last tab too", keep),
+        until("one tab", || tabs().len() == 1),
+        act("the last one", keep),
+        until("no window shown, both sessions hidden", move || {
+            shown().is_empty() && app::seen().iter().any(|w| !w.shown && w.tabs.len() == 2)
+        }),
+        act("the Dock icon", app::show_ferma),
+        until("the window with both", move || shown().len() == 1 && tabs().len() == 2 && tabs().contains(&k4.get())),
     ]
 }
 

@@ -649,6 +649,19 @@ pub fn focus_anywhere(session: u32) {
     });
 }
 
+/// FR-TAB-10: a session chosen in window `wid`'s palette: one of a hidden window comes into
+/// `wid` (as Open Here), any other is shown where it is.
+/// When it cannot move now (this window not yet named by fermad, its owner reconnecting) it
+/// is shown where it is, as before.
+pub fn bring_or_focus(wid: usize, session: u32) {
+    later_global(move |apps| {
+        let here = apps.get(wid).and_then(Option::as_ref).is_some_and(|a| a.window_id != 0 && a.connected);
+        let hidden =
+            apps.iter().flatten().any(|a| a.wid != wid && !a.window_shown && a.connected && a.has_tab(session));
+        if here && hidden { open_here(wid, session) } else { focus_anywhere(session) }
+    });
+}
+
 /// From the menu bar: Ferma in front: a shown window (brought back if minimized), else a
 /// hidden one with tabs.
 pub fn show_ferma() {
@@ -3382,6 +3395,7 @@ impl App {
                 status: t.status,
                 pid: t.pid,
                 started_unix: t.started_unix,
+                hidden: !self.window_shown,
             })
             .collect()
     }
@@ -3880,6 +3894,7 @@ impl App {
                 waiting: t.status == Status::Waiting,
                 age: (t.started_unix > 0).then(|| now.saturating_sub(t.started_unix)),
                 usage: None,
+                background: t.hidden,
             })
             .collect()
     }
@@ -4032,13 +4047,14 @@ impl App {
             return;
         }
         let Some(layer) = self.layer.clone() else { return };
-        let (folder, title, muted) = {
+        let (folder, title, muted, ended) = {
             let s = self.shared.lock().unwrap();
             let t = s.tabs.iter().find(|t| t.id == s.active);
             (
                 t.map(|t| t.cwd.clone()).unwrap_or_default(),
                 t.map(|t| t.title.clone()).unwrap_or_default(),
                 t.is_some_and(|t| t.muted),
+                t.is_none_or(|t| t.status == Status::Exited),
             )
         };
         let editor = crate::links::editor_name(&self.config.editor);
@@ -4047,6 +4063,7 @@ impl App {
             folder: if folder.is_empty() { String::new() } else { super::overview::folder(&folder) },
             title,
             muted,
+            ended,
             editor,
             tabs: Self::palette_items(tabs),
         };
@@ -4069,6 +4086,9 @@ impl App {
             .map(|c| {
                 if sessions {
                     format!("{}, {}, {}", c.name, c.detail, c.shortcut)
+                } else if c.detail.ends_with("in background") {
+                    // FR-TAB-10: Enter moves it here rather than switching to it.
+                    format!("{}, in background {}", c.name, c.shortcut)
                 } else {
                     format!("{} {}", c.name, c.shortcut)
                 }
@@ -4350,7 +4370,15 @@ impl App {
             Act::CopyFolder => self.copy_line_folder(),
             Act::OpenFolderInEditor => self.open_line_folder_in_editor(),
             Act::SettingsPane(i) => later_settings(move |a| a.show_settings(Some(i))),
-            Act::Tab(id) => focus_anywhere(id),
+            // FR-TAB-10: a session of a hidden window comes into this one; another is shown
+            // where it is.
+            Act::Tab(id) => bring_or_focus(self.wid, id),
+            Act::KeepInBackground => {
+                let session = self.active();
+                if session != 0 {
+                    keep_in_background(self.wid, session);
+                }
+            }
             Act::SettingsPanes | Act::SessionOverview => {}
         }
     }

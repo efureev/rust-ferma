@@ -122,6 +122,14 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   when the window is reopened.
 - **FR-TAB-10 (S).** Detach a tab: remove it from the window, leaving the session running in the background; bring it back via the session
   list or `fermactl focus`.
+  - **Keep Tab in Background** in the palette (FR-WIN-7) takes the tab in front into the background, as Keep in
+    Background does when a tab with work is closed (FR-WIN-3): into a hidden window, or, with none, a new one that
+    never shows. With the last tab the window closes, as after Keep in Background (FR-WIN-3): Ferma stays in the Dock,
+    and its icon brings back a window with the background tabs. An ended tab has no such command.
+  - Back: Open Here in the menu of the background chip (FR-TAB-13); in Go to Tab… (Cmd+P) and Session Overview a
+    background session is marked "in background", and Enter brings it into this window instead of showing the hidden
+    window with all its tabs; so does the bar's button of all sessions (ADR-0020). The Dock menu, the menu bar and
+    notifications show the session where it is. `fermactl focus` shows it where it is.
 - **FR-TAB-11 (S).** Splitting a tab into panes.
 - **FR-TAB-12 (S).** Session overview panel: status, folder, duration, CPU and memory of the process tree.
   - **Session Overview** in the palette (FR-WIN-7) opens, in the same panel, every session of every window, hidden

@@ -20,6 +20,8 @@ pub enum Act {
     InstallHooks,
     /// FR-TAB-12: every session with what its processes use, in the same panel.
     SessionOverview,
+    /// FR-TAB-10: the tab in front goes on in the background, out of the window.
+    KeepInBackground,
     ShowFolder,
     CopyFolder,
     OpenFolderInEditor,
@@ -180,6 +182,8 @@ pub struct TabItem {
     /// shows them).
     pub age: Option<u64>,
     pub usage: Option<Usage>,
+    /// FR-TAB-10: the session is in a hidden window; Enter brings it into this one.
+    pub background: bool,
 }
 
 /// What a session's process tree uses (FR-SES-8), as the overview shows it.
@@ -235,6 +239,8 @@ pub struct Context<'a> {
     pub title: String,
     /// The tab in front posts no notifications (FR-AG-10).
     pub muted: bool,
+    /// The tab in front has ended: nothing to keep in the background (FR-TAB-10).
+    pub ended: bool,
     /// The program of the `editor` setting ("Zed", "code"); empty: no such command.
     pub editor: String,
     pub tabs: Vec<TabItem>,
@@ -297,6 +303,16 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
         ("Mute Tab", "no notifications, not counted on the Dock")
     };
     push(Act::MuteTab, Group::Tabs, mute, what.into(), "silence quiet notifications do not disturb", String::new());
+    if !ctx.ended {
+        push(
+            Act::KeepInBackground,
+            Group::Tabs,
+            "Keep Tab in Background",
+            "runs on without a window; back from Go to Tab…".into(),
+            "detach hide background",
+            String::new(),
+        );
+    }
     for (name, group, title, detail, aliases) in ACTIONS {
         let a = key(name);
         let s = short(&a);
@@ -335,6 +351,9 @@ pub fn tab_commands(tabs: &[TabItem], sessions: bool) -> Vec<Command> {
             let mut detail: Vec<String> = vec![t.folder.clone()];
             if !t.status.is_empty() {
                 detail.push(t.status.clone());
+            }
+            if t.background {
+                detail.push("in background".into());
             }
             let mut shortcut = String::new();
             if sessions {
@@ -655,6 +674,7 @@ mod tests {
             folder: "~/ferma".into(),
             title: "ferma".into(),
             muted: false,
+            ended: false,
             editor: "Zed".into(),
             tabs: vec![
                 TabItem {
@@ -675,6 +695,22 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn keep_in_background_and_what_is_there() {
+        // FR-TAB-10: the command for a tab that runs, none for one that ended; a session of a
+        // hidden window is marked so in Go to Tab… and the overview.
+        let mut c = ctx(&[]);
+        c.tabs[1].background = true;
+        let cs = commands(&c);
+        assert!(cs.iter().any(|c| c.act == Act::KeepInBackground && c.group == Group::Tabs));
+        let api = cs.iter().find(|c| c.act == Act::Tab(2)).unwrap();
+        assert_eq!(api.detail, "~/api · waits · in background");
+        let tests = cs.iter().find(|c| c.act == Act::Tab(1)).unwrap();
+        assert_eq!(tests.detail, "~/ferma · done");
+        c.ended = true;
+        assert!(!commands(&c).iter().any(|c| c.act == Act::KeepInBackground));
     }
 
     #[test]

@@ -20,6 +20,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - **Session Overview** (FR-TAB-12): in the palette, every session of every window, hidden ones too — folder, status,
   how long it has run, its processes, and the CPU and memory of its process tree, updated every 2 s while it is open.
   Enter goes to the session; Backspace in the empty field goes back to the commands. A closed overview costs nothing.
+- **Keep Tab in Background** (FR-TAB-10): from the palette, the tab in front leaves the window and runs on in the
+  background, as Keep in Background does when closing a tab with work. Go to Tab… (Cmd+P) and Session Overview mark it
+  "in background", and Enter brings it into the window you are in, without showing the others kept there.
 
 ## [0.1.20] — 2026-12-14
 

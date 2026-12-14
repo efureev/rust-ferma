@@ -30,6 +30,8 @@ pub struct Item {
     /// The session's shell and when it started (Unix seconds): the overview (FR-TAB-12).
     pub pid: i32,
     pub started_unix: u64,
+    /// Its window is hidden (kept in the background).
+    pub hidden: bool,
 }
 
 define_class!(
@@ -58,6 +60,15 @@ define_class!(
         fn openHere(&self, sender: Option<&NSMenuItem>) {
             if let Some(s) = sender {
                 app::open_here(MENU_WID.with(Cell::get), s.tag() as u32);
+            }
+        }
+
+        /// FR-TAB-10: the sessions button: a session of a hidden window comes into the window
+        /// of the button; another is shown where it is (as Go to Tab…).
+        #[unsafe(method(bringSession:))]
+        fn bringSession(&self, sender: Option<&NSMenuItem>) {
+            if let Some(s) = sender {
+                app::bring_or_focus(MENU_WID.with(Cell::get), s.tag() as u32);
             }
         }
 
@@ -307,8 +318,11 @@ pub fn pop_sessions_menu(wid: usize) {
             }
             menu.addItem(&header(mtm, "Other Windows"));
         }
-        let detail = format!("{} · {}", folder(&it.cwd), status_word(it.status));
-        menu.addItem(&session_item(mtm, it, &detail, sel!(focusSession:)));
+        let mut detail = format!("{} · {}", folder(&it.cwd), status_word(it.status));
+        if it.hidden {
+            detail.push_str(" · in background");
+        }
+        menu.addItem(&session_item(mtm, it, &detail, sel!(bringSession:)));
     }
     pop_under(&menu, wid, "sessions");
 }

@@ -85,7 +85,7 @@ Ctrl+V and synchronized output, which keeps Claude Code's screen from flickering
 | Input for agents: pasting a picture from the clipboard, dropping files as paths, Shift+Enter, Option as Meta — an AppKit scenario for each | FR-IN-*, AT-5 | The scenarios pass; a recording of real Claude Code output in `tests/fixtures/` |
 | The cost of a dozen agents: 10 Claude Code tabs, all working; background tabs are not drawn | NFR-IDLE-4, a new NFR | CPU of the window and `fermad` with 10 working agents in testing.md; no more than one agent's × 10 |
 | Soft session limits: priority and QoS class for an agent's builds | FR-SES-9 | A build in one tab does not slow typing in another (NFR-PERF-6) |
-| Detaching an agent's tab and bringing it back from a list | FR-TAB-10 | The agent works without a window; the overview panel and `fermactl list` see it |
+| ~~Detaching an agent's tab and bringing it back from a list~~ — done 2026-12-14: Keep Tab in Background, Enter in Cmd+P and the overview | FR-TAB-10 | The agent works without a window; the overview panel and `fermactl list` see it |
 
 ## 3. Pleasant to use
 

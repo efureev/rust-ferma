@@ -66,7 +66,7 @@ the tabs of every window; typing finds every command, with its shortcut beside i
 | Typing, Cmd+V | The query: the list follows it, the best match first |
 | ↑, ↓, Ctrl+P, Ctrl+N | Choose a row |
 | Tab | The chosen row's name into the field ("Settings: …" opens into the panes) |
-| Enter, a click on a row | Run the chosen row; the palette closes (Session Overview opens in it instead) |
+| Enter, a click on a row | Run the chosen row; the palette closes (Session Overview opens in it instead). A session in the background comes into this window |
 | Backspace, Option+Backspace | Erase a character, a word; in the empty field of Session Overview, back to the commands |
 | Cmd+Backspace | Clear the query |
 | Esc, a click outside | Close the palette |
