@@ -65,8 +65,17 @@ pub fn drive(steps: Vec<Step>) {
     // A menu that opens tracks the mouse until it closes: the scenarios look at it instead.
     super::overview::hold_menus();
     DRIVER.with(|d| *d.borrow_mut() = Some(Driver { steps: steps.into(), since: Instant::now() }));
-    let block = block2::RcBlock::new(|_| tick());
-    // SAFETY: the block captures nothing, and the timer is added to the main run loop
+    // The run that started this scenario went (cut short, killed): this window goes too,
+    // rather than staying on screen with its fermad stopped.
+    let parent = std::os::unix::process::parent_id();
+    let block = block2::RcBlock::new(move |_| {
+        if std::os::unix::process::parent_id() != parent {
+            eprintln!("FAILED: the run that started this scenario is gone");
+            std::process::exit(3);
+        }
+        tick()
+    });
+    // SAFETY: the block captures only a number, and the timer is added to the main run loop
     // only, so it is called on the main thread.
     let timer = unsafe { NSTimer::timerWithTimeInterval_repeats_block(0.02, true, &block) };
     // SAFETY: a timer and a mode constant of Foundation.
