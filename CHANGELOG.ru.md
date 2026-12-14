@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.19] — 2026-12-14
+
 ### Изменено
 
 - Вкладка `fermactl new` открывается в окне на переднем плане, а не в окне, где последним открывали вкладку
@@ -295,7 +297,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.18...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.19...HEAD
+[0.1.19]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.19
 [0.1.18]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.18
 [0.1.17]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.17
 [0.1.16]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.16

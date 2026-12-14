@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.19] — 2026-12-14
+
 ### Changed
 
 - A `fermactl new` tab opens in the frontmost window, not in the window where a tab was opened last (FR-TAB-14).
@@ -295,7 +297,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.18...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.19...HEAD
+[0.1.19]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.19
 [0.1.18]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.18
 [0.1.17]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.17
 [0.1.16]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.16
