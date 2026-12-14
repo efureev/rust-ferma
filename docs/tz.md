@@ -124,6 +124,14 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     the one in front closes. When work runs in any of them, one question names it — Close Tabs or Cancel; nothing
     closes before the answer, and Close Tabs closes only the tabs the question was about (one that came meanwhile
     stays). The tabs of other windows are not touched.
+  - **Reopen Closed Tab** (Shell → Reopen Closed Tab, ⇧⌘T, `[keys]` action `reopen_closed_tab`; the palette finds it):
+    the last tab the user closed in this window (Cmd+W, its ×, Close Other Tabs) comes back in its place — its command
+    with the same arguments in its folder, with its name and Mute Tab. Its output does not come back: closing ended its
+    programs (FR-SES-4). Again and again: the one closed before. `fermad` keeps at most 10 closed tabs and 64 KB of
+    them, in memory only; a tab whose command ended and that the user then closed is kept (it runs
+    again, as Restart Tab Command does); a tab closed by its own `exit`, the tabs of a window closed whole, and tabs
+    killed by `fermactl` are not. The last tab of a window that went comes back in another window, at the end. One
+    whose command is bigger than the budget is not kept. Nothing to reopen, or its folder gone: a message says so, nothing opens.
 - **FR-TAB-4 (M).** Switching: Cmd+1…Cmd+8 — by number, Cmd+9 — the last one, Cmd+Shift+[ and Cmd+Shift+] —
   the adjacent one, mouse click.
 - **FR-TAB-5 (M).** Tab title: name set by the user; otherwise title from the program (OSC 0/2);

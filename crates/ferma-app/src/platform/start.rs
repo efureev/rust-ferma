@@ -77,6 +77,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
             item(mtm, "New Window", Some(sel!(newWindow:)), "n", cmd),
             item(mtm, "New Tab", Some(sel!(newTab:)), "t", cmd),
             item(mtm, "Close Tab", Some(sel!(closeTab:)), "w", cmd),
+            item(mtm, "Reopen Closed Tab", Some(sel!(reopenClosedTab:)), "t", cmd | NSEventModifierFlags::Shift),
             sep(),
             item(mtm, "Clear Screen and History", Some(sel!(clearScrollback:)), "k", cmd),
         ],

@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 22;
+pub const VERSION: u16 = 23;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -551,6 +551,11 @@ pub enum Msg<'a> {
         force: bool,
         asked: List<'a>,
     },
+    /// FR-TAB-3, Reopen Closed Tab: the last tab closed in this window, again in its place.
+    TabReopen {
+        cols: u16,
+        rows: u16,
+    },
     /// FR-SES-5, Restart Tab Command: the ended tab's command again, in its folder and place.
     TabRestart {
         session: u32,
@@ -752,6 +757,7 @@ mod ty {
     pub const TAB_RESTART: u16 = 42;
     pub const CLOSE_OTHERS: u16 = 43;
     pub const CONFIRM_OTHERS: u16 = 44;
+    pub const TAB_REOPEN: u16 = 45;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -811,6 +817,7 @@ impl<'a> Msg<'a> {
             Msg::TabRestart { .. } => TAB_RESTART,
             Msg::CloseOthers { .. } => CLOSE_OTHERS,
             Msg::ConfirmOthers { .. } => CONFIRM_OTHERS,
+            Msg::TabReopen { .. } => TAB_REOPEN,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -942,6 +949,10 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 what.encode(out);
                 asked.encode(out);
+            }
+            Msg::TabReopen { cols, rows } => {
+                put_u16(out, cols);
+                put_u16(out, rows);
             }
             Msg::TabRestart { session, cols, rows } => {
                 put_u32(out, session);
@@ -1122,6 +1133,7 @@ impl<'a> Msg<'a> {
             TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, cwd: d.str()?, argv: List::decode(d)? },
             SAVE_HISTORY => Msg::SaveHistory { session: d.u32()?, path: d.str()? },
             TAB_RESTART => Msg::TabRestart { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
+            TAB_REOPEN => Msg::TabReopen { cols: d.u16()?, rows: d.u16()? },
             CLOSE_OTHERS => Msg::CloseOthers { session: d.u32()?, force: d.bool()?, asked: List::decode(d)? },
             CONFIRM_OTHERS => Msg::ConfirmOthers { session: d.u32()?, what: List::decode(d)?, asked: List::decode(d)? },
             HISTORY_SAVED => Msg::HistorySaved {

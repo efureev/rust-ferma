@@ -355,6 +355,6 @@ shortcut. `alt` is either Option key, also the one that types special characters
 `right`. Modifiers: `cmd`, `ctrl`, `alt` (`opt`), `shift`. Keys: a character, `enter`, `tab`, `space`, `escape`, `backspace`,
 `delete`, `home`, `end`, `pageup`, `pagedown`, arrows `left` `right` `up` `down`, `f1`…`f12`. Actions: `new_window`,
 `new_tab`, `close_tab`, `next_tab`, `previous_tab`, `next_waiting`, `tab_1`…`tab_9` (9 — the last), `clear_history`, `copy`,
-`paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `find`,
+`paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `reopen_closed_tab`, `find`,
 `find_next`, `find_previous`, `command_palette`, `quick_open`, `none`,
 `text:…`.

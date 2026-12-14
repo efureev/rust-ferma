@@ -335,6 +335,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "the_history_goes_into_a_file", config: "", steps: the_history_goes_into_a_file },
     Scenario { name: "an_ended_command_runs_again", config: "", steps: an_ended_command_runs_again },
     Scenario { name: "other_tabs_close_after_a_question", config: "", steps: other_tabs_close_after_a_question },
+    Scenario { name: "a_closed_tab_comes_back", config: "", steps: a_closed_tab_comes_back },
     Scenario {
         name: "new_tab_in_folder_opens_a_tab_the_agent_and_a_window",
         config: "new_tab_dir = \"home\"\nnew_window_dir = \"home\"\n",
@@ -4032,6 +4033,36 @@ fn new_tab_in_folder_opens_a_tab_the_agent_and_a_window() -> Vec<Step> {
         until("no sheet", || !app::seen().iter().any(|w| w.sheet)),
         pause(500),
         check("nothing opened", || shown().len() == 2 && shown().iter().map(|w| w.tabs.len()).sum::<usize>() == 6),
+    ]
+}
+
+fn a_closed_tab_comes_back() -> Vec<Step> {
+    // FR-TAB-3: ⇧⌘T (through the menu) brings back the tab Cmd+W closed, in its place, in
+    // front; with nothing left to bring back, a message says so.
+    let closed = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let (c1, c2) = (closed.clone(), closed.clone());
+    vec![
+        until("the prompt", prompt),
+        act("two more tabs, the second in front", || {
+            app::later(|a| a.new_tab());
+            app::later(|a| a.new_tab());
+        }),
+        until("three tabs", || tabs().len() == 3),
+        act("the second tab", || app::later(|a| a.select_tab_number(2))),
+        until("it is in front", || tabs().len() == 3 && active() == tabs()[1]),
+        act("Cmd+W", || app::later(|a| a.perform(ferma_config::KeyAction::CloseTab))),
+        until("two tabs", move || {
+            c1.set(tabs().len() as u32);
+            tabs().len() == 2
+        }),
+        act("⇧⌘T", || press("cmd+shift+t")),
+        until("three again, the new one second and in front", move || {
+            let t = tabs();
+            t.len() == 3 && active() == t[1] && c2.get() == 2
+        }),
+        act("⇧⌘T again", || press("cmd+shift+t")),
+        until("nothing more to bring back", || banner().is_some_and(|b| b.contains("No closed tab"))),
+        check("still three", || tabs().len() == 3),
     ]
 }
 

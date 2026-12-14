@@ -32,6 +32,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   without loading the history into memory; the file is readable by you only. A message says how many lines went where.
 - **Restart Tab Command** (FR-SES-5): in the palette, for a tab whose command ended — the same command with the same
   arguments again, in the tab's folder and place, with its name. fermad keeps the command across an update too.
+- **Reopen Closed Tab** (FR-TAB-3): Shift+Cmd+T (Shell → Reopen Closed Tab, `reopen_closed_tab` in `[keys]`) brings
+  back the last tab closed in the window — its command in its folder, in its place, with its name; again for the one
+  before. The output does not come back.
 - **Close Other Tabs** (FR-TAB-3): in the palette, every other tab of the window closes; when work runs in any of them,
   one question names it first.
 

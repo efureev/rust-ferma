@@ -216,10 +216,11 @@ pub const PANES: [(&str, &str, &str); 6] = [
 ];
 
 /// The shortcuts the menus give, before `[keys]` changes them.
-const DEFAULTS: [(&str, &str); 19] = [
+const DEFAULTS: [(&str, &str); 20] = [
     ("new_window", "cmd+n"),
     ("new_tab", "cmd+t"),
     ("close_tab", "cmd+w"),
+    ("reopen_closed_tab", "cmd+shift+t"),
     ("next_tab", "cmd+}"),
     ("previous_tab", "cmd+{"),
     ("next_waiting", "cmd+j"),
@@ -367,11 +368,12 @@ pub struct Context<'a> {
 }
 
 /// The `[keys]` actions the palette offers, as the menus name them.
-const ACTIONS: [(&str, Group, &str, &str, &str); 19] = [
+const ACTIONS: [(&str, Group, &str, &str, &str); 20] = [
     ("next_waiting", Group::Agents, "Next Session Waiting for Input", "", "jump wait permission"),
     ("new_tab", Group::Tabs, "New Tab", "", "open"),
     ("new_window", Group::Tabs, "New Window", "", "open"),
     ("close_tab", Group::Tabs, "Close Tab", "", "kill end"),
+    ("reopen_closed_tab", Group::Tabs, "Reopen Closed Tab", "the last one closed in this window", "undo restore again"),
     ("next_tab", Group::Tabs, "Next Tab", "", "switch"),
     ("previous_tab", Group::Tabs, "Previous Tab", "", "switch"),
     ("quick_open", Group::Tabs, "Go to Tab…", "by name, folder, status", "switch find"),
@@ -998,6 +1000,16 @@ mod tests {
         once.dedup();
         assert_eq!(titles.len(), once.len(), "{n:?}");
         assert!(n.contains(&"Save History to File…".to_string()));
+    }
+
+    #[test]
+    fn reopen_closed_tab_is_found_with_its_shortcut() {
+        // FR-TAB-3: ⇧⌘T, found by typing, not in an empty field (the keyboard has it).
+        let cs = commands(&ctx(&[]));
+        let r = cs.iter().find(|c| c.name == "Reopen Closed Tab").unwrap();
+        assert_eq!(r.shortcut, "⇧⌘T");
+        assert_eq!(names(&cs, &rows(&cs, "reopen", Mode::Commands, &[]))[0], "Reopen Closed Tab");
+        assert!(!names(&cs, &rows(&cs, "", Mode::Commands, &[])).contains(&"Reopen Closed Tab".to_string()));
     }
 
     #[test]

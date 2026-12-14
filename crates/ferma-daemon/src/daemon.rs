@@ -242,6 +242,28 @@ struct Counters {
     panics: u64,
 }
 
+/// FR-TAB-3: a tab the user closed, as Reopen Closed Tab brings it back.
+struct Closed {
+    window: u32,
+    index: usize,
+    cwd: PathBuf,
+    argv: Vec<String>,
+    name: String,
+    muted: bool,
+}
+
+impl Closed {
+    /// What it holds, with the room each argument takes besides its text.
+    fn bytes(&self) -> usize {
+        let header = std::mem::size_of::<String>();
+        self.cwd.as_os_str().len() + self.name.len() + self.argv.iter().map(|a| a.len() + header).sum::<usize>()
+    }
+}
+
+/// Closed tabs kept for Reopen Closed Tab: so many, and so many bytes of what they ran.
+const CLOSED_KEPT: usize = 10;
+const CLOSED_BYTES: usize = 64 * 1024;
+
 pub struct Daemon {
     poll: Poll,
     listener: UnixListener,
@@ -286,6 +308,8 @@ pub struct Daemon {
     /// already told as not opening: each told once, again only after it has opened since
     /// (FR-TAB-14).
     folder_told: [Option<String>; 2],
+    /// FR-TAB-3, Reopen Closed Tab: tabs the user closed, newest last, within their budget.
+    closed: std::collections::VecDeque<Closed>,
 }
 
 fn session_token(slot: usize) -> Token {
@@ -369,6 +393,7 @@ impl Daemon {
             upgrade_to: None,
             folders: crate::folder::Folders::default(),
             folder_told: [None, None],
+            closed: std::collections::VecDeque::new(),
         })
     }
 
@@ -1069,6 +1094,7 @@ impl Daemon {
                     return;
                 }
                 for id in others {
+                    self.remember_closed(id);
                     self.close_session(id);
                 }
                 if self.window_of(session).is_some_and(|w| self.windows[w].active != session) {
@@ -1203,10 +1229,12 @@ impl Daemon {
                 match busy {
                     Some(what) if !force => self.reply(slot, &Msg::ConfirmClose { session, what: &what }),
                     _ => {
+                        self.remember_closed(session);
                         self.close_session(session);
                     }
                 }
             }
+            Msg::TabReopen { cols, rows } => self.reopen(slot, cols, rows),
             Msg::TabMove { session, index } => {
                 if let Some(w) = self.client_window(slot)
                     && let Some(from) = self.windows[w].tabs.iter().position(|&t| t == session)
@@ -1786,6 +1814,67 @@ impl Daemon {
         self.window_state_dirty = true;
         log!("session {id} started");
         Ok(id)
+    }
+
+    /// FR-TAB-3: a tab the user closes, for Reopen Closed Tab: where it was and what it ran.
+    fn remember_closed(&mut self, id: u32) {
+        let Some(w) = self.window_of(id) else { return };
+        let (window, index) = (self.windows[w].id, self.windows[w].tabs.iter().position(|&t| t == id).unwrap_or(0));
+        let Some(s) = self.session(id) else { return };
+        let Some(argv) = s.argv.clone() else { return };
+        let closed = Closed { window, index, cwd: s.new_tab_dir(), argv, name: s.name.clone(), muted: s.muted };
+        // One bigger than the whole budget is not kept: it would push the others out for nothing.
+        if closed.bytes() > CLOSED_BYTES {
+            return;
+        }
+        self.closed.push_back(closed);
+        while self.closed.len() > CLOSED_KEPT || self.closed.iter().map(Closed::bytes).sum::<usize>() > CLOSED_BYTES {
+            self.closed.pop_front();
+        }
+    }
+
+    /// FR-TAB-3, Reopen Closed Tab: the newest tab closed in the client's window comes back in
+    /// its place: its command in its folder, with its name and Mute Tab.
+    fn reopen(&mut self, slot: usize, cols: u16, rows: u16) {
+        let Some(window) = self.client_window(slot).map(|w| self.windows[w].id) else { return };
+        // This window's newest; else the newest of a window that is gone (its last tab was
+        // closed), which comes into this one, at the end.
+        let mine = self.closed.iter().rposition(|c| c.window == window);
+        let gone = || self.closed.iter().rposition(|c| self.win(c.window).is_none());
+        let Some(at) = mine.or_else(gone) else {
+            self.reply_error(slot, "No closed tab to reopen in this window");
+            return;
+        };
+        let Some(mut c) = self.closed.remove(at) else { return };
+        if c.window != window {
+            c.index = usize::MAX;
+        }
+        if !self.folders.usable(&c.cwd) {
+            let shown = c.cwd.display().to_string();
+            self.reply_error(
+                slot,
+                &format!("Can't reopen the tab: its folder {shown} is gone or its disk does not answer"),
+            );
+            return;
+        }
+        self.folders.vouch(&c.cwd);
+        let new = match self.new_session(c.argv, Some(c.cwd), c.name, cols, rows, Some(window)) {
+            Ok(new) => new,
+            Err(e) => {
+                self.reply_error(slot, &format!("Can't reopen the tab: {e}"));
+                return;
+            }
+        };
+        if let Some(s) = self.session(new) {
+            s.muted = c.muted;
+        }
+        if let Some(w) = self.win(window) {
+            let tabs = &mut self.windows[w].tabs;
+            tabs.retain(|&t| t != new);
+            let at = c.index.min(tabs.len());
+            tabs.insert(at, new);
+        }
+        self.activate(new);
     }
 
     /// FR-SES-5, Restart Tab Command: an ended tab's command again, with its arguments, in its

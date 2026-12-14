@@ -4670,6 +4670,105 @@ fn the_other_tabs_close_after_one_question() {
 }
 
 #[test]
+fn a_closed_tab_comes_back_in_its_place() {
+    // FR-TAB-3, Reopen Closed Tab: the last tab closed in this window, its command with the
+    // same arguments in its folder, its name, its place; again: the one before; at most 10.
+    let d = Daemon::start(&[]);
+    let dir = d.dir.join("its folder");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    let mut argv = ferma_proto::ListBuf::default();
+    for a in ["sh", "-c", "echo \"back $0\"; sleep 30", "x y"] {
+        argv.push_str(a);
+    }
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd: dir.to_str().unwrap(), argv: argv.as_list() }).unwrap();
+    let mut gone = Vec::new();
+    let tab = window_tab(&mut w, first, &mut gone);
+    let last = tab_new(&mut w, tab, &mut gone);
+    c.send(&Msg::Rename { session: tab, name: "named" }).unwrap();
+    wait_for("the name", Duration::from_secs(5), || {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                break l.sessions().any(|s| s.unwrap().name == "named");
+            }
+        }
+    });
+    w.send(&Msg::TabClose { session: tab, force: true }).unwrap();
+    wait_for("closed", Duration::from_secs(5), || !list(&mut c).iter().any(|r| r.id == tab));
+    w.send(&Msg::TabReopen { cols: 80, rows: 10 }).unwrap();
+    let (new, tabs) = loop {
+        if let Msg::WindowState { active, tabs, .. } = w.recv().unwrap() {
+            let tabs: Vec<(u32, String)> =
+                tabs.sessions().map(|s| s.unwrap()).map(|s| (s.id, s.name.to_string())).collect();
+            if tabs.len() == 3 && !tabs.iter().any(|t| t.0 == tab) {
+                break (active, tabs);
+            }
+        }
+    };
+    assert_eq!(tabs.iter().map(|t| t.0).collect::<Vec<_>>(), [first, new, last], "in its place");
+    assert_eq!(tabs[1].1, "named");
+    assert_eq!(folder_of(&mut c, new), real(&dir));
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: new, cols: 80, rows: 10 }).unwrap();
+    screen_until(&mut v, &mut Mirror::default(), "back x y");
+    // Nothing more closed here.
+    w.send(&Msg::TabReopen { cols: 40, rows: 10 }).unwrap();
+    assert!(error(&mut w).contains("No closed tab"));
+    // Twelve closed: the newest ten come back, newest first.
+    let mut ids = Vec::new();
+    let mut before = last;
+    for _ in 0..12 {
+        before = tab_new(&mut w, before, &mut gone);
+        ids.push(before);
+    }
+    for &id in &ids {
+        w.send(&Msg::TabClose { session: id, force: true }).unwrap();
+    }
+    wait_for("closed", Duration::from_secs(10), || list(&mut c).iter().all(|r| !ids.contains(&r.id)));
+    for _ in 0..10 {
+        w.send(&Msg::TabReopen { cols: 40, rows: 10 }).unwrap();
+    }
+    w.send(&Msg::TabReopen { cols: 40, rows: 10 }).unwrap();
+    assert!(error(&mut w).contains("No closed tab"), "only ten kept");
+    wait_for("ten back", Duration::from_secs(10), || list(&mut c).len() == 3 + 10);
+    // Review: the last tab of a window closed (the window goes): another window brings it back.
+    let (mut w2, only) = window(&d);
+    w2.send(&Msg::TabClose { session: only, force: true }).unwrap();
+    wait_for("closed", Duration::from_secs(5), || !list(&mut c).iter().any(|r| r.id == only));
+    // The window without tabs goes, as the app closes it.
+    drop(w2);
+    // fermad hears the window go on its own time: asked until it comes (an ask before that is
+    // answered "nothing to reopen", and takes nothing).
+    wait_for("back here", Duration::from_secs(5), || {
+        w.send(&Msg::TabReopen { cols: 40, rows: 10 }).unwrap();
+        list(&mut c).len() == 3 + 10 + 1
+    });
+    // Review: one too big for the budget is not kept, and pushes nothing out.
+    let mut huge = ferma_proto::ListBuf::default();
+    huge.push_str("sh");
+    huge.push_str("-c");
+    huge.push_str(&format!("sleep 30 # {}", "x".repeat(70_000)));
+    let back = list(&mut c).iter().map(|r| r.id).max().unwrap();
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd: "", argv: huge.as_list() }).unwrap();
+    let big = loop {
+        if let Msg::WindowState { active, .. } = w.recv().unwrap()
+            && active > back
+        {
+            break active;
+        }
+    };
+    let small = tab_new(&mut w, big, &mut gone);
+    w.send(&Msg::TabClose { session: small, force: true }).unwrap();
+    w.send(&Msg::TabClose { session: big, force: true }).unwrap();
+    wait_for("both closed", Duration::from_secs(5), || list(&mut c).iter().all(|r| r.id != big && r.id != small));
+    let n = list(&mut c).len();
+    w.send(&Msg::TabReopen { cols: 40, rows: 10 }).unwrap();
+    wait_for("the small one back", Duration::from_secs(5), || list(&mut c).len() == n + 1);
+}
+
+#[test]
 fn a_new_tab_or_window_takes_the_folder_of_the_current_tab() {
     // FR-TAB-14: Same as Current Tab — the folder the shell is in now; a new window takes the
     // tab in front of the window used last.

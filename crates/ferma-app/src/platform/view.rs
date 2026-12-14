@@ -171,6 +171,12 @@ define_class!(
             app::with_window(*self.ivars(), |a| a.new_tab());
         }
 
+        /// FR-TAB-3: Shell → Reopen Closed Tab.
+        #[unsafe(method(reopenClosedTab:))]
+        fn reopen_closed_tab(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.perform(ferma_config::KeyAction::ReopenClosedTab));
+        }
+
         #[unsafe(method(closeTab:))]
         fn close_tab(&self, _sender: Option<&AnyObject>) {
             app::with_window(*self.ivars(), |a| a.close_tab(false));

@@ -2430,6 +2430,10 @@ impl App {
             A::Settings => later_settings(|a| a.show_settings(None)),
             A::MoveTabToNewWindow => self.move_tab_to_new_window(),
             A::MergeWindows => merge_all(),
+            A::ReopenClosedTab => {
+                let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+                self.send(&Msg::TabReopen { cols, rows });
+            }
             A::Find => self.find_open(),
             A::FindNext => self.find_step(true),
             A::FindPrevious => self.find_step(false),

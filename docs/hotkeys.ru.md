@@ -13,6 +13,7 @@
 | Cmd+N | Новое окно | `new_window` |
 | Cmd+T | Новая вкладка | `new_tab` |
 | Cmd+W | Закрыть вкладку; если в ней что-то работает — сначала вопрос | `close_tab` |
+| Shift+Cmd+T | Вернуть последнюю вкладку, закрытую в этом окне: её команда в её папке, на её месте (Shell → Reopen Closed Tab) | `reopen_closed_tab` |
 | Cmd+Shift+] (Cmd+}) | Следующая вкладка | `next_tab` |
 | Cmd+Shift+[ (Cmd+{) | Предыдущая вкладка | `previous_tab` |
 | Cmd+1 … Cmd+8 | Вкладка с этим номером | `tab_1` … `tab_8` |

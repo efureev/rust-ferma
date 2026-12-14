@@ -13,6 +13,7 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+N | New window | `new_window` |
 | Cmd+T | New tab | `new_tab` |
 | Cmd+W | Close the tab; asks first when something runs in it | `close_tab` |
+| Shift+Cmd+T | Reopen the last tab closed in this window: its command in its folder, in its place (Shell → Reopen Closed Tab) | `reopen_closed_tab` |
 | Cmd+Shift+] (Cmd+}) | Next tab | `next_tab` |
 | Cmd+Shift+[ (Cmd+{) | Previous tab | `previous_tab` |
 | Cmd+1 … Cmd+8 | The tab with this number | `tab_1` … `tab_8` |
