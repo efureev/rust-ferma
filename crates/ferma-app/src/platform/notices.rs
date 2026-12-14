@@ -108,8 +108,12 @@ pub struct Lasts {
     pub after: Duration,
 }
 
-fn icon_of(kind: Kind) -> NoticeIcon {
-    match kind {
+fn icon_of(b: &Banner) -> NoticeIcon {
+    // FR-WIN-9: the card of the first start stays as an offer does, but tells, not offers.
+    if b.topic == crate::draw::Topic::Welcome {
+        return NoticeIcon::Info;
+    }
+    match b.kind {
         Kind::Error => NoticeIcon::Error,
         Kind::Warning => NoticeIcon::Warning,
         Kind::Security => NoticeIcon::Shield,
@@ -274,7 +278,7 @@ impl Notices {
                 NoticeSpec {
                     title: capital(&title),
                     body: capital(&body),
-                    icon: icon_of(b.kind),
+                    icon: icon_of(b),
                     status: place.colors[b.kind as usize],
                     dark: place.dark,
                     card: place.card,

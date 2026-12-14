@@ -338,6 +338,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_closed_tab_comes_back", config: "", steps: a_closed_tab_comes_back },
     Scenario { name: "ferma_opens_where_finder_says", config: "", steps: ferma_opens_where_finder_says },
     Scenario {
+        name: "the_first_start_says_where_things_are",
+        config: "",
+        steps: the_first_start_says_where_things_are,
+    },
+    Scenario {
         name: "the_last_output_goes_to_the_clipboard",
         config: "",
         steps: the_last_output_goes_to_the_clipboard,
@@ -4071,6 +4076,45 @@ fn the_last_output_goes_to_the_clipboard() -> Vec<Step> {
     ]
 }
 
+fn the_first_start_says_where_things_are() -> Vec<Step> {
+    // FR-WIN-9: once, the card of the first start: the shortcuts (as [keys] has them: the
+    // unit test `the_first_start_names_the_shortcuts_as_they_are`), Commands… opens the
+    // palette; a second window shows none.
+    let buttons = || {
+        shown().first().map(|w| w.banner_buttons.iter().map(|b| b.0.clone()).collect::<Vec<_>>()).unwrap_or_default()
+    };
+    vec![
+        until("the prompt", prompt),
+        until("the card", || banner().is_some_and(|b| b.contains("Welcome to Ferma"))),
+        check("its shortcuts", || {
+            banner()
+                .is_some_and(|b| b.contains("⌘T new tab") && b.contains("⌘/ all commands") && b.contains("⌘, settings"))
+        }),
+        check("its buttons, and its ×", move || buttons() == ["Commands…", "Install Agent Hooks…", "×"]),
+        pause(1500),
+        check("it stays", || banner().is_some_and(|b| b.contains("Welcome to Ferma"))),
+        // Review: a message read once goes in front of it, and it comes back after.
+        act("a message read once", || {
+            app::with_window(wid(), |a| a.say(ferma_app::draw::Banner::text("Copied: 3 lines.")));
+        }),
+        until("the message in front", || banner().is_some_and(|b| b.contains("Copied"))),
+        until("the card back after it", || banner().is_some_and(|b| b.contains("Welcome to Ferma"))),
+        act("Commands…", || app::later(|a| a.banner_action(ferma_app::draw::BannerAction::Commands))),
+        until("the palette, the card gone", || {
+            shown().first().is_some_and(|w| w.palette.is_some()) && !banner().is_some_and(|b| b.contains("Welcome"))
+        }),
+        act("Esc, a second window", || {
+            app::later(|a| a.command("cancelOperation:"));
+            ferma_app::platform::app::open_new_window(0);
+        }),
+        until("two windows", || shown().len() == 2),
+        pause(800),
+        check("no card again", || {
+            app::seen().iter().all(|w| !w.banner.as_deref().is_some_and(|b| b.contains("Welcome")))
+        }),
+    ]
+}
+
 fn ferma_opens_where_finder_says() -> Vec<Step> {
     // FR-WIN-8: the services of Finder's context menu and a folder dropped on the Dock icon: a
     // tab in that folder (a file: its folder) in the window in front, a window for the window
@@ -4655,6 +4699,8 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
         .env("FERMA_TEST_AGENT", dir.join("agent.sh"))
         // Nor a file saved into the user's folders: a save sheet opens in the scenario's.
         .env("FERMA_TEST_SAVE_DIR", &dir)
+        // FR-WIN-9: the card of the first start only where a scenario is about it.
+        .envs((s.name == "the_first_start_says_where_things_are").then_some(("FERMA_TEST_WELCOME", "1")))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

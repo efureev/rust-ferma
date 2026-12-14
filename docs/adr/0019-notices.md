@@ -21,7 +21,8 @@ first in Ferma.
 - **Kinds**: error, warning, security, offer, progress, done, info (`draw::Kind`). Their colour, their icon, and how
   long a card stays: done 3.5 s and info 6 s go by themselves (a line along the bottom shrinks with the time left), the
   others stay until answered. A message of the same topic replaces the one before; the most important shows in front,
-  two more peek out under it.
+  two more peek out under it. The card of the first start (FR-WIN-9) is the one exception: it stays until closed, so
+  any other message goes in front of it, and it comes back after.
 - **Drawn off the main thread.** A card's picture is made whole on the CPU by Core Graphics and Core Text in the system
   font (`ferma_render::notice`, thread-safe), on a thread of its own: 0.77–0.80 ms a card, none of it on the main
   thread. The picture comes back as a `CGImage` for a `CALayer` over the Metal layer; the frames of the terminal never

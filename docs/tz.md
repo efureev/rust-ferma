@@ -129,6 +129,12 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     is the one in front on the screen; it comes forward (out of the Dock too). A package (an app, a bundle) counts as a
     file. The services show once macOS has registered Ferma: from Applications, after its first start (else
     `/System/Library/CoreServices/pbs -update`, or log out and in).
+- **FR-WIN-9 (S).** A card for the first start: once, over the terminal of the first window, a message (ADR-0019)
+  "Welcome to Ferma" with what is worth knowing first — ⌘T a new tab, ⌘J the next session waiting for input, ⌘/ all
+  commands, ⌘, settings (the shortcuts as `[keys]` has them now) — and two buttons: Commands… (the palette) and
+  Install Agent Hooks… (FR-AG-3). It stays until closed (its ×, Cmd+.); Esc stays the program's. Once shown it is not
+  shown again for this user (an update from a version before it shows it once too: it brings the palette). Any other message goes in
+  front of it, and it comes back after. Nothing runs for it after: no timer, nothing checked at start but one flag.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from

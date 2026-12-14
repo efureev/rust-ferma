@@ -119,6 +119,21 @@ pub fn commands_hint(keys: &[(Shortcut, KeyAction)]) -> String {
     shortcut_for(&KeyAction::CommandPalette, keys).filter(|s| s.cmd).map(|s| shortcut_text(&s)).unwrap_or_default()
 }
 
+/// FR-WIN-9: the card of the first start: the shortcuts worth knowing first, as `[keys]` has
+/// them now (one unbound is left out).
+pub fn welcome(keys: &[(Shortcut, KeyAction)]) -> String {
+    let parts: Vec<String> = [
+        (KeyAction::NewTab, "new tab"),
+        (KeyAction::NextWaiting, "next waiting"),
+        (KeyAction::CommandPalette, "all commands"),
+        (KeyAction::Settings, "settings"),
+    ]
+    .into_iter()
+    .filter_map(|(a, what)| shortcut_for(&a, keys).map(|s| format!("{} {what}", shortcut_text(&s))))
+    .collect();
+    format!("Welcome to Ferma: {}", parts.join(" · "))
+}
+
 /// The left of the panel's footer: the keys of the list shown. Over the tabs (Cmd+P) it also
 /// says how to get to the commands: `commands`, the shortcut of `command_palette` now ("⌘/"),
 /// empty when it has none.
@@ -1060,6 +1075,20 @@ mod tests {
         assert_eq!(commands_hint(&none), "", "cmd+/ bound to none");
         assert_eq!(footer(Mode::Tabs, true, ""), "↑↓ select    ↵ go to    esc close", "no shortcut, no hint");
         assert!(!footer(Mode::Commands, false, "⌘/").contains("commands"), "only over the tabs");
+    }
+
+    #[test]
+    fn the_first_start_names_the_shortcuts_as_they_are() {
+        // FR-WIN-9.
+        assert_eq!(welcome(&[]), "Welcome to Ferma: ⌘T new tab · ⌘J next waiting · ⌘/ all commands · ⌘, settings");
+        let keys = [
+            (Shortcut::parse("cmd+shift+p").unwrap(), KeyAction::CommandPalette),
+            (Shortcut::parse("cmd+j").unwrap(), KeyAction::Nothing),
+        ];
+        let w = welcome(&keys);
+        assert!(w.contains("⇧⌘P all commands"), "{w}");
+        assert!(!w.contains("waiting"), "an unbound one is left out: {w}");
+        assert!(welcome(&[]).chars().count() < 80, "short enough for a narrow card");
     }
 
     #[test]

@@ -267,6 +267,10 @@ pub enum BannerAction {
     SkipUpdate,
     /// The update failed: the release page, to do it by hand.
     ReleasePage,
+    /// FR-WIN-9, the first start: the palette of commands.
+    Commands,
+    /// FR-WIN-9, the first start: Install Agent Hooks… (FR-AG-3).
+    AgentHooks,
 }
 
 impl BannerAction {
@@ -280,6 +284,8 @@ impl BannerAction {
             BannerAction::Update => "Update",
             BannerAction::SkipUpdate => "Skip This Version",
             BannerAction::ReleasePage => "Release Page",
+            BannerAction::Commands => "Commands…",
+            BannerAction::AgentHooks => "Install Agent Hooks…",
         }
     }
 }
@@ -304,6 +310,8 @@ pub enum Topic {
     Clipboard,
     /// A new release of Ferma and its install (FR-UPD-1).
     Update,
+    /// FR-WIN-9: the card of the first start; it stays until closed.
+    Welcome,
 }
 
 /// What kind of news a message is (ADR-0019): its colour, its icon, how long it stays.
@@ -368,6 +376,7 @@ impl Banner {
             Topic::Update if actions.contains(&BannerAction::Update) => Kind::Offer,
             Topic::Update if actions.contains(&BannerAction::ReleasePage) => Kind::Error,
             Topic::Update => Kind::Progress,
+            Topic::Welcome => Kind::Offer,
         };
         let (title, text, sep) = split_message(&text.into());
         Banner { title, text, sep, actions: actions.to_vec(), topic, kind }
@@ -446,6 +455,16 @@ impl Banners {
             self.shown = Some(b);
             return;
         };
+        // FR-WIN-9: the card of the first start gives way to any other message and comes back
+        // after it (it stays until closed: what is read once would be lost behind it).
+        if cur.topic == Topic::Welcome && b.topic != Topic::Welcome {
+            // An older message on the new one's topic waits no longer (it would come back after).
+            self.waiting.retain(|w| w.topic != b.topic);
+            if let Some(card) = self.shown.replace(b) {
+                self.waiting.insert(0, card);
+            }
+            return;
+        }
         // A newer message on the same topic replaces the one in front; something to read once
         // gives way to anything as important or more (an error read once stays for a mere copy).
         let replaces = if cur.topic == Topic::Info { b.kind <= cur.kind } else { cur.topic == b.topic };
@@ -1009,6 +1028,31 @@ mod tests {
         assert_eq!(b.shown().map(|x| x.text.as_str()), Some("no network"));
         b.close();
         assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Settings));
+        b.close();
+        assert!(b.shown().is_none(), "no Downloading… left: {:?}", b.shown().map(|x| x.whole()));
+    }
+
+    #[test]
+    fn the_first_start_card_gives_way_and_comes_back() {
+        // FR-WIN-9: what is read once is not lost behind the card; review round 2: nor does
+        // an older message of the new one's topic stay waiting behind it.
+        let welcome = || Banner::with(Topic::Welcome, "Welcome to Ferma: ⌘/ all commands", &[BannerAction::Commands]);
+        let mut b = Banners::default();
+        b.say(welcome());
+        b.say(Banner::text("Copied: 3 lines"));
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Info));
+        b.close();
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Welcome), "back after it");
+        b.say(Banner::with(Topic::Update, "Downloading Ferma 9.9…", &[]));
+        b.say(Banner::with(Topic::Settings, "Some settings are not used: line 1", &[BannerAction::OpenSettingsFile]));
+        b.close();
+        b.say(
+            Banner::with(Topic::Update, "The update failed: no network", &[BannerAction::ReleasePage])
+                .kind(Kind::Error),
+        );
+        assert_eq!(b.shown().map(|x| x.text.as_str()), Some("no network"));
+        b.close();
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Welcome));
         b.close();
         assert!(b.shown().is_none(), "no Downloading… left: {:?}", b.shown().map(|x| x.whole()));
     }

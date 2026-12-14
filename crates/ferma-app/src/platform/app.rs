@@ -1617,6 +1617,12 @@ impl App {
     }
 
     pub fn show_window(&mut self) {
+        // FR-WIN-9: the first window shown, once for this user; looked at once a run.
+        static LOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if self.wid == 0 && !self.start_hidden && !LOOKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let wid = self.wid;
+            dispatch2::DispatchQueue::main().exec_async(move || later_window(wid, |a| a.welcome_once()));
+        }
         let Some(w) = self.window.clone() else { return };
         // A window made to keep a tab in the background takes it and stays hidden.
         let hidden = std::mem::take(&mut self.start_hidden);
@@ -2288,7 +2294,31 @@ impl App {
             BannerAction::Update => super::update::install(),
             BannerAction::SkipUpdate => super::update::skip(),
             BannerAction::ReleasePage => super::update::open_page(),
+            BannerAction::Commands => {
+                self.banners.close();
+                self.notices_sync();
+                // Opens the commands; never closes them when they are open already.
+                if self.palette.as_ref().is_none_or(|p| p.model.mode != crate::palette::Mode::Commands) {
+                    self.palette_toggle(crate::palette::Mode::Commands);
+                }
+            }
+            BannerAction::AgentHooks => {
+                self.banners.close();
+                self.notices_sync();
+                self.hooks_install(false);
+            }
         }
+    }
+
+    /// FR-WIN-9: the card of the first start, once on this Mac: the shortcuts worth knowing
+    /// first (as [keys] has them now), Commands… and Install Agent Hooks….
+    fn welcome_once(&mut self) {
+        if !first_start() {
+            return;
+        }
+        let text = crate::palette::welcome(&self.config.keys);
+        self.banners.say(Banner::with(draw::Topic::Welcome, text, &[BannerAction::Commands, BannerAction::AgentHooks]));
+        self.notices_sync();
     }
 
     /// FR-UPD-1: a new release offered (`ask`: with Update and Skip This Version), or how
@@ -6327,6 +6357,28 @@ fn settings_stamp() -> Option<(SystemTime, u64)> {
     let target = std::fs::canonicalize(&link).unwrap_or(link);
     let m = std::fs::metadata(target).ok()?;
     Some((m.modified().ok()?, m.len()))
+}
+
+/// FR-WIN-9: true the first time on this Mac (and marks it); a flag in the app's defaults.
+/// The window's scenarios see it only when they ask (FERMA_TEST_WELCOME) and mark nothing.
+fn first_start() -> bool {
+    #[cfg(feature = "appkit-tests")]
+    {
+        thread_local! {
+            static SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        std::env::var_os("FERMA_TEST_WELCOME").is_some() && !SHOWN.with(|s| s.replace(true))
+    }
+    #[cfg(not(feature = "appkit-tests"))]
+    {
+        let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+        let key = NSString::from_str("FermaWelcomed");
+        if defaults.boolForKey(&key) {
+            return false;
+        }
+        defaults.setBool_forKey(true, &key);
+        true
+    }
 }
 
 /// The autosave name of the first window's frame.
