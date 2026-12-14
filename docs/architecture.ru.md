@@ -234,6 +234,7 @@ Unix-сокет. Кадр: `u32 длина | u16 тип | данные`, little-
 | `WindowBind { window }` | Спрятанное окно после переподключения снова привязывает свою группу без экрана: ему сообщают его вкладки, ничего не показывается, не активируется, не меняет размер и не отмечается увиденным, и новые сессии туда не идут (FR-TAB-13; протокол 12) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Управление вкладками внутри окна; имя задаёт `Rename` |
 | `TabNewWith { cols, rows, cwd, argv }` | Новая вкладка с `argv` (через login-шелл; пусто — шелл) в `cwd` (пусто — папка вкладки впереди), сразу активная: New Claude Code Tab Here и New Tab in Folder… палитры (FR-WIN-7). `cwd`, в которой нельзя начать сессию (проверка как в FR-TAB-14), ничего не открывает, ответ — `Error` |
+| `CloseOthers { session, force, asked }` | FR-TAB-3, Close Other Tabs: закрываются все вкладки окна сессии, кроме этой; без `force` на работу в любой из них ответ — `ConfirmOthers { session, what, asked }` (строка на сессию и номера, о которых спросили), и ничего не закрывается; с ним — только вкладки из `asked` (появившаяся, пока шёл вопрос, остаётся) |
 | `TabRestart { session, cols, rows }` | FR-SES-5, Restart Tab Command: аргументы завершённой сессии снова (их помнит fermad и передаёт в формате 3) в её папке, на месте её вкладки и с её именем; завершённая сессия уходит. На сессию, которая ещё работает или передана без аргументов, ответ — `Error` |
 | `SaveHistory { session, path }` | Вся история сессии текстом в файл `path` (FR-HIS-7), в потоке; ответ — `HistorySaved { session, lines, lost, path, error }` (записано строк, потеряно блоков или почему файла нет) |
 | `WindowAttachIn { window, adopt, cols, rows, cwd }` | Как `WindowAttach`, и первая вкладка нового окна начинается в `cwd`, а не в папке из настроек (New Tab in Folder… с Option); негодная папка — папка из настроек и `Error` |
@@ -500,7 +501,7 @@ Windows. Новое окно встаёт каскадом от переднег
 
 - **Модель** (`palette.rs`, чистые функции): команды — действия `[keys]` с именами их пунктов меню, несколько своих
   (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab или Unmute Tab, New Tab in Folder…,
-  Restart Tab Command, Keep Tab in Background, Save History to File…, папка в Finder, её путь, папка в редакторе,
+  Restart Tab Command, Close Other Tabs, Keep Tab in Background, Save History to File…, папка в Finder, её путь, папка в редакторе,
   разделы Settings) и вкладки всех
   окон. Сочетание действия — то, что ему даёт `[keys]`, иначе меню, если `[keys]` не отдал его другому. Пустое поле
   показывает команды без сочетания, настройки одной строкой и вкладки (ждущие первыми), сверху — последние

@@ -53,6 +53,13 @@ pub enum Note {
         all: bool,
         what: Vec<String>,
     },
+    /// FR-TAB-3, Close Other Tabs found work in the other tabs of the window.
+    ConfirmOthers {
+        session: u32,
+        what: Vec<String>,
+        /// The tabs asked about, for the answer.
+        asked: Vec<String>,
+    },
     /// fermad ended what the window asked; `kept`: work went on in the background.
     Ended {
         all: bool,
@@ -190,6 +197,11 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         Msg::ConfirmEnd { all, what } => {
             let what = what.strs().filter_map(Result::ok).map(str::to_string).collect();
             s.notes.push(Note::ConfirmEnd { all, what });
+        }
+        Msg::ConfirmOthers { session, what, asked } => {
+            let what = what.strs().filter_map(Result::ok).map(str::to_string).collect();
+            let asked = asked.strs().filter_map(Result::ok).map(str::to_string).collect();
+            s.notes.push(Note::ConfirmOthers { session, what, asked });
         }
         Msg::Ended { all, kept } => s.notes.push(Note::Ended { all, kept }),
         Msg::NoSessions => s.notes.push(Note::NoSessions),

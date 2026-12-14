@@ -1045,6 +1045,36 @@ impl Daemon {
             }
             Msg::SearchStep { session, id, up } => self.search_step(slot, session, id, up),
             Msg::TabRestart { session, cols, rows } => self.restart(slot, session, cols, rows),
+            // FR-TAB-3, Close Other Tabs: the window's tabs but this one; work asks first.
+            Msg::CloseOthers { session, force, asked } => {
+                let Some(w) = self.window_of(session) else { return };
+                let mut others: Vec<u32> = self.windows[w].tabs.iter().copied().filter(|&t| t != session).collect();
+                if force {
+                    // Only those the question named: one that came meanwhile was not seen.
+                    let asked: Vec<u32> = asked.strs().filter_map(|s| s.ok()?.parse().ok()).collect();
+                    others.retain(|id| asked.contains(id));
+                }
+                let mut what = ListBuf::default();
+                for &id in &others {
+                    if let Some(busy) = self.session(id).and_then(|s| s.busy_with()) {
+                        what.push_str(&busy);
+                    }
+                }
+                if !force && what.count > 0 {
+                    let mut ids = ListBuf::default();
+                    for id in &others {
+                        ids.push_str(&id.to_string());
+                    }
+                    self.reply(slot, &Msg::ConfirmOthers { session, what: what.as_list(), asked: ids.as_list() });
+                    return;
+                }
+                for id in others {
+                    self.close_session(id);
+                }
+                if self.window_of(session).is_some_and(|w| self.windows[w].active != session) {
+                    self.activate(session);
+                }
+            }
             // FR-HIS-7: one save at a time per window; the history as it is now.
             Msg::SaveHistory { session, path } => {
                 let busy = self.client(slot).is_some_and(|c| c.save.is_some());

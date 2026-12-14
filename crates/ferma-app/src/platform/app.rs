@@ -391,6 +391,15 @@ pub fn wake(wid: usize) {
                 EndChoice::Keep => keep_in_background(wid, session),
                 EndChoice::Cancel => {}
             },
+            Ask::Others { session, what, asked } => {
+                if confirm_others(&what) {
+                    let mut ids = ferma_proto::ListBuf::default();
+                    for id in &asked {
+                        ids.push_str(id);
+                    }
+                    with_window(wid, |a| a.send(&Msg::CloseOthers { session, force: true, asked: ids.as_list() }));
+                }
+            }
             Ask::End { all, what } => {
                 let how = match confirm_end(all, &what) {
                     EndChoice::End => EndHow::Force,
@@ -411,6 +420,7 @@ pub fn wake(wid: usize) {
 pub enum Ask {
     Tab { session: u32, what: String },
     End { all: bool, what: Vec<String> },
+    Others { session: u32, what: Vec<String>, asked: Vec<String> },
 }
 
 /// The user asked to quit, or fermad has no session left: the next `terminate:` goes through.
@@ -889,6 +899,22 @@ fn confirm_end(all: bool, what: &[String]) -> EndChoice {
         r if r == NSAlertFirstButtonReturn + 1 => EndChoice::Keep,
         _ => EndChoice::Cancel,
     }
+}
+
+/// FR-TAB-3, Close Other Tabs: work runs in them; true: close them all the same.
+fn confirm_others(what: &[String]) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str("Close the other tabs?"));
+    let list: Vec<String> = what.iter().take(12).map(|w| format!("• {w}")).collect();
+    let more = if what.len() > 12 { format!("\n… and {} more", what.len() - 12) } else { String::new() };
+    alert.setInformativeText(&NSString::from_str(&format!(
+        "Still running in them:\n{}{more}\n\n“Close Tabs” stops it. To keep one, Cancel and use Keep Tab in Background.",
+        list.join("\n")
+    )));
+    alert.addButtonWithTitle(&NSString::from_str("Close Tabs"));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.runModal() == NSAlertFirstButtonReturn
 }
 
 /// A tab with work is closed (Cmd+W, its ×): stop it, keep it going in the background (as
@@ -1890,7 +1916,7 @@ impl App {
                 *kind != ferma_proto::Notice::HistoryDiskRetried && !self.has_tab(*session)
             }
             // A question is a sheet of its own; a clipboard write tells only from the tab in front.
-            Note::Confirm { .. } | Note::ConfirmEnd { .. } => true,
+            Note::Confirm { .. } | Note::ConfirmEnd { .. } | Note::ConfirmOthers { .. } => true,
             Note::Clipboard { session, .. } => !(*session == self.active() && self.window_shown),
             _ => false,
         };
@@ -1948,6 +1974,7 @@ impl App {
                 }
                 Note::Confirm { session, what } => confirms.push(Ask::Tab { session, what }),
                 Note::ConfirmEnd { all, what } => confirms.push(Ask::End { all, what }),
+                Note::ConfirmOthers { session, what, asked } => confirms.push(Ask::Others { session, what, asked }),
                 Note::NoSessions => quit_app(),
                 Note::Ended { all, kept } => {
                     self.end_pending = false;
@@ -4260,6 +4287,7 @@ impl App {
             return;
         }
         let Some(layer) = self.layer.clone() else { return };
+        let others = self.tab_count().saturating_sub(1);
         let (folder, title, muted, ended) = {
             let s = self.shared.lock().unwrap();
             let t = s.tabs.iter().find(|t| t.id == s.active);
@@ -4277,6 +4305,7 @@ impl App {
             title,
             muted,
             ended,
+            others,
             editor,
             tabs: Self::palette_items(tabs),
         };
@@ -4617,6 +4646,13 @@ impl App {
             Act::Folder(path) => self.open_in_folder(path, how),
             Act::ChooseFolder => self.choose_folder(how),
             Act::SaveHistory => self.save_history(),
+            Act::CloseOthers => {
+                let session = self.active();
+                if session != 0 {
+                    let none = ferma_proto::ListBuf::default();
+                    self.send(&Msg::CloseOthers { session, force: false, asked: none.as_list() });
+                }
+            }
             Act::RestartTab => {
                 let session = self.active();
                 let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);

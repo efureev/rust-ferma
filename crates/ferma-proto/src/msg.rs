@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 21;
+pub const VERSION: u16 = 22;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -542,6 +542,15 @@ pub enum Msg<'a> {
         session: u32,
         path: &'a str,
     },
+    /// FR-TAB-3, Close Other Tabs: every tab of this window but `session` closes; without
+    /// `force`, work in any of them is answered by `ConfirmOthers` and nothing closes. With
+    /// it, only the tabs `asked` names (the ids `ConfirmOthers` gave, as text) and still there:
+    /// a tab that came while the question was open stays.
+    CloseOthers {
+        session: u32,
+        force: bool,
+        asked: List<'a>,
+    },
     /// FR-SES-5, Restart Tab Command: the ended tab's command again, in its folder and place.
     TabRestart {
         session: u32,
@@ -679,6 +688,13 @@ pub enum Msg<'a> {
     },
     /// No session is left (the user closed the last one): the window app quits (FR-WIN-3).
     NoSessions,
+    /// FR-TAB-3: `CloseOthers` found work in the other tabs: what runs, one string a session.
+    ConfirmOthers {
+        session: u32,
+        what: List<'a>,
+        /// The tabs asked about, their ids as text, for the answer.
+        asked: List<'a>,
+    },
     /// FR-HIS-7: a `SaveHistory` is done: so many lines into `path`, so many blocks lost; or
     /// `error` (not empty) says why there is no file.
     HistorySaved {
@@ -734,6 +750,8 @@ mod ty {
     pub const SAVE_HISTORY: u16 = 40;
     pub const HISTORY_SAVED: u16 = 41;
     pub const TAB_RESTART: u16 = 42;
+    pub const CLOSE_OTHERS: u16 = 43;
+    pub const CONFIRM_OTHERS: u16 = 44;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -791,6 +809,8 @@ impl<'a> Msg<'a> {
             Msg::SaveHistory { .. } => SAVE_HISTORY,
             Msg::HistorySaved { .. } => HISTORY_SAVED,
             Msg::TabRestart { .. } => TAB_RESTART,
+            Msg::CloseOthers { .. } => CLOSE_OTHERS,
+            Msg::ConfirmOthers { .. } => CONFIRM_OTHERS,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -912,6 +932,16 @@ impl<'a> Msg<'a> {
             Msg::SaveHistory { session, path } => {
                 put_u32(out, session);
                 put_str(out, path);
+            }
+            Msg::CloseOthers { session, force, asked } => {
+                put_u32(out, session);
+                put_u8(out, force as u8);
+                asked.encode(out);
+            }
+            Msg::ConfirmOthers { session, what, asked } => {
+                put_u32(out, session);
+                what.encode(out);
+                asked.encode(out);
             }
             Msg::TabRestart { session, cols, rows } => {
                 put_u32(out, session);
@@ -1092,6 +1122,8 @@ impl<'a> Msg<'a> {
             TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, cwd: d.str()?, argv: List::decode(d)? },
             SAVE_HISTORY => Msg::SaveHistory { session: d.u32()?, path: d.str()? },
             TAB_RESTART => Msg::TabRestart { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
+            CLOSE_OTHERS => Msg::CloseOthers { session: d.u32()?, force: d.bool()?, asked: List::decode(d)? },
+            CONFIRM_OTHERS => Msg::ConfirmOthers { session: d.u32()?, what: List::decode(d)?, asked: List::decode(d)? },
             HISTORY_SAVED => Msg::HistorySaved {
                 session: d.u32()?,
                 lines: d.u64()?,

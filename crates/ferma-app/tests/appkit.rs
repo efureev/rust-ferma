@@ -334,6 +334,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "agent_hooks_go_in_after_a_yes", config: "", steps: agent_hooks_go_in_after_a_yes },
     Scenario { name: "the_history_goes_into_a_file", config: "", steps: the_history_goes_into_a_file },
     Scenario { name: "an_ended_command_runs_again", config: "", steps: an_ended_command_runs_again },
+    Scenario { name: "other_tabs_close_after_a_question", config: "", steps: other_tabs_close_after_a_question },
     Scenario {
         name: "new_tab_in_folder_opens_a_tab_the_agent_and_a_window",
         config: "new_tab_dir = \"home\"\nnew_window_dir = \"home\"\n",
@@ -4031,6 +4032,41 @@ fn new_tab_in_folder_opens_a_tab_the_agent_and_a_window() -> Vec<Step> {
         until("no sheet", || !app::seen().iter().any(|w| w.sheet)),
         pause(500),
         check("nothing opened", || shown().len() == 2 && shown().iter().map(|w| w.tabs.len()).sum::<usize>() == 6),
+    ]
+}
+
+fn other_tabs_close_after_a_question() -> Vec<Step> {
+    // FR-TAB-3: Close Other Tabs asks once when work runs in them; Cancel closes nothing,
+    // Close Tabs closes every other tab of this window and keeps the one in front.
+    let close_others = || {
+        app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        app::later(|a| a.insert_text("close other tabs"));
+        app::later(|a| a.command("insertNewline:"));
+    };
+    let kept = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let (k1, k2) = (kept.clone(), kept.clone());
+    vec![
+        until("the prompt", prompt),
+        act("work in the first tab", || type_text("sleep 60\n")),
+        pause(800),
+        act("two more tabs", || {
+            app::later(|a| a.new_tab());
+            app::later(|a| a.new_tab());
+        }),
+        until("three tabs", || tabs().len() == 3),
+        act("Close Other Tabs", move || {
+            k1.set(active());
+            close_others();
+        }),
+        until("the question", modal_open),
+        act("Cancel", || answer_modal(false)),
+        until("no question", || !modal_open()),
+        pause(500),
+        check("nothing closed", || tabs().len() == 3),
+        act("again", close_others),
+        until("the question again", modal_open),
+        act("Close Tabs", || answer_modal(true)),
+        until("only the tab in front", move || tabs() == [k2.get()] && active() == k2.get()),
     ]
 }
 

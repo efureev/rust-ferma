@@ -32,6 +32,8 @@ pub enum Act {
     SaveHistory,
     /// FR-SES-5: an ended tab's command again, in its folder and place.
     RestartTab,
+    /// FR-TAB-3: every other tab of this window closes (work asks first).
+    CloseOthers,
     ShowFolder,
     CopyFolder,
     OpenFolderInEditor,
@@ -357,6 +359,8 @@ pub struct Context<'a> {
     /// The tab in front has ended: nothing to keep in the background (FR-TAB-10), its
     /// command to restart (FR-SES-5).
     pub ended: bool,
+    /// The other tabs of this window (Close Other Tabs, FR-TAB-3).
+    pub others: usize,
     /// The program of the `editor` setting ("Zed", "code"); empty: no such command.
     pub editor: String,
     pub tabs: Vec<TabItem>,
@@ -434,6 +438,17 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
             "Restart Tab Command",
             "the same command again, in the tab's folder".into(),
             "rerun again respawn run",
+            String::new(),
+        );
+    }
+    if ctx.others > 0 {
+        let n = if ctx.others == 1 { "1 tab".to_string() } else { format!("{} tabs", ctx.others) };
+        push(
+            Act::CloseOthers,
+            Group::Tabs,
+            "Close Other Tabs",
+            format!("{n} of this window; work asks first"),
+            "close others kill rest",
             String::new(),
         );
     }
@@ -863,6 +878,7 @@ mod tests {
             title: "ferma".into(),
             muted: false,
             ended: false,
+            others: 0,
             editor: "Zed".into(),
             tabs: vec![
                 TabItem {
@@ -1010,6 +1026,11 @@ mod tests {
         c.ended = true;
         assert!(!commands(&c).iter().any(|c| c.act == Act::KeepInBackground));
         assert!(commands(&c).iter().any(|c| c.act == Act::RestartTab && c.group == Group::Tabs));
+        // FR-TAB-3: Close Other Tabs when the window has others.
+        assert!(!commands(&c).iter().any(|c| c.act == Act::CloseOthers));
+        c.others = 2;
+        let close = commands(&c).into_iter().find(|c| c.act == Act::CloseOthers).unwrap();
+        assert_eq!(close.detail, "2 tabs of this window; work asks first");
     }
 
     #[test]

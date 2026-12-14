@@ -4614,6 +4614,62 @@ fn a_session_from_an_older_fermad_says_why_it_does_not_restart() {
 }
 
 #[test]
+fn the_other_tabs_close_after_one_question() {
+    // FR-TAB-3, Close Other Tabs: work in any other tab asks first and closes nothing; then
+    // every tab of this window but the one kept closes; another window keeps its tabs.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    let mut gone = Vec::new();
+    // A tab with a command of its own is work from its start.
+    let mut argv = ferma_proto::ListBuf::default();
+    for a in ["sleep", "60"] {
+        argv.push_str(a);
+    }
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd: "", argv: argv.as_list() }).unwrap();
+    let busy = window_tab(&mut w, first, &mut gone);
+    let idle = tab_new(&mut w, busy, &mut gone);
+    let (_w2, elsewhere) = window(&d);
+    let none = ferma_proto::ListBuf::default();
+    w.send(&Msg::CloseOthers { session: idle, force: false, asked: none.as_list() }).unwrap();
+    let (what, asked) = loop {
+        match w.recv().unwrap() {
+            Msg::ConfirmOthers { session, what, asked } => {
+                assert_eq!(session, idle);
+                let list = |l: ferma_proto::List<'_>| l.strs().map(|s| s.unwrap().to_string()).collect::<Vec<_>>();
+                break (list(what), list(asked));
+            }
+            Msg::WindowState { tabs, .. } => assert_eq!(tabs.count, 3, "nothing closed before the answer"),
+            _ => {}
+        }
+    };
+    assert!(what.iter().any(|x| x.contains("sleep")), "{what:?}");
+    assert_eq!(list(&mut c).len(), 4, "nothing closed");
+    // Review: a tab that comes while the question is open was not asked about: it stays.
+    let late = tab_new(&mut w, idle, &mut gone);
+    w.send(&Msg::TabActivate { session: idle }).unwrap();
+    let mut ids = ferma_proto::ListBuf::default();
+    for id in &asked {
+        ids.push_str(id);
+    }
+    w.send(&Msg::CloseOthers { session: idle, force: true, asked: ids.as_list() }).unwrap();
+    let tabs = loop {
+        if let Msg::WindowState { active, tabs, .. } = w.recv().unwrap() {
+            let ids: Vec<u32> = tabs.sessions().map(|s| s.unwrap().id).collect();
+            if ids.len() == 2 {
+                assert_eq!(active, idle);
+                break ids;
+            }
+        }
+    };
+    assert_eq!(tabs, [idle, late], "the one not asked about stays");
+    wait_for("the others end", Duration::from_secs(10), || {
+        let ids: Vec<u32> = list(&mut c).iter().map(|r| r.id).collect();
+        ids.contains(&idle) && ids.contains(&elsewhere) && !ids.contains(&first) && !ids.contains(&busy)
+    });
+}
+
+#[test]
 fn a_new_tab_or_window_takes_the_folder_of_the_current_tab() {
     // FR-TAB-14: Same as Current Tab — the folder the shell is in now; a new window takes the
     // tab in front of the window used last.

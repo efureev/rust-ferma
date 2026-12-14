@@ -120,6 +120,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-TAB-3 (M).** Cmd+W or the button closes the tab and terminates its session (FR-SES-4). If anything other
   than a shell waiting for input is running in the session (work: a program, a job of the shell in the background or
   stopped, a tab with a command of its own), confirmation is asked first.
+  - **Close Other Tabs** in the palette (FR-WIN-7), when the window has more than one tab: every tab of this window but
+    the one in front closes. When work runs in any of them, one question names it — Close Tabs or Cancel; nothing
+    closes before the answer, and Close Tabs closes only the tabs the question was about (one that came meanwhile
+    stays). The tabs of other windows are not touched.
 - **FR-TAB-4 (M).** Switching: Cmd+1…Cmd+8 — by number, Cmd+9 — the last one, Cmd+Shift+[ and Cmd+Shift+] —
   the adjacent one, mouse click.
 - **FR-TAB-5 (M).** Tab title: name set by the user; otherwise title from the program (OSC 0/2);
