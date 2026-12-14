@@ -86,10 +86,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     one back.
   - **Cmd+P** (`quick_open`) is the same panel opened at the search of the tabs of all windows: name, folder and
     status, those waiting for input on top. The palette opened by Cmd+/ finds tabs too, in a group after the commands.
-  - **Other ways to open it.** A magnifier button in the tab bar right of "+ ⌄" (tooltip "Commands ⌘/"; always
-    visible, unlike the session line, which can be turned off); the item Window → Commands… with Cmd+/ (Help's search
-    finds it too); the first item of the "⌄" menu at "+" and of the terminal's context menu. The button is a layer of
-    the tab bar: hovering and clicking it draw no terminal frame.
+  - **Other ways to open it.** With the mouse: the item Window → Commands… with Cmd+/ (Help's search finds it too),
+    the first item of the "⌄" menu at "+" and the first item of the terminal's context menu. No button of its own: the
+    tab bar is the title bar (ADR-0020) and its room is for tabs, and the session line can be turned off. The first
+    start card tells of the palette: "⌘/ — all commands".
   - **Your own shortcuts.** Cmd+/ and Cmd+P can be rebound in `[keys]` (for example `"cmd+shift+p" = "command_palette"`
     for VS Code habits).
   - **Costs nothing when closed.** The layer is made when it opens and goes when it closes; typing draws no terminal
