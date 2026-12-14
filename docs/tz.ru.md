@@ -73,17 +73,24 @@ Ferma — эмулятор терминала для macOS, рассчитанн
   не перехватывает: строку набора редактируют шелл и программа (пути `cd /usr`, поиск в vim и less, команды самого
   Claude Code), а где начинается строка, терминал не знает.
   - **Откуда команды.** Действия `[keys]` и пункты меню, без отдельного списка: новое действие появляется в палитре
-    само, у каждого есть сочетание или пункт меню. Пустой набор показывает последние выполненные, затем группы:
-    агенты, вкладки, вывод, папка, Ferma. Команда, чьей функции ещё нет, появляется вместе с ней.
-  - **Первые 20.** Агенты: Next Waiting Session, New Claude Code Tab Here (`claude` в папке вкладки), Session Overview
-    (FR-TAB-12), Install Agent Hooks…, Mute Tab. Вкладки: New Tab in Folder…, Reopen Closed Tab, Rename Tab, Keep Tab
-    in Background (FR-TAB-10), Move Tab to New Window, Close Other Tabs. Вывод: Find in History (FR-HIS-6), Copy Last
-    Command Output, Save History to File…, Restart Tab Command (своя команда завершённой вкладки — снова в её папке),
-    Clear Screen and History. Папка: Show Folder in Finder, Open Folder in Editor. Ferma: Change Theme…, Settings… (и
-    сразу раздел: «settings shell»).
+    само, у каждого есть сочетание или пункт меню. Команда, чьей функции ещё нет, появляется вместе с ней.
+  - **Пустой набор — без того, что есть на клавиатуре.** Пустое поле показывает только команды без своего сочетания
+    (последние выполненные первыми, затем группы: агенты, вкладки, папка, Ferma) и открытые вкладки. Команды с
+    сочетанием (⌘T, ⌘N, ⌘W, ⌘J, ⌘F, ⌘K, ⌘, и другие) находятся при наборе, со своим сочетанием справа: палитра учит
+    сочетанию, а не заменяет его. Правило берётся из текущих `[keys]`: отвязанное сочетание возвращает команду в
+    пустой список, назначенное — убирает.
+  - **Первая версия — 8 команд и вкладки.** Агенты: New Claude Code Tab Here (`claude` в папке вкладки). Вкладки:
+    Rename Tab, Move Tab to New Window, Merge All Windows. Папка: Show Folder in Finder, Copy Folder Path, Open Folder
+    in Editor (редактор из `editor`). Ferma: Settings: <раздел> — одна строка, при наборе раскрывается в шесть
+    разделов; у Settings: Appearance синонимы «theme», «colors», «font». Тема отдельной командой не делается: она
+    меняется в Settings.
+  - **Дальше, вместе со своими функциями.** Без сочетания (в пустой список): Mute Tab, Install Agent Hooks…, Session
+    Overview (FR-TAB-12), Keep Tab in Background (FR-TAB-10), New Tab in Folder…, Save History to File…, Restart Tab
+    Command (своя команда завершённой вкладки — снова в её папке), Close Other Tabs. С сочетанием (только поиском):
+    Reopen Closed Tab ⇧⌘T, Copy Last Command Output ⇧⌘C.
   - **Второй шаг.** Команда с выбором открывает его в той же панели, ⌫ на пустом поле возвращает назад. New Tab in
     Folder… — папки открытых вкладок, недавние, домашняя и Choose in Finder…; Enter — вкладка, Option+Enter — окно,
-    Cmd+Enter — Claude Code в этой папке. Change Theme… показывает тему сразу, Esc возвращает прежнюю.
+    Cmd+Enter — Claude Code в этой папке.
   - **Cmd+P** (`quick_open`) — та же панель сразу в поиске вкладок всех окон: имя, папка и статус, ждущие ввода
     наверху. В палитре, открытой Cmd+/, вкладки тоже находятся — отдельной группой после команд.
   - **Где ещё вызвать.** Мышью — пункт Window → Commands… с Cmd+/ (его находит и поиск Help), первый пункт меню «⌄»

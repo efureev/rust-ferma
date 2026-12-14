@@ -72,18 +72,25 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   take "/": the line being typed belongs to the shell and the program (paths such as `cd /usr`, search in vim and
   less, the commands of Claude Code itself), and a terminal does not know where that line starts.
   - **Where the commands come from.** The `[keys]` actions and the menu items, with no list of their own: a new action
-    shows in the palette by itself, and each has a shortcut or a menu item. An empty field shows the ones run last,
-    then the groups: agents, tabs, output, folder, Ferma. A command whose feature does not exist yet comes with it.
-  - **The first 20.** Agents: Next Waiting Session, New Claude Code Tab Here (`claude` in the tab's folder), Session
-    Overview (FR-TAB-12), Install Agent Hooks…, Mute Tab. Tabs: New Tab in Folder…, Reopen Closed Tab, Rename Tab, Keep
-    Tab in Background (FR-TAB-10), Move Tab to New Window, Close Other Tabs. Output: Find in History (FR-HIS-6), Copy
-    Last Command Output, Save History to File…, Restart Tab Command (the own command of an ended tab, again in its
-    folder), Clear Screen and History. Folder: Show Folder in Finder, Open Folder in Editor. Ferma: Change Theme…,
-    Settings… (and straight to a pane: "settings shell").
+    shows in the palette by itself, and each has a shortcut or a menu item. A command whose feature does not exist yet
+    comes with it.
+  - **An empty field leaves out what the keyboard has.** An empty field shows only the commands without a shortcut of
+    their own (the ones run last first, then the groups: agents, tabs, folder, Ferma) and the open tabs. Commands with
+    a shortcut (⌘T, ⌘N, ⌘W, ⌘J, ⌘F, ⌘K, ⌘, and others) are found by typing, with their shortcut on the right: the
+    palette teaches the shortcut rather than stands in for it. The rule follows the `[keys]` in force: a shortcut
+    unbound brings its command back to the empty list, one bound takes it out.
+  - **The first version: 8 commands and the tabs.** Agents: New Claude Code Tab Here (`claude` in the tab's folder).
+    Tabs: Rename Tab, Move Tab to New Window, Merge All Windows. Folder: Show Folder in Finder, Copy Folder Path, Open
+    Folder in Editor (the editor of `editor`). Ferma: Settings: <pane> — one row, opened into six panes by typing;
+    Settings: Appearance has the aliases "theme", "colors", "font". No command of its own for the theme: it changes
+    in Settings.
+  - **Later, each with its feature.** Without a shortcut (in the empty list): Mute Tab, Install Agent Hooks…, Session
+    Overview (FR-TAB-12), Keep Tab in Background (FR-TAB-10), New Tab in Folder…, Save History to File…, Restart Tab
+    Command (the own command of an ended tab, again in its folder), Close Other Tabs. With a shortcut (by typing only):
+    Reopen Closed Tab ⇧⌘T, Copy Last Command Output ⇧⌘C.
   - **A second step.** A command with a choice opens it in the same panel; ⌫ in an empty field goes back. New Tab in
     Folder… lists the folders of open tabs, recent ones, the home folder and Choose in Finder…; Enter opens a tab,
-    Option+Enter a window, Cmd+Enter Claude Code in that folder. Change Theme… shows the theme at once, Esc puts the old
-    one back.
+    Option+Enter a window, Cmd+Enter Claude Code in that folder.
   - **Cmd+P** (`quick_open`) is the same panel opened at the search of the tabs of all windows: name, folder and
     status, those waiting for input on top. The palette opened by Cmd+/ finds tabs too, in a group after the commands.
   - **Other ways to open it.** With the mouse: the item Window → Commands… with Cmd+/ (Help's search finds it too),
