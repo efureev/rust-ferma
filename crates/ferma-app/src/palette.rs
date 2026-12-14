@@ -16,6 +16,8 @@ pub enum Act {
     RenameTab,
     /// FR-AG-10: the tab in front without notifications, or with them again.
     MuteTab,
+    /// FR-AG-3: Ferma's hooks into the agent's settings, after showing what changes.
+    InstallHooks,
     ShowFolder,
     CopyFolder,
     OpenFolderInEditor,
@@ -219,6 +221,15 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
     };
     let here = if ctx.folder.is_empty() { String::new() } else { format!("claude in {}", ctx.folder) };
     push(Act::NewClaudeTab, Group::Agents, "New Claude Code Tab Here", here, "agent claude new", String::new());
+    let hooks_detail = "statuses from the agent's own hooks; shows the change first";
+    push(
+        Act::InstallHooks,
+        Group::Agents,
+        "Install Agent Hooks…",
+        hooks_detail.into(),
+        "hooks claude setup statuses",
+        String::new(),
+    );
     push(Act::RenameTab, Group::Tabs, "Rename Tab", ctx.title.clone(), "title name", String::new());
     let (mute, what) = if ctx.muted {
         ("Unmute Tab", "notifications and the Dock badge again")

@@ -72,7 +72,7 @@ Ctrl+V and synchronized output, which keeps Claude Code's screen from flickering
 
 | What | Requirement | Done when |
 |---|---|---|
-| `fermactl hooks install`: hooks into `~/.claude/settings.json` with one command, showing the change and asking; `hooks uninstall` | FR-AG-3, extended | The user's own hooks stay; a second run changes nothing |
+| ~~`fermactl hooks install`: hooks into `~/.claude/settings.json` with one command, showing the change and asking; `hooks uninstall`~~ — done 2026-12-14, also Install Agent Hooks… in the palette | FR-AG-3, extended | The user's own hooks stay; a second run changes nothing |
 | A status of its own for "waiting for permission": which tool and which command; such tabs come first for Cmd+J | FR-AG-1, FR-AG-7, extended | A permission request in Claude Code changes the icon within a frame; the notification names the command |
 | What the agent is doing now: the tool and file from the PreToolUse and PostToolUse hooks under the tab title ("editing term.rs", "cargo test, 2 min") | new | The caption changes on the hook event, no polling; zero frames for a tab not seen |
 | The status line: `fermactl statusline` as Claude Code's `statusLine` prints the line and passes `fermad` the model, context use, cost and changed lines | new | The same data shows in the tab and in the overview panel; local only |

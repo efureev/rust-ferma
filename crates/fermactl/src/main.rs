@@ -1,6 +1,7 @@
 //! fermactl: commands for scripts and agent hooks (FR-CLI-1..7, FR-AG-3, FR-AG-4).
 
 mod attach;
+mod hooks;
 
 use std::io::{self, Read};
 use std::path::PathBuf;
@@ -26,6 +27,9 @@ const USAGE: &str = "usage: fermactl <command>
   attach ID                             show a session here; Ctrl+] detaches
   stats [--json]                        memory, output, frames, wakeups
   hooks print                           Claude Code hook settings for statuses
+  hooks install|uninstall [--file FILE] [--yes] [--dry-run]
+                                        add Ferma's hooks to ~/.claude/settings.json
+                                        (or take them out), showing the change first
   shell-integration zsh|bash|fish       the command marks of a shell (Cmd+↑/↓), for
                                         eval in its startup file; zsh of Ferma's
                                         own tabs gets them by itself
@@ -335,6 +339,9 @@ fn run(args: &[String]) -> io::Result<()> {
             println!("{HOOKS}");
             Ok(())
         }
+        "hooks" if matches!(rest.first().map(String::as_str), Some("install" | "uninstall")) => {
+            hooks_change(rest[0] == "install", &rest[1..])
+        }
         // FR-HIS-8: for bash, ssh hosts with fermactl, or shell_integration = false.
         "shell-integration" => match rest.first().map(String::as_str) {
             Some("zsh") => {
@@ -377,6 +384,88 @@ fn run(args: &[String]) -> io::Result<()> {
     }
 }
 
+/// FR-AG-3: Ferma's hooks into an agent's settings file, or out of it, after showing what
+/// changes and a yes (`--yes`, or typed at a terminal); `--dry-run` only shows it.
+fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
+    use std::io::{BufRead, IsTerminal, Write};
+    let mut file = hooks::default_file();
+    let (mut yes, mut dry) = (false, false);
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--yes" => yes = true,
+            "--dry-run" => dry = true,
+            "--file" => {
+                i += 1;
+                file = args.get(i).map(PathBuf::from).ok_or_else(|| io::Error::other("--file needs a path"))?;
+            }
+            a => return Err(io::Error::other(format!("unknown option {a}"))),
+        }
+        i += 1;
+    }
+    let mut tree = hooks::read(&file).map_err(io::Error::other)?;
+    let changes =
+        if install { hooks::install(&mut tree) } else { hooks::uninstall(&mut tree) }.map_err(io::Error::other)?;
+    let shown = file.display();
+    if changes.is_empty() {
+        println!(
+            "{}",
+            if install {
+                format!("Ferma's hooks are in {shown} already")
+            } else {
+                format!("no Ferma hooks in {shown}")
+            }
+        );
+        return Ok(());
+    }
+    println!("{} {shown}:", if install { "to add to" } else { "to take out of" });
+    for c in &changes {
+        println!("  {} {c}", if install { "+" } else { "-" });
+    }
+    if dry {
+        return Ok(());
+    }
+    if !yes {
+        if !io::stdin().is_terminal() {
+            return Err(io::Error::other("nothing written: run with --yes to write it"));
+        }
+        // The question on stderr: with stdout in a file it still reaches the one who answers,
+        // and so does the list it is about.
+        if !io::stdout().is_terminal() {
+            for c in &changes {
+                eprintln!("  {} {c}", if install { "+" } else { "-" });
+            }
+        }
+        eprint!("write it? [y/N] ");
+        io::stderr().flush()?;
+        let mut line = String::new();
+        io::stdin().lock().read_line(&mut line)?;
+        if !matches!(line.trim(), "y" | "Y" | "yes") {
+            println!("nothing written");
+            return Ok(());
+        }
+        // The file as it is now: what the agent saved while the question was open stays
+        // (the change shown is made again on it).
+        tree = hooks::read(&file).map_err(io::Error::other)?;
+        let again =
+            if install { hooks::install(&mut tree) } else { hooks::uninstall(&mut tree) }.map_err(io::Error::other)?;
+        if again.is_empty() {
+            println!("nothing to write: the file has it already");
+            return Ok(());
+        }
+        // The file changed while the question was open: say what is written now.
+        if again != changes {
+            println!("the file changed meanwhile; written now:");
+            for c in &again {
+                println!("  {} {c}", if install { "+" } else { "-" });
+            }
+        }
+    }
+    hooks::write_file(&file, &tree).map_err(io::Error::other)?;
+    println!("written");
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -392,6 +481,13 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn print_and_install_are_the_same_hooks() {
+        // FR-AG-3: what `hooks print` shows is what `hooks install` adds.
+        let mut printed = hooks::parse(HOOKS).unwrap();
+        assert!(hooks::install(&mut printed).unwrap().is_empty(), "nothing missing from the printed fragment");
+    }
 
     #[test]
     fn hook_message_is_extracted() {

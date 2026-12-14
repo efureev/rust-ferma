@@ -14,6 +14,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - **Mute Tab** (FR-AG-10): from the palette (Cmd+/), a tab posts no notifications, plays no bell sound (it still
   flashes) and is not counted on the Dock badge or in the menu bar; 🔕 stands before its title. Unmute Tab brings it
   back. The flag is the same in every window; an update of Ferma that keeps the sessions resets it.
+- **Install Agent Hooks…** (FR-AG-3): in the palette, or `fermactl hooks install` — Ferma's hooks go into
+  `~/.claude/settings.json` after showing what is added, so agent tabs show working, waiting and done. Your own hooks,
+  keys and values stay as they are; a second run changes nothing; `fermactl hooks uninstall` takes only Ferma's out.
 
 ## [0.1.20] — 2026-12-14
 

@@ -83,8 +83,9 @@ Skip This Version; без Update ничего не ставится, а вкла
 
 Сессии, которые работают или ждут ввода, перечислены в меню значка Dock (правый щелчок; с `menu_bar_icon = true` —
 ещё и в строке меню); об окне, оставленном в фоне, говорит метка в правом конце полосы вкладок окна впереди. Статусы
-сессий приходят от хуков агента. `fermactl hooks print` печатает фрагмент настроек хуков
-(UserPromptSubmit, Notification, Stop, SessionEnd); его нужно добавить в настройки агента. Его команды вызывают
+сессий приходят от хуков агента. Install Agent Hooks… в палитре (Cmd+/) или `fermactl hooks install` вносит их в
+`~/.claude/settings.json`, сначала показав изменения (свои хуки остаются; `fermactl hooks uninstall` убирает их);
+`fermactl hooks print` печатает фрагмент (UserPromptSubmit, Notification, Stop, SessionEnd). Его команды вызывают
 `fermactl` по имени (Установка, шаг 3). Вне Ferma
 `fermactl status` ничего не делает и завершается с кодом 0.
 

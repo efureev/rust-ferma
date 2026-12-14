@@ -1,0 +1,625 @@
+//! FR-AG-3: Ferma's hooks in an agent's settings file (`~/.claude/settings.json`), added and
+//! removed without touching anything else in it. The file is read into a tree that keeps
+//! every string and number as it was written (no decoding, no float conversion) and every
+//! object's keys in their order; only the indent is written anew (two spaces, as the agent
+//! writes the file).
+
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// A JSON value with its scalars as written.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Object(Vec<(String, Value)>),
+    Array(Vec<Value>),
+    /// A string with its quotes, a number, `true`, `false` or `null`, as in the source.
+    Raw(String),
+}
+
+/// The hooks of the fragment `fermactl hooks print` gives: event and command.
+pub const OURS: [(&str, &str); 4] = [
+    ("UserPromptSubmit", "fermactl status working"),
+    ("Notification", "fermactl status waiting --hook"),
+    ("Stop", "fermactl status turn-done"),
+    ("SessionEnd", "fermactl status idle"),
+];
+
+fn quoted(s: &str) -> String {
+    format!("\"{s}\"")
+}
+
+// ---- reading ----
+
+/// A JSON number as the grammar has it: `-?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?`.
+fn number(w: &str) -> bool {
+    let b = w.as_bytes();
+    let mut i = usize::from(b.first() == Some(&b'-'));
+    let digits = |i: &mut usize| {
+        let start = *i;
+        while b.get(*i).is_some_and(u8::is_ascii_digit) {
+            *i += 1;
+        }
+        *i - start
+    };
+    match b.get(i) {
+        Some(b'0') => i += 1,
+        Some(b'1'..=b'9') => {
+            digits(&mut i);
+        }
+        _ => return false,
+    }
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    i == b.len()
+}
+
+/// The text of a string as written with its quotes (escapes undone; a lone surrogate is
+/// U+FFFD).
+pub fn decode(raw: &str) -> String {
+    let inner = raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(raw);
+    let mut out = String::new();
+    let mut units: Vec<u16> = Vec::new();
+    let mut chars = inner.chars().peekable();
+    let flush = |units: &mut Vec<u16>, out: &mut String| {
+        out.push_str(&String::from_utf16_lossy(units));
+        units.clear();
+    };
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            flush(&mut units, &mut out);
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('u') => {
+                let hex: String = chars.by_ref().take(4).collect();
+                if let Ok(u) = u16::from_str_radix(&hex, 16) {
+                    units.push(u);
+                }
+                continue;
+            }
+            Some(e) => {
+                flush(&mut units, &mut out);
+                out.push(match e {
+                    'b' => '\u{8}',
+                    'f' => '\u{c}',
+                    'n' => '\n',
+                    'r' => '\r',
+                    't' => '\t',
+                    other => other,
+                });
+            }
+            None => {}
+        }
+    }
+    flush(&mut units, &mut out);
+    out
+}
+
+struct Parser<'a> {
+    s: &'a [u8],
+    at: usize,
+}
+
+impl Parser<'_> {
+    fn err(&self, what: &str) -> String {
+        let line = self.s[..self.at.min(self.s.len())].iter().filter(|&&b| b == b'\n').count() + 1;
+        format!("not JSON at line {line}: {what}")
+    }
+
+    fn space(&mut self) {
+        while self.at < self.s.len() && matches!(self.s[self.at], b' ' | b'\t' | b'\n' | b'\r') {
+            self.at += 1;
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Value, String> {
+        if depth > 512 {
+            return Err(self.err("nested too deep"));
+        }
+        self.space();
+        match self.s.get(self.at) {
+            Some(b'{') => {
+                self.at += 1;
+                let mut out = Vec::new();
+                self.space();
+                if self.s.get(self.at) == Some(&b'}') {
+                    self.at += 1;
+                    return Ok(Value::Object(out));
+                }
+                loop {
+                    self.space();
+                    if self.s.get(self.at) != Some(&b'"') {
+                        return Err(self.err("a key in quotes expected"));
+                    }
+                    let key = self.string()?;
+                    // Two values of one key: which one the agent reads is its own choice,
+                    // and a change to the other would be lost.
+                    if out.iter().any(|(k, _): &(String, Value)| decode(k) == decode(&key)) {
+                        return Err(self.err(&format!("the key {key} twice in one object")));
+                    }
+                    self.space();
+                    if self.s.get(self.at) != Some(&b':') {
+                        return Err(self.err("':' expected"));
+                    }
+                    self.at += 1;
+                    let v = self.value(depth + 1)?;
+                    out.push((key, v));
+                    self.space();
+                    match self.s.get(self.at) {
+                        Some(b',') => self.at += 1,
+                        Some(b'}') => {
+                            self.at += 1;
+                            return Ok(Value::Object(out));
+                        }
+                        _ => return Err(self.err("',' or '}' expected")),
+                    }
+                }
+            }
+            Some(b'[') => {
+                self.at += 1;
+                let mut out = Vec::new();
+                self.space();
+                if self.s.get(self.at) == Some(&b']') {
+                    self.at += 1;
+                    return Ok(Value::Array(out));
+                }
+                loop {
+                    out.push(self.value(depth + 1)?);
+                    self.space();
+                    match self.s.get(self.at) {
+                        Some(b',') => self.at += 1,
+                        Some(b']') => {
+                            self.at += 1;
+                            return Ok(Value::Array(out));
+                        }
+                        _ => return Err(self.err("',' or ']' expected")),
+                    }
+                }
+            }
+            Some(b'"') => self.string().map(Value::Raw),
+            Some(_) => {
+                let start = self.at;
+                while self.at < self.s.len()
+                    && !matches!(self.s[self.at], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
+                {
+                    self.at += 1;
+                }
+                let word = std::str::from_utf8(&self.s[start..self.at]).map_err(|_| self.err("not UTF-8"))?;
+                if matches!(word, "true" | "false" | "null") || number(word) {
+                    Ok(Value::Raw(word.to_string()))
+                } else {
+                    Err(self.err("a value expected"))
+                }
+            }
+            None => Err(self.err("the file ends")),
+        }
+    }
+
+    /// A string with its quotes, as written; escapes are checked, not decoded.
+    fn string(&mut self) -> Result<String, String> {
+        let start = self.at;
+        self.at += 1;
+        loop {
+            match self.s.get(self.at) {
+                None => return Err(self.err("a string does not end")),
+                Some(b'"') => {
+                    self.at += 1;
+                    break;
+                }
+                Some(b'\\') => match self.s.get(self.at + 1) {
+                    Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => self.at += 2,
+                    Some(b'u')
+                        if self
+                            .s
+                            .get(self.at + 2..self.at + 6)
+                            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) =>
+                    {
+                        self.at += 6
+                    }
+                    _ => return Err(self.err("a bad escape in a string")),
+                },
+                Some(&b) if b < 0x20 => return Err(self.err("a control character in a string")),
+                Some(_) => self.at += 1,
+            }
+        }
+        std::str::from_utf8(&self.s[start..self.at]).map(str::to_string).map_err(|_| self.err("not UTF-8"))
+    }
+}
+
+pub fn parse(text: &str) -> Result<Value, String> {
+    if text.starts_with('\u{feff}') {
+        return Err("not JSON: it starts with a byte order mark".into());
+    }
+    let mut p = Parser { s: text.as_bytes(), at: 0 };
+    let v = p.value(0)?;
+    p.space();
+    if p.at != p.s.len() {
+        return Err(p.err("more after the value"));
+    }
+    Ok(v)
+}
+
+// ---- writing ----
+
+fn write(v: &Value, indent: usize, out: &mut String) {
+    let pad = |n: usize| "  ".repeat(n);
+    match v {
+        Value::Raw(r) => out.push_str(r),
+        Value::Array(items) if items.is_empty() => out.push_str("[]"),
+        Value::Object(items) if items.is_empty() => out.push_str("{}"),
+        Value::Array(items) => {
+            out.push_str("[\n");
+            for (i, item) in items.iter().enumerate() {
+                out.push_str(&pad(indent + 1));
+                write(item, indent + 1, out);
+                out.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
+            }
+            let _ = write!(out, "{}]", pad(indent));
+        }
+        Value::Object(items) => {
+            out.push_str("{\n");
+            for (i, (k, item)) in items.iter().enumerate() {
+                let _ = write!(out, "{}{k}: ", pad(indent + 1));
+                write(item, indent + 1, out);
+                out.push_str(if i + 1 < items.len() { ",\n" } else { "\n" });
+            }
+            let _ = write!(out, "{}}}", pad(indent));
+        }
+    }
+}
+
+pub fn to_text(v: &Value) -> String {
+    let mut out = String::new();
+    write(v, 0, &mut out);
+    out.push('\n');
+    out
+}
+
+// ---- Ferma's hooks ----
+
+fn get<'a>(obj: &'a mut [(String, Value)], key: &str) -> Option<&'a mut Value> {
+    obj.iter_mut().find(|(name, _)| decode(name) == key).map(|(_, v)| v)
+}
+
+fn field<'a>(obj: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+    obj.iter().find(|(name, _)| decode(name) == key).map(|(_, v)| v)
+}
+
+/// A command as words, the program by its name: `/usr/local/bin/fermactl  status idle` is
+/// `fermactl status idle`.
+fn words(command: &str) -> Vec<String> {
+    let mut w: Vec<String> = command.split_whitespace().map(str::to_string).collect();
+    if let Some(first) = w.first_mut()
+        && let Some(name) = Path::new(first.as_str()).file_name()
+    {
+        *first = name.to_string_lossy().into_owned();
+    }
+    w
+}
+
+/// Whether a hook (`{"type": "command", "command": …}`) runs `command`.
+fn is(hook: &Value, command: &str) -> bool {
+    let Value::Object(o) = hook else { return false };
+    matches!(field(o, "command"), Some(Value::Raw(c)) if c.starts_with('"') && words(&decode(c)) == words(command))
+}
+
+/// Whether a group of an event (`{"matcher": …, "hooks": [{"type": "command", "command": …}]}`)
+/// runs `command`.
+fn runs(group: &Value, command: &str) -> bool {
+    let Value::Object(g) = group else { return false };
+    matches!(field(g, "hooks"), Some(Value::Array(hs)) if hs.iter().any(|h| is(h, command)))
+}
+
+/// Ferma's hooks added to `root` where missing; the ones added, as "Event: command".
+pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
+    let Value::Object(top) = root else { return Err("the file is not a JSON object".into()) };
+    if get(top, "hooks").is_none() {
+        top.push((quoted("hooks"), Value::Object(Vec::new())));
+    }
+    let Some(Value::Object(hooks)) = get(top, "hooks") else {
+        return Err("\"hooks\" in the file is not an object".into());
+    };
+    // Every event is checked before anything changes: a file that cannot take them all
+    // takes none.
+    for (event, _) in OURS {
+        if get(hooks, event).is_some_and(|v| !matches!(v, Value::Array(_))) {
+            return Err(format!("\"hooks\".\"{event}\" in the file is not a list"));
+        }
+    }
+    let mut added = Vec::new();
+    for (event, command) in OURS {
+        if get(hooks, event).is_none() {
+            hooks.push((quoted(event), Value::Array(Vec::new())));
+        }
+        let Some(Value::Array(groups)) = get(hooks, event) else { continue };
+        if groups.iter().any(|g| runs(g, command)) {
+            continue;
+        }
+        let hook = Value::Object(vec![
+            (quoted("type"), Value::Raw(quoted("command"))),
+            (quoted("command"), Value::Raw(quoted(command))),
+        ]);
+        groups.push(Value::Object(vec![(quoted("hooks"), Value::Array(vec![hook]))]));
+        added.push(format!("{event}: {command}"));
+    }
+    Ok(added)
+}
+
+/// Ferma's hooks taken out of `root`; what emptied because of it goes too. The ones taken.
+pub fn uninstall(root: &mut Value) -> Result<Vec<String>, String> {
+    let Value::Object(top) = root else { return Err("the file is not a JSON object".into()) };
+    let Some(hooks_v) = get(top, "hooks") else { return Ok(Vec::new()) };
+    let Value::Object(hooks) = hooks_v else { return Err("\"hooks\" in the file is not an object".into()) };
+    let mut removed = Vec::new();
+    for (event, command) in OURS {
+        let Some(Value::Array(groups)) = get(hooks, event) else { continue };
+        // The groups this emptied go; an empty one the user made stays.
+        let mut emptied = vec![false; groups.len()];
+        for (i, g) in groups.iter_mut().enumerate() {
+            let Value::Object(fields) = g else { continue };
+            let Some(Value::Array(hs)) = get(fields, "hooks") else { continue };
+            let before = hs.len();
+            hs.retain(|h| !is(h, command));
+            if hs.len() != before {
+                removed.push(format!("{event}: {command}"));
+                emptied[i] = hs.is_empty();
+            }
+        }
+        let changed = emptied.iter().any(|&e| e) || removed.iter().any(|r| r.starts_with(event));
+        let mut i = 0;
+        groups.retain(|_| {
+            i += 1;
+            !emptied[i - 1]
+        });
+        if changed && groups.is_empty() {
+            hooks.retain(|(name, _)| decode(name) != event);
+        }
+    }
+    if !removed.is_empty() && hooks.is_empty() {
+        top.retain(|(name, _)| decode(name) != "hooks");
+    }
+    Ok(removed)
+}
+
+// ---- the file ----
+
+/// `~/.claude/settings.json`.
+pub fn default_file() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
+    home.join(".claude/settings.json")
+}
+
+/// Where a link points, also when its target does not exist yet (as the settings of Ferma).
+fn resolve(link: &Path) -> PathBuf {
+    if let Ok(p) = std::fs::canonicalize(link) {
+        return p;
+    }
+    let mut at = link.to_path_buf();
+    for _ in 0..16 {
+        match std::fs::read_link(&at) {
+            Ok(t) if t.is_absolute() => at = t,
+            Ok(t) => at = at.parent().map(|d| d.join(&t)).unwrap_or(t),
+            Err(_) => break,
+        }
+    }
+    at
+}
+
+/// The file's tree: an empty object when there is no file (or it is empty).
+pub fn read(file: &Path) -> Result<Value, String> {
+    match std::fs::read_to_string(resolve(file)) {
+        Ok(t) if t.trim().is_empty() => Ok(Value::Object(Vec::new())),
+        Ok(t) => parse(&t).map_err(|e| format!("{}: {e}", file.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Vec::new())),
+        Err(e) => Err(format!("{}: {e}", file.display())),
+    }
+}
+
+/// The tree into the file, whole or not at all: a temporary file with the target's
+/// permissions from its first byte, then `rename` (a link is written where it points).
+pub fn write_file(file: &Path, v: &Value) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let target = resolve(file);
+    let err = |e: std::io::Error| format!("{}: {e}", target.display());
+    if let Some(dir) = target.parent() {
+        std::fs::create_dir_all(dir).map_err(err)?;
+    }
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(&target).ok();
+    // A file with more than one name (a hard link from a dotfiles folder): a new file would
+    // part the names, and writing it in place could leave it half written (a full disk). It
+    // is left as it is; a symbolic link is written where it points.
+    if meta.as_ref().is_some_and(|m| m.nlink() > 1) {
+        return Err(format!(
+            "{}: the file has other names (hard links); nothing written. Add the hooks by hand (fermactl hooks print), or make it a symbolic link",
+            target.display()
+        ));
+    }
+    let mode = meta.map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o600);
+    // A name of its own: two writers at once never rename the other's half-written file.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let tmp = target.with_extension(format!("json.ferma-saving-{}-{nanos}", std::process::id()));
+    let written = (|| {
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&tmp)?;
+        f.write_all(to_text(v).as_bytes())?;
+        // The old file's permissions whole: the mode given at creation is cut by the umask.
+        f.set_permissions(std::fs::Permissions::from_mode(mode))?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &target)?;
+        // The new name on the disk too.
+        if let Some(dir) = target.parent() {
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written.map_err(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const THEIRS: &str = r#"{
+  "model": "opus",
+  "permissions": {"allow": ["Bash(ls:*)"], "deny": []},
+  "number": 1.50e3,
+  "text": "a \"quoted\" \u00e9 é \\ path",
+  "hooks": {
+    "Stop": [
+      {"matcher": "", "hooks": [{"type": "command", "command": "say done"}]}
+    ],
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "check.sh"}]}]
+  },
+  "z": null, "a": true
+}"#;
+
+    #[test]
+    fn a_file_is_written_as_it_was_but_for_the_indent() {
+        let v = parse(THEIRS).unwrap();
+        let text = to_text(&v);
+        assert!(text.contains(r#""text": "a \"quoted\" \u00e9 é \\ path""#), "{text}");
+        assert!(text.contains(r#""number": 1.50e3"#), "numbers as written: {text}");
+        // Keys in their order.
+        let at = |k: &str| text.find(k).unwrap();
+        assert!(at("\"model\"") < at("\"permissions\"") && at("\"z\"") < at("\"a\""));
+        assert_eq!(parse(&text).unwrap(), v, "and it reads back the same");
+        for bad in ["", "{", "{\"a\" 1}", "[1,]", "{\"a\": tru}", "\"\\x\"", "{} {}", "{\"a\": \"b\n\"}"] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn install_adds_what_is_missing_and_keeps_the_rest() {
+        let mut v = parse(THEIRS).unwrap();
+        let added = install(&mut v).unwrap();
+        assert_eq!(added.len(), 4, "{added:?}");
+        let text = to_text(&v);
+        assert!(text.contains("say done") && text.contains("check.sh"), "their hooks stay");
+        assert!(text.contains("\"fermactl status turn-done\""));
+        // The Stop event keeps its own group first, ours after it.
+        assert!(text.find("say done").unwrap() < text.find("fermactl status turn-done").unwrap());
+        // A second run adds nothing and changes nothing.
+        let again = parse(&text).unwrap();
+        let mut v2 = again.clone();
+        assert!(install(&mut v2).unwrap().is_empty());
+        assert_eq!(to_text(&v2), text);
+    }
+
+    #[test]
+    fn uninstall_takes_only_ours_and_what_emptied_by_it() {
+        let mut v = parse(THEIRS).unwrap();
+        install(&mut v).unwrap();
+        let removed = uninstall(&mut v).unwrap();
+        assert_eq!(removed.len(), 4);
+        // The file is the user's again (as written anew), their Stop hook there.
+        assert_eq!(to_text(&v), to_text(&parse(THEIRS).unwrap()));
+        // A file with only ours: no hooks left at all.
+        let mut only = Value::Object(Vec::new());
+        install(&mut only).unwrap();
+        uninstall(&mut only).unwrap();
+        assert_eq!(to_text(&only), "{}\n");
+        // An empty "hooks" the user made stays: it did not empty because of us.
+        let mut theirs = parse(r#"{"hooks": {}}"#).unwrap();
+        assert!(uninstall(&mut theirs).unwrap().is_empty());
+        assert_eq!(to_text(&theirs), "{\n  \"hooks\": {}\n}\n");
+    }
+
+    #[test]
+    fn json_as_the_grammar_has_it() {
+        // Review: numbers the grammar refuses were taken; a key twice; a BOM.
+        for ok in ["0", "-0", "1e5", "-1.25E-3", "10", "{\"a\": 1, \"b\": 2}"] {
+            assert!(parse(ok).is_ok(), "{ok}");
+        }
+        for bad in ["01", "1.", "1e", "1-2", "-", ".5", "+1", "{\"a\": 1, \"a\": 2}", "\u{feff}{}"] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(decode(r#""a\u00e9\n\ud83d\ude00""#), "aé\n😀");
+    }
+
+    #[test]
+    fn our_hooks_however_written_and_only_ours_go() {
+        // Review: two spaces or a full path to fermactl is still ours; a key with an escape is
+        // the same key; an empty group the user made stays.
+        let mut v = parse(
+            r#"{"hoo\u006bs": {"Stop": [
+                {"hooks": [{"type": "command", "command": "/usr/local/bin/fermactl  status turn-done"}]},
+                {"matcher": "x", "hooks": []}
+            ]}}"#,
+        )
+        .unwrap();
+        let added = install(&mut v).unwrap();
+        assert!(!added.iter().any(|a| a.starts_with("Stop")), "{added:?}");
+        let text = to_text(&v);
+        assert_eq!(text.matches("turn-done").count(), 1, "not added twice: {text}");
+        assert!(!text.contains("\"hooks\": {"), "no second hooks object beside the escaped key: {text}");
+        uninstall(&mut v).unwrap();
+        let text = to_text(&v);
+        assert!(text.contains("\"matcher\": \"x\""), "the user's empty group stays: {text}");
+        assert!(!text.contains("fermactl"), "{text}");
+    }
+
+    #[test]
+    fn a_file_it_cannot_take_is_left_alone() {
+        for bad in [r#"[]"#, r#"{"hooks": []}"#, r#"{"hooks": {"Stop": {}}}"#] {
+            let mut v = parse(bad).unwrap();
+            let before = v.clone();
+            assert!(install(&mut v).is_err(), "{bad}");
+            assert_eq!(v, before, "nothing changed: {bad}");
+        }
+    }
+
+    #[test]
+    fn the_file_on_disk() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fermactl-hooks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A link to the real file: the link stays, the file changes; its mode is kept.
+        let real = dir.join("real.json");
+        std::fs::write(&real, THEIRS).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.join("settings.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let mut v = read(&link).unwrap();
+        install(&mut v).unwrap();
+        write_file(&link, &v).unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(std::fs::read_to_string(&real).unwrap().contains("fermactl status idle"));
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o640);
+        // Review: a group-writable file stays so, whatever the umask.
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o664)).unwrap();
+        write_file(&link, &v).unwrap();
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o664);
+        // Review: a file with a second name is not written (in place it could be left half).
+        let twin = dir.join("twin.json");
+        std::fs::hard_link(&real, &twin).unwrap();
+        let before = std::fs::read_to_string(&real).unwrap();
+        assert!(write_file(&link, &Value::Object(Vec::new())).unwrap_err().contains("hard links"));
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), before);
+        // No file: made.
+        let none = dir.join("sub/new.json");
+        let mut v = read(&none).unwrap();
+        install(&mut v).unwrap();
+        write_file(&none, &v).unwrap();
+        assert!(std::fs::read_to_string(&none).unwrap().contains("fermactl status working"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

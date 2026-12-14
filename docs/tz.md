@@ -275,6 +275,21 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: Notification →
   "waiting for input", UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle".
   `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
+  - **Install** (`fermactl hooks install [--file FILE] [--yes] [--dry-run]`, `~/.claude/settings.json` by default): prints
+    which hooks it adds and asks; without a terminal and without `--yes` it only prints and exits with code 1;
+    `--dry-run` only prints; after "y" the file is read again (what the agent saved meanwhile stays). A hook already in
+    its event is not added again — also with extra spaces or a full path to `fermactl`: a second run changes nothing. The user's
+    own hooks, keys, their order and values stay as they were (strings and numbers byte for byte; the file's indent is
+    two spaces, as Claude Code writes it). The file is replaced whole (a temporary file with the old one's permissions,
+    then `rename`); a symbolic link is written where it points; a file with hard links is not written (in place it
+    could be left half written), and the error offers `fermactl hooks print`. A file that is not JSON (by the grammar; a
+    key twice in one object; a BOM), or whose `hooks` is not an object, is left as it is, and the error says so. No file
+    — it is made. The hooks call `fermactl` by name: Ferma's tabs have it, other terminals do not find it.
+  - **Uninstall** (`fermactl hooks uninstall`, the same options): removes only Ferma's hooks — the `fermactl status …`
+    commands of the fragment; groups, events and `hooks` left empty go only when they emptied because of it.
+  - **Palette** (FR-WIN-7): Install Agent Hooks… shows on a sheet of the window what it adds, and installs after
+    Install; when all is there already it says so. The window parses no JSON: it asks `fermactl` (`--dry-run`, then
+    `--yes`) off the main thread.
 - **FR-AG-4 (M).** Without `FERMA_SOCKET` in the environment, `fermactl status` silently exits with code 0, so that hooks
   do not get in the way in other terminals.
 - **FR-AG-5 (M).** A macOS notification when a session moves to "waiting for input", "turn finished" or "finished"

@@ -331,6 +331,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "the_window_rests_and_wakes_up", config: "", steps: the_window_rests_and_wakes_up },
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
     Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
+    Scenario { name: "agent_hooks_go_in_after_a_yes", config: "", steps: agent_hooks_go_in_after_a_yes },
     Scenario {
         name: "a_muted_tab_flashes_without_a_sound",
         config: "bell_sound = true\n",
@@ -3756,6 +3757,48 @@ fn a_retry_takes_the_message_down_in_a_window_without_the_tab() -> Vec<Step> {
     ]
 }
 
+fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
+    // FR-AG-3: Install Agent Hooks… shows what it adds on a sheet; Cancel writes nothing,
+    // Install adds Ferma's hooks and leaves the user's own; a second time says they are there.
+    fn settings() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude/settings.json")
+    }
+    fn text() -> String {
+        std::fs::read_to_string(settings()).unwrap_or_default()
+    }
+    let palette = || {
+        app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        app::later(|a| a.insert_text("install agent hooks"));
+        app::later(|a| a.command("insertNewline:"));
+    };
+    let sheet = || app::seen().first().is_some_and(|w| w.sheet);
+    vec![
+        until("the prompt", prompt),
+        act("the user's own settings", || {
+            std::fs::create_dir_all(settings().parent().unwrap()).unwrap();
+            std::fs::write(settings(), "{\"model\": \"opus\", \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}]}}\n").unwrap();
+        }),
+        act("Install Agent Hooks…", palette),
+        until("the sheet", sheet),
+        act("Cancel", || {
+            ferma_app::platform::testing::answer_sheet(wid(), false);
+        }),
+        pause(600),
+        check("nothing written", || !text().contains("fermactl")),
+        act("again, and Install", palette),
+        until("the sheet again", sheet),
+        act("Install", || {
+            ferma_app::platform::testing::answer_sheet(wid(), true);
+        }),
+        until("Ferma's hooks in the file", || text().contains("\"fermactl status waiting --hook\"")),
+        check("the user's own stay", || text().contains("say done") && text().contains("\"model\": \"opus\"")),
+        until("it says so", || banner().is_some_and(|b| b.contains("Agent hooks installed"))),
+        act("a third time", palette),
+        until("they are there already", || banner().is_some_and(|b| b.contains("already"))),
+        check("no sheet for that", move || !sheet()),
+    ]
+}
+
 fn a_muted_tab_flashes_without_a_sound() -> Vec<Step> {
     // FR-AG-10: Mute Tab from the palette; a BEL then lights the tab but plays no sound;
     // Unmute Tab brings the sound back. fermad keeps the flag.
@@ -4068,6 +4111,7 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
         .env("FERMA_SOCKET", &socket)
         .env("FERMA_CONFIG", &config)
         .env("FERMA_DAEMON", daemon)
+        .env("FERMA_FERMACTL", daemon.with_file_name("fermactl"))
         // fermad, its log, its history and the shells live in the scenario folder, not in
         // the user's home (~/.sh_history, ~/Library/Logs/Ferma).
         .env("HOME", &dir)
@@ -4115,11 +4159,17 @@ fn fermad() -> PathBuf {
     let profile = Path::new(env!("CARGO_BIN_EXE_ferma")).parent().expect("target/<profile>");
     let target = profile.parent().expect("target folder");
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let ok = Command::new(cargo)
+    let ok = Command::new(&cargo)
         .args(["build", "-q", "-p", "ferma-daemon", "--bin", "fermad", "--target-dir"])
         .arg(target)
         .status()
-        .is_ok_and(|s| s.success());
+        .is_ok_and(|s| s.success())
+        // FR-AG-3: Install Agent Hooks… asks fermactl.
+        && Command::new(&cargo)
+            .args(["build", "-q", "-p", "fermactl", "--bin", "fermactl", "--target-dir"])
+            .arg(target)
+            .status()
+            .is_ok_and(|s| s.success());
     let daemon = profile.join("fermad");
     assert!(ok && daemon.exists(), "fermad is needed next to the test");
     daemon

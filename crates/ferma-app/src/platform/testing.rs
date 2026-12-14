@@ -136,6 +136,16 @@ pub fn modal_open() -> bool {
     MainThreadMarker::new().is_some_and(|mtm| NSApplication::sharedApplication(mtm).modalWindow().is_some())
 }
 
+/// Answers the sheet on window `wid` (an alert begun as a sheet) with its first button
+/// (`true`) or its second; false when there is none.
+pub fn answer_sheet(wid: usize, first: bool) -> bool {
+    let Some((window, _)) = app::window_point(wid, 0.0, 0.0) else { return false };
+    let Some(sheet) = window.attachedSheet() else { return false };
+    let code = if first { NSAlertFirstButtonReturn } else { NSAlertSecondButtonReturn };
+    window.endSheet_returnCode(&sheet, code);
+    true
+}
+
 /// Answers the open modal dialog with its button number `n`, from 0 (a three-button question).
 pub fn answer_modal_button(n: isize) {
     let Some(mtm) = MainThreadMarker::new() else { return };

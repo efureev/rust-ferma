@@ -162,6 +162,8 @@ pub struct Seen {
     pub find: Option<(String, String, bool)>,
     /// FR-WIN-7: the palette's query, chosen row and rows, while it is open.
     pub palette: Option<(String, Option<String>, Vec<String>)>,
+    /// A sheet (an alert) is on the window.
+    pub sheet: bool,
     pub found: Vec<(usize, usize, usize, bool)>,
 }
 
@@ -285,6 +287,7 @@ pub fn seen() -> Vec<Seen> {
                     tip: a.view.as_ref().and_then(|v| v.toolTip()).map(|t| t.to_string()),
                     find: a.find.as_ref().map(|f| (f.text.clone(), f.label.clone(), f.focused)),
                     palette: a.palette_seen(),
+                    sheet: a.window.as_ref().is_some_and(|w| w.attachedSheet().is_some()),
                     found: a.find_spans.iter().map(|s| (s.y, s.from, s.to, s.current)).collect(),
                 }
             })
@@ -4143,6 +4146,7 @@ impl App {
                     self.bar_sync();
                 }
             }
+            Act::InstallHooks => self.hooks_install(false),
             Act::MuteTab => {
                 let session = self.active();
                 let muted = self.shared.lock().unwrap().tabs.iter().any(|t| t.id == session && t.muted);
@@ -4197,6 +4201,85 @@ impl App {
             // before the palette opened ends there, wherever the pointer is.
             MouseKind::Drag | MouseKind::Up | MouseKind::RightUp => false,
         }
+    }
+
+    /// FR-AG-3: Install Agent Hooks…. `fermactl` says what it would add (`yes` false: a dry
+    /// run) or adds it (`yes` true), off the main thread; the window shows the answer.
+    pub fn hooks_install(&mut self, yes: bool) {
+        let wid = self.wid;
+        let _ = std::thread::Builder::new().name("ferma-hooks".into()).spawn(move || {
+            let fermactl = std::env::var_os("FERMA_FERMACTL")
+                .map(PathBuf::from)
+                .or_else(|| std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("fermactl"))));
+            let answer = fermactl
+                .ok_or_else(|| "no fermactl beside Ferma".to_string())
+                .and_then(|f| {
+                    std::process::Command::new(f)
+                        .args(["hooks", "install", if yes { "--yes" } else { "--dry-run" }])
+                        .stdin(std::process::Stdio::null())
+                        .output()
+                        .map_err(|e| e.to_string())
+                })
+                .and_then(|o| {
+                    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+                    if o.status.success() {
+                        Ok(out)
+                    } else {
+                        let err = String::from_utf8_lossy(&o.stderr);
+                        Err(err.trim().trim_start_matches("fermactl: ").to_string())
+                    }
+                });
+            dispatch2::DispatchQueue::main().exec_async(move || later_window(wid, move |a| a.hooks_told(yes, answer)));
+        });
+    }
+
+    fn hooks_told(&mut self, wrote: bool, answer: Result<String, String>) {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let short = |t: &str| if home.is_empty() { t.to_string() } else { t.replace(&home, "~") };
+        let out = match answer {
+            Ok(out) => short(&out),
+            Err(e) => {
+                self.banners.say(Banner::text(format!("Agent hooks not installed: {}", short(&e))).kind(Kind::Error));
+                self.notices_sync();
+                return;
+            }
+        };
+        if wrote {
+            self.banners.say(
+                Banner::text("Agent hooks installed: tabs of Claude Code now show working, waiting and done")
+                    .kind(Kind::Done),
+            );
+            self.notices_sync();
+            return;
+        }
+        let adds: Vec<&str> = out.lines().filter_map(|l| l.trim().strip_prefix("+ ")).collect();
+        if adds.is_empty() {
+            self.banners.say(Banner::text(out.trim().replace("Ferma's hooks", "Agent hooks")).kind(Kind::Done));
+            self.notices_sync();
+            return;
+        }
+        let Some(window) = self.window.clone() else { return };
+        let file = out
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("to add to "))
+            .map_or("~/.claude/settings.json", |f| f.trim_end_matches(':'));
+        let alert = NSAlert::new(self.mtm);
+        alert.setMessageText(&NSString::from_str(&format!("Add Ferma's hooks to {file}?")));
+        alert.setInformativeText(&NSString::from_str(&format!(
+            "{}\n\nThe agent then tells Ferma when it works, waits for you and is done. The hooks run fermactl, which Ferma's tabs have; in other terminals they fail quietly. Your own hooks and settings stay as they are.",
+            adds.join("\n")
+        )));
+        alert.addButtonWithTitle(&NSString::from_str("Install"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        let wid = self.wid;
+        let done = block2::RcBlock::new(move |response: isize| {
+            if response == NSAlertFirstButtonReturn {
+                later_window(wid, |a| a.hooks_install(true));
+            }
+        });
+        // A sheet, not a modal loop: this runs inside the app's borrow.
+        alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
     }
 
     /// FERMA_DEBUG and the tests: the palette's query, chosen row and card, when it is open.
