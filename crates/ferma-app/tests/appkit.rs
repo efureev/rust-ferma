@@ -2821,8 +2821,11 @@ fn the_tab_bar_is_the_title_bar() -> Vec<Step> {
             let (x, y) = button("menu").unwrap();
             click(wid(), x, y, 1);
         }),
-        until("New Tab, New Window", || ferma_app::platform::overview::last_menu() == ["New Tab", "New Window"]),
-        act("New Tab from it", || ferma_app::platform::overview::choose(0)),
+        // FR-WIN-7: Commands… first, over a separator.
+        until("Commands…, New Tab, New Window", || {
+            ferma_app::platform::overview::last_menu() == ["Commands…", "", "New Tab", "New Window"]
+        }),
+        act("New Tab from it", || ferma_app::platform::overview::choose(2)),
         until("two tabs", || tabs().len() == 2),
         act("the button of all sessions", || {
             ferma_app::platform::overview::forget_menu();
