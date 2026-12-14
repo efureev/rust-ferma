@@ -984,40 +984,9 @@ impl Daemon {
                     }
                 }
             }
-            Msg::WindowAttach { window, adopt, cols, rows } => {
-                let w = self.attach_window(slot, window, adopt);
-                let id = self.windows[w].id;
-                if self.windows[w].tabs.is_empty() && adopt == 0 {
-                    // A new window (FR-TAB-14): the tab it takes its folder from is in another.
-                    let (cwd, gone) = self.start_dir(true, None);
-                    match self.new_session(Vec::new(), cwd, String::new(), cols, rows, Some(id)) {
-                        Ok(session) => self.tell_folder_gone(session, gone.as_deref()),
-                        Err(e) => {
-                            if gone.is_some() {
-                                self.folder_told[1] = None;
-                            }
-                            self.reply_error(slot, &format!("cannot start the shell: {e}"));
-                        }
-                    }
-                }
-                let Some(w) = self.win(id) else { return };
-                let win = &mut self.windows[w];
-                if !win.tabs.contains(&win.active) {
-                    win.active = win.tabs.first().copied().unwrap_or(0);
-                }
-                let active = win.active;
-                self.last_window = id;
-                self.resize_session(active, cols, rows);
-                if let Some(s) = self.session(active) {
-                    s.activity = false;
-                    s.attention = false;
-                }
-                if let Some(c) = self.client(slot) {
-                    c.show((active != 0).then_some(active));
-                    c.notices_pending = true;
-                    c.hidden = false;
-                }
-                self.window_state_dirty = true;
+            Msg::WindowAttach { window, adopt, cols, rows } => self.window_attach(slot, window, adopt, cols, rows, ""),
+            Msg::WindowAttachIn { window, adopt, cols, rows, cwd } => {
+                self.window_attach(slot, window, adopt, cols, rows, cwd)
             }
             // FR-HIS-8: Cmd+↑ / Cmd+↓.
             Msg::PromptJump { session, up } => {
@@ -1109,8 +1078,8 @@ impl Daemon {
             }
             // FR-WIN-7: New Claude Code Tab Here — its command in the folder of the tab in front,
             // whatever the setting for new tabs says ("Here").
-            Msg::TabNewWith { cols, rows, argv } => {
-                if argv.count == 0 || argv.count > 4096 {
+            Msg::TabNewWith { cols, rows, cwd, argv } => {
+                if argv.count > 4096 {
                     self.reply_error(slot, "bad argument list");
                     return;
                 }
@@ -1120,7 +1089,15 @@ impl Daemon {
                     return;
                 };
                 let window = self.client_window(slot).map(|w| self.windows[w].id);
-                let cwd = self.current_tab(window).and_then(|id| self.session(id)).map(|s| s.new_tab_dir());
+                // FR-WIN-7, New Tab in Folder…: the folder chosen, or nothing opens.
+                let cwd = if cwd.is_empty() {
+                    self.current_tab(window).and_then(|id| self.session(id)).map(|s| s.new_tab_dir())
+                } else {
+                    match self.chosen_folder(slot, cwd) {
+                        Some(dir) => Some(dir),
+                        None => return,
+                    }
+                };
                 if let Some(id) = window {
                     self.last_window = id;
                 }
@@ -1572,6 +1549,65 @@ impl Daemon {
         window.and_then(front).or_else(|| front(self.last_window)).or_else(|| {
             self.sessions.iter().flatten().filter(|s| s.kill.is_none()).max_by_key(|s| s.last_shown).map(|s| s.id)
         })
+    }
+
+    /// FR-WIN-7, New Tab in Folder…: the folder the user chose, when it is a folder a session
+    /// can start in (looked at as the folder of new tabs is, FR-TAB-14: a disk that does not
+    /// answer holds nothing up); else the window is told and None. Empty: none chosen.
+    fn chosen_folder(&mut self, slot: usize, cwd: &str) -> Option<PathBuf> {
+        if cwd.is_empty() {
+            return None;
+        }
+        let dir = PathBuf::from(cwd);
+        if dir.is_absolute() && self.folders.usable(&dir) {
+            // `new_session` takes the answer: one look at a disk that is not local.
+            self.folders.vouch(&dir);
+            return Some(dir);
+        }
+        self.reply_error(slot, &format!("Can't open {cwd}: no such folder, or its disk does not answer"));
+        None
+    }
+
+    /// A window shows its tabs (FR-WIN-4); a new one without tabs gets one, in `cwd` when
+    /// given and usable (New Tab in Folder… with Option, FR-WIN-7), else where the settings say
+    /// new windows open (FR-TAB-14).
+    fn window_attach(&mut self, slot: usize, window: u32, adopt: u32, cols: u16, rows: u16, cwd: &str) {
+        let w = self.attach_window(slot, window, adopt);
+        let id = self.windows[w].id;
+        if self.windows[w].tabs.is_empty() && adopt == 0 {
+            // A new window (FR-TAB-14): the tab it takes its folder from is in another.
+            let (cwd_dir, gone) = match self.chosen_folder(slot, cwd) {
+                Some(dir) => (Some(dir), None),
+                None => self.start_dir(true, None),
+            };
+            match self.new_session(Vec::new(), cwd_dir, String::new(), cols, rows, Some(id)) {
+                Ok(session) => self.tell_folder_gone(session, gone.as_deref()),
+                Err(e) => {
+                    if gone.is_some() {
+                        self.folder_told[1] = None;
+                    }
+                    self.reply_error(slot, &format!("cannot start the shell: {e}"));
+                }
+            }
+        }
+        let Some(w) = self.win(id) else { return };
+        let win = &mut self.windows[w];
+        if !win.tabs.contains(&win.active) {
+            win.active = win.tabs.first().copied().unwrap_or(0);
+        }
+        let active = win.active;
+        self.last_window = id;
+        self.resize_session(active, cols, rows);
+        if let Some(s) = self.session(active) {
+            s.activity = false;
+            s.attention = false;
+        }
+        if let Some(c) = self.client(slot) {
+            c.show((active != 0).then_some(active));
+            c.notices_pending = true;
+            c.hidden = false;
+        }
+        self.window_state_dirty = true;
     }
 
     /// FR-TAB-14: where a new tab (or, with `for_window`, a new window) opens by the settings;

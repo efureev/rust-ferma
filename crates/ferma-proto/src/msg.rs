@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 18;
+pub const VERSION: u16 = 19;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -481,6 +481,15 @@ pub enum Msg<'a> {
         cols: u16,
         rows: u16,
     },
+    /// FR-WIN-7, New Tab in Folder… with Option: as `WindowAttach` of a new window, whose first
+    /// tab starts in `cwd` instead of the folder the settings give new windows.
+    WindowAttachIn {
+        window: u32,
+        adopt: u32,
+        cols: u16,
+        rows: u16,
+        cwd: &'a str,
+    },
     /// A hidden window binds its tab group again (after a reconnect), without a screen:
     /// fermad tells it the states of its tabs; nothing is shown, activated, resized or
     /// marked seen, and new sessions do not go there (FR-TAB-13).
@@ -518,11 +527,13 @@ pub enum Msg<'a> {
         cols: u16,
         rows: u16,
     },
-    /// A new tab running `argv` in the folder of the tab in front (FR-WIN-7: New Claude Code
-    /// Tab Here), through the login shell as `fermactl new -- …` runs it.
+    /// A new tab running `argv` (empty: the shell) in `cwd` (empty: the folder of the tab in
+    /// front), through the login shell as `fermactl new -- …` runs it (FR-WIN-7: New Claude Code
+    /// Tab Here, New Tab in Folder…).
     TabNewWith {
         cols: u16,
         rows: u16,
+        cwd: &'a str,
         argv: List<'a>,
     },
     /// FR-AG-10: the tab posts notifications again (false) or not (true).
@@ -698,6 +709,7 @@ mod ty {
     pub const WINDOW_FRONT: u16 = 36;
     pub const TAB_NEW_WITH: u16 = 37;
     pub const SET_MUTED: u16 = 38;
+    pub const WINDOW_ATTACH_IN: u16 = 39;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -751,6 +763,7 @@ impl<'a> Msg<'a> {
             Msg::TabNew { .. } => TAB_NEW,
             Msg::TabNewWith { .. } => TAB_NEW_WITH,
             Msg::SetMuted { .. } => SET_MUTED,
+            Msg::WindowAttachIn { .. } => WINDOW_ATTACH_IN,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -863,10 +876,18 @@ impl<'a> Msg<'a> {
                 put_u16(out, cols);
                 put_u16(out, rows);
             }
-            Msg::TabNewWith { cols, rows, argv } => {
+            Msg::TabNewWith { cols, rows, cwd, argv } => {
                 put_u16(out, cols);
                 put_u16(out, rows);
+                put_str(out, cwd);
                 argv.encode(out);
+            }
+            Msg::WindowAttachIn { window, adopt, cols, rows, cwd } => {
+                put_u32(out, window);
+                put_u32(out, adopt);
+                put_u16(out, cols);
+                put_u16(out, rows);
+                put_str(out, cwd);
             }
             Msg::SetMuted { session, muted } => {
                 put_u32(out, session);
@@ -1025,7 +1046,10 @@ impl<'a> Msg<'a> {
             TAB_TO_WINDOW => Msg::TabToWindow { session: d.u32()?, window: d.u32()?, index: d.u32()? },
             WINDOW_CLOSE => Msg::WindowClose { into: d.u32()? },
             TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
-            TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, argv: List::decode(d)? },
+            TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, cwd: d.str()?, argv: List::decode(d)? },
+            WINDOW_ATTACH_IN => {
+                Msg::WindowAttachIn { window: d.u32()?, adopt: d.u32()?, cols: d.u16()?, rows: d.u16()?, cwd: d.str()? }
+            }
             SET_MUTED => Msg::SetMuted { session: d.u32()?, muted: d.u8()? != 0 },
             TAB_CLOSE => Msg::TabClose { session: d.u32()?, force: d.bool()? },
             TAB_MOVE => Msg::TabMove { session: d.u32()?, index: d.u32()? },

@@ -91,6 +91,16 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - **A second step.** A command with a choice opens it in the same panel; ⌫ in an empty field goes back. New Tab in
     Folder… lists the folders of open tabs, recent ones, the home folder and Choose in Finder…; Enter opens a tab,
     Option+Enter a window, Cmd+Enter Claude Code in that folder.
+    - The folders of open tabs: of every window, hidden ones too, each once, with the number of tabs in it. Recent:
+      folders the tabs have been in since Ferma started and those chosen here, newest first, without the open ones; at
+      most 16 and 4 KB of paths, in memory only. Then the home folder and Choose in Finder… (a sheet of the window to
+      pick a folder; the key that opened it says tab, window or Claude Code). Typing filters by the path.
+    - The folder is looked at by `fermad` as the folder of new tabs is (FR-TAB-14): one on a network disk that does not
+      answer does not hold up the sessions. A folder that is gone, or does not answer, opens no tab and says so; a
+      window opens all the same, where new windows open, and says so. The setting for new tabs and windows is not used
+      here: the folder chosen is. Home and Choose in Finder… show at once; the other folders follow when looked at,
+      off the main thread. The lists show only folders on this Mac's disks: a path a program named (OSC 7)
+      never has Ferma look at a network disk; such a folder is picked with Choose in Finder….
   - **Cmd+P** (`quick_open`) is the same panel opened at the search of the tabs of all windows: name, folder and
     status, those waiting for input on top. The palette opened by Cmd+/ finds tabs too, in a group after the commands.
   - **Other ways to open it.** With the mouse: the item Window → Commands… with Cmd+/ (Help's search finds it too),

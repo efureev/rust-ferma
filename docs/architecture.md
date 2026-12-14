@@ -231,7 +231,8 @@ is sent instead, so that the receiver does not drop the connection.
 | `WindowAttach { window, adopt, cols, rows }` | Show a window: a new one around tab `adopt`, else a window no client shows yet, else a new one (section 5.4) |
 | `WindowBind { window }` | A hidden window binds its group again after a reconnect, without a screen: it is told its tabs, nothing is shown, activated, resized or marked seen, and new sessions do not go there (FR-TAB-13; protocol 12) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
-| `TabNewWith { cols, rows, argv }` | A new tab running `argv` (through the login shell) in the folder of the tab in front, made active: the palette's New Claude Code Tab Here (FR-WIN-7) |
+| `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
+| `WindowAttachIn { window, adopt, cols, rows, cwd }` | As `WindowAttach`, and a new window's first tab starts in `cwd` instead of the folder of the settings (New Tab in Folder… with Option); a folder that is not usable: the settings' folder, and `Error` |
 | `SetMuted { session, muted }` | The tab posts no notifications and is not counted on the Dock, or does again (FR-AG-10); fermad keeps the flag and every window hears it as bit 2 of the flags of `SessionInfo` |
 | `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |
 | `End { all, how }` | End the tabs of this window (close button) or every session (Cmd+Q): `Ask` only when none has work, `Force` all, `KeepBusy` all but those with work (FR-WIN-3) |
@@ -493,11 +494,20 @@ with what it last read, as it does the settings file: a theme file added, edited
 ### 6.8 Command palette (FR-WIN-7)
 
 - **Model** (`palette.rs`, plain functions): the commands are the `[keys]` actions with the names of their menu items,
-  a few commands of their own (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, Keep Tab in Background, the folder in Finder, its
+  a few commands of their own (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, New Tab in Folder…, Keep Tab in Background, the folder in Finder, its
   path, the folder in the editor, the panes of Settings) and the tabs of every window. An action's shortcut is the one `[keys]` binds to it, else
   the menu's unless `[keys]` gives that one away. An empty field shows the commands without a shortcut, the settings in
   one row and the tabs (those waiting first), the ones run last on top; a query keeps the commands whose name, detail
   or aliases hold every word, the whole query in the name first. 203 commands: 0.1 ms a query (release).
+- **New Tab in Folder…** (FR-WIN-7): a second step in the same panel (`Mode::Folders`; the commands wait in a stash
+  for ⌫). It opens at once with home and Choose in Finder…; the folders of every window's tabs (gathered by
+  `later_global`) and the recent ones are looked at on a thread (`ferma-folders`: only folders local all the way, by
+  `ferma_pty::resolve` with `not_local` taken once; a path a program named never has a network disk looked at) and
+  come back by `folders_found`, dropped when a newer opening or another list came meanwhile. The recent ones come
+  from `tabs_changed` of every window (`remember_folder`: a folder already known moves nothing, at most 16 and 4 KB,
+  in memory). Enter sends `TabNewWith { cwd }`, Cmd+Enter the same with `claude`, Option+Enter opens a window whose
+  App carries the folder into `WindowAttachIn`. Choose in Finder… is an `NSOpenPanel` sheet: no modal loop inside the
+  app's borrow.
 - **Session Overview** (FR-TAB-12, FR-SES-8): the same panel lists every session of every window, with how long it
   has run and, at the right, the CPU and memory of its process tree. `ferma_pty::tree_usage` walks the process list
   once for all sessions (`proc_listallpids`, the parent of each, `proc_pid_rusage` of the tree: own and reaped

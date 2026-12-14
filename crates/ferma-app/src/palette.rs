@@ -22,6 +22,12 @@ pub enum Act {
     SessionOverview,
     /// FR-TAB-10: the tab in front goes on in the background, out of the window.
     KeepInBackground,
+    /// The second step: the folders to open a tab, a window or Claude Code in.
+    NewTabInFolder,
+    /// A folder of that step (its path, not shortened).
+    Folder(String),
+    /// The step's last row: a folder picked on a sheet of the window.
+    ChooseFolder,
     ShowFolder,
     CopyFolder,
     OpenFolderInEditor,
@@ -44,6 +50,10 @@ pub enum Group {
     Ferma,
     /// The open tabs of every window.
     Open,
+    /// New Tab in Folder…: the folders of open tabs, recent ones, the rest.
+    OpenFolders,
+    RecentFolders,
+    OtherFolders,
 }
 
 impl Group {
@@ -56,6 +66,9 @@ impl Group {
             Group::Folder => "Folder",
             Group::Ferma => "Ferma",
             Group::Open => "Open tabs",
+            Group::OpenFolders => "Folders of open tabs",
+            Group::RecentFolders => "Recent folders",
+            Group::OtherFolders => "Other",
         }
     }
 }
@@ -74,12 +87,108 @@ pub struct Command {
 }
 
 /// Cmd+/ opens the commands, Cmd+P the same panel at the search of tabs; Session Overview
-/// turns it into the list of sessions with what they use (FR-TAB-12).
+/// turns it into the list of sessions with what they use (FR-TAB-12); New Tab in Folder… into
+/// the folders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Commands,
     Tabs,
     Sessions,
+    Folders,
+}
+
+/// What Enter opens in a folder: a tab, Option+Enter a window, Cmd+Enter Claude Code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Open {
+    #[default]
+    Tab,
+    Window,
+    Agent,
+}
+
+/// Folders a tab has been in, or chosen, kept at most: so many, and so many bytes of paths.
+pub const RECENT_FOLDERS: usize = 16;
+pub const RECENT_FOLDER_BYTES: usize = 4096;
+
+/// `path` first among the recent folders, the oldest going past [`RECENT_FOLDERS`] or
+/// [`RECENT_FOLDER_BYTES`]. A folder already there keeps its place unless `chosen` (picked in
+/// New Tab in Folder…), so that the tabs reporting their folders again and again move nothing.
+/// A chosen folder not there yet is not added: fermad may find none there; its tab tells it.
+pub fn remember_folder(recent: &mut Vec<String>, path: &str, chosen: bool) {
+    if path.is_empty() || path.len() > RECENT_FOLDER_BYTES {
+        return;
+    }
+    if let Some(i) = recent.iter().position(|p| p == path) {
+        if chosen {
+            recent[..=i].rotate_right(1);
+        }
+        return;
+    }
+    if chosen {
+        return;
+    }
+    recent.insert(0, path.to_string());
+    while recent.len() > RECENT_FOLDERS || recent.iter().map(String::len).sum::<usize>() > RECENT_FOLDER_BYTES {
+        recent.pop();
+    }
+}
+
+/// `path` as shown: the home folder as ~ (`homes`: as HOME has it and with its links resolved;
+/// a folder reported by a process has them resolved).
+pub fn tilde(path: &str, homes: &[&str]) -> String {
+    for home in homes.iter().filter(|h| !h.is_empty()) {
+        if let Some(rest) = path.strip_prefix(home)
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            return format!("~{rest}");
+        }
+    }
+    path.to_string()
+}
+
+/// New Tab in Folder…: the folders of the open tabs (each once, with how many), the recent ones
+/// that are not open, the home folder and Choose in Finder….
+/// `homes`: the home folder as HOME has it (the row of its own), then with its links resolved.
+pub fn folder_commands(tabs: &[TabItem], recent: &[String], homes: &[&str]) -> Vec<Command> {
+    let home = homes.first().copied().unwrap_or_default();
+    let mut open: Vec<(&str, usize)> = Vec::new();
+    for t in tabs.iter().filter(|t| !t.cwd.is_empty()) {
+        match open.iter_mut().find(|(p, _)| *p == t.cwd) {
+            Some((_, n)) => *n += 1,
+            None => open.push((&t.cwd, 1)),
+        }
+    }
+    let row = |path: &str, group: Group, detail: String| Command {
+        act: Act::Folder(path.to_string()),
+        group,
+        name: tilde(path, homes),
+        detail,
+        aliases: "",
+        shortcut: String::new(),
+    };
+    let mut out: Vec<Command> = open
+        .iter()
+        .map(|&(p, n)| row(p, Group::OpenFolders, if n == 1 { "1 tab".into() } else { format!("{n} tabs") }))
+        .collect();
+    out.extend(
+        recent
+            .iter()
+            .filter(|r| !open.iter().any(|(p, _)| p == r) && !homes.contains(&r.as_str()))
+            .map(|r| row(r, Group::RecentFolders, String::new())),
+    );
+    // Home, unless a tab is there already (then it is among the open ones).
+    if !home.is_empty() && !open.iter().any(|(p, _)| homes.contains(p)) {
+        out.push(Command { aliases: "home", ..row(home, Group::OtherFolders, "Home Folder".into()) });
+    }
+    out.push(Command {
+        act: Act::ChooseFolder,
+        group: Group::OtherFolders,
+        name: "Choose in Finder…".into(),
+        detail: "any folder".into(),
+        aliases: "browse pick other",
+        shortcut: String::new(),
+    });
+    out
 }
 
 /// A line of the list as shown: a group's title, or a command with the part of its name the
@@ -184,6 +293,8 @@ pub struct TabItem {
     pub usage: Option<Usage>,
     /// FR-TAB-10: the session is in a hidden window; Enter brings it into this one.
     pub background: bool,
+    /// Its folder, not shortened (New Tab in Folder…).
+    pub cwd: String,
 }
 
 /// What a session's process tree uses (FR-SES-8), as the overview shows it.
@@ -303,6 +414,14 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
         ("Mute Tab", "no notifications, not counted on the Dock")
     };
     push(Act::MuteTab, Group::Tabs, mute, what.into(), "silence quiet notifications do not disturb", String::new());
+    push(
+        Act::NewTabInFolder,
+        Group::Tabs,
+        "New Tab in Folder…",
+        "↵ tab, ⌥↵ window, ⌘↵ Claude Code".into(),
+        "open directory cd project window claude",
+        String::new(),
+    );
     if !ctx.ended {
         push(
             Act::KeepInBackground,
@@ -402,8 +521,11 @@ fn find_chars(hay: &str, needle: &[char]) -> Option<usize> {
 /// How well `c` answers `words` (lower case); lower is better, None: not at all. The name
 /// counts first: its start, then the start of a word in it, then anywhere; then the detail
 /// and the aliases. Every word must be somewhere.
-fn score(c: &Command, words: &[Vec<char>]) -> Option<(u8, Option<(usize, usize)>)> {
-    let hay = format!("{} {} {}", c.name, c.detail, c.aliases);
+/// `by_path`: the folders of New Tab in Folder… are found by their path, not by what the
+/// detail says of them ("Home Folder" is no match for "old").
+fn score(c: &Command, words: &[Vec<char>], by_path: bool) -> Option<(u8, Option<(usize, usize)>)> {
+    let hay =
+        if by_path { format!("{} {}", c.name, c.aliases) } else { format!("{} {} {}", c.name, c.detail, c.aliases) };
     if !words.iter().all(|w| find_chars(&hay, w).is_some()) {
         return None;
     }
@@ -423,13 +545,15 @@ fn score(c: &Command, words: &[Vec<char>]) -> Option<(u8, Option<(usize, usize)>
         Some(c) if !c.is_alphanumeric() => 1,
         Some(_) => 2,
     };
-    // The whole query in the name before its first word alone, before the detail.
+    // The name that is the whole query first ("new tab": New Tab before New Tab in Folder…),
+    // then the whole query in the name before its first word alone, before the detail.
     let (rank, lit) = if let Some(at) = find_chars(&c.name, &whole) {
-        (place(at), Some((at, at + whole.len())))
+        let all = at == 0 && name.len() - usize::from(name.last() == Some(&'…')) == whole.len();
+        (if all { 0 } else { 1 + place(at) }, Some((at, at + whole.len())))
     } else if let Some(at) = find_chars(&c.name, first) {
-        (3 + place(at), Some((at, at + first.len())))
+        (4 + place(at), Some((at, at + first.len())))
     } else {
-        (6, None)
+        (7, None)
     };
     Some((rank, lit))
 }
@@ -438,11 +562,11 @@ fn score(c: &Command, words: &[Vec<char>]) -> Option<(u8, Option<(usize, usize)>
 /// the open tabs; a query shows the commands it finds best first, then the tabs it finds.
 pub fn rows(commands: &[Command], query: &str, mode: Mode, recent: &[Act]) -> Vec<Row> {
     let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.chars().map(lower).collect()).collect();
-    let tabs_only = mode != Mode::Commands;
+    let tabs_only = matches!(mode, Mode::Tabs | Mode::Sessions);
     let mut out = Vec::new();
     if words.is_empty() {
         let mut taken = vec![false; commands.len()];
-        if !tabs_only {
+        if mode == Mode::Commands {
             let mut first = true;
             for act in recent {
                 let Some(i) = commands.iter().position(|c| c.act == *act && in_empty(c) && c.group != Group::Open)
@@ -475,7 +599,7 @@ pub fn rows(commands: &[Command], query: &str, mode: Mode, recent: &[Act]) -> Ve
         .iter()
         .enumerate()
         .filter(|(_, c)| c.act != Act::SettingsPanes && (!tabs_only || c.group == Group::Open))
-        .filter_map(|(i, c)| score(c, &words).map(|(r, lit)| (r, i, lit)))
+        .filter_map(|(i, c)| score(c, &words, mode == Mode::Folders).map(|(r, lit)| (r, i, lit)))
         .collect();
     found.sort_by_key(|&(r, i, _)| (commands[i].group == Group::Open, r, i));
     let mut header = false;
@@ -509,6 +633,8 @@ pub struct Palette {
     tabs: Vec<TabItem>,
     /// Where ⌫ in an empty field goes back to (the overview came from the commands).
     back: Option<Mode>,
+    /// The commands a step replaced, for ⌫ to bring back.
+    stash: Option<Vec<Command>>,
 }
 
 /// Rows a picture shows at most in a window with room for them; more scroll.
@@ -528,6 +654,7 @@ impl Palette {
             recent,
             tabs: Vec::new(),
             back: None,
+            stash: None,
         };
         p.refilter();
         p
@@ -548,9 +675,40 @@ impl Palette {
         &self.tabs
     }
 
+    /// New Tab in Folder…: the folders in place of the commands; ⌫ in an empty field comes back.
+    pub fn open_folders(&mut self, folders: Vec<Command>) {
+        self.back = Some(self.mode);
+        self.mode = Mode::Folders;
+        self.stash = Some(std::mem::replace(&mut self.commands, folders));
+        self.query.clear();
+        self.moved = false;
+        self.refilter();
+    }
+
+    /// The folders found (they are looked at off the main thread): the query stays, and a row
+    /// the user chose stays chosen when it is still there.
+    pub fn set_folders(&mut self, folders: Vec<Command>) {
+        if self.mode != Mode::Folders {
+            return;
+        }
+        let chosen = self.selected().map(|c| c.act.clone()).filter(|_| self.moved);
+        self.commands = folders;
+        self.rows = rows(&self.commands, &self.query, self.mode, &self.recent);
+        let first = self.rows.iter().position(|r| matches!(r, Row::Item { .. })).unwrap_or(0);
+        self.sel = chosen
+            .and_then(|a| {
+                self.rows.iter().position(|r| matches!(r, Row::Item { index, .. } if self.commands[*index].act == a))
+            })
+            .unwrap_or(first);
+        self.keep_in_sight();
+    }
+
     /// ⌫ in an empty field: the list the overview came from; false when there is none.
     pub fn go_back(&mut self) -> bool {
         let Some(mode) = self.back.take() else { return false };
+        if let Some(commands) = self.stash.take() {
+            self.commands = commands;
+        }
         self.mode = mode;
         self.query.clear();
         self.moved = false;
@@ -576,6 +734,11 @@ impl Palette {
     /// a row the user chose stays chosen when it is still there; otherwise the first row is.
     /// In the overview the chosen row always stays: its numbers change every 2 s.
     pub fn set_tabs(&mut self, tabs: &[TabItem]) {
+        // The folders are a list of their own: the tabs are kept for the way back.
+        if self.mode == Mode::Folders {
+            self.tabs = tabs.to_vec();
+            return;
+        }
         let keep = self.moved || self.mode == Mode::Sessions;
         let chosen = self.selected().map(|c| c.act.clone()).filter(|_| keep);
         self.tabs = tabs.to_vec();
@@ -695,6 +858,102 @@ mod tests {
                 },
             ],
         }
+    }
+
+    #[test]
+    fn new_tab_in_folder_lists_the_folders_and_comes_back() {
+        // FR-WIN-7: the folders of open tabs once each with their count, the recent ones not
+        // open, home and Choose in Finder…; typing filters by path; ⌫ in the empty field goes
+        // back to the commands as they were.
+        let mut c = ctx(&[]);
+        c.tabs[0].cwd = "/Users/me/ferma".into();
+        c.tabs[1].cwd = "/Users/me/api".into();
+        let mut third = c.tabs[0].clone();
+        third.session = 3;
+        c.tabs.push(third);
+        let mut p = Palette::new(Mode::Commands, commands(&c), Vec::new());
+        p.set_tabs(&c.tabs);
+        let before = p.commands.clone();
+        let recent = vec!["/Users/me/api".to_string(), "/tmp/old".to_string(), "/private/Users/me".to_string()];
+        p.open_folders(folder_commands(p.tabs(), &recent, &["/Users/me", "/private/Users/me"]));
+        assert_eq!(p.mode, Mode::Folders);
+        assert_eq!(
+            names(&p.commands, &p.rows),
+            [
+                "# Folders of open tabs",
+                "~/ferma",
+                "~/api",
+                "# Recent folders",
+                "/tmp/old",
+                "# Other",
+                "~",
+                "Choose in Finder…"
+            ]
+        );
+        assert_eq!(p.commands[0].detail, "2 tabs");
+        assert_eq!(p.commands[1].detail, "1 tab");
+        assert_eq!(p.selected().unwrap().act, Act::Folder("/Users/me/ferma".into()));
+        p.set_query("home".into());
+        assert_eq!(names(&p.commands, &p.rows), ["~"], "review: home finds it");
+        p.set_query("old".into());
+        assert_eq!(names(&p.commands, &p.rows), ["/tmp/old"]);
+        // Tabs that come meanwhile do not mix into the folders.
+        p.set_tabs(&c.tabs);
+        assert_eq!(names(&p.commands, &p.rows), ["/tmp/old"]);
+        p.set_query(String::new());
+        assert!(p.go_back());
+        assert_eq!(p.mode, Mode::Commands);
+        assert_eq!(p.commands, before);
+        assert!(!p.go_back());
+        // Review: a tab at home: ~ once, among the open ones.
+        let mut at_home = c.tabs.clone();
+        at_home[0].cwd = "/private/Users/me".into();
+        let n: Vec<String> =
+            folder_commands(&at_home, &[], &["/Users/me", "/private/Users/me"]).into_iter().map(|c| c.name).collect();
+        assert_eq!(n.iter().filter(|x| *x == "~").count(), 1, "{n:?}");
+    }
+
+    #[test]
+    fn recent_folders_keep_to_their_budget() {
+        // FR-WIN-7: newest first; a tab's folder again moves nothing, one chosen moves first;
+        // at most 16 and 4 KB of paths.
+        let mut r = Vec::new();
+        remember_folder(&mut r, "/a", false);
+        remember_folder(&mut r, "/b", false);
+        remember_folder(&mut r, "/a", false);
+        assert_eq!(r, ["/b", "/a"]);
+        remember_folder(&mut r, "/a", true);
+        assert_eq!(r, ["/a", "/b"]);
+        remember_folder(&mut r, "", false);
+        for i in 0..40 {
+            remember_folder(&mut r, &format!("/f{i}"), false);
+        }
+        assert_eq!(r.len(), RECENT_FOLDERS);
+        assert_eq!(r[0], "/f39");
+        let long = format!("/{}", "x".repeat(1500));
+        for i in 0..4 {
+            remember_folder(&mut r, &format!("{long}{i}"), false);
+        }
+        assert!(r.iter().map(String::len).sum::<usize>() <= RECENT_FOLDER_BYTES, "{}", r.len());
+        assert!(r[0].ends_with('3'));
+        remember_folder(&mut r, &"y".repeat(5000), false);
+        assert!(!r.iter().any(|p| p.starts_with('y')), "a path over the budget is not kept");
+        remember_folder(&mut r, "/never-seen", true);
+        assert!(!r.iter().any(|p| p == "/never-seen"), "chosen but not seen: not yet");
+        assert_eq!(tilde("/Users/me/x", &["/Users/me"]), "~/x");
+        assert_eq!(tilde("/Users/me", &["/Users/me"]), "~");
+        assert_eq!(tilde("/Users/meow", &["/Users/me"]), "/Users/meow");
+        assert_eq!(tilde("/private/var/h/x", &["/var/h", "/private/var/h"]), "~/x", "HOME through a link");
+    }
+
+    #[test]
+    fn the_name_that_is_the_query_comes_first() {
+        // "new tab": New Tab before New Tab in Folder….
+        let cs = commands(&ctx(&[]));
+        let n = names(&cs, &rows(&cs, "new tab", Mode::Commands, &[]));
+        assert_eq!(&n[..2], ["New Tab", "New Tab in Folder…"], "{n:?}");
+        let n = names(&cs, &rows(&cs, "new tab in folder", Mode::Commands, &[]));
+        assert_eq!(n[0], "New Tab in Folder…");
     }
 
     #[test]

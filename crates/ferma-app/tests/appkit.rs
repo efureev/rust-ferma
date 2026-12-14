@@ -332,6 +332,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
     Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
     Scenario { name: "agent_hooks_go_in_after_a_yes", config: "", steps: agent_hooks_go_in_after_a_yes },
+    Scenario {
+        name: "new_tab_in_folder_opens_a_tab_the_agent_and_a_window",
+        config: "new_tab_dir = \"home\"\nnew_window_dir = \"home\"\n",
+        steps: new_tab_in_folder_opens_a_tab_the_agent_and_a_window,
+    },
     Scenario { name: "a_tab_kept_in_background_comes_back", config: "", steps: a_tab_kept_in_background_comes_back },
     Scenario { name: "the_overview_samples_only_while_open", config: "", steps: the_overview_samples_only_while_open },
     Scenario {
@@ -3922,6 +3927,111 @@ fn a_tab_kept_in_background_comes_back() -> Vec<Step> {
     ]
 }
 
+fn new_tab_in_folder_opens_a_tab_the_agent_and_a_window() -> Vec<Step> {
+    // FR-WIN-7: New Tab in Folder… lists the folders of the open tabs; Enter opens a tab there,
+    // Cmd+Enter the agent, Option+Enter a window; Choose in Finder… is a sheet, Cancel opens
+    // nothing.
+    fn home() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap())
+    }
+    let folders = || {
+        app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        app::later(|a| a.insert_text("new tab in folder"));
+        app::later(|a| a.command("insertNewline:"));
+    };
+    let lines = || shown().first().and_then(|w| w.palette_lines.clone()).unwrap_or_default();
+    let here = |w: &app::Seen| w.line.as_ref().is_some_and(|l| l.0.contains("proj a"));
+    vec![
+        until("the prompt", prompt),
+        act("a folder, the agent's script, cd into it", || {
+            std::fs::create_dir_all(home().join("proj a")).unwrap();
+            let agent = home().join("agent.sh");
+            std::fs::write(&agent, "#!/bin/sh\necho \"agent in $PWD\"\nsleep 30\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+            type_text("cd ~/'proj a'\n");
+        }),
+        until("the tab is there", move || shown().first().is_some_and(here)),
+        act("New Tab in Folder…", folders),
+        until("its folder, with one tab", move || lines().iter().any(|l| l.starts_with("~/proj a | 1 tab"))),
+        check("home and Choose in Finder…", move || {
+            let l = lines();
+            l.iter().any(|r| r.starts_with("~ | Home Folder")) && l.iter().any(|r| r.starts_with("Choose in Finder…"))
+        }),
+        // Review: Cmd+/ from the folders lost the commands.
+        act("Cmd+/ from the folders", || app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette))),
+        until("the commands, not the folders", move || {
+            shown().first().and_then(|w| w.palette.clone()).is_some_and(|(_, _, rows)| {
+                rows.contains(&"Rename Tab".to_string()) && !rows.contains(&"Choose in Finder…".to_string())
+            })
+        }),
+        // From here the tab in front is elsewhere: what opens in the folder opens there because
+        // it was chosen.
+        act("Esc, a new tab at home", || {
+            app::later(|a| a.command("cancelOperation:"));
+            app::later(|a| a.new_tab());
+        }),
+        until("the tab at home", move || {
+            tabs().len() == 2 && shown().first().is_some_and(|w| w.line.as_ref().is_some_and(|l| l.0.trim() == "~"))
+        }),
+        act("New Tab in Folder… again", folders),
+        until("the folders again, from the tab at home", move || {
+            lines().iter().any(|l| l.starts_with("~/proj a | 1 tab"))
+        }),
+        act("Enter on it", || {
+            app::later(|a| a.insert_text("proj a"));
+        }),
+        until("typed: enter", move || shown().first().and_then(|w| w.palette.clone()).is_some_and(|p| p.0 == "proj a")),
+        act("enter", || press("enter")),
+        until("a third tab, in that folder", move || {
+            tabs().len() == 3 && active() == tabs()[2] && shown().first().is_some_and(here)
+        }),
+        act("a new tab at home again", || app::later(|a| a.new_tab())),
+        until("at home", move || {
+            tabs().len() == 4 && shown().first().is_some_and(|w| w.line.as_ref().is_some_and(|l| l.0.trim() == "~"))
+        }),
+        act("again, Cmd+Enter", folders),
+        until("the folders", move || lines().iter().any(|l| l.starts_with("~/proj a | "))),
+        act("Cmd+Enter", || {
+            app::later(|a| a.insert_text("proj a"));
+        }),
+        until("typed: cmd+enter", move || {
+            shown().first().and_then(|w| w.palette.clone()).is_some_and(|p| p.0 == "proj a")
+        }),
+        act("cmd+enter", || press("cmd+enter")),
+        until("the agent, in that folder", || {
+            tabs().len() == 5 && screen().iter().any(|l| l.starts_with("agent in ") && l.ends_with("/proj a"))
+        }),
+        act("again, Option+Enter", folders),
+        until("the folders again", move || lines().iter().any(|l| l.starts_with("~/proj a | "))),
+        act("Option+Enter", || {
+            app::later(|a| a.insert_text("proj a"));
+        }),
+        until("typed: alt+enter", move || {
+            shown().first().and_then(|w| w.palette.clone()).is_some_and(|p| p.0 == "proj a")
+        }),
+        act("alt+enter", || press("alt+enter")),
+        until("a new window, its tab in that folder", move || {
+            shown().len() == 2 && shown().iter().any(|w| w.tabs.len() == 1 && here(w))
+        }),
+        act("Choose in Finder…", move || {
+            app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+            app::later(|a| a.insert_text("new tab in folder"));
+            app::later(|a| a.command("insertNewline:"));
+            app::later(|a| a.insert_text("choose in finder"));
+            app::later(|a| a.command("insertNewline:"));
+        }),
+        until("a sheet", || app::seen().iter().any(|w| w.sheet)),
+        act("Cancel", || {
+            let w = app::seen().iter().find(|w| w.sheet).map(|w| w.wid).unwrap();
+            ferma_app::platform::testing::answer_sheet(w, false);
+        }),
+        until("no sheet", || !app::seen().iter().any(|w| w.sheet)),
+        pause(500),
+        check("nothing opened", || shown().len() == 2 && shown().iter().map(|w| w.tabs.len()).sum::<usize>() == 6),
+    ]
+}
+
 fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
     // FR-AG-3: Install Agent Hooks… shows what it adds on a sheet; Cancel writes nothing,
     // Install adds Ferma's hooks and leaves the user's own; a second time says they are there.
@@ -4280,6 +4390,8 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
         // fermad, its log, its history and the shells live in the scenario folder, not in
         // the user's home (~/.sh_history, ~/Library/Logs/Ferma).
         .env("HOME", &dir)
+        // No real agent from a test: New Tab in Folder… with Cmd runs this script.
+        .env("FERMA_TEST_AGENT", dir.join("agent.sh"))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()

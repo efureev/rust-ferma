@@ -4400,6 +4400,65 @@ fn new_tabs_and_windows_open_where_the_settings_say() {
 }
 
 #[test]
+fn a_tab_or_window_opens_in_the_folder_chosen() {
+    // FR-WIN-7, New Tab in Folder…: the folder chosen, whatever the settings say; a command in
+    // it (Cmd+Enter: Claude Code); a folder that is gone opens no tab, and a new window opens
+    // where the settings say, both told.
+    let d = Daemon::start_with(&[], "new_tab_dir = \"home\"\nnew_window_dir = \"home\"\n");
+    let chosen = d.dir.join("chosen dir");
+    std::fs::create_dir_all(&chosen).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    let cwd = chosen.to_str().unwrap();
+    let none = ferma_proto::ListBuf::default();
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd, argv: none.as_list() }).unwrap();
+    let mut gone = Vec::new();
+    let tab = window_tab(&mut w, first, &mut gone);
+    assert_eq!(folder_of(&mut c, tab), real(&chosen), "the shell in the folder chosen");
+    let mut argv = ferma_proto::ListBuf::default();
+    argv.push_str("sh");
+    argv.push_str("-c");
+    argv.push_str("pwd; sleep 30");
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd, argv: argv.as_list() }).unwrap();
+    let with = window_tab(&mut w, tab, &mut gone);
+    assert_eq!(folder_of(&mut c, with), real(&chosen), "a command in it");
+    // A window.
+    let mut w2 = d.conn(ClientKind::Window);
+    w2.send(&Msg::WindowAttachIn { window: 0, adopt: 0, cols: 40, rows: 10, cwd }).unwrap();
+    let in_window = window_tab(&mut w2, 0, &mut gone);
+    assert_eq!(folder_of(&mut c, in_window), real(&chosen), "a new window in it");
+    assert!(gone.is_empty(), "{gone:?}");
+    // Gone: no tab, an error.
+    let lost = d.dir.join("lost");
+    let before = list(&mut c).len();
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd: lost.to_str().unwrap(), argv: none.as_list() }).unwrap();
+    loop {
+        match w.recv().unwrap() {
+            Msg::Error { text } => {
+                assert!(text.contains("Can't open") && text.contains("lost"), "{text}");
+                break;
+            }
+            Msg::WindowState { active, .. } => assert_eq!(active, with, "no new tab"),
+            _ => {}
+        }
+    }
+    assert_eq!(list(&mut c).len(), before, "nothing opened");
+    // A new window with a folder gone: its usual folder, and an error.
+    let mut w3 = d.conn(ClientKind::Window);
+    w3.send(&Msg::WindowAttachIn { window: 0, adopt: 0, cols: 40, rows: 10, cwd: lost.to_str().unwrap() }).unwrap();
+    let mut told = false;
+    let usual = loop {
+        match w3.recv().unwrap() {
+            Msg::Error { text } => told = text.contains("lost"),
+            Msg::WindowState { active, .. } if active != 0 => break active,
+            _ => {}
+        }
+    };
+    assert_eq!(folder_of(&mut c, usual), real(&d.dir), "home, as the settings say");
+    assert!(told, "told");
+}
+
+#[test]
 fn a_new_tab_or_window_takes_the_folder_of_the_current_tab() {
     // FR-TAB-14: Same as Current Tab — the folder the shell is in now; a new window takes the
     // tab in front of the window used last.
@@ -4576,7 +4635,7 @@ fn a_tab_with_its_own_command_opens_in_the_folder_of_the_tab_in_front() {
     for a in ["sleep", "30"] {
         argv.push_str(a);
     }
-    w.send(&Msg::TabNewWith { cols: 40, rows: 10, argv: argv.as_list() }).unwrap();
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd: "", argv: argv.as_list() }).unwrap();
     let mut gone = Vec::new();
     let tab = window_tab(&mut w, first, &mut gone);
     assert_eq!(folder_of(&mut c, tab), real(&d.dir.join("work")), "in the folder of the tab in front, active");

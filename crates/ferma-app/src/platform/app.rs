@@ -472,18 +472,33 @@ pub fn ask_quit() -> bool {
 /// non-zero takes that tab into it, otherwise it shows a window no one shows yet
 /// or a new one with a shell.
 pub fn open_new_window(adopt: u32) {
-    open_window_with(adopt, false);
+    open_window_with(adopt, false, String::new());
+}
+
+/// The agent of New Claude Code Tab Here and Cmd+Enter in New Tab in Folder…. The window's
+/// scenarios give their own (a script), so that no real agent starts from a test.
+fn agent_program() -> String {
+    #[cfg(feature = "appkit-tests")]
+    if let Ok(p) = std::env::var("FERMA_TEST_AGENT") {
+        return p;
+    }
+    "claude".into()
+}
+
+/// FR-WIN-7: a new window whose first tab starts in `cwd` (New Tab in Folder… with Option).
+pub fn open_window_in(cwd: String) {
+    open_window_with(0, false, cwd);
 }
 
 /// `hidden`: the window takes the tab `adopt` and stays in the background, never shown
 /// until asked (Keep in Background of a tab).
-fn open_window_with(adopt: u32, hidden: bool) {
+fn open_window_with(adopt: u32, hidden: bool, cwd: String) {
     timing::mark("window_request");
     dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else { return };
         // A window kept in the background hides with its tabs: Cmd+N brings it back
         // instead of starting another shell next to tabs nobody sees.
-        if adopt == 0 && !hidden {
+        if adopt == 0 && !hidden && cwd.is_empty() {
             let shown = APPS.with(|c| {
                 let Ok(mut b) = c.try_borrow_mut() else { return false };
                 let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
@@ -519,6 +534,7 @@ fn open_window_with(adopt: u32, hidden: bool) {
         let mut app = App::new(mtm, config, Vec::new(), shared, writer, wid);
         app.adopt = adopt;
         app.start_hidden = hidden;
+        app.start_cwd = cwd;
         app.cascade_from = cascade;
         app.system_dark = dark;
         install(app);
@@ -913,7 +929,7 @@ pub fn keep_in_background(wid: usize, session: u32) {
         }
         match hidden {
             Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
-            None => open_window_with(session, true),
+            None => open_window_with(session, true, String::new()),
         }
     });
 }
@@ -1103,6 +1119,8 @@ pub struct App {
     palette: Option<super::palette::Shown>,
     /// The wheel over the palette, gathered into steps of a row.
     palette_wheel: f64,
+    /// FR-WIN-7: New Tab in Folder…'s look at the folders: a newer one leaves the older unused.
+    folders_gen: u64,
     /// FR-TAB-12: the overview's sampling: its generation (a new one ends the old chain), the
     /// last CPU time of each session's tree and when, and the samples taken (for the tests).
     overview_gen: u64,
@@ -1138,6 +1156,8 @@ pub struct App {
     closing: bool,
     /// A tab to take into this window when it first shows (FR-WIN-4).
     adopt: u32,
+    /// FR-WIN-7, New Tab in Folder… with Option: the folder of this new window's first tab.
+    start_cwd: String,
     /// The first window opens the windows fermad still keeps from the last run.
     restore: bool,
     /// Where another window puts its top left corner: next to the one in front.
@@ -1263,6 +1283,7 @@ impl App {
             renaming: None,
             palette: None,
             palette_wheel: 0.0,
+            folders_gen: 0,
             overview_gen: 0,
             overview_prev: HashMap::new(),
             overview_samples: 0,
@@ -1282,6 +1303,7 @@ impl App {
             window_id: 0,
             closing: false,
             adopt: 0,
+            start_cwd: String::new(),
             restore: wid == 0,
             cascade_from: None,
             timing: Timing::default(),
@@ -1517,7 +1539,12 @@ impl App {
         let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
         self.sent_size = None;
         let adopt = std::mem::take(&mut self.adopt);
-        self.send(&Msg::WindowAttach { window: self.window_id, adopt, cols, rows });
+        let cwd = std::mem::take(&mut self.start_cwd);
+        if cwd.is_empty() {
+            self.send(&Msg::WindowAttach { window: self.window_id, adopt, cols, rows });
+        } else {
+            self.send(&Msg::WindowAttachIn { window: self.window_id, adopt, cols, rows, cwd: &cwd });
+        }
         if hidden {
             // Its tabs go on with no frames (NFR-IDLE-3), as a window kept in the background.
             self.send(&Msg::Detach);
@@ -2012,6 +2039,11 @@ impl App {
     fn tabs_changed(&mut self) {
         let (title, waiting, empty) = {
             let s = self.shared.lock().unwrap();
+            // FR-WIN-7: the folders the tabs have been in, for New Tab in Folder…'s recent ones
+            // (one already known moves nothing).
+            for t in &s.tabs {
+                super::palette::folder_seen(&t.cwd, false);
+            }
             let title = s.tabs.iter().find(|t| t.id == s.active).map(|t| t.title.clone()).unwrap_or_default();
             let waiting = s.tabs.iter().filter(|t| t.status == Status::Waiting).count();
             (title, waiting, s.tabs.is_empty())
@@ -2321,6 +2353,16 @@ impl App {
             }
             if e.keyCode() == 51 {
                 self.palette_set_query(String::new());
+                return true;
+            }
+            // New Tab in Folder…: Cmd+Enter is Claude Code in the folder chosen (elsewhere it is a
+            // shortcut as any other).
+            if only_cmd
+                && matches!(e.keyCode(), 36 | 76)
+                && self.marked.is_empty()
+                && self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Folders)
+            {
+                self.palette_run_as(crate::palette::Open::Agent);
                 return true;
             }
             if !(only_cmd && e.keyCode() == 9) {
@@ -3857,6 +3899,10 @@ impl App {
             if p.model.mode == mode {
                 self.palette_close();
             } else {
+                // The commands back from the folders' step (review: they were lost).
+                if p.model.mode == crate::palette::Mode::Folders {
+                    p.model.go_back();
+                }
                 // The tab rows again, the way this list shows them (the overview's had numbers).
                 let tabs = p.model.tabs().to_vec();
                 p.model = crate::palette::Palette::new(mode, p.model.commands.clone(), super::palette::recent());
@@ -3895,8 +3941,114 @@ impl App {
                 age: (t.started_unix > 0).then(|| now.saturating_sub(t.started_unix)),
                 usage: None,
                 background: t.hidden,
+                cwd: t.cwd,
             })
             .collect()
+    }
+
+    /// FR-WIN-7: New Tab in Folder…: the folders of the open tabs (every window's, as the
+    /// palette has them), the recent ones, home and Choose in Finder….
+    fn folders_open(&mut self) {
+        let home = std::env::var("HOME").unwrap_or_default();
+        let Some(p) = self.palette.as_mut() else { return };
+        // At once: home and Choose in Finder…. The folders of the tabs (every window's) and the
+        // recent ones come from a thread: one named by a program (OSC 7) may be on a disk that
+        // does not answer, and only a look tells (FR-TAB-14).
+        p.model.open_folders(crate::palette::folder_commands(&[], &[], &[&home]));
+        self.folders_gen += 1;
+        let generation = self.folders_gen;
+        self.palette_draw();
+        self.palette_say(true);
+        let wid = self.wid;
+        later_global(move |apps| {
+            let items: Vec<super::overview::Item> =
+                apps.iter().flatten().filter(|a| a.connected || a.reconnecting).flat_map(|a| a.items()).collect();
+            let tabs = Self::palette_items(items);
+            let recent = super::palette::recent_folders();
+            let _ = std::thread::Builder::new().name("ferma-folders".into()).spawn(move || {
+                // Only folders on this Mac's disks; each folder looked at once.
+                let stop = ferma_pty::not_local();
+                // A folder a process reports has its links resolved (/var → /private/var); a home
+                // on a network disk is not looked at.
+                let real = ferma_pty::resolve(std::path::Path::new(&home), &stop)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let mut seen: Vec<(String, bool)> = Vec::new();
+                let mut local = |p: &str| match seen.iter().find(|(s, _)| s == p) {
+                    Some(&(_, ok)) => ok,
+                    None => {
+                        let ok = ferma_pty::resolve(std::path::Path::new(p), &stop).is_some();
+                        seen.push((p.to_string(), ok));
+                        ok
+                    }
+                };
+                let tabs: Vec<crate::palette::TabItem> = tabs.into_iter().filter(|t| local(&t.cwd)).collect();
+                let recent: Vec<String> = recent.into_iter().filter(|r| local(r)).collect();
+                let list = crate::palette::folder_commands(&tabs, &recent, &[&home, &real]);
+                dispatch2::DispatchQueue::main()
+                    .exec_async(move || later_window(wid, move |a| a.folders_found(generation, list)));
+            });
+        });
+    }
+
+    fn folders_found(&mut self, generation: u64, list: Vec<crate::palette::Command>) {
+        if self.folders_gen != generation {
+            return;
+        }
+        let Some(p) = self.palette.as_mut() else { return };
+        if p.model.mode != crate::palette::Mode::Folders {
+            return;
+        }
+        let was = p.model.selected().map(|c| c.act.clone());
+        p.model.set_folders(list);
+        let now = p.model.selected().map(|c| c.act.clone());
+        self.palette_draw();
+        // VoiceOver heard home chosen; a folder of a tab is chosen now.
+        if now != was {
+            self.palette_say(false);
+        }
+    }
+
+    /// A tab, a window or Claude Code in `path`; fermad looks at the folder (FR-TAB-14) and
+    /// says when it is gone.
+    fn open_in_folder(&mut self, path: String, how: crate::palette::Open) {
+        // First among the recent ones when it is there already; a new one waits for its tab.
+        super::palette::folder_seen(&path, true);
+        let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+        let mut argv = ferma_proto::ListBuf::default();
+        match how {
+            crate::palette::Open::Window => return open_window_in(path),
+            crate::palette::Open::Agent => argv.push_str(&agent_program()),
+            crate::palette::Open::Tab => {}
+        }
+        self.send(&Msg::TabNewWith { cols, rows, cwd: &path, argv: argv.as_list() });
+    }
+
+    /// Choose in Finder…: a folder picked on a sheet of the window, then as Enter said.
+    fn choose_folder(&mut self, how: crate::palette::Open) {
+        let Some(window) = self.window.clone() else { return };
+        let panel = objc2_app_kit::NSOpenPanel::openPanel(self.mtm);
+        panel.setCanChooseFiles(false);
+        panel.setCanChooseDirectories(true);
+        panel.setAllowsMultipleSelection(false);
+        panel.setPrompt(Some(&NSString::from_str(match how {
+            crate::palette::Open::Tab => "Open Tab",
+            crate::palette::Open::Window => "Open Window",
+            crate::palette::Open::Agent => "Open Claude Code",
+        })));
+        let wid = self.wid;
+        let picked = panel.clone();
+        let done = block2::RcBlock::new(move |response: isize| {
+            if response != objc2_app_kit::NSModalResponseOK {
+                return;
+            }
+            let path = picked.URL().and_then(|u| u.path()).map(|p| p.to_string());
+            if let Some(path) = path {
+                later_window(wid, move |a| a.open_in_folder(path, how));
+            }
+        });
+        // A sheet, not a modal loop: this runs inside the app's borrow.
+        panel.beginSheetModalForWindow_completionHandler(&window, &done);
     }
 
     /// FR-TAB-12: Session Overview: the palette lists every session, and samples what their
@@ -4097,6 +4249,9 @@ impl App {
         let what = match p.model.mode {
             crate::palette::Mode::Tabs => "Go to tab",
             crate::palette::Mode::Sessions => "Session overview",
+            crate::palette::Mode::Folders => {
+                "New tab in folder, Option Return for a window, Command Return for Claude Code"
+            }
             crate::palette::Mode::Commands => "Commands",
         };
         let said = if opened { format!("{what}, {row}") } else { row };
@@ -4168,6 +4323,7 @@ impl App {
             placeholder: match m.mode {
                 Mode::Tabs => "Go to tab…",
                 Mode::Sessions => "Find a session…",
+                Mode::Folders => "Find a folder…",
                 Mode::Commands => "Type a command or a tab…",
             }
             .into(),
@@ -4176,6 +4332,7 @@ impl App {
             footer_left: match m.mode {
                 Mode::Commands if m.query.is_empty() => "commands with a shortcut: type to find them".into(),
                 Mode::Sessions => "↑↓ select    ↵ go to    ⌫ back    esc close".into(),
+                Mode::Folders => "↵ tab    ⌥↵ window    ⌘↵ Claude Code    ⌫ back".into(),
                 _ => "↑↓ select    ⇥ complete    ↵ run    esc close".into(),
             },
             footer_right: match (m.mode, found) {
@@ -4183,6 +4340,8 @@ impl App {
                 (Mode::Tabs, n) => format!("{n} tabs"),
                 (Mode::Sessions, 1) => "1 session · CPU · memory".into(),
                 (Mode::Sessions, n) => format!("{n} sessions · CPU · memory"),
+                (Mode::Folders, 1) => "1 folder".into(),
+                (Mode::Folders, n) => format!("{n} folders"),
                 (Mode::Commands, 1) => "1 result".into(),
                 (Mode::Commands, n) => format!("{n} results"),
             },
@@ -4229,7 +4388,13 @@ impl App {
         let ctrl = flags.contains(NSEventModifierFlags::Control);
         match e.keyCode() {
             53 => self.palette_close(),
-            36 | 76 => self.palette_run(),
+            36 | 76 => self.palette_run_as(if flags.contains(NSEventModifierFlags::Option) {
+                crate::palette::Open::Window
+            } else if flags.contains(NSEventModifierFlags::Command) {
+                crate::palette::Open::Agent
+            } else {
+                crate::palette::Open::Tab
+            }),
             126 => self.palette_step(-1),
             125 => self.palette_step(1),
             48 => self.palette_complete(),
@@ -4318,6 +4483,11 @@ impl App {
     /// Enter or a click: the chosen row runs and the palette closes (Settings: … opens into
     /// its panes instead).
     fn palette_run(&mut self) {
+        self.palette_run_as(crate::palette::Open::Tab);
+    }
+
+    /// Enter with Option (a window) or Cmd (Claude Code) on a folder of New Tab in Folder….
+    fn palette_run_as(&mut self, how: crate::palette::Open) {
         use crate::palette::Act;
         let Some((act, keyed)) =
             self.palette.as_ref().and_then(|p| p.model.selected()).map(|c| (c.act.clone(), !c.shortcut.is_empty()))
@@ -4336,6 +4506,10 @@ impl App {
             self.overview_open();
             return;
         }
+        if act == Act::NewTabInFolder {
+            self.folders_open();
+            return;
+        }
         self.palette_close();
         match act {
             Act::Key(a) => self.perform(a),
@@ -4347,8 +4521,8 @@ impl App {
             Act::NewClaudeTab => {
                 let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
                 let mut argv = ferma_proto::ListBuf::default();
-                argv.push_str("claude");
-                self.send(&Msg::TabNewWith { cols, rows, argv: argv.as_list() });
+                argv.push_str(&agent_program());
+                self.send(&Msg::TabNewWith { cols, rows, cwd: "", argv: argv.as_list() });
             }
             Act::RenameTab => {
                 let id = self.active();
@@ -4379,7 +4553,9 @@ impl App {
                     keep_in_background(self.wid, session);
                 }
             }
-            Act::SettingsPanes | Act::SessionOverview => {}
+            Act::Folder(path) => self.open_in_folder(path, how),
+            Act::ChooseFolder => self.choose_folder(how),
+            Act::SettingsPanes | Act::SessionOverview | Act::NewTabInFolder => {}
         }
     }
 

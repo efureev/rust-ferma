@@ -47,6 +47,7 @@ mod tests {
             last_ms: Some(0),
             ..SessionInfo::default()
         });
+        let none = ListBuf::default();
         let msgs = [
             Msg::Hello { version: VERSION, kind: ClientKind::Ctl },
             Msg::List,
@@ -60,7 +61,9 @@ mod tests {
             Msg::WindowFront,
             Msg::SetMuted { session: 4, muted: true },
             Msg::SetMuted { session: 4, muted: false },
-            Msg::TabNewWith { cols: 80, rows: 24, argv: argv.as_list() },
+            Msg::TabNewWith { cols: 80, rows: 24, cwd: "", argv: argv.as_list() },
+            Msg::TabNewWith { cols: 80, rows: 24, cwd: "/tmp/a b", argv: none.as_list() },
+            Msg::WindowAttachIn { window: 0, adopt: 0, cols: 80, rows: 24, cwd: "/tmp" },
             Msg::Appearance { dark: true },
             Msg::Appearance { dark: false },
             Msg::Copy {

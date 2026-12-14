@@ -67,7 +67,8 @@ the tabs of every window; typing finds every command, with its shortcut beside i
 | ↑, ↓, Ctrl+P, Ctrl+N | Choose a row |
 | Tab | The chosen row's name into the field ("Settings: …" opens into the panes) |
 | Enter, a click on a row | Run the chosen row; the palette closes (Session Overview opens in it instead). A session in the background comes into this window |
-| Backspace, Option+Backspace | Erase a character, a word; in the empty field of Session Overview, back to the commands |
+| Option+Enter, Cmd+Enter | New Tab in Folder…: a window in the folder chosen; Claude Code in it |
+| Backspace, Option+Backspace | Erase a character, a word; in the empty field of Session Overview or New Tab in Folder…, back to the commands |
 | Cmd+Backspace | Clear the query |
 | Esc, a click outside | Close the palette |
 | Cmd+/ | Close the list of commands; over the tabs (Cmd+P) or Session Overview, switch to the commands |

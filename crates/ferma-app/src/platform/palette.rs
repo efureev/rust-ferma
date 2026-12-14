@@ -29,8 +29,19 @@ const RECENT: usize = 5;
 
 thread_local! {
     static RECENT_ACTS: RefCell<Vec<Act>> = const { RefCell::new(Vec::new()) };
+    /// New Tab in Folder…: folders the tabs have been in and those chosen, newest first.
+    static RECENT_FOLDERS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static QUEUE: dispatch2::DispatchRetained<dispatch2::DispatchQueue> =
         dispatch2::DispatchQueue::new("ferma.palette", None);
+}
+
+/// A tab's folder (`chosen` false) or one chosen in New Tab in Folder…, for its recent ones.
+pub fn folder_seen(path: &str, chosen: bool) {
+    RECENT_FOLDERS.with(|r| crate::palette::remember_folder(&mut r.borrow_mut(), path, chosen));
+}
+
+pub fn recent_folders() -> Vec<String> {
+    RECENT_FOLDERS.with(|r| r.borrow().clone())
 }
 
 pub fn recent() -> Vec<Act> {
@@ -39,7 +50,7 @@ pub fn recent() -> Vec<Act> {
 
 /// `act` was run: it goes first among the recent ones (a tab is not a command).
 pub fn ran(act: &Act) {
-    if matches!(act, Act::Tab(_) | Act::SettingsPanes) {
+    if matches!(act, Act::Tab(_) | Act::SettingsPanes | Act::Folder(_) | Act::ChooseFolder) {
         return;
     }
     RECENT_ACTS.with(|r| {

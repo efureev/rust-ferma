@@ -23,6 +23,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - **Keep Tab in Background** (FR-TAB-10): from the palette, the tab in front leaves the window and runs on in the
   background, as Keep in Background does when closing a tab with work. Go to Tab… (Cmd+P) and Session Overview mark it
   "in background", and Enter brings it into the window you are in, without showing the others kept there.
+- **New Tab in Folder…** (FR-WIN-7): in the palette, the folders of the open tabs, recent ones, home and Choose in
+  Finder…; Enter opens a tab there, Option+Enter a window, Cmd+Enter Claude Code. A folder that is gone, or on a disk
+  that does not answer, opens no tab and says so (a window opens where new windows do). Typing "new tab" now finds New Tab first.
 
 ## [0.1.20] — 2026-12-14
 

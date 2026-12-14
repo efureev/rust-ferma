@@ -67,7 +67,8 @@ Cmd+/ открывает её над терминалом, Cmd+P — сразу 
 | ↑, ↓, Ctrl+P, Ctrl+N | Выбрать строку |
 | Tab | Имя выбранной строки — в поле («Settings: …» раскрывается в разделы) |
 | Enter, щелчок по строке | Выполнить выбранное; палитра закрывается (Session Overview открывается в ней же). Сессия из фона переходит в это окно |
-| Backspace, Option+Backspace | Стереть символ, слово; в пустом поле Session Overview — назад к командам |
+| Option+Enter, Cmd+Enter | New Tab in Folder…: окно в выбранной папке; Claude Code в ней |
+| Backspace, Option+Backspace | Стереть символ, слово; в пустом поле Session Overview или New Tab in Folder… — назад к командам |
 | Cmd+Backspace | Очистить запрос |
 | Esc, щелчок мимо | Закрыть палитру |
 | Cmd+/ | Закрыть список команд; над вкладками (Cmd+P) или Session Overview — перейти к командам |
