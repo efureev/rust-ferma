@@ -575,6 +575,7 @@ mod tests {
             [
                 "# Agents",
                 "New Claude Code Tab Here",
+                "Install Agent Hooks…",
                 "# Tabs",
                 "Rename Tab",
                 "Mute Tab",
@@ -692,7 +693,7 @@ mod tests {
         c.tabs.truncate(1);
         let mut p = Palette::new(Mode::Commands, commands(&c), Vec::new());
         p.step(1);
-        assert_eq!(p.selected().unwrap().name, "Rename Tab");
+        assert_eq!(p.selected().unwrap().name, "Install Agent Hooks…");
         let mut all = ctx(&[]).tabs;
         all.push(TabItem {
             session: 3,
@@ -702,7 +703,7 @@ mod tests {
             waiting: false,
         });
         p.set_tabs(&all);
-        assert_eq!(p.selected().unwrap().name, "Rename Tab", "still chosen");
+        assert_eq!(p.selected().unwrap().name, "Install Agent Hooks…", "still chosen");
         let n = names(&p.commands, &p.rows);
         let open = n.iter().position(|x| x == "# Open tabs").unwrap();
         assert_eq!(&n[open + 1..], ["api agent", "tests", "other window"], "waiting first, across windows");
@@ -729,6 +730,8 @@ mod tests {
         assert_eq!(p.selected().unwrap().name, "New Claude Code Tab Here");
         p.step(-1);
         assert_eq!(p.selected().unwrap().name, "New Claude Code Tab Here", "stays at the top");
+        p.step(1);
+        assert_eq!(p.selected().unwrap().name, "Install Agent Hooks…");
         p.step(1);
         assert_eq!(p.selected().unwrap().name, "Rename Tab", "over the title of Tabs");
         for _ in 0..20 {
