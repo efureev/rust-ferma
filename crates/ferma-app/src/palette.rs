@@ -1066,6 +1066,7 @@ mod tests {
                 "# Tabs",
                 "Rename Tab",
                 "Mute Tab",
+                "New Tab in Folder…",
                 "Keep Tab in Background",
                 "Move Tab to New Window",
                 "Merge All Windows",
