@@ -33,6 +33,27 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIXTURES = os.path.join(ROOT, "crates", "ferma-core", "tests", "fixtures")
 COLS, ROWS = 100, 30
 
+# apt on Linux keeps its progress on the last row: the sequences of apt's
+# install-progress.cc (SetupTerminalScrollArea, DrawStatusLine, ResetTerminalScrollArea),
+# with dpkg's lines scrolling in the region above. There is no apt on a Mac.
+APT_PROGRESS = r"""
+import sys, time
+rows, out = %d, sys.stdout
+for i in range(1, 6):
+    out.write(f"Get:{i} http://deb.example.org/debian stable/main pkg-{i} 1.0 [{i * 17} kB]\n")
+out.write(f"\n\0337\033[0;{rows - 1}r\0338\033[1A")
+for i in range(1, 46):
+    out.write(f"Unpacking pkg-{i} (1.0) ...\n")
+    bar = "#" * (i * 60 // 45)
+    out.write(f"\0337\033[{rows};0f\033[42m\033[30mProgress: [{i * 100 // 45:3}%%]\033[49m\033[39m [{bar:<60}]\0338")
+    out.flush()
+    time.sleep(0.01)
+out.write(f"\n\0337\033[0;{rows}r\0338\033[1A\033[J")
+out.write("Processing triggers for man-db (2.11.2-2) ...\n")
+out.flush()
+time.sleep(1)
+""" % ROWS
+
 # name -> (command, steps); a step is a pause in seconds or bytes to type.
 SCENARIOS = {
     "ls-colors": (["ls", "-laG", "/usr/bin"], [1.0]),
@@ -50,6 +71,7 @@ SCENARIOS = {
                  "printf '\\033[1;31mbold red\\033[0m \\033[4:3munder\\033[0m \\033[38;2;10;200;30mrgb\\033[0m\\n'; "
                  "printf '\\033]8;;https://example.com\\033\\\\link\\033]8;;\\033\\\\\\n'; sleep 2"], [1.0]),
     "claude-start": (["claude"], [6.0, b"/", 1.5]),
+    "apt-progress": (["python3", "-c", APT_PROGRESS], [2.0]),
     # FR-IN-11: places in files as tools print them, in the project of make_project().
     "cargo-error": (["sh", "-c", "CARGO_TERM_COLOR=always exec cargo build"], [20.0]),
     "tsc-error": (["sh", "-c", "npx -y -p typescript@5 tsc --noEmit --pretty app.ts; "
@@ -61,6 +83,7 @@ SCENARIOS = {
 }
 
 IN_PROJECT = {"cargo-error", "tsc-error", "pytest-fail", "claude-paths"}
+
 
 PROJECT_FILES = {
     "Cargo.toml": '[package]\nname = "calc"\nversion = "0.1.0"\nedition = "2021"\n',
