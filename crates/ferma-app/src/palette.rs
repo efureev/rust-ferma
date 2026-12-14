@@ -1095,6 +1095,8 @@ mod tests {
                 "Keep Tab in Background",
                 "Move Tab to New Window",
                 "Merge All Windows",
+                "# Output",
+                "Save History to File…",
                 "# Folder",
                 "Show Folder in Finder",
                 "Copy Folder Path",
