@@ -4051,12 +4051,7 @@ impl App {
             }
             Act::ShowFolder => self.show_line_folder(),
             Act::CopyFolder => self.copy_line_folder(),
-            Act::OpenFolderInEditor => {
-                let program = ferma_config::split_command(&self.config.editor).into_iter().next();
-                if let (Some(program), Some(dir)) = (program, self.line_folder()) {
-                    run(vec![program, dir]);
-                }
-            }
+            Act::OpenFolderInEditor => self.open_line_folder_in_editor(),
             Act::SettingsPane(i) => later_settings(move |a| a.show_settings(Some(i))),
             Act::Tab(id) => focus_anywhere(id),
             Act::SettingsPanes => {}
@@ -4482,6 +4477,24 @@ impl App {
                 run(vec!["/usr/bin/open".into(), "-a".into(), "Finder".into(), path]);
             } else {
                 run(vec!["/usr/bin/open".into(), "-R".into(), path]);
+            }
+        });
+    }
+
+    /// FR-WIN-7: the folder of the tab in front in the program of the `editor` setting. The
+    /// folder may come from a program's output (OSC 7): it is checked as Show in Finder checks
+    /// it, off the main thread — local all the way, a real folder, not a package — and only its
+    /// resolved absolute path goes to the editor, as an argument, never through a shell.
+    pub fn open_line_folder_in_editor(&mut self) {
+        let program = ferma_config::split_command(&self.config.editor).into_iter().next();
+        let (Some(program), Some(dir)) = (program, self.line_folder()) else { return };
+        let wid = self.wid;
+        let _ = std::thread::Builder::new().name("ferma-folder".into()).spawn(move || {
+            match ferma_pty::local_path(Path::new(&dir)) {
+                Some(real) if real.is_dir() && !is_package(&real) => {
+                    run(vec![program, real.to_string_lossy().into_owned()]);
+                }
+                _ => dispatch2::DispatchQueue::main().exec_async(move || later_window(wid, |_| NSBeep())),
             }
         });
     }

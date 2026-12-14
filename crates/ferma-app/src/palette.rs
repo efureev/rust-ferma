@@ -255,12 +255,19 @@ fn in_empty(c: &Command) -> bool {
     c.group == Group::Open || (c.shortcut.is_empty() && !matches!(c.act, Act::SettingsPane(_)))
 }
 
-/// Characters of `hay` where `needle` (lower case) starts, case ignored; None when absent.
+/// A character in lower case, one for one: a lower case of several characters ("İ") keeps
+/// its first, so that positions in the lowered text are positions in the text.
+fn lower(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
+}
+
+/// Characters of `hay` where `needle` (lowered by [`lower`]) starts, case ignored; None
+/// when absent.
 fn find_chars(hay: &str, needle: &[char]) -> Option<usize> {
     if needle.is_empty() {
         return None;
     }
-    let hay: Vec<char> = hay.chars().flat_map(char::to_lowercase).collect();
+    let hay: Vec<char> = hay.chars().map(lower).collect();
     hay.windows(needle.len()).position(|w| w == needle)
 }
 
@@ -283,14 +290,10 @@ fn score(c: &Command, words: &[Vec<char>]) -> Option<(u8, Option<(usize, usize)>
         .collect();
     let name: Vec<char> = c.name.chars().collect();
     // Where a piece starts in the name: its start, the start of a word in it, anywhere.
-    let place = |at: usize| {
-        if at == 0 {
-            0
-        } else if !name[at - 1].is_alphanumeric() {
-            1
-        } else {
-            2
-        }
+    let place = |at: usize| match at.checked_sub(1).and_then(|i| name.get(i)) {
+        None => 0,
+        Some(c) if !c.is_alphanumeric() => 1,
+        Some(_) => 2,
     };
     // The whole query in the name before its first word alone, before the detail.
     let (rank, lit) = if let Some(at) = find_chars(&c.name, &whole) {
@@ -306,8 +309,7 @@ fn score(c: &Command, words: &[Vec<char>]) -> Option<(u8, Option<(usize, usize)>
 /// The rows for `query`: an empty field shows the recent commands, then the groups, then
 /// the open tabs; a query shows the commands it finds best first, then the tabs it finds.
 pub fn rows(commands: &[Command], query: &str, mode: Mode, recent: &[Act]) -> Vec<Row> {
-    let words: Vec<Vec<char>> =
-        query.split_whitespace().map(|w| w.chars().flat_map(char::to_lowercase).collect()).collect();
+    let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.chars().map(lower).collect()).collect();
     let tabs_only = mode == Mode::Tabs;
     let mut out = Vec::new();
     if words.is_empty() {
@@ -574,6 +576,31 @@ mod tests {
         let n = names(&cs, &rows(&cs, "api", Mode::Commands, &[]));
         assert_eq!(n, ["# Open tabs", "api agent"]);
         assert!(rows(&cs, "zzz", Mode::Commands, &[]).is_empty());
+    }
+
+    #[test]
+    fn titles_from_programs_with_letters_that_lower_into_two() {
+        // Security review: "İ" lowers into two characters; positions in the lowered title were
+        // off, past the name's end, and the palette (the window's main thread) panicked. A
+        // program names its tab (OSC 0/2).
+        let mut c = ctx(&[]);
+        c.tabs = vec![TabItem {
+            session: 9,
+            title: "İİİ İstanbul".into(),
+            folder: "~".into(),
+            status: String::new(),
+            waiting: false,
+        }];
+        let cs = commands(&c);
+        for q in ["i", "İ", "istanbul", "i\u{307}", "İstanbul x", "İİİ"] {
+            for r in rows(&cs, q, Mode::Commands, &[]) {
+                if let Row::Item { index, matched: Some((a, b)) } = r {
+                    assert!(a <= b && b <= cs[index].name.chars().count(), "{q}: {a}..{b} of {}", cs[index].name);
+                }
+            }
+        }
+        let r = rows(&cs, "istanbul", Mode::Commands, &[]);
+        assert!(r.iter().any(|r| matches!(r, Row::Item { matched: Some((4, 12)), .. })), "{r:?}");
     }
 
     #[test]
