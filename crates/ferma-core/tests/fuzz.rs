@@ -71,6 +71,8 @@ const DICTIONARY: &[&[u8]] = &[
     b"\x1b[?7l",
     b"\x1b[4h",
     b"\x1b[3;7r",
+    // FR-VT-17: a region from the first row scrolls into the history.
+    b"\x1b[1;5r",
     b"\x1b[r",
     b"\x1b[2J",
     b"\x1b[3J",

@@ -560,13 +560,14 @@ fn ctrl_l_and_a_clear_from_the_cursor_keep_the_right_rows() {
 fn a_scroll_region_and_inserted_lines_keep_the_output_rows() {
     // FR-HIS-8: output that scrolls in a region (a progress line kept at the bottom, as apt
     // does) or that IL and DL move keeps its start with its text.
-    let mut t = term_with_history(20, 6, 100);
-    // The prompt on row 0, the output from row 1; a region of rows 0..=4 (row 5 keeps a
-    // progress line). The output scrolls up past where it began: its start goes with it; the
-    // prompt and line1 scroll out of the region's top and are gone.
-    feed(&mut t, &format!("{A}$ apt\r\n{C}\x1b[1;5r\x1b[6;1Hprogress\x1b[2;1H"));
+    let mut t = term_with_history(20, 7, 100);
+    // A line on row 0, the prompt on row 1, the output from row 2; a region of rows 1..=5
+    // (row 6 keeps a progress line; a region from row 0 scrolls into the history, FR-VT-17).
+    // The output scrolls up past where it began: its start goes with it, then stays at the
+    // region's top; the prompt and line1 scroll out of the region's top and are gone.
+    feed(&mut t, &format!("before\r\n{A}$ apt\r\n{C}\x1b[2;6r\x1b[7;1Hprogress\x1b[3;1H"));
     feed(&mut t, "line1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6");
-    feed(&mut t, &format!("\x1b[r\x1b[6;1H\r\n{}{A}$ ", d(0)));
+    feed(&mut t, &format!("\x1b[r\x1b[7;1H\r\n{}{A}$ ", d(0)));
     let (from, end) = t.last_output().unwrap();
     let rows = rows_text(&t, from, end);
     assert_eq!(rows.first().map(String::as_str), Some("line2"), "{rows:?}");
@@ -580,9 +581,10 @@ fn a_scroll_region_and_inserted_lines_keep_the_output_rows() {
     feed(&mut w, &format!("{A}$ x\r\n{C}one\r\ntwo\r\n\x1b[1;1H\x1b[2L\x1b[6;1H{}{A}$ ", d(0)));
     let (from, end) = w.last_output().unwrap();
     assert_eq!(rows_text(&w, from, end), ["one", "two"], "IL above");
-    // Output scrolled wholly out of a region's top: nothing of it is left to copy.
+    // Output scrolled wholly out of a region's top (one below row 0, FR-VT-17): nothing of
+    // it is left to copy.
     let mut g = term_with_history(20, 6, 100);
-    feed(&mut g, &format!("{A}$ x\r\n{C}one\r\ntwo\r\n{}{A}$ \x1b[1;4r\x1b[4;1H\n\n\n\n\x1b[r", d(0)));
+    feed(&mut g, &format!("{A}$ x\r\n{C}one\r\ntwo\r\n{}{A}$ \x1b[2;4r\x1b[4;1H\n\n\n\n\x1b[r", d(0)));
     let (from, end) = g.last_output().unwrap();
     assert_eq!(from, end, "{:?}", rows_text(&g, from, end));
 }
