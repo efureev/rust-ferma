@@ -512,6 +512,14 @@ define_class!(
             true
         }
 
+        /// FR-WIN-8: a folder dropped on the Dock icon, or opened with Open With → Ferma.
+        #[unsafe(method(application:openURLs:))]
+        fn application_openURLs(&self, _app: &NSApplication, urls: &NSArray<NSURL>) {
+            if let Some((path, folder)) = urls.iter().find_map(|u| file_of(&u)) {
+                app::from_finder(path, folder, false);
+            }
+        }
+
         /// FR-AG-9: the Dock menu lists what works or waits, in every window.
         #[unsafe(method_id(applicationDockMenu:))]
         fn applicationDockMenu(&self, _app: &NSApplication) -> Option<Retained<NSMenu>> {
@@ -582,4 +590,63 @@ fn system_quit() -> bool {
         )
     };
     attribute.is_some() || param.is_some()
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FermaServices"]
+    pub struct Services;
+
+    // SAFETY: NSObject already conforms to NSObjectProtocol; nothing is overridden.
+    unsafe impl NSObjectProtocol for Services {}
+
+    // SAFETY: the selectors and argument types are those of a services provider
+    // (`message:userData:error:`, Info.plist NSServices); they run on the main thread.
+    impl Services {
+        /// FR-WIN-8: Finder → New Ferma Tab Here.
+        #[unsafe(method(newTabHere:userData:error:))]
+        fn newTabHere(&self, pboard: &objc2_app_kit::NSPasteboard, _data: Option<&NSString>, _error: *mut *mut NSString) {
+            if let Some((path, folder)) = first_file(pboard) {
+                app::from_finder(path, folder, false);
+            }
+        }
+
+        /// FR-WIN-8: Finder → New Ferma Window Here.
+        #[unsafe(method(newWindowHere:userData:error:))]
+        fn newWindowHere(&self, pboard: &objc2_app_kit::NSPasteboard, _data: Option<&NSString>, _error: *mut *mut NSString) {
+            if let Some((path, folder)) = first_file(pboard) {
+                app::from_finder(path, folder, true);
+            }
+        }
+    }
+);
+
+impl Services {
+    pub fn new(mtm: MainThreadMarker) -> Retained<Services> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSObject's initializer.
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The first file of a services pasteboard (Finder sends file URLs), with whether its URL
+/// names a folder.
+fn first_file(pboard: &objc2_app_kit::NSPasteboard) -> Option<(std::path::PathBuf, bool)> {
+    let items = pboard.pasteboardItems()?;
+    // SAFETY: a standard pasteboard type constant.
+    let kind = unsafe { objc2_app_kit::NSPasteboardTypeFileURL };
+    let url = items.iter().find_map(|i| i.stringForType(kind))?;
+    let url = NSURL::URLWithString(&url)?;
+    file_of(&url)
+}
+
+/// A file URL's path and whether it names a folder (ends in "/"); None for any other URL.
+fn file_of(url: &NSURL) -> Option<(std::path::PathBuf, bool)> {
+    if !url.isFileURL() {
+        return None;
+    }
+    let path = url.path()?;
+    Some((std::path::PathBuf::from(path.to_string()), url.hasDirectoryPath()))
 }

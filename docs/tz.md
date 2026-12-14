@@ -113,6 +113,19 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     frame; a closed palette holds no layer and no picture and wakes nothing; after the first opening the window keeps
     Core Text's font caches (about 1 MB of live objects, measured in docs/architecture.md, 6.8). VoiceOver hears what
     opened and the chosen row at each change; with Reduce Motion the panel shows without animation.
+- **FR-WIN-8 (S).** Ferma from Finder.
+  - **Services.** "New Ferma Tab Here" and "New Ferma Window Here" in the context menu of Finder (Services, or at the
+    end of the menu when few services are on), for a folder, and for a file its folder; the first item chosen counts.
+    A tab opens in the window in front, or in a new window when none is shown; the window item opens a new window.
+    A shortcut for either is set in System Settings → Keyboard → Keyboard Shortcuts → Services.
+  - **The Dock icon.** A folder dropped on it, or opened with Open With → Ferma, opens a tab there the same way.
+    Ferma does not become the app that opens folders: Finder keeps them.
+  - The folder is looked at as for New Tab in Folder… (FR-WIN-7, FR-TAB-14); one that is gone says so. Nothing runs for
+    it while idle: no process of its own (a Finder Sync extension would be one), macOS starts Ferma when it is not
+    running. Then the windows Ferma keeps open as usual, and the tab comes beside them. The window that takes the tab
+    is the one in front on the screen; it comes forward (out of the Dock too). A package (an app, a bundle) counts as a
+    file. The services show once macOS has registered Ferma: from Applications, after its first start (else
+    `/System/Library/CoreServices/pbs -update`, or log out and in).
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from

@@ -391,6 +391,13 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     build_menu(mtm, &app);
     let delegate = view::AppDelegate::new(mtm);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+    // FR-WIN-8: the services of Finder's context menu (Info.plist NSServices). The provider
+    // lives as long as the app.
+    let services = view::Services::new(mtm);
+    // SAFETY: the provider is an NSObject with the selectors Info.plist names; it is kept
+    // for the life of the process below.
+    unsafe { app.setServicesProvider(Some(&services)) };
+    std::mem::forget(services);
     notify::setup();
     super::timing::mark("menu");
     app::with(|a| a.open_window());

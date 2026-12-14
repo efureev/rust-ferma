@@ -495,6 +495,71 @@ fn agent_program() -> String {
     "claude".into()
 }
 
+/// FR-WIN-8: Ferma from Finder (a service, the Dock icon): a tab in `path` in the window in
+/// front, brought forward, or a new window when none is shown or `window` asks for one.
+/// `folder`: the URL names a folder (Finder's end in "/"); one without the "/" is looked at.
+/// A file's folder counts, and a package's (an app, a project: what Finder shows as one item,
+/// `NSURLIsPackageKey`). The looks run off the main thread: Finder may name a network disk.
+pub fn from_finder(path: PathBuf, folder: bool, window: bool) {
+    let _ = std::thread::Builder::new().name("ferma-finder".into()).spawn(move || {
+        let parent = |p: PathBuf| p.parent().map(Path::to_path_buf).unwrap_or(p);
+        let folder = folder || path.is_dir();
+        // Packages have an extension (.app, .xcodeproj, .rtfd); a plain folder is not looked at.
+        let package = |p: &Path| {
+            p.extension().is_some() && {
+                let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy()));
+                // SAFETY: a key constant of Foundation.
+                let key = unsafe { objc2_foundation::NSURLIsPackageKey };
+                let keys = objc2_foundation::NSArray::from_slice(&[key]);
+                url.resourceValuesForKeys_error(&keys)
+                    .ok()
+                    .and_then(|v| v.objectForKey(key))
+                    .and_then(|v| v.downcast::<objc2_foundation::NSNumber>().ok())
+                    .is_some_and(|n| n.boolValue())
+            }
+        };
+        let dir = if folder && !package(&path) { path } else { parent(path) };
+        let dir = dir.to_string_lossy().into_owned();
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            later_global(move |apps| {
+                let Some(mtm) = MainThreadMarker::new() else { return };
+                let ns = NSApplication::sharedApplication(mtm);
+                // The window in front as the screen has them (Ferma is not active when a
+                // service asks: none is key).
+                let order = ns.orderedWindows();
+                let front = order.iter().find_map(|w| {
+                    apps.iter().flatten().position(|a| a.window_shown && a.window.as_deref().is_some_and(|x| x == &*w))
+                });
+                let front = front.and_then(|i| apps.iter_mut().flatten().nth(i));
+                match front {
+                    Some(a) if !window => {
+                        if let Some(w) = &a.window {
+                            if w.isMiniaturized() {
+                                w.deminiaturize(None);
+                            }
+                            w.makeKeyAndOrderFront(None);
+                        }
+                        bring_forward(&ns);
+                        a.open_in_folder(dir, crate::palette::Open::Tab);
+                    }
+                    _ => {
+                        bring_forward(&ns);
+                        open_window_in(dir);
+                    }
+                }
+            });
+        });
+    });
+}
+
+/// FR-WIN-8: Ferma in front when Finder asked for it. `activate()` alone is cooperative on
+/// macOS 14 and later (the app in front must yield, and Finder does not when it calls a
+/// service); the user asked for Ferma, so it comes forward as Terminal does.
+fn bring_forward(ns: &NSApplication) {
+    #[allow(deprecated)]
+    ns.activateIgnoringOtherApps(true);
+}
+
 /// FR-WIN-7: a new window whose first tab starts in `cwd` (New Tab in Folder… with Option).
 pub fn open_window_in(cwd: String) {
     open_window_with(0, false, cwd);
@@ -4061,7 +4126,7 @@ impl App {
 
     /// A tab, a window or Claude Code in `path`; fermad looks at the folder (FR-TAB-14) and
     /// says when it is gone.
-    fn open_in_folder(&mut self, path: String, how: crate::palette::Open) {
+    pub(crate) fn open_in_folder(&mut self, path: String, how: crate::palette::Open) {
         // First among the recent ones when it is there already; a new one waits for its tab.
         super::palette::folder_seen(&path, true);
         let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);

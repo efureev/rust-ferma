@@ -155,6 +155,58 @@ pub fn answer_sheet(wid: usize, first: bool) -> bool {
     true
 }
 
+/// FR-WIN-8: a Finder service of the app (`newTabHere` or `newWindowHere`) with `path` on its
+/// pasteboard, as macOS calls it; false when the app has no services provider.
+pub fn finder_service(message: &str, path: &std::path::Path) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(provider) = app.servicesProvider() else { return false };
+    let pb = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+    pb.clearContents();
+    let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    // SAFETY: a standard pasteboard type constant.
+    let kind = unsafe { objc2_app_kit::NSPasteboardTypeFileURL };
+    let Some(text) = url.absoluteString() else { return false };
+    pb.setString_forType(&text, kind);
+    let none: *mut *mut NSString = std::ptr::null_mut();
+    let data: Option<&NSString> = None;
+    // SAFETY: the provider's methods take a pasteboard, the user data and an error slot.
+    unsafe {
+        match message {
+            "newWindowHere" => {
+                let _: () = objc2::msg_send![&*provider, newWindowHere: &*pb, userData: data, error: none];
+            }
+            _ => {
+                let _: () = objc2::msg_send![&*provider, newTabHere: &*pb, userData: data, error: none];
+            }
+        }
+    }
+    // SAFETY: the pasteboard made above is let go: macOS drops its server copy.
+    let _: () = unsafe { objc2::msg_send![&*pb, releaseGlobally] };
+    true
+}
+
+/// Window `wid` in front of the app's other windows.
+pub fn order_front(wid: usize) {
+    if let Some((window, _)) = app::window_point(wid, 0.0, 0.0) {
+        window.orderFront(None);
+    }
+}
+
+/// FR-WIN-8: a folder dropped on the Dock icon, as macOS tells the app's delegate.
+pub fn open_with_ferma(path: &std::path::Path) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(delegate) = app.delegate() else { return false };
+    let url = objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let urls = NSArray::from_retained_slice(&[url]);
+    // SAFETY: application:openURLs: of NSApplicationDelegate.
+    unsafe {
+        let _: () = objc2::msg_send![&*delegate, application: &*app, openURLs: &*urls];
+    }
+    true
+}
+
 /// Save on the save sheet of window `wid`, with the name and folder it shows (a scenario's
 /// folder: FERMA_TEST_SAVE_DIR); false when there is no save sheet.
 pub fn save_sheet(wid: usize) -> bool {

@@ -336,6 +336,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "an_ended_command_runs_again", config: "", steps: an_ended_command_runs_again },
     Scenario { name: "other_tabs_close_after_a_question", config: "", steps: other_tabs_close_after_a_question },
     Scenario { name: "a_closed_tab_comes_back", config: "", steps: a_closed_tab_comes_back },
+    Scenario { name: "ferma_opens_where_finder_says", config: "", steps: ferma_opens_where_finder_says },
     Scenario {
         name: "the_last_output_goes_to_the_clipboard",
         config: "",
@@ -4067,6 +4068,71 @@ fn the_last_output_goes_to_the_clipboard() -> Vec<Step> {
         act("⇧⌘C there", || press("cmd+shift+c")),
         until("why not", || banner().is_some_and(|b| b.contains("Nothing copied"))),
         check("the clipboard as it was", || clipboard().as_deref() == Some("kept")),
+    ]
+}
+
+fn ferma_opens_where_finder_says() -> Vec<Step> {
+    // FR-WIN-8: the services of Finder's context menu and a folder dropped on the Dock icon: a
+    // tab in that folder (a file: its folder) in the window in front, a window for the window
+    // service.
+    fn home() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap())
+    }
+    let line_is = |name: &'static str| {
+        move || shown().first().is_some_and(|w| w.line.as_ref().is_some_and(|l| l.0.ends_with(name)))
+    };
+    vec![
+        until("the prompt", prompt),
+        act("a folder with a file", || {
+            std::fs::create_dir_all(home().join("from finder")).unwrap();
+            std::fs::create_dir_all(home().join("dropped")).unwrap();
+            std::fs::write(home().join("from finder/notes.txt"), "x").unwrap();
+            // Packages, as Finder shows them: an app and a project without Contents/.
+            std::fs::create_dir_all(home().join("from finder/Tool.app/Contents")).unwrap();
+            std::fs::create_dir_all(home().join("from finder/My.rtfd")).unwrap();
+        }),
+        act("New Ferma Tab Here on the folder", || {
+            assert!(ferma_app::platform::testing::finder_service("newTabHere", &home().join("from finder")));
+        }),
+        until("a tab there", move || tabs().len() == 2 && active() == tabs()[1] && line_is("from finder")()),
+        // A file: its folder. From another tab first, so that the line shows the new one's.
+        act("Cmd+1, then New Ferma Tab Here on a file in it", || {
+            app::later(|a| a.select_tab_number(1));
+            assert!(ferma_app::platform::testing::finder_service("newTabHere", &home().join("from finder/notes.txt")));
+        }),
+        until("a tab in its folder, in front", move || {
+            tabs().len() == 3 && active() == tabs()[2] && line_is("from finder")()
+        }),
+        // Review: a package is a file: its folder, not the inside.
+        act("New Ferma Tab Here on a package", || {
+            assert!(ferma_app::platform::testing::finder_service("newTabHere", &home().join("from finder/My.rtfd")));
+        }),
+        until("a tab in its folder, not in it", move || {
+            tabs().len() == 4 && active() == tabs()[3] && line_is("from finder")()
+        }),
+        act("a folder dropped on the Dock icon", || {
+            assert!(ferma_app::platform::testing::open_with_ferma(&home().join("dropped")));
+        }),
+        until("a tab there too", move || tabs().len() == 5 && line_is("dropped")()),
+        act("New Ferma Window Here", || {
+            assert!(ferma_app::platform::testing::finder_service("newWindowHere", &home().join("dropped")));
+        }),
+        until("a window there", || {
+            shown().len() == 2
+                && shown()
+                    .iter()
+                    .any(|w| w.tabs.len() == 1 && w.line.as_ref().is_some_and(|l| l.0.ends_with("dropped")))
+        }),
+        // Review: the tab goes to the window in front on the screen, not to the newest.
+        act("the first window in front again", || ferma_app::platform::testing::order_front(0)),
+        pause(300),
+        act("New Ferma Tab Here", || {
+            assert!(ferma_app::platform::testing::finder_service("newTabHere", &home().join("dropped")));
+        }),
+        until("into the first window", || {
+            app::seen().iter().find(|w| w.wid == 0).is_some_and(|w| w.tabs.len() == 6)
+                && app::seen().iter().any(|w| w.wid != 0 && w.tabs.len() == 1)
+        }),
     ]
 }
 

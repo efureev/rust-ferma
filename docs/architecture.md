@@ -507,6 +507,13 @@ with what it last read, as it does the settings file: a theme file added, edited
   the menu's unless `[keys]` gives that one away. An empty field shows the commands without a shortcut, the settings in
   one row and the tabs (those waiting first), the ones run last on top; a query keeps the commands whose name, detail
   or aliases hold every word, the whole query in the name first. 203 commands: 0.1 ms a query (release).
+- **Ferma from Finder** (FR-WIN-8): Info.plist declares two services (`NSServices`: `newTabHere`, `newWindowHere`,
+  any Finder item) and folders as a document type of rank Alternate (a drop on the Dock icon, Open With; Finder stays
+  the folders' app). `view::Services`, the app's services provider, and the delegate's `application:openURLs:` call
+  `app::from_finder`: the URL says whether the item is a folder (Finder's end in "/"; one without is looked at), a
+  package (`NSURLIsPackageKey`, only for a name with an extension) counts as a file; the looks run on a thread (a
+  network disk). Then the path of New Tab in Folder… opens a tab in the window in front on the screen
+  (`orderedWindows`) or a new window, and Ferma comes forward. No process of its own.
 - **New Tab in Folder…** (FR-WIN-7): a second step in the same panel (`Mode::Folders`; the commands wait in a stash
   for ⌫). It opens at once with home and Choose in Finder…; the folders of every window's tabs (gathered by
   `later_global`) and the recent ones are looked at on a thread (`ferma-folders`: only folders local all the way, by
