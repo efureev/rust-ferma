@@ -920,6 +920,25 @@ fn the_palette_finds_and_runs_without_a_terminal_frame() -> Vec<Step> {
         }),
         until("the palette gone", move || palette().is_none()),
         check("still two tabs", || tabs().len() == 2),
+        // A program reading the mouse shows each report it gets.
+        act("a program reading the mouse", || type_text("printf '\\033[?1002h'; cat -v\n")),
+        pause(500),
+        act("Cmd+/ again", || app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette))),
+        until("open", move || palette().is_some()),
+        act("press, drag, release in the terminal", || {
+            use objc2_app_kit::{NSEventModifierFlags as F, NSEventType as T};
+            let h = shown()[0].frame.1;
+            ferma_app::platform::testing::mouse(wid(), 30.0, h * 0.6, T::LeftMouseDown, 1, F::empty());
+            ferma_app::platform::testing::mouse(wid(), 400.0, h * 0.8, T::LeftMouseDragged, 1, F::empty());
+            ferma_app::platform::testing::mouse(wid(), 400.0, h * 0.8, T::LeftMouseUp, 1, F::empty());
+        }),
+        until("closed", move || palette().is_none()),
+        pause(400),
+        check("its drag and release reached no program", || !screen().iter().any(|l| l.contains("^[[M"))),
+        act("the program ends", || {
+            press("ctrl+c");
+            type_text("printf '\\033[?1002l'\n");
+        }),
         act("Commands… from the menu beside +", || {
             ferma_app::platform::overview::hold_menus();
             ferma_app::platform::overview::forget_menu();
