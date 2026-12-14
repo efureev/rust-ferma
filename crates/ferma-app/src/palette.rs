@@ -112,6 +112,27 @@ pub enum Open {
     Agent,
 }
 
+/// The shortcut of the commands as Cmd+P's footer names it ("⌘/"): only one with Cmd, since
+/// only those reach the commands with the panel open (others go into its field); empty when
+/// `[keys]` gives the commands none such.
+pub fn commands_hint(keys: &[(Shortcut, KeyAction)]) -> String {
+    shortcut_for(&KeyAction::CommandPalette, keys).filter(|s| s.cmd).map(|s| shortcut_text(&s)).unwrap_or_default()
+}
+
+/// The left of the panel's footer: the keys of the list shown. Over the tabs (Cmd+P) it also
+/// says how to get to the commands: `commands`, the shortcut of `command_palette` now ("⌘/"),
+/// empty when it has none.
+pub fn footer(mode: Mode, query_empty: bool, commands: &str) -> String {
+    match mode {
+        Mode::Commands if query_empty => "commands with a shortcut: type to find them".into(),
+        Mode::Sessions => "↑↓ select    ↵ go to    ⌫ back    esc close".into(),
+        Mode::Folders => "↵ tab    ⌥↵ window    ⌘↵ Claude Code    ⌫ back".into(),
+        Mode::Tabs if !commands.is_empty() => format!("↑↓ select    ↵ go to    {commands} commands    esc close"),
+        Mode::Tabs => "↑↓ select    ↵ go to    esc close".into(),
+        Mode::Commands => "↑↓ select    ⇥ complete    ↵ run    esc close".into(),
+    }
+}
+
 /// Folders a tab has been in, or chosen, kept at most: so many, and so many bytes of paths.
 pub const RECENT_FOLDERS: usize = 16;
 pub const RECENT_FOLDER_BYTES: usize = 4096;
@@ -1022,6 +1043,23 @@ mod tests {
         let c = cs.iter().find(|c| c.name == "Copy Last Command Output").unwrap();
         assert_eq!(c.shortcut, "⇧⌘C");
         assert_eq!(names(&cs, &rows(&cs, "last output", Mode::Commands, &[]))[0], "Copy Last Command Output");
+    }
+
+    #[test]
+    fn the_tabs_say_how_to_get_to_the_commands() {
+        // FR-WIN-7: Cmd+P's footer names the shortcut of the commands as [keys] has it now.
+        let now = commands_hint(&[]);
+        assert_eq!(now, "⌘/");
+        assert_eq!(footer(Mode::Tabs, true, &now), "↑↓ select    ↵ go to    ⌘/ commands    esc close");
+        let moved = [(Shortcut::parse("cmd+shift+p").unwrap(), KeyAction::CommandPalette)];
+        assert!(footer(Mode::Tabs, true, &commands_hint(&moved)).contains("⇧⌘P commands"));
+        // Review: a shortcut without Cmd goes into the field with the panel open: not named.
+        let alt = [(Shortcut::parse("alt+/").unwrap(), KeyAction::CommandPalette)];
+        assert_eq!(commands_hint(&alt), "");
+        let none = [(Shortcut::parse("cmd+/").unwrap(), KeyAction::Nothing)];
+        assert_eq!(commands_hint(&none), "", "cmd+/ bound to none");
+        assert_eq!(footer(Mode::Tabs, true, ""), "↑↓ select    ↵ go to    esc close", "no shortcut, no hint");
+        assert!(!footer(Mode::Commands, false, "⌘/").contains("commands"), "only over the tabs");
     }
 
     #[test]

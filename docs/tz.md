@@ -103,6 +103,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
       never has Ferma look at a network disk; such a folder is picked with Choose in Finder….
   - **Cmd+P** (`quick_open`) is the same panel opened at the search of the tabs of all windows: name, folder and
     status, those waiting for input on top. The palette opened by Cmd+/ finds tabs too, in a group after the commands.
+    The footer of the Cmd+P list says how to get to the commands: "⌘/ commands", with the shortcut `[keys]` gives
+    `command_palette` now; only one with Cmd (others go into the field while the panel is open), none when it has
+    none. VoiceOver hears it when the list opens.
   - **Other ways to open it.** With the mouse: the item Window → Commands… with Cmd+/ (Help's search finds it too),
     the first item of the "⌄" menu at "+" and the first item of the terminal's context menu. No button of its own: the
     tab bar is the title bar (ADR-0020) and its room is for tabs, and the session line can be turned off. The first

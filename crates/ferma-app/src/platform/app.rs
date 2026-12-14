@@ -4423,8 +4423,10 @@ impl App {
                 }
             })
             .unwrap_or_default();
+        let hint = crate::palette::commands_hint(&self.config.keys);
+        let tabs = if hint.is_empty() { "Go to tab".to_string() } else { format!("Go to tab, {hint} for commands") };
         let what = match p.model.mode {
-            crate::palette::Mode::Tabs => "Go to tab",
+            crate::palette::Mode::Tabs => tabs.as_str(),
             crate::palette::Mode::Sessions => "Session overview",
             crate::palette::Mode::Folders => {
                 "New tab in folder, Option Return for a window, Command Return for Claude Code"
@@ -4494,6 +4496,8 @@ impl App {
             .collect();
         let found = m.rows.iter().filter(|r| matches!(r, crate::palette::Row::Item { .. })).count();
         use crate::palette::Mode;
+        // FR-WIN-7: Cmd+P's footer names the way to the commands as [keys] has it now.
+        let commands_key = crate::palette::commands_hint(&self.config.keys);
         let spec = ferma_render::palette::PaletteSpec {
             query: m.query.clone(),
             marked: p.marked.clone(),
@@ -4506,12 +4510,7 @@ impl App {
             .into(),
             rows,
             nothing: format!("Nothing matches “{}”", m.query.trim()),
-            footer_left: match m.mode {
-                Mode::Commands if m.query.is_empty() => "commands with a shortcut: type to find them".into(),
-                Mode::Sessions => "↑↓ select    ↵ go to    ⌫ back    esc close".into(),
-                Mode::Folders => "↵ tab    ⌥↵ window    ⌘↵ Claude Code    ⌫ back".into(),
-                _ => "↑↓ select    ⇥ complete    ↵ run    esc close".into(),
-            },
+            footer_left: crate::palette::footer(m.mode, m.query.is_empty(), &commands_key),
             footer_right: match (m.mode, found) {
                 (Mode::Tabs, 1) => "1 tab".into(),
                 (Mode::Tabs, n) => format!("{n} tabs"),
