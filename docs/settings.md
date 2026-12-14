@@ -2,8 +2,8 @@
 
 **English** · [Русский](settings.ru.md)
 
-Ferma → Settings… (Cmd+,) groups the settings in panes (all but `updates.check`, which is in the file
-only): Appearance, Colors, Keyboard, Shell, History and
+Ferma → Settings… (Cmd+,) groups the settings in panes (all but a few that are in the file only; see the
+table "Settings items and file keys"): Appearance, Colors, Keyboard, Shell, History and
 Notifications (with the menu bar item). Changes apply without a restart and go to `~/.config/ferma/config.toml`, where only the changed
 lines are rewritten; comments stay. An edit of the file by hand applies when Ferma comes to the front.
 
@@ -48,6 +48,42 @@ idle_after = 5              # silence after which a session counts as idle
 [colors]
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
+
+## Settings items and file keys
+
+| Pane | Settings item | File key | Values |
+|---|---|---|---|
+| Appearance | Theme | `theme` | a theme from the list; Match System is `"system"` |
+| Appearance | Import Theme… | `theme` | the file is copied into `themes/` and becomes the theme (see Themes) |
+| Appearance | Font | `font` | |
+| Appearance | Size | `font_size` | 6–72 |
+| Appearance | Cursor: Blink while the window is focused | `cursor_blink` | `true`, `false` |
+| Appearance | Session line | `status_line` | `true`, `false` |
+| Colors | Text, Background, Cursor, Selection | `colors.foreground`, `colors.background`, `colors.cursor`, `colors.selection` | `"#rrggbb"` |
+| Colors | Normal colors 0–7, Bright colors 8–15 | `colors.color0` … `colors.color15` | `"#rrggbb"` |
+| Colors | Use Theme Colors | the `[colors]` section | removes all your own colours |
+| Keyboard | Option key acts as Meta | `option_as_meta` | Left Option is `"left"`, Right Option `"right"`, Both `"both"`, None `"none"` |
+| Shell | Command for new tabs | `command` | empty: the login shell |
+| Shell | New tabs open in | `new_tab_dir` | Same as Current Tab is `"current"`, Home Folder `"home"`, a folder its path |
+| Shell | New windows open in | `new_window_dir` | the same |
+| Shell | Editor for paths | `editor` | a command with `{file}`, `{line}`, `{column}` |
+| Shell | Closing a tab waits | `session.kill_grace` | seconds, 0.1–60 |
+| Shell | A tab is idle after | `session.idle_after` | seconds, 0.5–3600 |
+| Shell | Shell integration | `shell_integration` | `true`, `false` |
+| History | In memory | `history.hot_rows` | rows, 100–100,000 |
+| History | Compressed, per tab | `history.warm_mb` | MB |
+| History | Compressed, all tabs | `history.warm_total_mb` | MB |
+| History | Disk | `history.disk` | `true`, `false` |
+| History | On disk, per tab | `history.cold_mb` | MB |
+| History | On disk, all tabs | `history.cold_total_mb` | MB |
+| Notifications | Notifications | `notifications.enabled` | `true`, `false` |
+| Notifications | At most one per tab every | `notifications.min_interval` | seconds, 0–3600 |
+| Notifications | Bell: Play the alert sound | `bell_sound` | `true`, `false` |
+| Notifications | A program copies | `clipboard_notice` | Card when I did not ask is `"unexpected"`, Card every time `"always"`, Say nothing `"never"` |
+| Notifications | Menu bar | `menu_bar_icon` | `true`, `false` |
+| — | file only | `dark_theme`, `light_theme` | the themes Match System takes |
+| — | file only | `updates.check` | `true`, `false` |
+| — | file only | the `[keys]` section | your own shortcuts (see Shortcuts) |
 
 ## Themes
 
