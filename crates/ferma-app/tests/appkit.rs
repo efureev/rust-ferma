@@ -332,6 +332,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
     Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
     Scenario { name: "agent_hooks_go_in_after_a_yes", config: "", steps: agent_hooks_go_in_after_a_yes },
+    Scenario { name: "the_overview_samples_only_while_open", config: "", steps: the_overview_samples_only_while_open },
     Scenario {
         name: "a_muted_tab_flashes_without_a_sound",
         config: "bell_sound = true\n",
@@ -3754,6 +3755,120 @@ fn a_retry_takes_the_message_down_in_a_window_without_the_tab() -> Vec<Step> {
             c.send(&ferma_proto::Msg::RetryDisk).unwrap();
         }),
         until("no window keeps a message", move || banners().iter().all(Option::is_none)),
+    ]
+}
+
+fn the_overview_samples_only_while_open() -> Vec<Step> {
+    // FR-TAB-12: Session Overview lists every session with its processes, CPU and memory;
+    // the numbers come again every 2 s; Enter goes to the session; ⌫ in an empty field goes
+    // back to the commands; a closed overview samples nothing.
+    let overview = || shown().first().and_then(|w| w.overview.clone());
+    let palette = || shown().first().and_then(|w| w.palette.clone());
+    let samples = || shown().first().map_or(0, |w| w.overview_samples);
+    let open = || {
+        app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        app::later(|a| a.insert_text("session overview"));
+        app::later(|a| a.command("insertNewline:"));
+    };
+    // The busy tab's row: "name | detail | 97% · 3 MB".
+    let cpu = |row: &str| -> Option<u32> { row.rsplit(" | ").next()?.split('%').next()?.trim().parse().ok() };
+    let first = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let (f1, f2) = (first.clone(), first.clone());
+    let count = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let (c1, c2, c3, c4) = (count.clone(), count.clone(), count.clone(), count.clone());
+    let (c5, c6, c7) = (count.clone(), count.clone(), count.clone());
+    let (c8, c9) = (count.clone(), count.clone());
+    // A hidden window too.
+    let all_samples = || app::seen().first().map_or(0, |w| w.overview_samples);
+    vec![
+        until("the prompt", prompt),
+        act("a busy loop and a sleep in the first tab", || type_text("(while :; do :; done) & sleep 300 &\n")),
+        pause(300),
+        act("a second tab", move || {
+            f1.set(tabs()[0]);
+            app::later(|a| a.perform(ferma_config::KeyAction::NewTab));
+        }),
+        until("two tabs, the second in front", move || tabs().len() == 2 && active() == tabs()[1]),
+        act("Session Overview", open),
+        until("both sessions, with processes and memory", move || {
+            overview().is_some_and(|rows| {
+                rows.len() == 2
+                    && rows.iter().all(|r| r.contains(" process") && (r.ends_with(" MB") || r.ends_with(" KB")))
+            })
+        }),
+        check("the first tab has its shell, the loop and the sleep", move || {
+            overview().is_some_and(|rows| rows[0].contains(" processes") && !rows[0].contains(" · 1 process"))
+        }),
+        until("a second sample: the loop takes a core", move || {
+            overview().is_some_and(|rows| cpu(&rows[0]).is_some_and(|c| c >= 50))
+        }),
+        act("count the samples while open", move || c8.set(samples())),
+        pause(4500),
+        check("one sample every 2 s: one chain", move || (2..=3).contains(&(samples() - c9.get()))),
+        act("Enter on it", || app::later(|a| a.command("insertNewline:"))),
+        until("the first tab in front, the overview gone", move || active() == f2.get() && palette().is_none()),
+        act("count the samples", move || c3.set(samples())),
+        pause(4500),
+        check("no sample once it went to the session", move || samples() == c4.get()),
+        act("Session Overview again", open),
+        until("open", move || overview().is_some()),
+        // A hidden window samples nothing; shown again, it samples again.
+        act("the window hidden", move || {
+            app::later(|a| a.hide_window());
+        }),
+        pause(300),
+        act("count the samples", move || c5.set(all_samples())),
+        pause(4500),
+        check("no sample while hidden", move || all_samples() == c6.get()),
+        act("the window shown", || app::later(|a| a.show_window())),
+        until("samples again", move || all_samples() > c7.get()),
+        act("⌫ in the empty field", || app::later(|a| a.command("deleteBackward:"))),
+        until("the commands again", move || {
+            overview().is_none() && palette().is_some_and(|(_, _, rows)| rows.contains(&"Session Overview".to_string()))
+        }),
+        act("Esc", move || {
+            app::later(|a| a.command("cancelOperation:"));
+        }),
+        until("closed", move || palette().is_none()),
+        act("count the samples", move || c1.set(samples())),
+        pause(4500),
+        check("no sample once closed", move || samples() == c2.get()),
+        // Review: Cmd+P from the overview listed the tabs with the overview's numbers, frozen.
+        act("Session Overview, then Cmd+P", open),
+        until("the overview", move || {
+            overview().is_some_and(|rows| rows.iter().all(|r| r.contains(" MB") || r.contains(" KB")))
+        }),
+        act("Cmd+P", || app::later(|a| a.perform(ferma_config::KeyAction::QuickOpen))),
+        until("the tabs, without numbers", move || {
+            overview().is_none()
+                && shown().first().and_then(|w| w.palette_lines.clone()).is_some_and(|rows| {
+                    rows.len() == 2 && rows.iter().all(|r| r.ends_with(" | ") && !r.contains("process"))
+                })
+        }),
+        act("Esc", || app::later(|a| a.command("cancelOperation:"))),
+        until("closed again", move || palette().is_none()),
+        // The sessions of a hidden window are in the overview too.
+        act("a third tab", || app::later(|a| a.new_tab())),
+        until("three tabs", || tabs().len() == 3),
+        act("into a window of its own", || app::later(|a| a.move_tab_to_new_window())),
+        until("two windows", || shown().len() == 2),
+        act("that window hidden", || {
+            let w = shown().iter().find(|w| w.tabs.len() == 1).map(|w| w.wid).unwrap();
+            app::with_window(w, |a| a.hide_window());
+        }),
+        until("one shown", || shown().len() == 1),
+        act("Session Overview in the shown one", || {
+            let w = wid();
+            app::later_window(w, |a| a.perform(ferma_config::KeyAction::CommandPalette));
+            app::later_window(w, |a| a.insert_text("session overview"));
+            app::later_window(w, |a| a.command("insertNewline:"));
+        }),
+        until("all three sessions", move || overview().is_some_and(|rows| rows.len() == 3)),
+        act("Esc", || {
+            let w = wid();
+            app::later_window(w, |a| a.command("cancelOperation:"));
+        }),
+        act("the loop ends", || type_text("kill %1 %2\n")),
     ]
 }
 

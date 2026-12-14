@@ -705,6 +705,126 @@ pub fn self_start_time() -> Option<std::time::SystemTime> {
     Some(std::time::UNIX_EPOCH + since)
 }
 
+/// What a session's process tree uses (FR-SES-8): CPU time of its processes so far, their
+/// physical footprint now and how many there are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TreeUsage {
+    pub cpu_ns: u64,
+    pub footprint: u64,
+    pub procs: u32,
+}
+
+/// Every process with its parent (macOS `proc_listallpids` and `proc_pidinfo`); one that
+/// ended in between is left out.
+fn all_parents() -> Vec<(i32, i32)> {
+    // SAFETY: with a null buffer proc_listallpids counts the processes; then it writes at most
+    // the given number of bytes of pids. proc_bsdshortinfo is plain data, written at most
+    // its size.
+    unsafe {
+        let n = libc::proc_listallpids(std::ptr::null_mut(), 0);
+        if n <= 0 {
+            return Vec::new();
+        }
+        // Room for processes started since the count.
+        let mut pids = vec![0i32; n as usize + 64];
+        let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
+        let got = libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes);
+        if got <= 0 {
+            return Vec::new();
+        }
+        pids.truncate((got as usize).min(pids.len()));
+        let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+        pids.into_iter()
+            .filter(|&pid| pid > 0)
+            .filter_map(|pid| {
+                let mut info: libc::proc_bsdshortinfo = std::mem::zeroed();
+                let p = (&mut info as *mut libc::proc_bsdshortinfo).cast();
+                // Argument 1: a zombie too (with 0 it is refused), so a child that ended and is
+                // not yet reaped is still counted, by itself, until its time goes to its parent.
+                (libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 1, p, size) == size)
+                    .then_some((pid, info.pbsi_ppid as i32))
+            })
+            .collect()
+    }
+}
+
+/// CPU time (user and system, in nanoseconds) of process `pid` and of the children it has
+/// reaped, and its physical footprint. A child that ended is counted in its parent from then
+/// on, so the time of a tree does not fall when one of its processes ends, and short ones
+/// between two samples are counted too; a living child is counted once, by itself.
+fn usage_of(pid: i32, numer: u64, denom: u64) -> Option<(u64, u64)> {
+    // SAFETY: rusage_info_v2 is plain data; proc_pid_rusage writes at most its size.
+    unsafe {
+        let mut info: libc::rusage_info_v2 = std::mem::zeroed();
+        let p = (&mut info as *mut libc::rusage_info_v2).cast::<libc::rusage_info_t>();
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, p) != 0 {
+            return None;
+        }
+        // The times are in Mach ticks (on Apple silicon not nanoseconds).
+        let ticks = u128::from(info.ri_user_time)
+            + u128::from(info.ri_system_time)
+            + u128::from(info.ri_child_user_time)
+            + u128::from(info.ri_child_system_time);
+        Some(((ticks * u128::from(numer) / u128::from(denom.max(1))) as u64, info.ri_phys_footprint))
+    }
+}
+
+/// `mach_timebase_info_data_t`: Mach ticks to nanoseconds (libc's is deprecated for the
+/// mach2 crate, which is not needed for one call).
+#[repr(C)]
+struct Timebase {
+    numer: u32,
+    denom: u32,
+}
+
+unsafe extern "C" {
+    fn mach_timebase_info(info: *mut Timebase) -> libc::c_int;
+}
+
+/// FR-SES-8: what the process tree of each of `roots` (a session's shell) uses, in their
+/// order: one walk of the process list for all of them. A root that ended counts nothing.
+/// Children are found by parent; a process handed to launchd (a daemon) is not counted.
+pub fn tree_usage(roots: &[i32]) -> Vec<TreeUsage> {
+    let mut parents = all_parents();
+    parents.sort_unstable_by_key(|&(_, ppid)| ppid);
+    let children = |pid: i32| {
+        let from = parents.partition_point(|&(_, pp)| pp < pid);
+        parents[from..].iter().take_while(move |&&(_, pp)| pp == pid).map(|&(c, _)| c)
+    };
+    let mut base = Timebase { numer: 1, denom: 1 };
+    // SAFETY: mach_timebase_info fills the struct it is given, which has its C layout.
+    unsafe { mach_timebase_info(&mut base) };
+    let (numer, denom) = (u64::from(base.numer), u64::from(base.denom));
+    let mut stack = Vec::new();
+    roots
+        .iter()
+        .map(|&root| {
+            let mut u = TreeUsage::default();
+            if root <= 0 {
+                return u;
+            }
+            stack.clear();
+            stack.push(root);
+            // Bounded: a pid is visited once, and a cycle cannot be in a process tree; the cap
+            // only guards a list that changed while being read.
+            let mut left = parents.len() + 1;
+            while let Some(pid) = stack.pop() {
+                if left == 0 {
+                    break;
+                }
+                left -= 1;
+                if let Some((cpu, bytes)) = usage_of(pid, numer, denom) {
+                    u.cpu_ns += cpu;
+                    u.footprint += bytes;
+                    u.procs += 1;
+                }
+                stack.extend(children(pid).filter(|&c| c != pid));
+            }
+            u
+        })
+        .collect()
+}
+
 /// Physical footprint of this process in bytes, as Activity Monitor shows it
 /// (`ri_phys_footprint` of proc_pid_rusage).
 pub fn self_footprint() -> u64 {
@@ -718,6 +838,67 @@ pub fn self_footprint() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tree_is_counted_with_its_children() {
+        // FR-SES-8: the shell and what it started; CPU time grows while a child works.
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30 & sleep 30 & i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; wait"])
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let first = tree_usage(&[pid, -1, 999_999])[0];
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let all = tree_usage(&[pid, -1, 999_999]);
+        let _ = child.kill();
+        let _ = std::process::Command::new("pkill").args(["-P", &pid.to_string()]).status();
+        let _ = child.wait();
+        assert_eq!(all.len(), 3);
+        assert!(all[0].procs >= 3, "the shell and two sleeps: {:?}", all[0]);
+        assert!(all[0].footprint > 0);
+        assert!(all[0].cpu_ns > first.cpu_ns, "the loop works: {first:?} then {:?}", all[0]);
+        // Review: a child that ended stays counted (in its parent): the tree's time never
+        // falls, also when the busy child ends and a sleep takes its place.
+        let mut sh = std::process::Command::new("/bin/sh")
+            .args(["-c", "sh -c 'i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done'; sleep 30"])
+            .spawn()
+            .unwrap();
+        let sh_pid = sh.id() as i32;
+        let mut times = Vec::new();
+        let mut still = 0;
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let t = tree_usage(&[sh_pid])[0].cpu_ns;
+            still = if times.last() == Some(&t) { still + 1 } else { 0 };
+            times.push(t);
+            if still >= 6 && t > 100_000_000 {
+                break;
+            }
+        }
+        let _ = std::process::Command::new("pkill").args(["-P", &sh_pid.to_string()]).status();
+        let _ = sh.kill();
+        let _ = sh.wait();
+        assert!(times.windows(2).all(|w| w[1] >= w[0]), "never falls: {times:?}");
+        assert!(still >= 6 && times.last().is_some_and(|&t| t > 100_000_000), "the loop ended counted: {times:?}");
+        // Review: a parent that reaps late: the ended child, a zombie meanwhile, still counts.
+        let mut late = std::process::Command::new("/usr/bin/perl")
+            .args(["-e", "if (!fork) { my $i = 0; $i++ while $i < 20_000_000; exit } sleep 3; wait; sleep 30"])
+            .spawn()
+            .unwrap();
+        let late_pid = late.id() as i32;
+        let mut times = Vec::new();
+        for _ in 0..70 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            times.push(tree_usage(&[late_pid])[0].cpu_ns);
+        }
+        let _ = late.kill();
+        let _ = late.wait();
+        assert!(times.windows(2).all(|w| w[1] >= w[0]), "never falls while the child is a zombie: {times:?}");
+        assert!(times.last().is_some_and(|&t| t > 100_000_000), "{times:?}");
+        assert_eq!(all[1], TreeUsage::default());
+        assert_eq!(all[2], TreeUsage::default());
+    }
+
     #[test]
     fn a_local_path_never_reaches_net_however_it_is_spelled() {
         // Security review: /net/<host> named straight, in another case, through .. or a

@@ -77,8 +77,9 @@ Platform crates (`objc2-*`, `rustix`) do not get into `ferma-core`, `ferma-histo
 | Search (FR-HIS-6) | One per open search of a window: reads the history from the newest rows, hands matches over in batches (ADR-0017) | Lives from `Search` to its end or the next query; wakes the loop via `mio::Waker` at most every 50 ms |
 
 `fermad` has no other threads (a search thread exists only while a window searches). The memory pressure handler is called by libdispatch on its own thread: it only
-sets a flag and wakes the loop via `Waker` (section 4.6). Process resource accounting (FR-SES-8) runs on the
-I/O thread by deadline and only while the overview panel is visible.
+sets a flag and wakes the loop via `Waker` (section 4.6). Process resource accounting (FR-SES-8) is not
+`fermad`'s: the window samples the process trees itself (below, 6.8), so a walk of the process list never holds up
+output.
 
 ### 4.2 Loop iteration
 
@@ -492,11 +493,18 @@ with what it last read, as it does the settings file: a theme file added, edited
 ### 6.8 Command palette (FR-WIN-7)
 
 - **Model** (`palette.rs`, plain functions): the commands are the `[keys]` actions with the names of their menu items,
-  a few commands of their own (New Claude Code Tab Here, Rename Tab, Mute Tab or Unmute Tab, the folder in Finder, its
+  a few commands of their own (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, the folder in Finder, its
   path, the folder in the editor, the panes of Settings) and the tabs of every window. An action's shortcut is the one `[keys]` binds to it, else
   the menu's unless `[keys]` gives that one away. An empty field shows the commands without a shortcut, the settings in
   one row and the tabs (those waiting first), the ones run last on top; a query keeps the commands whose name, detail
   or aliases hold every word, the whole query in the name first. 203 commands: 0.1 ms a query (release).
+- **Session Overview** (FR-TAB-12, FR-SES-8): the same panel lists every session of every window, with how long it
+  has run and, at the right, the CPU and memory of its process tree. `ferma_pty::tree_usage` walks the process list
+  once for all sessions (`proc_listallpids`, the parent of each, `proc_pid_rusage` of the tree: own and reaped
+  children's CPU time, phys footprint; 2.0 ms a walk of 987 processes, release, measured 2026-12-14) on a short-lived thread; the answer comes back
+  to the main thread, which only fills the rows. A chain of samples every 2 s, named by a generation, runs only while
+  the overview is open and the window seen; leaving the overview, hiding or covering the window ends it, seeing it
+  again starts a new one. CPU is the difference of two samples over the time between them.
 - **Picture** (`ferma_render::palette`): drawn whole with Core Graphics and Core Text, as the notices, on a serial
   dispatch queue of its own, into an IOSurface: Core Animation shows a surface as it is, while a CGImage on a layer is
   copied, and malloc kept those copies after the palette closed (11.7 MB). The layer casts the shadow from its path.

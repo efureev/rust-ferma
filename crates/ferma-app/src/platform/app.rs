@@ -164,6 +164,12 @@ pub struct Seen {
     pub palette: Option<(String, Option<String>, Vec<String>)>,
     /// A sheet (an alert) is on the window.
     pub sheet: bool,
+    /// FR-TAB-12: the overview's rows ("name | detail | right"), while it is open, and how
+    /// many samples it has taken in this window.
+    pub overview: Option<Vec<String>>,
+    pub overview_samples: u64,
+    /// The open palette's rows in the same form, in any list.
+    pub palette_lines: Option<Vec<String>>,
     pub found: Vec<(usize, usize, usize, bool)>,
 }
 
@@ -288,6 +294,9 @@ pub fn seen() -> Vec<Seen> {
                     find: a.find.as_ref().map(|f| (f.text.clone(), f.label.clone(), f.focused)),
                     palette: a.palette_seen(),
                     sheet: a.window.as_ref().is_some_and(|w| w.attachedSheet().is_some()),
+                    overview: a.overview_seen(),
+                    overview_samples: a.overview_samples,
+                    palette_lines: a.palette_lines(),
                     found: a.find_spans.iter().map(|s| (s.y, s.from, s.to, s.current)).collect(),
                 }
             })
@@ -1081,6 +1090,11 @@ pub struct App {
     palette: Option<super::palette::Shown>,
     /// The wheel over the palette, gathered into steps of a row.
     palette_wheel: f64,
+    /// FR-TAB-12: the overview's sampling: its generation (a new one ends the old chain), the
+    /// last CPU time of each session's tree and when, and the samples taken (for the tests).
+    overview_gen: u64,
+    overview_prev: HashMap<u32, (u64, Instant)>,
+    overview_samples: u64,
     /// A press the palette took (on it, or outside to close it): its drag and release are
     /// its too, not the terminal's (a selection, a program reading the mouse).
     palette_press: bool,
@@ -1236,6 +1250,9 @@ impl App {
             renaming: None,
             palette: None,
             palette_wheel: 0.0,
+            overview_gen: 0,
+            overview_prev: HashMap::new(),
+            overview_samples: 0,
             palette_press: false,
             find: None,
             find_spans: Vec::new(),
@@ -3363,6 +3380,8 @@ impl App {
                 title: t.title.clone(),
                 cwd: t.cwd.clone(),
                 status: t.status,
+                pid: t.pid,
+                started_unix: t.started_unix,
             })
             .collect()
     }
@@ -3824,7 +3843,11 @@ impl App {
             if p.model.mode == mode {
                 self.palette_close();
             } else {
+                // The tab rows again, the way this list shows them (the overview's had numbers).
+                let tabs = p.model.tabs().to_vec();
                 p.model = crate::palette::Palette::new(mode, p.model.commands.clone(), super::palette::recent());
+                p.model.set_tabs(&tabs);
+                self.overview_gen += 1;
                 self.palette_draw();
                 self.palette_say(true);
             }
@@ -3847,6 +3870,7 @@ impl App {
     }
 
     fn palette_items(tabs: Vec<super::overview::Item>) -> Vec<crate::palette::TabItem> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         tabs.into_iter()
             .map(|t| crate::palette::TabItem {
                 session: t.session,
@@ -3854,8 +3878,140 @@ impl App {
                 folder: super::overview::folder(&t.cwd),
                 status: super::overview::status_word(t.status).to_string(),
                 waiting: t.status == Status::Waiting,
+                age: (t.started_unix > 0).then(|| now.saturating_sub(t.started_unix)),
+                usage: None,
             })
             .collect()
+    }
+
+    /// FR-TAB-12: Session Overview: the palette lists every session, and samples what their
+    /// process trees use now and every 2 s after, while it is open and the window seen.
+    fn overview_open(&mut self) {
+        let Some(p) = self.palette.as_mut() else { return };
+        p.model.open_sessions();
+        self.overview_prev.clear();
+        self.overview_restart();
+        self.palette_draw();
+        self.palette_say(true);
+    }
+
+    /// The overview is open in this window, and sampling `generation` is its chain.
+    fn overview_live(&self, generation: u64) -> bool {
+        self.overview_gen == generation
+            && self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Sessions)
+    }
+
+    /// A new chain of samples, the one before ends; none while the window is not seen.
+    fn overview_restart(&mut self) {
+        self.overview_gen += 1;
+        // CPU over the last interval, not over the time the window was not seen.
+        self.overview_prev.clear();
+        if self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Sessions)
+            && self.visible
+            && self.window_shown
+        {
+            self.overview_tick(self.overview_gen);
+        }
+    }
+
+    /// The sessions of every window (gathered outside this window's borrow), sampled on a
+    /// thread of their own; the answer comes to `overview_sampled`.
+    fn overview_tick(&mut self, generation: u64) {
+        let wid = self.wid;
+        later_global(move |apps| {
+            let items: Vec<super::overview::Item> =
+                apps.iter().flatten().filter(|a| a.connected || a.reconnecting).flat_map(|a| a.items()).collect();
+            let Some(a) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
+            if !a.overview_live(generation) {
+                return;
+            }
+            // An ended session's pid may be another process's by now.
+            let pids: Vec<i32> = items.iter().map(|i| if i.status == Status::Exited { 0 } else { i.pid }).collect();
+            let spawned = std::thread::Builder::new().name("ferma-overview".into()).spawn(move || {
+                let usage = ferma_pty::tree_usage(&pids);
+                let at = Instant::now();
+                dispatch2::DispatchQueue::main()
+                    .exec_async(move || later_window(wid, move |a| a.overview_sampled(generation, items, usage, at)));
+            });
+            if spawned.is_err() {
+                a.overview_gen += 1;
+            }
+        });
+    }
+
+    fn overview_sampled(
+        &mut self,
+        generation: u64,
+        items: Vec<super::overview::Item>,
+        usage: Vec<ferma_pty::TreeUsage>,
+        at: Instant,
+    ) {
+        if !self.overview_live(generation) {
+            return;
+        }
+        self.overview_samples += 1;
+        let mut prev = HashMap::with_capacity(items.len());
+        let ids: Vec<u32> = items.iter().map(|i| i.session).collect();
+        let mut list = Self::palette_items(items);
+        // A process read between its parent and its reaping can make one interval look larger
+        // than the machine; no tree uses more than every core.
+        let cores = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
+        for ((t, u), id) in list.iter_mut().zip(&usage).zip(&ids) {
+            if u.procs == 0 {
+                continue;
+            }
+            let cpu = self.overview_prev.get(id).and_then(|&(ns, when)| {
+                let wall = at.checked_duration_since(when)?.as_nanos() as f64;
+                (wall > 0.0).then(|| (u.cpu_ns.saturating_sub(ns) as f64 / wall).min(cores))
+            });
+            prev.insert(*id, (u.cpu_ns, at));
+            t.usage = Some(crate::palette::Usage { cpu, bytes: u.footprint, procs: u.procs });
+        }
+        self.overview_prev = prev;
+        let Some(p) = self.palette.as_mut() else { return };
+        let was = p.model.selected().map(|c| c.act.clone());
+        p.model.set_tabs(&list);
+        let now = p.model.selected().map(|c| c.act.clone());
+        self.palette_draw();
+        // The chosen session ended: VoiceOver says which is chosen now.
+        if now != was {
+            self.palette_say(false);
+        }
+        let wid = self.wid;
+        if let Ok(t) = dispatch2::DispatchTime::try_from(OVERVIEW_EVERY) {
+            let _ = dispatch2::DispatchQueue::main().after(t, move || {
+                later_window(wid, move |a| {
+                    // A window covered or hidden stops; seen again, it starts a new chain.
+                    if a.overview_live(generation) && a.visible && a.window_shown {
+                        a.overview_tick(generation);
+                    }
+                })
+            });
+        }
+    }
+
+    /// FERMA_DEBUG and the tests: the overview's rows, while it is open.
+    pub fn overview_seen(&self) -> Option<Vec<String>> {
+        self.palette.as_ref().filter(|p| p.model.mode == crate::palette::Mode::Sessions)?;
+        self.palette_lines()
+    }
+
+    /// The open palette's rows as "name | detail | right", in any list.
+    pub fn palette_lines(&self) -> Option<Vec<String>> {
+        let p = self.palette.as_ref()?;
+        Some(
+            p.model
+                .rows
+                .iter()
+                .filter_map(|r| match r {
+                    crate::palette::Row::Item { index, .. } => {
+                        let c = &p.model.commands[*index];
+                        Some(format!("{} | {} | {}", c.name, c.detail, c.shortcut))
+                    }
+                    crate::palette::Row::Header(_) => None,
+                })
+                .collect(),
+        )
     }
 
     /// The tabs of every window, into the open palette.
@@ -3894,7 +4050,8 @@ impl App {
             editor,
             tabs: Self::palette_items(tabs),
         };
-        let model = crate::palette::Palette::new(mode, crate::palette::commands(&ctx), super::palette::recent());
+        let mut model = crate::palette::Palette::new(mode, crate::palette::commands(&ctx), super::palette::recent());
+        model.set_tabs(&ctx.tabs);
         let parent: Retained<objc2_quartz_core::CALayer> = Retained::into_super(layer);
         self.marked.clear();
         self.palette = Some(super::palette::Shown::new(model, &parent));
@@ -3905,8 +4062,23 @@ impl App {
     /// VoiceOver: the chosen row (and, on opening, what the palette is).
     fn palette_say(&self, opened: bool) {
         let Some(p) = self.palette.as_ref() else { return };
-        let row = p.model.selected().map(|c| format!("{} {}", c.name, c.shortcut)).unwrap_or_default();
-        let what = if p.model.mode == crate::palette::Mode::Tabs { "Go to tab" } else { "Commands" };
+        let sessions = p.model.mode == crate::palette::Mode::Sessions;
+        let row = p
+            .model
+            .selected()
+            .map(|c| {
+                if sessions {
+                    format!("{}, {}, {}", c.name, c.detail, c.shortcut)
+                } else {
+                    format!("{} {}", c.name, c.shortcut)
+                }
+            })
+            .unwrap_or_default();
+        let what = match p.model.mode {
+            crate::palette::Mode::Tabs => "Go to tab",
+            crate::palette::Mode::Sessions => "Session overview",
+            crate::palette::Mode::Commands => "Commands",
+        };
         let said = if opened { format!("{what}, {row}") } else { row };
         super::palette::announce(said.trim());
     }
@@ -3969,23 +4141,30 @@ impl App {
             })
             .collect();
         let found = m.rows.iter().filter(|r| matches!(r, crate::palette::Row::Item { .. })).count();
-        let tabs = m.mode == crate::palette::Mode::Tabs;
+        use crate::palette::Mode;
         let spec = ferma_render::palette::PaletteSpec {
             query: m.query.clone(),
             marked: p.marked.clone(),
-            placeholder: if tabs { "Go to tab…" } else { "Type a command or a tab…" }.into(),
+            placeholder: match m.mode {
+                Mode::Tabs => "Go to tab…",
+                Mode::Sessions => "Find a session…",
+                Mode::Commands => "Type a command or a tab…",
+            }
+            .into(),
             rows,
             nothing: format!("Nothing matches “{}”", m.query.trim()),
-            footer_left: if m.query.is_empty() && !tabs {
-                "commands with a shortcut: type to find them".into()
-            } else {
-                "↑↓ select    ⇥ complete    ↵ run    esc close".into()
+            footer_left: match m.mode {
+                Mode::Commands if m.query.is_empty() => "commands with a shortcut: type to find them".into(),
+                Mode::Sessions => "↑↓ select    ↵ go to    ⌫ back    esc close".into(),
+                _ => "↑↓ select    ⇥ complete    ↵ run    esc close".into(),
             },
-            footer_right: match (tabs, found) {
-                (true, 1) => "1 tab".into(),
-                (true, n) => format!("{n} tabs"),
-                (false, 1) => "1 result".into(),
-                (false, n) => format!("{n} results"),
+            footer_right: match (m.mode, found) {
+                (Mode::Tabs, 1) => "1 tab".into(),
+                (Mode::Tabs, n) => format!("{n} tabs"),
+                (Mode::Sessions, 1) => "1 session · CPU · memory".into(),
+                (Mode::Sessions, n) => format!("{n} sessions · CPU · memory"),
+                (Mode::Commands, 1) => "1 result".into(),
+                (Mode::Commands, n) => format!("{n} results"),
             },
             dark,
             card,
@@ -4074,7 +4253,16 @@ impl App {
 
     /// Backspace takes a character; with Option, the last word.
     fn palette_backspace(&mut self, word: bool) {
-        let Some(p) = self.palette.as_ref() else { return };
+        let Some(p) = self.palette.as_mut() else { return };
+        // FR-TAB-12: ⌫ in an empty field of the overview goes back to the commands.
+        if p.model.query.is_empty() {
+            if p.model.go_back() {
+                self.overview_gen += 1;
+                self.palette_draw();
+                self.palette_say(true);
+            }
+            return;
+        }
         let mut q = p.model.query.clone();
         if word {
             let t = q.trim_end_matches(' ').len();
@@ -4124,6 +4312,10 @@ impl App {
         if !keyed {
             super::palette::ran(&act);
         }
+        if act == Act::SessionOverview {
+            self.overview_open();
+            return;
+        }
         self.palette_close();
         match act {
             Act::Key(a) => self.perform(a),
@@ -4159,7 +4351,7 @@ impl App {
             Act::OpenFolderInEditor => self.open_line_folder_in_editor(),
             Act::SettingsPane(i) => later_settings(move |a| a.show_settings(Some(i))),
             Act::Tab(id) => focus_anywhere(id),
-            Act::SettingsPanes => {}
+            Act::SettingsPanes | Act::SessionOverview => {}
         }
     }
 
@@ -4393,6 +4585,10 @@ impl App {
 
     /// The window can be seen again: a copy's card that waited for it gets its whole time now.
     fn seen_again(&mut self) {
+        // FR-TAB-12: an open overview samples again, a new chain (the old one stopped).
+        if self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Sessions) {
+            self.overview_restart();
+        }
         if let Some(b) = self.notices.unseen.take()
             && self.banners.shown() == Some(&b)
             && let Some(after) = b.kind.lasts()
@@ -5840,6 +6036,9 @@ fn with_no_animation(f: impl FnOnce()) {
 /// a rest makes a drawable again (about 1 ms more); pauses in typing are mostly
 /// shorter than this.
 const REST_AFTER: Duration = Duration::from_secs(5);
+
+/// FR-TAB-12: how often the open overview samples the sessions' processes.
+const OVERVIEW_EVERY: Duration = Duration::from_secs(2);
 
 fn schedule_rest(wid: usize, after: Duration) {
     if let Ok(t) = dispatch2::DispatchTime::try_from(after) {

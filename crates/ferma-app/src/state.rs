@@ -141,6 +141,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     muted: t.muted,
                     pid: t.pid,
                     cwd: t.cwd.to_string(),
+                    started_unix: t.started_unix,
                     branch: t.branch.to_string(),
                     running: t.running_ms.map(|ms| {
                         let now = std::time::Instant::now();

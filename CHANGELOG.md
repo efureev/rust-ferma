@@ -17,6 +17,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - **Install Agent Hooks…** (FR-AG-3): in the palette, or `fermactl hooks install` — Ferma's hooks go into
   `~/.claude/settings.json` after showing what is added, so agent tabs show working, waiting and done. Your own hooks,
   keys and values stay as they are; a second run changes nothing; `fermactl hooks uninstall` takes only Ferma's out.
+- **Session Overview** (FR-TAB-12): in the palette, every session of every window, hidden ones too — folder, status,
+  how long it has run, its processes, and the CPU and memory of its process tree, updated every 2 s while it is open.
+  Enter goes to the session; Backspace in the empty field goes back to the commands. A closed overview costs nothing.
 
 ## [0.1.20] — 2026-12-14
 

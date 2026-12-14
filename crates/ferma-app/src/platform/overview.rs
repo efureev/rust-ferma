@@ -27,6 +27,9 @@ pub struct Item {
     pub title: String,
     pub cwd: String,
     pub status: Status,
+    /// The session's shell and when it started (Unix seconds): the overview (FR-TAB-12).
+    pub pid: i32,
+    pub started_unix: u64,
 }
 
 define_class!(

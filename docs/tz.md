@@ -124,6 +124,16 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   list or `fermactl focus`.
 - **FR-TAB-11 (S).** Splitting a tab into panes.
 - **FR-TAB-12 (S).** Session overview panel: status, folder, duration, CPU and memory of the process tree.
+  - **Session Overview** in the palette (FR-WIN-7) opens, in the same panel, every session of every window, hidden
+    ones too. A row: the title; the folder, status, how long the session has run and its number of processes; at the
+    right, the CPU and memory of the process tree (the shell and all its descendants, FR-SES-8). Sessions waiting for
+    input on top. Typing filters, Enter goes to the session, ⌫ in an empty field goes back to the commands, Esc
+    closes.
+  - CPU is the share of one core over the last interval (100% is a whole core); before the second sample, "…".
+    Memory is the physical footprint, as Activity Monitor shows it.
+  - The numbers update every 2 s, only while the overview is open and the window is on screen and not covered; the
+    chosen row stays chosen across updates. Sampling runs on a background thread of the window, one walk of the process
+    list for all sessions; neither `fermad` nor the main thread computes anything. A closed overview does nothing.
 - **FR-TAB-13 (S).** Sessions of hidden windows (kept in the background) are told at the right end of the tab bar of a
   shown window: their number, how many wait for input and the mark of the most urgent. A click lists them; Open Here
   brings one into this window, Show Background Windows shows the hidden windows. The chip is a layer of its own: a
@@ -172,7 +182,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   (FR-WIN-3), and after the client crashes.
 - **FR-SES-7 (M).** `fermad` is started by the client or `fermactl` on first access and exits on its own
   when there are neither sessions nor connected clients left.
-- **FR-SES-8 (S).** Resource accounting for the session's process tree: CPU, memory, number of processes.
+- **FR-SES-8 (S).** Resource accounting for the session's process tree: CPU, memory, number of processes. The window
+  computes it when the session overview asks (FR-TAB-12); descendants are found by parent process, and a process
+  handed to launchd is not counted. CPU time is that of living processes and of children that ended (their time goes
+  to the parent); never more than every core. Processes of another user (`sudo`) the system does not show; they are not counted. An ended session
+  shows no numbers.
 - **FR-SES-9 (S).** Per-session limits: `setrlimit` at startup, lowered priority and quality of service class
   (QoS) for background sessions.
 - **FR-SES-10 (C).** Updating `fermad` without stopping sessions: handing PTY descriptors and state over to the new
