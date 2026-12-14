@@ -1072,6 +1072,9 @@ pub struct App {
     palette: Option<super::palette::Shown>,
     /// The wheel over the palette, gathered into steps of a row.
     palette_wheel: f64,
+    /// A press the palette took (on it, or outside to close it): its drag and release are
+    /// its too, not the terminal's (a selection, a program reading the mouse).
+    palette_press: bool,
     /// FR-HIS-6: the find bar, the matches it marks on the screen, what it says, and the
     /// query it had when closed (Cmd+F opens it with that).
     find: Option<crate::find::Find>,
@@ -1223,6 +1226,7 @@ impl App {
             renaming: None,
             palette: None,
             palette_wheel: 0.0,
+            palette_press: false,
             find: None,
             find_spans: Vec::new(),
             find_scratch: crate::find::Scratch::default(),
@@ -2251,11 +2255,18 @@ impl App {
             let ours = |a: ferma_config::KeyAction| {
                 shortcut.is_some() && crate::palette::shortcut_for(&a, &self.config.keys) == shortcut
             };
-            if ours(ferma_config::KeyAction::CommandPalette) {
+            // The menu matches its "/" and "p" by the character the layout types (⇧⌘7 on a German
+            // keyboard), [keys] by the key: either is the palette's own.
+            let typed = e.charactersIgnoringModifiers().map(|s| s.to_string()).unwrap_or_default();
+            let unbound = |a: ferma_config::KeyAction| !self.config.keys.iter().any(|(_, b)| *b == a);
+            if ours(ferma_config::KeyAction::CommandPalette)
+                || (typed == "/" && unbound(ferma_config::KeyAction::CommandPalette))
+            {
                 self.palette_toggle(crate::palette::Mode::Commands);
                 return true;
             }
-            if ours(ferma_config::KeyAction::QuickOpen) {
+            if ours(ferma_config::KeyAction::QuickOpen) || (typed == "p" && unbound(ferma_config::KeyAction::QuickOpen))
+            {
                 self.palette_toggle(crate::palette::Mode::Tabs);
                 return true;
             }
@@ -3789,14 +3800,38 @@ impl App {
             return;
         }
         timing::mark("palette_request");
+        // Open now, with this window's tabs: keys typed right after Cmd+/ go into the field,
+        // never to the program. The other windows' tabs come a moment later (they are not
+        // to be borrowed from inside this window's call).
+        let own = self.items();
+        self.palette_open(mode, own);
         let wid = self.wid;
         later_global(move |apps| {
             let tabs: Vec<super::overview::Item> =
                 apps.iter().flatten().filter(|a| a.connected || a.reconnecting).flat_map(|a| a.items()).collect();
             if let Some(a) = apps.get_mut(wid).and_then(Option::as_mut) {
-                a.palette_open(mode, tabs);
+                a.palette_tabs(tabs);
             }
         });
+    }
+
+    fn palette_items(tabs: Vec<super::overview::Item>) -> Vec<crate::palette::TabItem> {
+        tabs.into_iter()
+            .map(|t| crate::palette::TabItem {
+                session: t.session,
+                title: t.title,
+                folder: super::overview::folder(&t.cwd),
+                status: super::overview::status_word(t.status).to_string(),
+                waiting: t.status == Status::Waiting,
+            })
+            .collect()
+    }
+
+    /// The tabs of every window, into the open palette.
+    fn palette_tabs(&mut self, tabs: Vec<super::overview::Item>) {
+        let Some(p) = self.palette.as_mut() else { return };
+        p.model.set_tabs(&Self::palette_items(tabs));
+        self.palette_draw();
     }
 
     fn palette_open(&mut self, mode: crate::palette::Mode, tabs: Vec<super::overview::Item>) {
@@ -3809,35 +3844,39 @@ impl App {
             let t = s.tabs.iter().find(|t| t.id == s.active);
             (t.map(|t| t.cwd.clone()).unwrap_or_default(), t.map(|t| t.title.clone()).unwrap_or_default())
         };
-        let editor = ferma_config::split_command(&self.config.editor)
-            .first()
-            .and_then(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_default();
+        let editor = crate::links::editor_name(&self.config.editor);
         let ctx = crate::palette::Context {
             keys: &self.config.keys,
             folder: if folder.is_empty() { String::new() } else { super::overview::folder(&folder) },
             title,
             editor,
-            tabs: tabs
-                .into_iter()
-                .map(|t| crate::palette::TabItem {
-                    session: t.session,
-                    title: t.title,
-                    folder: super::overview::folder(&t.cwd),
-                    status: super::overview::status_word(t.status).to_string(),
-                    waiting: t.status == Status::Waiting,
-                })
-                .collect(),
+            tabs: Self::palette_items(tabs),
         };
         let model = crate::palette::Palette::new(mode, crate::palette::commands(&ctx), super::palette::recent());
         let parent: Retained<objc2_quartz_core::CALayer> = Retained::into_super(layer);
         self.marked.clear();
         self.palette = Some(super::palette::Shown::new(model, &parent));
         self.palette_draw();
+        self.palette_say(true);
+    }
+
+    /// VoiceOver: the chosen row (and, on opening, what the palette is).
+    fn palette_say(&self, opened: bool) {
+        let Some(p) = self.palette.as_ref() else { return };
+        let row = p.model.selected().map(|c| format!("{} {}", c.name, c.shortcut)).unwrap_or_default();
+        let what = if p.model.mode == crate::palette::Mode::Tabs { "Go to tab" } else { "Commands" };
+        let said = if opened { format!("{what}, {row}") } else { row };
+        super::palette::announce(said.trim());
     }
 
     pub fn palette_close(&mut self) {
         if self.palette.take().is_some() {
+            // What an input method was composing goes with the field, not into the terminal.
+            if !self.marked.is_empty()
+                && let Some(ctx) = self.view.as_ref().and_then(|v| v.inputContext())
+            {
+                ctx.discardMarkedText();
+            }
             self.marked.clear();
             self.palette_wheel = 0.0;
             self.write_snapshot();
@@ -3933,8 +3972,7 @@ impl App {
             scale: place.scale,
             dark: place.dark,
         };
-        p.drawn(job, pic, &at);
-        if job == 1 {
+        if p.drawn(job, pic, &at) {
             timing::mark("palette_shown");
         }
         self.write_snapshot();
@@ -3983,8 +4021,13 @@ impl App {
     fn palette_set_query(&mut self, q: String) {
         let Some(p) = self.palette.as_mut() else { return };
         p.marked.clear();
+        let was = p.model.selected().map(|c| c.act.clone());
         p.model.set_query(q);
+        let now = p.model.selected().map(|c| c.act.clone());
         self.palette_draw();
+        if now != was {
+            self.palette_say(false);
+        }
     }
 
     /// Backspace takes a character; with Option, the last word.
@@ -4005,9 +4048,8 @@ impl App {
         let was = p.model.sel;
         p.model.step(by);
         if p.model.sel != was {
-            let said = p.model.selected().map(|c| format!("{} {}", c.name, c.shortcut)).unwrap_or_default();
             self.palette_draw();
-            super::palette::announce(said.trim());
+            self.palette_say(false);
         }
     }
 
@@ -4021,12 +4063,19 @@ impl App {
     /// its panes instead).
     fn palette_run(&mut self) {
         use crate::palette::Act;
-        let Some(act) = self.palette.as_ref().and_then(|p| p.model.selected()).map(|c| c.act.clone()) else { return };
+        let Some((act, keyed)) =
+            self.palette.as_ref().and_then(|p| p.model.selected()).map(|c| (c.act.clone(), !c.shortcut.is_empty()))
+        else {
+            return;
+        };
         if act == Act::SettingsPanes {
             self.palette_set_query("settings ".into());
             return;
         }
-        super::palette::ran(&act);
+        // Recent ones show in an empty field, which leaves out what has a shortcut.
+        if !keyed {
+            super::palette::ran(&act);
+        }
         self.palette_close();
         match act {
             Act::Key(a) => self.perform(a),
@@ -4486,13 +4535,14 @@ impl App {
     /// it, off the main thread — local all the way, a real folder, not a package — and only its
     /// resolved absolute path goes to the editor, as an argument, never through a shell.
     pub fn open_line_folder_in_editor(&mut self) {
-        let program = ferma_config::split_command(&self.config.editor).into_iter().next();
-        let (Some(program), Some(dir)) = (program, self.line_folder()) else { return };
+        let (editor, Some(dir)) = (self.config.editor.clone(), self.line_folder()) else { return };
         let wid = self.wid;
         let _ = std::thread::Builder::new().name("ferma-folder".into()).spawn(move || {
             match ferma_pty::local_path(Path::new(&dir)) {
                 Some(real) if real.is_dir() && !is_package(&real) => {
-                    run(vec![program, real.to_string_lossy().into_owned()]);
+                    if let Some(argv) = crate::links::editor_folder_command(&editor, &real) {
+                        run(argv);
+                    }
                 }
                 _ => dispatch2::DispatchQueue::main().exec_async(move || later_window(wid, |_| NSBeep())),
             }
@@ -4705,7 +4755,15 @@ impl App {
             }
         }
         // FR-WIN-7: the palette over everything has the pointer; a press outside closes it.
+        // A press it took keeps its drag and release, also once it has closed.
+        if self.palette_press && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp) {
+            self.palette_press = kind == MouseKind::Drag;
+            return;
+        }
         if self.palette.is_some() && self.palette_mouse(x, y, kind) {
+            if matches!(kind, MouseKind::Down | MouseKind::RightDown) {
+                self.palette_press = true;
+            }
             return;
         }
         // ADR-0019: a press on a card is the card's, with its drag and release.
@@ -5110,7 +5168,8 @@ impl App {
             let (x, y) = self.point_px(e);
             let s = f64::from(self.scale());
             if self.palette.as_ref().and_then(|p| p.hit(f64::from(x) / s, f64::from(y) / s)).is_some() {
-                self.palette_wheel += dy;
+                // A wheel's notch is a line; a trackpad gives points, six of them a row.
+                self.palette_wheel += if e.hasPreciseScrollingDeltas() { dy } else { dy * 6.0 };
                 let steps = (self.palette_wheel / 6.0).trunc();
                 if steps != 0.0 {
                     self.palette_wheel -= steps * 6.0;

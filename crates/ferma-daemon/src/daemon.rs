@@ -1110,8 +1110,12 @@ impl Daemon {
             // FR-WIN-7: New Claude Code Tab Here — its command in the folder of the tab in front,
             // whatever the setting for new tabs says ("Here").
             Msg::TabNewWith { cols, rows, argv } => {
+                if argv.count == 0 || argv.count > 4096 {
+                    self.reply_error(slot, "bad argument list");
+                    return;
+                }
                 let argv: Result<Vec<String>, _> = argv.strs().map(|s| s.map(str::to_string)).collect();
-                let Some(argv) = argv.ok().filter(|a| !a.is_empty() && a.len() <= 4096) else {
+                let Some(argv) = argv.ok() else {
                     self.reply_error(slot, "bad argument list");
                     return;
                 };

@@ -100,8 +100,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - **Your own shortcuts.** Cmd+/ and Cmd+P can be rebound in `[keys]` (for example `"cmd+shift+p" = "command_palette"`
     for VS Code habits).
   - **Costs nothing when closed.** The layer is made when it opens and goes when it closes; typing draws no terminal
-    frame; a closed palette holds no memory and wakes nothing. VoiceOver reads the field and the selected row; with
-    Reduce Motion the panel shows without animation.
+    frame; a closed palette holds no layer and no picture and wakes nothing; after the first opening the window keeps
+    Core Text's font caches (about 1 MB of live objects, measured in docs/architecture.md, 6.8). VoiceOver hears what
+    opened and the chosen row at each change; with Reduce Motion the panel shows without animation.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from

@@ -22,6 +22,8 @@ pub const GAP: f64 = 12.0;
 pub const WIDTH: f64 = 640.0;
 pub const SIDES: f64 = 24.0;
 
+static JOBS: AtomicU64 = AtomicU64::new(0);
+
 /// Commands run last, newest first, shared by the windows (not kept across starts).
 const RECENT: usize = 5;
 
@@ -109,7 +111,9 @@ impl Shown {
     /// Asks for a new picture of `spec`; `done` gets it on the main thread, unless a newer
     /// one was asked for meanwhile.
     pub fn draw(&mut self, spec: PaletteSpec, done: impl FnOnce(u64, PalettePicture) + Send + 'static) -> u64 {
-        self.job += 1;
+        // From one counter for every palette: a picture of a palette closed meanwhile never
+        // passes for one of the next.
+        self.job = JOBS.fetch_add(1, Ordering::Relaxed) + 1;
         self.first = self.model.shown().start;
         let (job, latest) = (self.job, Arc::clone(&self.latest));
         latest.store(job, Ordering::Release);
@@ -127,11 +131,13 @@ impl Shown {
         job
     }
 
-    /// A picture came: it goes on the layer when it is the newest, at `at`.
-    pub fn drawn(&mut self, job: u64, p: &PalettePicture, at: &At) {
+    /// A picture came: it goes on the layer when it is the newest, at `at`. True for the first
+    /// picture of this palette (FERMA_DEBUG_TIMING).
+    pub fn drawn(&mut self, job: u64, p: &PalettePicture, at: &At) -> bool {
         if job != self.job {
-            return;
+            return false;
         }
+        let first = self.rows.is_empty() && self.card.size.width == 0.0;
         let (left, top) = (at.left, at.top);
         let y = if at.flipped { top } else { at.height - top - p.height };
         still(|| {
@@ -157,6 +163,7 @@ impl Shown {
         self.origin = (left, top);
         self.card = p.card;
         self.rows = p.rows.clone();
+        first
     }
 
     /// What a point (points from the parent's top left) is on: Some(None) the card, Some(row)

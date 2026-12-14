@@ -553,9 +553,72 @@ pub fn editor_command(editor: &str, file: &Path, line: Option<u32>, column: Opti
     argv
 }
 
+/// FR-WIN-7: the `editor` setting for a folder: `{file}` is the folder, and the place in a file
+/// (`:{line}:{column}`, `:{line}`, `({line},{column})`) goes with what stands for it. None when
+/// the setting is empty: the default text editor shows no folders.
+pub fn editor_folder_command(editor: &str, dir: &Path) -> Option<Vec<String>> {
+    let argv = ferma_config::split_command(editor);
+    if argv.is_empty() {
+        return None;
+    }
+    let dir = dir.to_string_lossy();
+    let mut has_file = false;
+    let mut out = Vec::new();
+    for a in argv {
+        let mut a = a;
+        for place in [":{line}:{column}", ":{line}", "({line},{column})", "({line})"] {
+            a = a.replace(place, "");
+        }
+        // A line given on its own goes with the option it is the value of (`--line {line}`).
+        if a == "{line}" || a == "{column}" {
+            if out.last().is_some_and(|o: &String| o.starts_with('-')) {
+                out.pop();
+            }
+            continue;
+        }
+        if a.contains("{file}") {
+            has_file = true;
+            a = a.replace("{file}", &dir);
+        }
+        out.push(a);
+    }
+    if !has_file {
+        out.push(dir.into_owned());
+    }
+    Some(out)
+}
+
+/// FR-WIN-7: the editor's name as the palette says it: the app of `open -a App`, else the
+/// program's file name ("code", "zed").
+pub fn editor_name(editor: &str) -> String {
+    let argv = ferma_config::split_command(editor);
+    let app = argv.windows(2).find(|w| w[0] == "-a").map(|w| w[1].clone());
+    let name = app.or_else(|| argv.first().cloned()).unwrap_or_default();
+    Path::new(&name).file_name().map(|n| n.to_string_lossy().trim_end_matches(".app").to_string()).unwrap_or(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_editor_setting_for_a_folder() {
+        let d = Path::new("/work/my app");
+        let f = |e: &str| editor_folder_command(e, d);
+        assert_eq!(f(""), None);
+        assert_eq!(f("open -a Zed {file}").unwrap(), ["open", "-a", "Zed", "/work/my app"]);
+        assert_eq!(f("code -g {file}:{line}:{column}").unwrap(), ["code", "-g", "/work/my app"]);
+        assert_eq!(f("subl {file}:{line}").unwrap(), ["subl", "/work/my app"]);
+        assert_eq!(f("idea --line {line} {file}").unwrap(), ["idea", "/work/my app"]);
+        assert_eq!(f("zed").unwrap(), ["zed", "/work/my app"]);
+        assert_eq!(editor_name("open -a Zed {file}"), "Zed");
+        assert_eq!(
+            editor_name("\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" -g {file}"),
+            "code"
+        );
+        assert_eq!(editor_name("open -a \"/Applications/Sublime Text.app\" {file}"), "Sublime Text");
+        assert_eq!(editor_name(""), "");
+    }
 
     fn target(text: &str, needle: &str) -> Option<(String, Target)> {
         let at = text.find(needle).expect("needle in text");

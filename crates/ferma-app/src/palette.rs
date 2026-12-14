@@ -239,14 +239,24 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
         let name = format!("Settings: {pane}");
         push(Act::SettingsPane(i), Group::Ferma, &name, detail.to_string(), aliases, String::new());
     }
-    // Waiting tabs first, then the others as the windows have them.
-    let mut tabs = ctx.tabs.clone();
-    tabs.sort_by_key(|t| !t.waiting);
-    for t in tabs {
-        let detail = if t.status.is_empty() { t.folder.clone() } else { format!("{} · {}", t.folder, t.status) };
-        push(Act::Tab(t.session), Group::Open, &t.title, detail, "tab", String::new());
-    }
+    out.extend(tab_commands(&ctx.tabs));
     out
+}
+
+/// The rows of the open tabs: those waiting first, then the others as the windows have them.
+pub fn tab_commands(tabs: &[TabItem]) -> Vec<Command> {
+    let mut tabs = tabs.to_vec();
+    tabs.sort_by_key(|t| !t.waiting);
+    tabs.into_iter()
+        .map(|t| Command {
+            act: Act::Tab(t.session),
+            group: Group::Open,
+            detail: if t.status.is_empty() { t.folder.clone() } else { format!("{} · {}", t.folder, t.status) },
+            name: t.title,
+            aliases: "tab",
+            shortcut: String::new(),
+        })
+        .collect()
 }
 
 /// Shown in an empty field: no shortcut of its own (the keyboard has the rest), not a pane
@@ -400,6 +410,21 @@ impl Palette {
         self.rows = rows(&self.commands, &self.query, self.mode, &self.recent);
         self.sel = self.rows.iter().position(|r| matches!(r, Row::Item { .. })).unwrap_or(0);
         self.top = 0;
+        self.keep_in_sight();
+    }
+
+    /// The open tabs again (those of the other windows come a moment after the palette opens):
+    /// the chosen row stays chosen when it is still there.
+    pub fn set_tabs(&mut self, tabs: &[TabItem]) {
+        let chosen = self.selected().map(|c| c.act.clone());
+        self.commands.retain(|c| c.group != Group::Open);
+        self.commands.extend(tab_commands(tabs));
+        self.rows = rows(&self.commands, &self.query, self.mode, &self.recent);
+        let at = |act: &Act| {
+            self.rows.iter().position(|r| matches!(r, Row::Item { index, .. } if self.commands[*index].act == *act))
+        };
+        let first = self.rows.iter().position(|r| matches!(r, Row::Item { .. })).unwrap_or(0);
+        self.sel = chosen.as_ref().and_then(at).unwrap_or(first);
         self.keep_in_sight();
     }
 
@@ -619,6 +644,28 @@ mod tests {
         assert_eq!(names(&cs, &rows(&cs, "", Mode::Tabs, &[])), ["api agent", "tests"]);
         assert_eq!(names(&cs, &rows(&cs, "te", Mode::Tabs, &[])), ["tests"]);
         assert!(rows(&cs, "new tab", Mode::Tabs, &[]).is_empty());
+    }
+
+    #[test]
+    fn tabs_of_other_windows_come_later_and_keep_the_choice() {
+        let mut c = ctx(&[]);
+        c.tabs.truncate(1);
+        let mut p = Palette::new(Mode::Commands, commands(&c), Vec::new());
+        p.step(1);
+        assert_eq!(p.selected().unwrap().name, "Rename Tab");
+        let mut all = ctx(&[]).tabs;
+        all.push(TabItem {
+            session: 3,
+            title: "other window".into(),
+            folder: "~".into(),
+            status: String::new(),
+            waiting: false,
+        });
+        p.set_tabs(&all);
+        assert_eq!(p.selected().unwrap().name, "Rename Tab", "still chosen");
+        let n = names(&p.commands, &p.rows);
+        let open = n.iter().position(|x| x == "# Open tabs").unwrap();
+        assert_eq!(&n[open + 1..], ["api agent", "tests", "other window"], "waiting first, across windows");
     }
 
     #[test]
