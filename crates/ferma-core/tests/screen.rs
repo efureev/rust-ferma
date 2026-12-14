@@ -309,7 +309,7 @@ fn osc_events() {
         ev,
         vec![
             Event::Title("my; title".into()),
-            Event::WorkingDirectory("/tmp/a b".into()),
+            Event::WorkingDirectory { path: "/tmp/a b".into(), host: "host".into() },
             Event::Notification { title: String::new(), body: "done".into() },
             Event::Notification { title: "Agent".into(), body: "needs input".into() },
             Event::ClipboardWrite(b"hello".to_vec()),
