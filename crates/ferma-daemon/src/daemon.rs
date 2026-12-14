@@ -1044,6 +1044,7 @@ impl Daemon {
                 }
             }
             Msg::SearchStep { session, id, up } => self.search_step(slot, session, id, up),
+            Msg::TabRestart { session, cols, rows } => self.restart(slot, session, cols, rows),
             // FR-HIS-7: one save at a time per window; the history as it is now.
             Msg::SaveHistory { session, path } => {
                 let busy = self.client(slot).is_some_and(|c| c.save.is_some());
@@ -1736,6 +1737,10 @@ impl Daemon {
         };
         // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
         s.default_shell = use_default;
+        // A restart starts the default command as it is then (the settings may have changed).
+        if use_default {
+            s.argv = Some(Vec::new());
+        }
         self.next_id += 1;
         let slot = insert(&mut self.sessions, s);
         let fd = self.sessions[slot].as_ref().unwrap().pty.fd();
@@ -1751,6 +1756,53 @@ impl Daemon {
         self.window_state_dirty = true;
         log!("session {id} started");
         Ok(id)
+    }
+
+    /// FR-SES-5, Restart Tab Command: an ended tab's command again, with its arguments, in its
+    /// folder, in its place and with its name; the ended session goes.
+    fn restart(&mut self, slot: usize, id: u32, cols: u16, rows: u16) {
+        let Some(s) = self.session(id) else {
+            self.reply_error(slot, "Can't restart: no such tab");
+            return;
+        };
+        if s.exit_code.is_none() {
+            self.reply_error(slot, "Can't restart: its command is still running");
+            return;
+        }
+        let Some(argv) = s.argv.clone() else {
+            self.reply_error(
+                slot,
+                "Can't restart: this tab started before Ferma kept its command (an update came in between)",
+            );
+            return;
+        };
+        let (cwd, name, muted) = (s.new_tab_dir(), s.name.clone(), s.muted);
+        let Some(window) = self.window_of(id).map(|w| self.windows[w].id) else { return };
+        // In its folder or not at all: not quietly in the home folder (FR-TAB-14 looks at it).
+        if !self.folders.usable(&cwd) {
+            let shown = cwd.display().to_string();
+            self.reply_error(slot, &format!("Can't restart: its folder {shown} is gone or its disk does not answer"));
+            return;
+        }
+        self.folders.vouch(&cwd);
+        let new = match self.new_session(argv, Some(cwd), name, cols, rows, Some(window)) {
+            Ok(new) => new,
+            Err(e) => {
+                self.reply_error(slot, &format!("Can't restart: {e}"));
+                return;
+            }
+        };
+        if let Some(s) = self.session(new) {
+            s.muted = muted;
+        }
+        if let Some(w) = self.win(window) {
+            let tabs = &mut self.windows[w].tabs;
+            tabs.retain(|&t| t != new);
+            let at = tabs.iter().position(|&t| t == id).map_or(tabs.len(), |i| i + 1);
+            tabs.insert(at, new);
+        }
+        self.close_session(id);
+        self.activate(new);
     }
 
     /// Removes the tab and starts killing the session (FR-SES-4). False when unknown.

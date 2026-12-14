@@ -72,6 +72,9 @@ pub struct Session {
     pub cwd_foreign: bool,
     pub start_cwd: PathBuf,
     pub command: String,
+    /// FR-SES-5, Restart Tab Command: the arguments it started with (empty: the default
+    /// command); None when not known (handed over by a fermad that did not keep them).
+    pub argv: Option<Vec<String>>,
     /// Started as the default login shell (FR-SES-5 closes the tab on exit 0).
     pub default_shell: bool,
     pub status: Status,
@@ -235,6 +238,7 @@ impl Session {
             cwd_foreign: false,
             start_cwd: n.cwd,
             command,
+            argv: Some(n.argv.clone()),
             default_shell,
             status: Status::Unknown,
             source: Source::Heuristic,

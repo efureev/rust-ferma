@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 20;
+pub const VERSION: u16 = 21;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -542,6 +542,12 @@ pub enum Msg<'a> {
         session: u32,
         path: &'a str,
     },
+    /// FR-SES-5, Restart Tab Command: the ended tab's command again, in its folder and place.
+    TabRestart {
+        session: u32,
+        cols: u16,
+        rows: u16,
+    },
     /// FR-AG-10: the tab posts notifications again (false) or not (true).
     SetMuted {
         session: u32,
@@ -727,6 +733,7 @@ mod ty {
     pub const WINDOW_ATTACH_IN: u16 = 39;
     pub const SAVE_HISTORY: u16 = 40;
     pub const HISTORY_SAVED: u16 = 41;
+    pub const TAB_RESTART: u16 = 42;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -783,6 +790,7 @@ impl<'a> Msg<'a> {
             Msg::WindowAttachIn { .. } => WINDOW_ATTACH_IN,
             Msg::SaveHistory { .. } => SAVE_HISTORY,
             Msg::HistorySaved { .. } => HISTORY_SAVED,
+            Msg::TabRestart { .. } => TAB_RESTART,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -904,6 +912,11 @@ impl<'a> Msg<'a> {
             Msg::SaveHistory { session, path } => {
                 put_u32(out, session);
                 put_str(out, path);
+            }
+            Msg::TabRestart { session, cols, rows } => {
+                put_u32(out, session);
+                put_u16(out, cols);
+                put_u16(out, rows);
             }
             Msg::HistorySaved { session, lines, lost, path, error } => {
                 put_u32(out, session);
@@ -1078,6 +1091,7 @@ impl<'a> Msg<'a> {
             TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
             TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, cwd: d.str()?, argv: List::decode(d)? },
             SAVE_HISTORY => Msg::SaveHistory { session: d.u32()?, path: d.str()? },
+            TAB_RESTART => Msg::TabRestart { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             HISTORY_SAVED => Msg::HistorySaved {
                 session: d.u32()?,
                 lines: d.u64()?,

@@ -196,6 +196,12 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-SES-5 (M).** The session process has exited. If it is the default shell and the code is 0 (the user typed `exit`
   or pressed Ctrl+D), the tab closes. If it is a custom command (`claude`, `fermactl new -- …`) or the code is not 0,
   the tab stays with the mark "finished, code N" and the finish time. The behavior is configurable.
+  - **Restart Tab Command** in the palette (FR-WIN-7), only for an ended tab: the same command with the same arguments
+    again in the tab's folder (the last one it reported, else the one it started in), in this tab's place and with its
+    name (and its Mute Tab). The ended session's output goes with it. A folder that is gone, or on a disk that does not
+    answer, restarts nothing and says so. `fermad` keeps the command, across an update without stopping the
+    sessions too (FR-SES-10); a session started before a version that keeps it has no restart, and a message says
+    why.
 - **FR-SES-6 (M).** Sessions keep running with the window closed when the user keeps them in the background
   (FR-WIN-3), and after the client crashes.
 - **FR-SES-7 (M).** `fermad` is started by the client or `fermactl` on first access and exits on its own

@@ -30,6 +30,8 @@ pub enum Act {
     ChooseFolder,
     /// FR-HIS-7: the tab's whole history into a text file picked on a sheet.
     SaveHistory,
+    /// FR-SES-5: an ended tab's command again, in its folder and place.
+    RestartTab,
     ShowFolder,
     CopyFolder,
     OpenFolderInEditor,
@@ -352,7 +354,8 @@ pub struct Context<'a> {
     pub title: String,
     /// The tab in front posts no notifications (FR-AG-10).
     pub muted: bool,
-    /// The tab in front has ended: nothing to keep in the background (FR-TAB-10).
+    /// The tab in front has ended: nothing to keep in the background (FR-TAB-10), its
+    /// command to restart (FR-SES-5).
     pub ended: bool,
     /// The program of the `editor` setting ("Zed", "code"); empty: no such command.
     pub editor: String,
@@ -424,6 +427,16 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
         "open directory cd project window claude",
         String::new(),
     );
+    if ctx.ended {
+        push(
+            Act::RestartTab,
+            Group::Tabs,
+            "Restart Tab Command",
+            "the same command again, in the tab's folder".into(),
+            "rerun again respawn run",
+            String::new(),
+        );
+    }
     if !ctx.ended {
         push(
             Act::KeepInBackground,
@@ -993,8 +1006,10 @@ mod tests {
         assert_eq!(api.detail, "~/api · waits · in background");
         let tests = cs.iter().find(|c| c.act == Act::Tab(1)).unwrap();
         assert_eq!(tests.detail, "~/ferma · done");
+        assert!(!cs.iter().any(|c| c.act == Act::RestartTab), "FR-SES-5: not for a tab that runs");
         c.ended = true;
         assert!(!commands(&c).iter().any(|c| c.act == Act::KeepInBackground));
+        assert!(commands(&c).iter().any(|c| c.act == Act::RestartTab && c.group == Group::Tabs));
     }
 
     #[test]

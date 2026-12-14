@@ -333,6 +333,7 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
     Scenario { name: "agent_hooks_go_in_after_a_yes", config: "", steps: agent_hooks_go_in_after_a_yes },
     Scenario { name: "the_history_goes_into_a_file", config: "", steps: the_history_goes_into_a_file },
+    Scenario { name: "an_ended_command_runs_again", config: "", steps: an_ended_command_runs_again },
     Scenario {
         name: "new_tab_in_folder_opens_a_tab_the_agent_and_a_window",
         config: "new_tab_dir = \"home\"\nnew_window_dir = \"home\"\n",
@@ -4030,6 +4031,54 @@ fn new_tab_in_folder_opens_a_tab_the_agent_and_a_window() -> Vec<Step> {
         until("no sheet", || !app::seen().iter().any(|w| w.sheet)),
         pause(500),
         check("nothing opened", || shown().len() == 2 && shown().iter().map(|w| w.tabs.len()).sum::<usize>() == 6),
+    ]
+}
+
+fn an_ended_command_runs_again() -> Vec<Step> {
+    // FR-SES-5: Restart Tab Command is there for an ended tab only, and runs its command again
+    // in the tab's place.
+    fn home() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap())
+    }
+    let palette = |q: &'static str| {
+        move || {
+            app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+            app::later(move |a| a.insert_text(q));
+        }
+    };
+    let rows = || shown().first().and_then(|w| w.palette.clone()).map(|p| p.2).unwrap_or_default();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let (r1, r2) = (ran.clone(), ran.clone());
+    vec![
+        until("the prompt", prompt),
+        act("the agent: a script that ends with 3", || {
+            let agent = home().join("agent.sh");
+            std::fs::write(&agent, "#!/bin/sh\necho \"agent ran in $PWD\"\nexit 3\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+            app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+            app::later(|a| a.insert_text("new claude code tab here"));
+            app::later(|a| a.command("insertNewline:"));
+        }),
+        until("it ran and ended", || tabs().len() == 2 && screen().iter().any(|l| l.starts_with("agent ran in "))),
+        pause(500),
+        act("the palette on it", palette("restart tab")),
+        until("Restart Tab Command is there", move || rows().contains(&"Restart Tab Command".to_string())),
+        act("Enter", move || {
+            r1.set(active());
+            app::later(|a| a.command("insertNewline:"));
+        }),
+        until("a new session in its place, the command again", move || {
+            tabs().len() == 2
+                && active() != r2.get()
+                && tabs()[1] == active()
+                && screen().iter().any(|l| l.starts_with("agent ran in "))
+        }),
+        act("the shell's tab (Cmd+1)", || app::later(|a| a.select_tab_number(1))),
+        until("the shell in front", || active() == tabs()[0]),
+        act("the palette there", palette("restart tab")),
+        pause(400),
+        check("no restart for a tab that runs", move || !rows().contains(&"Restart Tab Command".to_string())),
     ]
 }
 

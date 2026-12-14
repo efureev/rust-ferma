@@ -65,6 +65,7 @@ mod tests {
             Msg::TabNewWith { cols: 80, rows: 24, cwd: "/tmp/a b", argv: none.as_list() },
             Msg::WindowAttachIn { window: 0, adopt: 0, cols: 80, rows: 24, cwd: "/tmp" },
             Msg::SaveHistory { session: 3, path: "/tmp/история.txt" },
+            Msg::TabRestart { session: 5, cols: 120, rows: 40 },
             Msg::HistorySaved { session: 3, lines: 1 << 40, lost: 2, path: "/tmp/h.txt", error: "" },
             Msg::HistorySaved { session: 3, lines: 0, lost: 0, path: "/tmp/h.txt", error: "disk full" },
             Msg::Appearance { dark: true },

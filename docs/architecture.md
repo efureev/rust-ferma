@@ -190,9 +190,11 @@ A newer `fermad` takes every session over from the running one; the programs nev
    program, an older `fermad`): the requester gets an error and nothing changes.
 3. It lets every parser come to rest (`Terminal::at_rest`) and acts on what they produced (replies to the programs,
    titles, bells), waits for the history thread to finish its writes and deletions (`Worker::idle`, at most 2 s) and
-   writes a state file next to the socket (0600). The file (format 2) starts with the id, PTY master and pid of every
+   writes a state file next to the socket (0600). The file (format 3) starts with the id, PTY master and pid of every
    session, a part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
-   snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written.
+   snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written; last, each
+   session's arguments (format 3, for Restart Tab Command, FR-SES-5): formats 1 and 2 are read without them, and such
+   a session is not restarted. Saves of a history (FR-HIS-7) stop first and take their temporary files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
    its children, the lock is never released and the socket keeps accepting connections.
@@ -233,6 +235,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `WindowBind { window }` | A hidden window binds its group again after a reconnect, without a screen: it is told its tabs, nothing is shown, activated, resized or marked seen, and new sessions do not go there (FR-TAB-13; protocol 12) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
+| `TabRestart { session, cols, rows }` | FR-SES-5, Restart Tab Command: an ended session's arguments again (kept by fermad, handed over in format 3) in its folder, in its tab's place and with its name; the ended session goes. A session still running, or handed over without its arguments, is answered by `Error` |
 | `SaveHistory { session, path }` | The whole history of the session as text into the file at `path` (FR-HIS-7), on a thread; answered by `HistorySaved { session, lines, lost, path, error }` (lines written and blocks lost, or why there is no file) |
 | `WindowAttachIn { window, adopt, cols, rows, cwd }` | As `WindowAttach`, and a new window's first tab starts in `cwd` instead of the folder of the settings (New Tab in Folder… with Option); a folder that is not usable: the settings' folder, and `Error` |
 | `SetMuted { session, muted }` | The tab posts no notifications and is not counted on the Dock, or does again (FR-AG-10); fermad keeps the flag and every window hears it as bit 2 of the flags of `SessionInfo` |
@@ -496,7 +499,7 @@ with what it last read, as it does the settings file: a theme file added, edited
 ### 6.8 Command palette (FR-WIN-7)
 
 - **Model** (`palette.rs`, plain functions): the commands are the `[keys]` actions with the names of their menu items,
-  a few commands of their own (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, New Tab in Folder…, Keep Tab in Background, the folder in Finder, its
+  a few commands of their own (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, New Tab in Folder…, Restart Tab Command, Keep Tab in Background, Save History to File…, the folder in Finder, its
   path, the folder in the editor, the panes of Settings) and the tabs of every window. An action's shortcut is the one `[keys]` binds to it, else
   the menu's unless `[keys]` gives that one away. An empty field shows the commands without a shortcut, the settings in
   one row and the tabs (those waiting first), the ones run last on top; a query keeps the commands whose name, detail

@@ -23,7 +23,7 @@ use crate::session::{Kill, KillStage, Session, Source};
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 2;
+const FORMAT: u8 = 3;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -272,6 +272,22 @@ impl Daemon {
                 first_record = start..o.0.len();
             }
         }
+        // Format 3: each session's arguments (FR-SES-5, Restart Tab Command), after the records,
+        // where an older fermad does not look.
+        o.u32(n as u32);
+        for s in self.sessions.iter().flatten() {
+            o.u32(s.id);
+            match &s.argv {
+                Some(argv) => {
+                    o.u8(1);
+                    o.u32(argv.len() as u32);
+                    for a in argv {
+                        o.str(a);
+                    }
+                }
+                None => o.u8(0),
+            }
+        }
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -313,9 +329,12 @@ impl Daemon {
             }
         }
         let mut taken = Vec::new();
-        if format == FORMAT || format == 1 {
+        if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
+            } else if format >= 3 {
+                // Only after whole records: past a cut one the bytes are not where they belong.
+                self.decode_argv(&mut r);
             }
         } else {
             log!("hand-over state format {format} is not known here; the sessions go on blank");
@@ -339,6 +358,27 @@ impl Daemon {
     }
 
     /// `taken`: the id and descriptor of every session rebuilt here.
+    /// Format 3: the arguments of the sessions taken over; a session without them (or a part
+    /// cut short) has no restart.
+    fn decode_argv(&mut self, r: &mut In<'_>) -> Option<()> {
+        for _ in 0..r.u32()? {
+            let id = r.u32()?;
+            let argv = if r.u8()? != 0 {
+                let mut argv = Vec::new();
+                for _ in 0..r.u32()? {
+                    argv.push(r.str()?);
+                }
+                Some(argv)
+            } else {
+                None
+            };
+            if let Some(s) = self.sessions.iter_mut().flatten().find(|s| s.id == id) {
+                s.argv = argv;
+            }
+        }
+        Some(())
+    }
+
     fn decode_state(&mut self, r: &mut In<'_>, reserved: &[i32], taken: &mut Vec<(u32, i32)>) -> Option<()> {
         self.next_id = r.u32()?;
         self.next_window = r.u32()?;
@@ -405,6 +445,8 @@ impl Daemon {
                 cwd_foreign: false,
                 start_cwd,
                 command,
+                // Format 3 tells them after the records (`decode_argv`).
+                argv: None,
                 default_shell,
                 status,
                 source,
@@ -465,6 +507,7 @@ impl Daemon {
             cwd_foreign: false,
             start_cwd: ferma_pty::home_dir(),
             command: String::from("(continued after an update)"),
+            argv: None,
             default_shell: false,
             status: Status::Unknown,
             source: Source::Heuristic,

@@ -30,6 +30,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - **Save History to File…** (FR-HIS-7): in the palette, the whole history of the tab, from every tier, as plain text
   into a file picked on a save sheet: no escape sequences, wrapped lines joined back. fermad writes it on a thread
   without loading the history into memory; the file is readable by you only. A message says how many lines went where.
+- **Restart Tab Command** (FR-SES-5): in the palette, for a tab whose command ended — the same command with the same
+  arguments again, in the tab's folder and place, with its name. fermad keeps the command across an update too.
 
 ## [0.1.20] — 2026-12-14
 

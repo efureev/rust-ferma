@@ -4267,7 +4267,7 @@ impl App {
                 t.map(|t| t.cwd.clone()).unwrap_or_default(),
                 t.map(|t| t.title.clone()).unwrap_or_default(),
                 t.is_some_and(|t| t.muted),
-                t.is_none_or(|t| t.status == Status::Exited),
+                t.is_some_and(|t| t.status == Status::Exited),
             )
         };
         let editor = crate::links::editor_name(&self.config.editor);
@@ -4617,6 +4617,13 @@ impl App {
             Act::Folder(path) => self.open_in_folder(path, how),
             Act::ChooseFolder => self.choose_folder(how),
             Act::SaveHistory => self.save_history(),
+            Act::RestartTab => {
+                let session = self.active();
+                let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+                if session != 0 {
+                    self.send(&Msg::TabRestart { session, cols, rows });
+                }
+            }
             Act::SettingsPanes | Act::SessionOverview | Act::NewTabInFolder => {}
         }
     }

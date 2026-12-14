@@ -4510,6 +4510,109 @@ fn a_history_is_saved_whole_as_text() {
     }
 }
 
+fn ended(c: &mut Conn, id: u32) -> bool {
+    list(c).iter().any(|r| r.id == id && r.status == Status::Exited)
+}
+
+fn error(c: &mut Conn) -> String {
+    loop {
+        if let Msg::Error { text } = c.recv().unwrap() {
+            return text.to_string();
+        }
+    }
+}
+
+#[test]
+fn an_ended_command_restarts_in_its_place_and_folder() {
+    // FR-SES-5, Restart Tab Command: the same arguments (one with a space in it), the tab's
+    // folder, its place among the tabs and its name; the ended session goes. A command still
+    // running is not restarted.
+    let d = Daemon::start(&[]);
+    let dir = d.dir.join("a folder");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    let mut argv = ferma_proto::ListBuf::default();
+    for a in ["sh", "-c", "echo \"run $0 in $PWD\"; exit 3", "two words"] {
+        argv.push_str(a);
+    }
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd: dir.to_str().unwrap(), argv: argv.as_list() }).unwrap();
+    let mut gone = Vec::new();
+    let tab = window_tab(&mut w, first, &mut gone);
+    let third = tab_new(&mut w, tab, &mut gone);
+    c.send(&Msg::Rename { session: tab, name: "my agent" }).unwrap();
+    wait_for("the command ends", Duration::from_secs(5), || ended(&mut c, tab));
+    // A running one: no.
+    w.send(&Msg::TabRestart { session: third, cols: 40, rows: 10 }).unwrap();
+    assert!(error(&mut w).contains("still running"));
+    w.send(&Msg::TabRestart { session: tab, cols: 40, rows: 10 }).unwrap();
+    let (new, tabs) = loop {
+        if let Msg::WindowState { active, tabs, .. } = w.recv().unwrap() {
+            let tabs: Vec<(u32, String)> =
+                tabs.sessions().map(|s| s.unwrap()).map(|s| (s.id, s.name.to_string())).collect();
+            if active != third && active != tab && active != 0 {
+                break (active, tabs);
+            }
+        }
+    };
+    assert_eq!(tabs.iter().map(|t| t.0).collect::<Vec<_>>(), [first, new, third], "in its place");
+    assert_eq!(tabs[1].1, "my agent", "with its name");
+    assert!(!list(&mut c).iter().any(|r| r.id == tab), "the ended session went");
+    assert_eq!(folder_of(&mut c, new), real(&dir));
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: new, cols: 80, rows: 10 }).unwrap();
+    // The folder is checked above; here the arguments, the one with a space whole.
+    screen_until(&mut v, &mut Mirror::default(), "run two words in /");
+    // Review: its folder gone: not restarted in the home folder, told.
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd: dir.to_str().unwrap(), argv: argv.as_list() }).unwrap();
+    let lost = window_tab(&mut w, new, &mut gone);
+    wait_for("the command ends", Duration::from_secs(5), || ended(&mut c, lost));
+    std::fs::remove_dir_all(&dir).unwrap();
+    w.send(&Msg::TabRestart { session: lost, cols: 40, rows: 10 }).unwrap();
+    assert!(error(&mut w).contains("is gone"));
+    assert!(list(&mut c).iter().any(|r| r.id == lost), "the ended tab stays");
+}
+
+#[test]
+fn a_restart_knows_its_command_after_an_update() {
+    // FR-SES-5 with FR-SES-10: the arguments go over to the new fermad; a session handed over
+    // without them (an older fermad) is not restarted, and says why.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "read x; echo \"again $0\"; exit 1", "x y"]);
+    ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 5 }).unwrap();
+    v.send(&Msg::Input { session: id, bytes: b"go\r" }).unwrap();
+    wait_for("the command ends", Duration::from_secs(5), || ended(&mut c, id));
+    c.send(&Msg::TabRestart { session: id, cols: 40, rows: 5 }).unwrap();
+    wait_for("a new session", Duration::from_secs(5), || {
+        list(&mut c).iter().any(|r| r.id != id && r.status != Status::Exited)
+    });
+    let new = list(&mut c).into_iter().find(|r| r.id != id).unwrap().id;
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: new, cols: 40, rows: 5 }).unwrap();
+    v.send(&Msg::Input { session: new, bytes: b"go\r" }).unwrap();
+    screen_until(&mut v, &mut Mirror::default(), "again x y");
+}
+
+#[test]
+fn a_session_from_an_older_fermad_says_why_it_does_not_restart() {
+    // FR-SES-5 with FR-SES-10: handed over without its arguments (format 1, as an older
+    // fermad wrote it), an ended session is not restarted; the message says why.
+    let d = Daemon::start_env(&[], "", &[("FERMA_TEST_HANDOVER_FORMAT1", "1")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "read x; exit 1"]);
+    ferma_client::upgrade(&d.socket, std::path::Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Input { session: id, bytes: b"go\r" }).unwrap();
+    wait_for("the command ends", Duration::from_secs(5), || ended(&mut c, id));
+    c.send(&Msg::TabRestart { session: id, cols: 40, rows: 5 }).unwrap();
+    assert!(error(&mut c).contains("started before Ferma kept its command"));
+    assert_eq!(list(&mut c).len(), 1, "nothing started");
+}
+
 #[test]
 fn a_new_tab_or_window_takes_the_folder_of_the_current_tab() {
     // FR-TAB-14: Same as Current Tab — the folder the shell is in now; a new window takes the
