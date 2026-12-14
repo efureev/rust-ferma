@@ -337,6 +337,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "other_tabs_close_after_a_question", config: "", steps: other_tabs_close_after_a_question },
     Scenario { name: "a_closed_tab_comes_back", config: "", steps: a_closed_tab_comes_back },
     Scenario {
+        name: "the_last_output_goes_to_the_clipboard",
+        config: "",
+        steps: the_last_output_goes_to_the_clipboard,
+    },
+    Scenario {
         name: "new_tab_in_folder_opens_a_tab_the_agent_and_a_window",
         config: "new_tab_dir = \"home\"\nnew_window_dir = \"home\"\n",
         steps: new_tab_in_folder_opens_a_tab_the_agent_and_a_window,
@@ -4033,6 +4038,35 @@ fn new_tab_in_folder_opens_a_tab_the_agent_and_a_window() -> Vec<Step> {
         until("no sheet", || !app::seen().iter().any(|w| w.sheet)),
         pause(500),
         check("nothing opened", || shown().len() == 2 && shown().iter().map(|w| w.tabs.len()).sum::<usize>() == 6),
+    ]
+}
+
+fn the_last_output_goes_to_the_clipboard() -> Vec<Step> {
+    // FR-HIS-8: ⇧⌘C (through the menu) puts the output of the last command that ended on the
+    // clipboard, from its OSC 133;C to its D; without marks, a message and the clipboard as
+    // it was.
+    vec![
+        until("the prompt", prompt),
+        act("a command with its marks", || {
+            type_text(concat!(
+                "printf '\\033]133;A\\007'; echo; printf '\\033]133;C\\007'; ",
+                "printf 'one\\ntwo   \\nthree\\n'; printf '\\033]133;D;0\\007'\n"
+            ));
+        }),
+        until("it ran", || screen().iter().any(|l| l == "three")),
+        pause(300),
+        act("⇧⌘C", || press("cmd+shift+c")),
+        until("its output on the clipboard", || clipboard().as_deref() == Some("one\ntwo\nthree")),
+        until("it says so", || banner().is_some_and(|b| b.contains("3 lines"))),
+        act("a new tab without marks, a known clipboard", || {
+            set_clipboard("kept");
+            app::later(|a| a.new_tab());
+        }),
+        until("two tabs", || tabs().len() == 2),
+        until("its prompt", prompt),
+        act("⇧⌘C there", || press("cmd+shift+c")),
+        until("why not", || banner().is_some_and(|b| b.contains("Nothing copied"))),
+        check("the clipboard as it was", || clipboard().as_deref() == Some("kept")),
     ]
 }
 

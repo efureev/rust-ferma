@@ -354,6 +354,6 @@ Cmd+← и Cmd+→ интеграции не нужны: это Ctrl+A и Ctrl+E
 `left` или `right`. Модификаторы: `cmd`, `ctrl`, `alt` (`opt`), `shift`. Клавиши: символ, `enter`, `tab`, `space`, `escape`, `backspace`,
 `delete`, `home`, `end`, `pageup`, `pagedown`, стрелки `left` `right` `up` `down`, `f1`…`f12`. Действия: `new_window`,
 `new_tab`, `close_tab`, `next_tab`, `previous_tab`, `next_waiting`, `tab_1`…`tab_9` (9 — последняя), `clear_history`, `copy`,
-`paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `reopen_closed_tab`, `find`,
+`paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `reopen_closed_tab`, `copy_last_output`, `find`,
 `find_next`, `find_previous`, `command_palette`, `quick_open`, `none`,
 `text:…`.

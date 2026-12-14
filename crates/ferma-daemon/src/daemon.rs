@@ -1003,6 +1003,18 @@ impl Daemon {
                     .unwrap_or_default();
                 self.reply(slot, &Msg::Text { request, utf8: &text });
             }
+            // FR-HIS-8: the output of the last command that ended, from every tier.
+            Msg::CopyLastOutput { request, session } => {
+                let answer = self
+                    .session(session)
+                    .map(|s| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| last_output_text(s))))
+                    .map(|r| r.unwrap_or(Err("the tab's screen could not be read")));
+                match answer {
+                    Some(Ok(text)) => self.reply(slot, &Msg::Text { request, utf8: &text }),
+                    Some(Err(why)) => self.reply_error(slot, &format!("Nothing copied: {why}")),
+                    None => self.reply_error(slot, "Nothing copied: no such tab"),
+                }
+            }
             Msg::ClearHistory { session } => {
                 if let Some(sl) = self.slot_of(session) {
                     let s = self.sessions[sl].as_mut().unwrap();
@@ -2726,6 +2738,26 @@ fn recover_from_panic(s: &mut Session) {
     s.term.advance(b"\x1b[2m[ferma: the screen was reset after an internal error]\x1b[0m\r\n", &mut NoScrollback);
     s.panics += 1;
     log!("session {}: panic while parsing output; screen reset", s.id);
+}
+
+/// FR-HIS-8, Copy Last Command Output: the rows of the last command's output (OSC 133;C to
+/// D) as text: lines without the spaces at their ends, no empty lines at the end; the limits
+/// of a copy (`copy_text`). Why there is none, when there is none.
+pub fn last_output_text(s: &mut Session) -> Result<String, &'static str> {
+    let (from, end) = s.term.last_output().ok_or(
+        "no command here has its output marked — the shell's integration marks them (fermactl shell-integration)",
+    )?;
+    if end <= from {
+        return Err("the last command printed nothing, or its output was erased (Ctrl+L, clear)");
+    }
+    let span = Span { from_row: from, from_col: 0, to_row: end - 1, to_col: u16::MAX - 1, rect: false };
+    let text = copy_text(s, span);
+    let mut out: String = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    out.truncate(out.trim_end().len());
+    if out.is_empty() {
+        return Err("the last command printed nothing, or its output was erased (Ctrl+L, clear)");
+    }
+    Ok(out)
 }
 
 /// Text between two absolute positions (FR-IN-8) in any tier: soft wraps join

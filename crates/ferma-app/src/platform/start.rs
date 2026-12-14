@@ -92,6 +92,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
             sep(),
             item(mtm, "Cut", Some(sel!(cut:)), "x", cmd),
             item(mtm, "Copy", Some(sel!(copy:)), "c", cmd),
+            item(mtm, "Copy Last Command Output", Some(sel!(copyLastOutput:)), "c", cmd | NSEventModifierFlags::Shift),
             item(mtm, "Paste", Some(sel!(paste:)), "v", cmd),
             item(mtm, "Select All", Some(sel!(selectAll:)), "a", cmd),
             sep(),

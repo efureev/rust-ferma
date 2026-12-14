@@ -32,6 +32,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   without loading the history into memory; the file is readable by you only. A message says how many lines went where.
 - **Restart Tab Command** (FR-SES-5): in the palette, for a tab whose command ended — the same command with the same
   arguments again, in the tab's folder and place, with its name. fermad keeps the command across an update too.
+- **Copy Last Command Output** (FR-HIS-8): Shift+Cmd+C (Edit → Copy Last Command Output, `copy_last_output` in
+  `[keys]`) puts what the last command that ended printed on the clipboard — from every tier, wrapped lines joined, no
+  trailing spaces. It needs the shell's marks (zsh and fish 4 by themselves; `fermactl shell-integration` for bash).
 - **Reopen Closed Tab** (FR-TAB-3): Shift+Cmd+T (Shell → Reopen Closed Tab, `reopen_closed_tab` in `[keys]`) brings
   back the last tab closed in the window — its command in its folder, in its place, with its name; again for the one
   before. The output does not come back.

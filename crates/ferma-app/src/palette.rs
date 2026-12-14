@@ -216,7 +216,7 @@ pub const PANES: [(&str, &str, &str); 6] = [
 ];
 
 /// The shortcuts the menus give, before `[keys]` changes them.
-const DEFAULTS: [(&str, &str); 20] = [
+const DEFAULTS: [(&str, &str); 21] = [
     ("new_window", "cmd+n"),
     ("new_tab", "cmd+t"),
     ("close_tab", "cmd+w"),
@@ -226,6 +226,7 @@ const DEFAULTS: [(&str, &str); 20] = [
     ("next_waiting", "cmd+j"),
     ("clear_history", "cmd+k"),
     ("copy", "cmd+c"),
+    ("copy_last_output", "cmd+shift+c"),
     ("paste", "cmd+v"),
     ("select_all", "cmd+a"),
     ("bigger", "cmd+="),
@@ -368,7 +369,7 @@ pub struct Context<'a> {
 }
 
 /// The `[keys]` actions the palette offers, as the menus name them.
-const ACTIONS: [(&str, Group, &str, &str, &str); 20] = [
+const ACTIONS: [(&str, Group, &str, &str, &str); 21] = [
     ("next_waiting", Group::Agents, "Next Session Waiting for Input", "", "jump wait permission"),
     ("new_tab", Group::Tabs, "New Tab", "", "open"),
     ("new_window", Group::Tabs, "New Window", "", "open"),
@@ -384,6 +385,13 @@ const ACTIONS: [(&str, Group, &str, &str, &str); 20] = [
     ("find_previous", Group::Output, "Find Previous", "", "search"),
     ("clear_history", Group::Output, "Clear Screen and History", "", "reset scrollback"),
     ("copy", Group::Output, "Copy", "", ""),
+    (
+        "copy_last_output",
+        Group::Output,
+        "Copy Last Command Output",
+        "what the last command printed",
+        "clipboard result",
+    ),
     ("paste", Group::Output, "Paste", "", ""),
     ("select_all", Group::Output, "Select All", "", ""),
     ("bigger", Group::Ferma, "Bigger", "the font of this window", "font size zoom"),
@@ -1010,6 +1018,10 @@ mod tests {
         assert_eq!(r.shortcut, "⇧⌘T");
         assert_eq!(names(&cs, &rows(&cs, "reopen", Mode::Commands, &[]))[0], "Reopen Closed Tab");
         assert!(!names(&cs, &rows(&cs, "", Mode::Commands, &[])).contains(&"Reopen Closed Tab".to_string()));
+        // FR-HIS-8: ⇧⌘C the same way.
+        let c = cs.iter().find(|c| c.name == "Copy Last Command Output").unwrap();
+        assert_eq!(c.shortcut, "⇧⌘C");
+        assert_eq!(names(&cs, &rows(&cs, "last output", Mode::Commands, &[]))[0], "Copy Last Command Output");
     }
 
     #[test]

@@ -4768,6 +4768,43 @@ fn a_closed_tab_comes_back_in_its_place() {
     wait_for("the small one back", Duration::from_secs(5), || list(&mut c).len() == n + 1);
 }
 
+fn copied(c: &mut Conn, request: u32, session: u32) -> Result<String, String> {
+    c.send(&Msg::CopyLastOutput { request, session }).unwrap();
+    loop {
+        match c.recv().unwrap() {
+            Msg::Text { request: r, utf8 } if r == request => return Ok(utf8.to_string()),
+            Msg::Error { text } => return Err(text.to_string()),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_last_command_output_is_copied_from_every_tier() {
+    // FR-HIS-8, Copy Last Command Output: from its C to its D, wrapped lines joined, the
+    // spaces at the ends of lines out, from the hot and the warm tier alike; without marks, why.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = concat!(
+        "printf '\\033]133;A\\007$ seq\\r\\n\\033]133;C\\007'; ",
+        "seq 1 5000; printf 'a long line %080d   \\n' 7; ",
+        "printf '\\033]133;D;0\\007\\033]133;A\\007$ done'; read x; sleep 30"
+    );
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    screen_until(&mut v, &mut Mirror::default(), "$ done");
+    let text = copied(&mut c, 1, id).expect("the output");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 5001, "{:?}", &lines[lines.len().saturating_sub(3)..]);
+    assert!(lines[..5000].iter().enumerate().all(|(i, l)| *l == (i + 1).to_string()));
+    assert_eq!(lines[5000], format!("a long line {:080}", 7), "joined, no spaces at the end");
+    // Without marks: why.
+    let plain = new_session(&mut c, &["sh", "-c", "echo hi; sleep 30"]);
+    let why = copied(&mut c, 2, plain).unwrap_err();
+    assert!(why.contains("shell's integration"), "{why}");
+}
+
 #[test]
 fn a_new_tab_or_window_takes_the_folder_of_the_current_tab() {
     // FR-TAB-14: Same as Current Tab — the folder the shell is in now; a new window takes the

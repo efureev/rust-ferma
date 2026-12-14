@@ -273,6 +273,8 @@ pub enum KeyAction {
     MergeWindows,
     /// FR-TAB-3: the last tab closed in this window, again.
     ReopenClosedTab,
+    /// FR-HIS-8: the output of the last command that ended, to the clipboard.
+    CopyLastOutput,
     /// FR-HIS-6: the find bar, the next match (older) and the previous (newer).
     Find,
     FindNext,
@@ -309,6 +311,7 @@ impl KeyAction {
             "move_tab_to_new_window" => KeyAction::MoveTabToNewWindow,
             "merge_windows" => KeyAction::MergeWindows,
             "reopen_closed_tab" => KeyAction::ReopenClosedTab,
+            "copy_last_output" => KeyAction::CopyLastOutput,
             "find" => KeyAction::Find,
             "find_next" => KeyAction::FindNext,
             "find_previous" => KeyAction::FindPrevious,

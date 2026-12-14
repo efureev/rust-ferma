@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 23;
+pub const VERSION: u16 = 24;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -473,6 +473,12 @@ pub enum Msg<'a> {
     ClearHistory {
         session: u32,
     },
+    /// FR-HIS-8, Copy Last Command Output: the output of the last command that ended, as
+    /// text; answered by `Text` with `request`, or by `Error` saying why there is none.
+    CopyLastOutput {
+        request: u32,
+        session: u32,
+    },
     /// A window shows its tabs (FR-WIN-4): `adopt` non-zero takes that tab into a new
     /// window; otherwise `window` (0: any) is a window no client shows yet, or a new one.
     WindowAttach {
@@ -758,6 +764,7 @@ mod ty {
     pub const CLOSE_OTHERS: u16 = 43;
     pub const CONFIRM_OTHERS: u16 = 44;
     pub const TAB_REOPEN: u16 = 45;
+    pub const COPY_LAST_OUTPUT: u16 = 46;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -818,6 +825,7 @@ impl<'a> Msg<'a> {
             Msg::CloseOthers { .. } => CLOSE_OTHERS,
             Msg::ConfirmOthers { .. } => CONFIRM_OTHERS,
             Msg::TabReopen { .. } => TAB_REOPEN,
+            Msg::CopyLastOutput { .. } => COPY_LAST_OUTPUT,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -949,6 +957,10 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 what.encode(out);
                 asked.encode(out);
+            }
+            Msg::CopyLastOutput { request, session } => {
+                put_u32(out, request);
+                put_u32(out, session);
             }
             Msg::TabReopen { cols, rows } => {
                 put_u16(out, cols);
@@ -1134,6 +1146,7 @@ impl<'a> Msg<'a> {
             SAVE_HISTORY => Msg::SaveHistory { session: d.u32()?, path: d.str()? },
             TAB_RESTART => Msg::TabRestart { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             TAB_REOPEN => Msg::TabReopen { cols: d.u16()?, rows: d.u16()? },
+            COPY_LAST_OUTPUT => Msg::CopyLastOutput { request: d.u32()?, session: d.u32()? },
             CLOSE_OTHERS => Msg::CloseOthers { session: d.u32()?, force: d.bool()?, asked: List::decode(d)? },
             CONFIRM_OTHERS => Msg::ConfirmOthers { session: d.u32()?, what: List::decode(d)?, asked: List::decode(d)? },
             HISTORY_SAVED => Msg::HistorySaved {

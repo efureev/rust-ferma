@@ -740,12 +740,15 @@ impl Grid {
     /// can (at the bottom it stays at the bottom, after `clear` at the top), growing pulls
     /// rows back from history as `resize` does. Rows past the hot history limit go to
     /// `evict`, numbered on from the rows evicted before. Returns both on visible rows.
+    /// `follow`: absolute rows that go with their text (the start of the row, or its last cell
+    /// with `true`), renumbered as the rows are; those not in this grid stay as they are.
     pub(crate) fn reflow(
         &mut self,
         cols: usize,
         rows: usize,
         cursor: Spot,
         saved: Option<Spot>,
+        follow: &mut [(u64, bool)],
         evict: Evict<'_>,
     ) -> (Spot, Option<Spot>) {
         let hist = self.history_len();
@@ -762,9 +765,26 @@ impl Grid {
         let tail = Spot { row: text_row, x: tail_x, pending: false };
         let mut spots = vec![to_logical(cursor), anchor, tail];
         spots.extend(saved.map(to_logical));
+        // The rows to follow that are in this grid, after the others.
+        let base = spots.len();
+        let in_grid = |abs: u64| abs.checked_sub(self.first_abs).map(|i| i as usize).filter(|&i| i < self.len);
+        let followed: Vec<Option<usize>> = follow.iter().map(|&(abs, _)| in_grid(abs)).collect();
+        for (&(_, last), i) in follow.iter().zip(&followed) {
+            if let Some(i) = *i {
+                spots.push(Spot { row: i, x: if last { self.cols - 1 } else { 0 }, pending: false });
+            }
+        }
         let end = spots.iter().map(|s| s.row).fold(last_text, usize::max);
         // First pass: how many rows, and where the cursor lands.
         let made = self.rewrap(cols, end, &mut spots, &mut |_, _| {});
+        // Row `r` of the new layout is absolute row `first_abs + r`, evicted or kept.
+        let mut k = base;
+        for (f, i) in follow.iter_mut().zip(&followed) {
+            if i.is_some() {
+                f.0 = self.first_abs + spots[k].row as u64;
+                k += 1;
+            }
+        }
         let (c, a, t) = (spots[0].row, spots[1].row, spots[2].row);
         let grow = rows.saturating_sub(self.rows);
         // The screen starts where the old one did (with the row its first cell is now in),

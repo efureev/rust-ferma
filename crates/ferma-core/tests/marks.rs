@@ -472,3 +472,86 @@ fn a_prompt_that_left_the_screen_and_history_gets_nothing() {
         assert!(events.is_empty(), "{cols}x{rows}, history {history}, alt {alt}: {events:?}");
     }
 }
+
+#[test]
+fn the_output_of_a_command_begins_where_it_started() {
+    // FR-HIS-8, Copy Last Command Output: the row of the cursor at OSC 133;C, as an absolute
+    // row that stays its number while lines scroll into the history; none on the alternate
+    // screen.
+    let mut t = term_with_history(20, 4, 100);
+    assert_eq!(t.output_row(), None);
+    feed(&mut t, &format!("{A}$ ls\r\n{C}one\r\ntwo\r\nthree\r\nfour\r\n"));
+    let first = t.output_row().expect("its row");
+    // The prompt row is the first; the output the next one.
+    assert_eq!(first, t.first_abs_row() + 1);
+    feed(&mut t, &format!("{}{A}$ ", d(0)));
+    assert_eq!(t.last_output(), Some((first, first + 4)), "four rows, D on the row after them");
+    // Output that does not end its line: its row is in.
+    feed(&mut t, &format!("x\r\n{C}partial{}{A}$ ", d(0)));
+    let (from, end) = t.last_output().unwrap();
+    assert_eq!(end - from, 1, "the row with 'partial'");
+    // In the same chunk as its output: the row at C, not where the cursor ended.
+    let mut u = term_with_history(20, 4, 100);
+    feed(&mut u, &format!("{A}$ x\r\n{C}a\r\nb\r\nc\r\nd\r\ne\r\nf\r\n{}", d(0)));
+    assert_eq!(u.last_output(), Some((u.first_abs_row() + 1, u.first_abs_row() + 7)));
+    // The alternate screen: no rows of the primary; the last output stays as it was.
+    let before = u.last_output();
+    feed(&mut u, &format!("{A}$ vim\r\n\x1b[?1049h{C}x{}", d(0)));
+    assert_eq!(u.last_output(), before);
+}
+
+/// The text of absolute rows `from..end` (hot history and screen), a row a line.
+fn rows_text(t: &Terminal, from: u64, end: u64) -> Vec<String> {
+    let first = t.first_abs_row();
+    (from..end)
+        .map(|abs| {
+            let i = (abs - first) as usize;
+            let cells = if i < t.history_len() { t.history_row(i) } else { t.row(i - t.history_len()) };
+            cells.iter().map(|c| c.char().unwrap_or(' ')).collect::<String>().trim_end().to_string()
+        })
+        .collect()
+}
+
+#[test]
+fn a_command_output_follows_its_text_through_a_resize_and_a_clear() {
+    // Review: a new width lays lines out again and numbers rows anew; the rows of the output
+    // go with their text, wider and narrower, while the command runs and after it ended. A
+    // screen erased while it runs: what it prints after starts at the top.
+    for (start, mid, after) in [(20, 60, 20), (60, 20, 60)] {
+        let mut t = term_with_history(start, 6, 100);
+        let long = "x".repeat(50);
+        feed(&mut t, &format!("{A}$ {long}\r\n{C}out1\r\nout2\r\n"));
+        t.resize(mid, 6, &mut NoScrollback);
+        feed(&mut t, &format!("out3\r\n{}{A}$ ", d(0)));
+        let (from, end) = t.last_output().unwrap();
+        assert_eq!(rows_text(&t, from, end), ["out1", "out2", "out3"], "{start} → {mid}");
+        // After it ended too.
+        t.resize(after, 6, &mut NoScrollback);
+        let (from, end) = t.last_output().unwrap();
+        assert_eq!(rows_text(&t, from, end), ["out1", "out2", "out3"], "then → {after}");
+    }
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ x\r\n\r\n\r\n{C}before\r\n\x1b[H\x1b[2Jafter\r\nmore\r\n{}{A}$ ", d(0)));
+    let (from, end) = t.last_output().unwrap();
+    assert_eq!(rows_text(&t, from, end), ["after", "more"]);
+}
+
+#[test]
+fn ctrl_l_and_a_clear_from_the_cursor_keep_the_right_rows() {
+    // Review, round 2: Ctrl+L at the prompt (ED 2, the prompt redrawn without an A, as zsh's
+    // integration does) then a command: its own rows, not the old ones; `\e[H\e[J` while a
+    // command runs (the clear of scripts and tmux): its rows from the top.
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, &format!("{A}$ seq\r\n{C}1\r\n2\r\n{}{A}$ ", d(0)));
+    // Ctrl+L: the screen erased, the prompt drawn again without its mark.
+    feed(&mut t, "\x1b[H\x1b[2J$ echo hi\r\n");
+    let (from, end) = t.last_output().unwrap();
+    assert_eq!(end, from, "Ctrl+L: the old output is gone from the screen, nothing of it left");
+    feed(&mut t, &format!("{C}hi\r\n{}{A}$ ", d(0)));
+    let (from, end) = t.last_output().unwrap();
+    assert_eq!(rows_text(&t, from, end), ["hi"]);
+    // A clear from the cursor at the top while a command runs.
+    feed(&mut t, &format!("\r\n{C}before\r\n\x1b[H\x1b[Jafter1\r\nafter2\r\n{}{A}$ ", d(0)));
+    let (from, end) = t.last_output().unwrap();
+    assert_eq!(rows_text(&t, from, end), ["after1", "after2"]);
+}

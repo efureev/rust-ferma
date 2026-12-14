@@ -323,6 +323,16 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-HIS-8 (S).** Jumping between prompts using OSC 133 marks: Cmd+↑/↓ go to the previous and next prompt in
   every tier; each command shows whether it ran, ended well or failed, and its exit code and duration on hover. zsh and
   fish 4 give the marks by themselves, bash and fish 3 by one line (`fermactl shell-integration`); refined in ADR-0016.
+  - **Copy Last Command Output** (Edit → Copy Last Command Output, ⇧⌘C, `[keys]` action `copy_last_output`; the palette
+    finds it): the output of the last command of the tab in front that ended, from where it started (OSC 133;C) to the
+    next prompt, from every tier, goes to the clipboard as plain text: no escape sequences, wrapped lines joined, no
+    spaces at the ends of lines and no empty lines at the end; the limits of Cmd+C hold (FR-IN-8). A message says how
+    many lines. Without the marks (no shell integration, a program of its own) or with no command ended yet, a message
+    says why and the clipboard stays as it was. A change of the window's width (lines laid out again) or the screen erased while the
+    command runs (`clear` in it) keeps the right rows; Ctrl+L at the prompt erases the last output (a message says
+    so). A scroll region (DECSTBM) or IL/DL inside the output may leave some of its lines out. Its start gone from the history (its budget): what is left. An
+    update of Ferma without stopping the sessions forgets the last output; the next command is marked again. An
+    agent's last turn is not copied yet: its hooks mark no rows.
 
 ### 5.6 Agent statuses and notifications
 

@@ -1125,6 +1125,8 @@ pub struct App {
     scroll_accum: f64,
     next_request: u32,
     copy_request: Option<u32>,
+    /// FR-HIS-8: the request of Copy Last Command Output under way.
+    output_request: Option<u32>,
     /// FR-HIS-8: the prompt row under the pointer in the left padding, and the question
     /// about its command still unanswered.
     /// FR-HIS-8: the mark under the pointer: its tab and absolute row, and where the
@@ -1290,6 +1292,7 @@ impl App {
             scroll_accum: 0.0,
             next_request: 1,
             copy_request: None,
+            output_request: None,
             tip_row: None,
             tip_tab: 0,
             tip_at: (0.0, 0.0),
@@ -1924,6 +1927,14 @@ impl App {
         let mut confirms = Vec::new();
         for n in notes {
             match n {
+                Note::Text { request, text } if Some(request) == self.output_request => {
+                    self.output_request = None;
+                    set_clipboard(&text);
+                    let n = text.lines().count();
+                    let lines = if n == 1 { "1 line".to_string() } else { format!("{n} lines") };
+                    self.banners
+                        .say(Banner::text(format!("Copied the last command's output: {lines}")).kind(Kind::Done));
+                }
                 Note::Text { request, text } if Some(request) == self.copy_request => {
                     self.copy_request = None;
                     set_clipboard(&text);
@@ -2430,6 +2441,13 @@ impl App {
             A::Settings => later_settings(|a| a.show_settings(None)),
             A::MoveTabToNewWindow => self.move_tab_to_new_window(),
             A::MergeWindows => merge_all(),
+            A::CopyLastOutput => {
+                let request = self.next_request;
+                self.next_request += 1;
+                self.output_request = Some(request);
+                let session = self.active();
+                self.send(&Msg::CopyLastOutput { request, session });
+            }
             A::ReopenClosedTab => {
                 let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
                 self.send(&Msg::TabReopen { cols, rows });

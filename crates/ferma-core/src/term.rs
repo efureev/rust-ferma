@@ -517,6 +517,18 @@ impl Terminal {
         hide_current(self.st.primary.flags(i))
     }
 
+    /// FR-HIS-8: where the output of the command that started last (OSC 133;C) begins, as an
+    /// absolute row of the primary screen; None before any, and once it ended.
+    pub fn output_row(&self) -> Option<u64> {
+        self.st.output_row
+    }
+
+    /// FR-HIS-8, Copy Last Command Output: the absolute rows of the output of the last command
+    /// that ended (from its OSC 133;C to its D, the end not included); None before any.
+    pub fn last_output(&self) -> Option<(u64, u64)> {
+        self.st.last_output
+    }
+
     /// Absolute number of the oldest hot history row of the primary screen.
     pub fn first_abs_row(&self) -> u64 {
         self.st.primary.first_abs()
@@ -666,6 +678,11 @@ struct State {
     /// FR-HIS-8: OSC 133;A came while a line waited to wrap; the prompt starts on the row
     /// its first character goes to.
     prompt_at_wrap: bool,
+    /// FR-HIS-8: the absolute row the cursor was on at the last OSC 133;C of the primary
+    /// screen: where the output of the command that started then begins.
+    output_row: Option<u64>,
+    /// The rows of the output of the last command that ended (C to D), the end not included.
+    last_output: Option<(u64, u64)>,
     /// Cell the last printable went to, for combining marks.
     last_cell: Option<(usize, usize)>,
     /// The previous codepoint was ZWJ: the next one joins the same cluster.
@@ -715,6 +732,8 @@ impl State {
             kitty: [KittyStack::default(); 2],
             last_char: None,
             prompt_at_wrap: false,
+            output_row: None,
+            last_output: None,
             last_cell: None,
             join_next: false,
             compaction_cooldown: 0,
@@ -1193,6 +1212,7 @@ impl State {
                     self.fill_row(r, 0, cols, fill);
                 }
                 self.forget_prompts(y + 1..rows);
+                self.output_erased(y, x);
             }
             1 => {
                 for r in 0..y {
@@ -1206,6 +1226,7 @@ impl State {
                     self.fill_row(r, 0, cols, fill);
                 }
                 self.forget_prompts(0..rows);
+                self.output_erased(0, 0);
             }
             3 if self.alt.is_none() => {
                 self.primary.clear_history();
@@ -1477,6 +1498,26 @@ impl State {
         self.cur = Cursor::default();
         self.last_char = None;
         self.dirty_all();
+        self.output_erased(0, 0);
+    }
+
+    /// FR-HIS-8: the screen was erased from row `y`, column `x` on (ED 0 and 2, RIS). A command
+    /// running (`clear` in it): what it prints next may start there, above where its output
+    /// began. None running (Ctrl+L at the prompt): the erased rows of the last output are gone.
+    fn output_erased(&mut self, y: usize, x: usize) {
+        if self.alt.is_some() {
+            return;
+        }
+        let at = self.primary.first_abs() + (self.primary.history_len() + y) as u64;
+        match (self.output_row, self.last_output) {
+            (Some(r), _) => self.output_row = Some(r.min(at)),
+            (None, Some((from, end))) => {
+                let kept = at + u64::from(x > 0);
+                let end = end.min(kept);
+                self.last_output = Some((from.min(end), end));
+            }
+            (None, None) => {}
+        }
     }
 
     fn resize(&mut self, cols: usize, rows: usize, sink: &mut dyn Scrollback) {
@@ -1503,14 +1544,31 @@ impl State {
                 (saved.map_or_else(below_text, |s| spot(&s.cursor)), None)
             }
         };
-        let State { primary, alt, styles, graphemes, links, .. } = self;
+        let State { primary, alt, styles, graphemes, links, output_row, last_output, .. } = self;
         let mut evict = |abs: u64, cells: &[Cell], flags: RowFlags, used: usize| {
             sink.evict(EvictedRow { abs, cells, used, flags, styles, graphemes, links });
         };
         // FR-VT-13: a new width lays the primary screen and its hot history out again; the
         // alternate screen is cut (its program draws it anew on SIGWINCH).
         let (new_cur, new_saved) = if cols != self.cols {
-            primary.reflow(cols, rows, primary_cur, primary_saved, &mut evict)
+            // FR-HIS-8: where a command's output begins and ends follows its text.
+            let mut follow: [(u64, bool); 3] = [(u64::MAX, false); 3];
+            if let Some(r) = *output_row {
+                follow[0] = (r, false);
+            }
+            if let Some((from, end)) = *last_output {
+                follow[1] = (from, false);
+                follow[2] = (end.saturating_sub(1).max(from), true);
+            }
+            let moved = primary.reflow(cols, rows, primary_cur, primary_saved, &mut follow, &mut evict);
+            if output_row.is_some() {
+                *output_row = Some(follow[0].0);
+            }
+            if let Some((from, end)) = *last_output {
+                // An empty output stays empty; another ends after the row its last cell went to.
+                *last_output = Some((follow[1].0, if end > from { follow[2].0 + 1 } else { follow[1].0 }));
+            }
+            moved
         } else {
             let y = primary.resize(cols, rows, primary_cur.row, &mut evict);
             let clamp = |s: Spot| Spot { x: s.x.min(cols - 1), pending: false, ..s };
@@ -1927,6 +1985,13 @@ impl State {
                 Some(b'C') => {
                     // A prompt that printed nothing yet: it is here.
                     self.place_prompt(true);
+                    // Where its output begins: the cursor's row now (the line after the command
+                    // typed). Also when its prompt has no mark (redrawn after Ctrl+L without an
+                    // A). Every C: one whose D never came (exec zsh, a nested shell) gives way.
+                    if !self.modes.contains(Modes::ALT_SCREEN) {
+                        let row = self.primary.history_len() + self.cur.y;
+                        self.output_row = Some(self.primary.first_abs() + row as u64);
+                    }
                     if self.mark_command(None) {
                         self.events.push(Event::CommandStart);
                     }
@@ -1935,6 +2000,16 @@ impl State {
                     self.place_prompt(true);
                     let code =
                         params.get(2).and_then(|p| std::str::from_utf8(p).ok()).and_then(|s| s.parse::<i32>().ok());
+                    // Its output: from its C to the cursor now (its row too when the output did
+                    // not end the line). Also when its prompt went to the history with a long
+                    // output, and so gets no mark.
+                    if !self.modes.contains(Modes::ALT_SCREEN)
+                        && let Some(from) = self.output_row.take()
+                    {
+                        let row = self.primary.first_abs() + (self.primary.history_len() + self.cur.y) as u64;
+                        let end = row + u64::from(self.cur.x > 0);
+                        self.last_output = Some((from, end.max(from)));
+                    }
                     if self.mark_command(Some(code.is_some_and(|c| c != 0))) {
                         self.events.push(Event::CommandEnd(code));
                     }
