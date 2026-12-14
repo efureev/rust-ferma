@@ -566,6 +566,7 @@ mod tests {
                 "New Claude Code Tab Here",
                 "# Tabs",
                 "Rename Tab",
+                "Mute Tab",
                 "Move Tab to New Window",
                 "Merge All Windows",
                 "# Folder",
