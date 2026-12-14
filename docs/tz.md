@@ -68,7 +68,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-WIN-7 (S).** Command palette. Cmd+/ (the `[keys]` action `command_palette`; the "/" key of the US layout, so
   it works in any layout) opens a field and a list of commands over the terminal, like the "/" list of Claude Code:
   name, description and shortcut; Cmd+/ again closes it. Typing filters by name, description and aliases, the match
-  highlighted; ↑ and ↓ (and Ctrl+P, Ctrl+N) select, Tab completes a name or a path, Enter runs, Esc closes. Ferma itself does not
+  highlighted; ↑ and ↓ (and Ctrl+P, Ctrl+N) select, Tab completes a name, Enter runs, Esc closes. Ferma itself does not
   take "/": the line being typed belongs to the shell and the program (paths such as `cd /usr`, search in vim and
   less, the commands of Claude Code itself), and a terminal does not know where that line starts.
   - **Where the commands come from.** The `[keys]` actions and the menu items, with no list of their own: a new action

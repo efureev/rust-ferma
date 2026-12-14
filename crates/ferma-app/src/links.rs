@@ -569,10 +569,12 @@ pub fn editor_folder_command(editor: &str, dir: &Path) -> Option<Vec<String>> {
         for place in [":{line}:{column}", ":{line}", "({line},{column})", "({line})"] {
             a = a.replace(place, "");
         }
-        // A place given on its own goes, with the option it is the value of (`--line {line}`,
-        // `mate -l {line}:{column}`, `bbedit +{line}`).
+        // A place given on its own goes (`bbedit +{line}`, `--line={line}`); when it is nothing
+        // but the place, it is the value of the option before it, which goes too
+        // (`--line {line}`, `mate -l {line}:{column}`), and other options stay (`emacsclient -n`).
         if !a.contains("{file}") && (a.contains("{line}") || a.contains("{column}")) {
-            if out.last().is_some_and(|o: &String| o.starts_with('-')) {
+            let bare = a.replace("{line}", "").replace("{column}", "").chars().all(|c| c == ':' || c == ',');
+            if bare && out.last().is_some_and(|o: &String| o.starts_with('-')) {
                 out.pop();
             }
             continue;
@@ -614,6 +616,13 @@ mod tests {
         assert_eq!(f("zed").unwrap(), ["zed", "/work/my app"]);
         assert_eq!(f("mate -l {line}:{column} {file}").unwrap(), ["mate", "/work/my app"]);
         assert_eq!(f("bbedit +{line} {file}").unwrap(), ["bbedit", "/work/my app"]);
+        // Review, round 3: an option that is not the place's value stays.
+        assert_eq!(f("emacsclient -n +{line}:{column} {file}").unwrap(), ["emacsclient", "-n", "/work/my app"]);
+        assert_eq!(
+            f("nvim --server S --remote +{line} {file}").unwrap(),
+            ["nvim", "--server", "S", "--remote", "/work/my app"]
+        );
+        assert_eq!(f("ed -x --line={line} {file}").unwrap(), ["ed", "-x", "/work/my app"]);
         assert_eq!(editor_name("open -a Zed {file}"), "Zed");
         assert_eq!(
             editor_name("\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" -g {file}"),

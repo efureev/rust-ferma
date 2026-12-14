@@ -53,6 +53,8 @@ pub struct PalettePicture {
     pub width: f64,
     pub height: f64,
     pub card: objc2_core_foundation::CGRect,
+    /// The caret's top left (an input method shows its candidates there).
+    pub caret: (f64, f64),
     /// One per row of the spec, in its order.
     pub rows: Vec<objc2_core_foundation::CGRect>,
 }
@@ -218,6 +220,7 @@ pub fn palette_picture(spec: &PaletteSpec) -> Option<PalettePicture> {
     // The caret stays still: a blinking one would wake the window (NFR-IDLE-2).
     ink(accent_c);
     CGContext::fill_rect(Some(c), rect(x + 1.0, top(y0 + 15.0, 20.0), 1.5, 20.0));
+    let caret = (x + 1.0, y0 + 15.0);
     ink(rule);
     CGContext::fill_rect(Some(c), rect(x0, top(y0 + FIELD_H, hair), cw, hair));
     // The rows.
@@ -321,7 +324,7 @@ pub fn palette_picture(spec: &PaletteSpec) -> Option<PalettePicture> {
     drop(ctx);
     // SAFETY: locked above; the drawing is done.
     unsafe { pixels.unlock(IOSurfaceLockOptions::empty(), std::ptr::null_mut()) };
-    Some(PalettePicture { surface: Surface(pixels), width: w, height: h, card: rect(x0, y0, cw, ch), rows: out })
+    Some(PalettePicture { surface: Surface(pixels), width: w, height: h, card: rect(x0, y0, cw, ch), caret, rows: out })
 }
 
 #[cfg(test)]

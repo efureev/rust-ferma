@@ -3839,8 +3839,14 @@ impl App {
     /// The tabs of every window, into the open palette.
     fn palette_tabs(&mut self, tabs: Vec<super::overview::Item>) {
         let Some(p) = self.palette.as_mut() else { return };
+        let was = p.model.selected().map(|c| c.act.clone());
         p.model.set_tabs(&Self::palette_items(tabs));
+        let now = p.model.selected().map(|c| c.act.clone());
         self.palette_draw();
+        // A tab of another window chosen now: VoiceOver says which, before Enter runs it.
+        if now != was {
+            self.palette_say(false);
+        }
     }
 
     fn palette_open(&mut self, mode: crate::palette::Mode, tabs: Vec<super::overview::Item>) {
@@ -4064,10 +4070,13 @@ impl App {
 
     fn palette_complete(&mut self) {
         let Some(p) = self.palette.as_mut() else { return };
+        let was = p.model.query.clone();
         p.model.complete();
-        let query = p.model.query.clone();
+        // Nothing to complete: no picture, nothing said.
+        if p.model.query == was {
+            return;
+        }
         self.palette_draw();
-        super::palette::announce(&query);
         self.palette_say(false);
     }
 

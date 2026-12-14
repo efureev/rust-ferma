@@ -74,6 +74,8 @@ pub struct Shown {
     /// The picture's top left in points from the parent's top left, and its rows there.
     origin: (f64, f64),
     card: CGRect,
+    /// The caret's top left in the picture.
+    caret: (f64, f64),
     rows: Vec<CGRect>,
     /// The row shown first when the picture was asked for: rows of the picture are the
     /// model's rows from it.
@@ -103,6 +105,7 @@ impl Shown {
             job: 0,
             origin: (0.0, 0.0),
             card: CGRect::default(),
+            caret: (0.0, 0.0),
             rows: Vec::new(),
             first: 0,
         }
@@ -162,16 +165,17 @@ impl Shown {
         });
         self.origin = (left, top);
         self.card = p.card;
+        self.caret = p.caret;
         self.rows = p.rows.clone();
         first
     }
 
-    /// The field's line in points from the parent's top left (x, y, width, height); None before
-    /// the first picture.
+    /// The caret of the field in points from the parent's top left (x, y, width, height): where
+    /// an input method shows its candidates. None before the first picture.
     pub fn field(&self) -> Option<(f64, f64, f64, f64)> {
         (self.card.size.width > 0.0).then(|| {
-            let (x, y) = (self.origin.0 + self.card.origin.x, self.origin.1 + self.card.origin.y);
-            (x + 18.0, y + 14.0, self.card.size.width - 36.0, 22.0)
+            let (x, y) = (self.origin.0 + self.caret.0, self.origin.1 + self.caret.1);
+            (x, y, 2.0, 22.0)
         })
     }
 
