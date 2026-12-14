@@ -146,7 +146,7 @@ folder a shell named on another computer (ssh) is not taken here: the tab opens 
 gone, is a file, or may not be entered gives the home folder. For a folder of your own (not "current") the window says
 so in a message with a Settings… button, once, until the folder opens again. A network disk that does not answer holds a new
 tab up for 0.2 s at most, and only the first one: while it stays silent, the next ones open in the home folder at
-once. A disk that answers, but slower than that, holds each new tab up for 0.2 s at most.
+once. A disk that answers, but slower than that, holds each new tab up for 0.2 s and still gives the home folder.
 
 ## Links and paths
 

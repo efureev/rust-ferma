@@ -108,10 +108,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - **The folder is missing**, not a folder or not permitted — the home folder. For a folder of one's own (Choose Folder…)
     also a message at the bottom of the window with a Settings… button — once per value, not per tab; a vanished
     folder of the current tab is silent.
-  - **Next to no waiting.** A network disk that does not answer holds the event loop of `fermad` up for 0.2 s at most,
-    and only once: while it stays silent, a tab with a folder on it opens in the home folder at once. A new tab and
-    window are no slower than NFR-PERF-8; the folder is found only at the moment of opening, nothing is polled when
-    idle.
+  - **Next to no waiting.** A look at a folder that is not on a local disk holds the event loop of `fermad` up for
+    0.2 s at most; a folder that does not answer in that time gives the home folder, and while that look is out the
+    folder is not waited for again. A new tab and window in a folder on a local disk are no slower than NFR-PERF-8;
+    the folder is found only at the moment of opening, nothing is polled when idle.
 
 ### 5.2 Sessions and processes
 
