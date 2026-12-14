@@ -581,7 +581,7 @@ mod tests {
         assert_eq!(added.len(), 4, "{added:?}");
         let text = to_text(&v);
         assert!(text.contains("say done") && text.contains("check.sh"), "their hooks stay");
-        assert!(text.contains("\"fermactl status turn-done\""));
+        assert!(text.contains("\"fermactl status turn-done --hook\""));
         // The Stop event keeps its own group first, ours after it.
         assert!(text.find("say done").unwrap() < text.find("fermactl status turn-done").unwrap());
         // A second run adds nothing and changes nothing.
@@ -677,7 +677,7 @@ mod tests {
         // the same key; an empty group the user made stays.
         let mut v = parse(
             r#"{"hoo\u006bs": {"Stop": [
-                {"hooks": [{"type": "command", "command": "/usr/local/bin/fermactl  status turn-done"}]},
+                {"hooks": [{"type": "command", "command": "/usr/local/bin/fermactl  status turn-done  --hook"}]},
                 {"matcher": "x", "hooks": []}
             ]}}"#,
         )
