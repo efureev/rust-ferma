@@ -101,7 +101,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     Ferma left off, Move Tab to New Window.
   - **The current tab** is the one in front in the window it is opened from; for a new window, the tab in front in
     the frontmost window. No window shown (all kept in the background, opened from the Dock) — the last active tab;
-    no sessions — the home folder. The tab's folder is as in FR-TAB-2; for an ended session, the last one known.
+    no sessions — the home folder. The tab's folder is as in FR-TAB-2, but a folder not on a local
+    disk that a program named (OSC 7) is taken only when the process is in it too, otherwise the process's folder:
+    text in the output must not send Ferma to a server. For an ended session, the last one known.
   - **ssh.** OSC 7 with a foreign host is not the tab's folder: there is no such folder on this Mac, and one with the
     same name (`/tmp`) is not it. Our host is empty, `localhost` or this Mac's name (any case, with `.local` or
     without). Then the folder of the foreground process is taken — where `ssh` was started.

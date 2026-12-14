@@ -268,12 +268,31 @@ impl Session {
         if !self.cwd.is_empty() && !self.cwd_foreign {
             return PathBuf::from(&self.cwd);
         }
+        self.process_dir().unwrap_or_else(|| self.start_cwd.clone())
+    }
+
+    /// The folder of the foreground process, else of the shell.
+    fn process_dir(&self) -> Option<PathBuf> {
         let pid = self.pty.foreground_group().unwrap_or(self.pty.pid());
         // The group's leader may be gone while the group runs on (`true | less`): then the
         // shell's folder, which is where the command was started.
-        ferma_pty::process_cwd(pid)
-            .or_else(|| ferma_pty::process_cwd(self.pty.pid()))
-            .unwrap_or_else(|| self.start_cwd.clone())
+        ferma_pty::process_cwd(pid).or_else(|| ferma_pty::process_cwd(self.pty.pid()))
+    }
+
+    /// The folder a new tab takes from this one (FR-TAB-14). The folder a program named (OSC 7)
+    /// only when it is on a local disk, or when the process is in it too: output is text any
+    /// program may print, and a folder elsewhere (a network disk, an automount, /net/<host>)
+    /// that a new tab looked at or started in would reach a server only that text named.
+    /// Otherwise the folder of the process, which is there already.
+    pub fn new_tab_dir(&self) -> PathBuf {
+        let process = self.process_dir();
+        if !self.cwd.is_empty() && !self.cwd_foreign {
+            let told = PathBuf::from(&self.cwd);
+            if ferma_pty::local_path(&told).is_some() || process.as_deref() == Some(told.as_path()) {
+                return told;
+            }
+        }
+        process.unwrap_or_else(|| self.start_cwd.clone())
     }
 
     /// What runs in the session and would be stopped by closing it (FR-TAB-3):

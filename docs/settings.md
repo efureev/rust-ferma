@@ -133,7 +133,7 @@ Settings → Shell → New tabs open in and New windows open in, or `new_tab_dir
 
 | Value | In Settings | Opens in |
 |---|---|---|
-| `"current"` | Same as Current Tab | The folder of the tab in front: the one its shell tells (OSC 7), otherwise the folder of the program running in the tab now |
+| `"current"` | Same as Current Tab | The folder of the tab in front: the one its shell tells (OSC 7), otherwise the folder of the program running in the tab now. A folder not on a local disk (a network disk, /net) is taken from OSC 7 only when the program is in it too |
 | `"home"` | Home Folder | The home folder |
 | `"~/work"`, `"/srv/app"` | the path, Choose Folder… | That folder; the path is absolute or starts with `~` |
 

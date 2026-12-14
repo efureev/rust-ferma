@@ -24,6 +24,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - A new tab after `ssh` no longer takes the folder of the remote computer (or the one of the same name here): it opens
   where `ssh` runs. A network disk that does not answer no longer stops Ferma when a tab opens in a folder on it
   (FR-TAB-14).
+- A program that prints a path on a network share in its output (OSC 7, e.g. `/net/<host>/…`) no longer makes a new tab
+  reach that server: such a folder is taken only when the program is really in it (FR-TAB-14).
 
 ## [0.1.18] — 2026-12-10
 

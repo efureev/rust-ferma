@@ -1552,7 +1552,7 @@ impl Daemon {
             NewDir::Home => (None, None),
             NewDir::Current => {
                 let id = self.current_tab(window);
-                (id.and_then(|id| self.session(id)).map(|s| s.current_dir()), None)
+                (id.and_then(|id| self.session(id)).map(|s| s.new_tab_dir()), None)
             }
             NewDir::Path(written) => {
                 let dir = NewDir::Path(written.clone()).folder(&ferma_pty::home_dir()).unwrap_or_default();

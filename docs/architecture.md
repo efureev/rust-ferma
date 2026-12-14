@@ -131,7 +131,9 @@ a program that sends queries and does not read the replies does not grow `fermad
   `proc_pidinfo(PROC_PIDVNODEPATHINFO)`.
 - The folder of a new tab and a new window (FR-TAB-14) is chosen in `fermad` by `new_tab_dir` and `new_window_dir`.
   OSC 7 with a host that is not this Mac (not empty, not `localhost`, not `gethostname` with `.local` or without)
-  marks the session's folder foreign: the session line shows it, but a new tab does not take it. Whether a folder can
+  marks the session's folder foreign: the session line shows it, but a new tab does not take it. Nor does it take a
+  folder of OSC 7 that is not local all the way unless the process's folder is that one (`Session::new_tab_dir`): text
+  in the output must not make a new tab look at a server. Whether a folder can
   be used (`folder::Folders`; a folder that may be entered, `access(X_OK)`): a path local all the way (`ferma_pty::local_path`) is looked at in place; any other by a
   thread the loop waits for 0.2 s at most. Yes comes only from a look made now (a disk may be gone since an older
   one, and a start in a folder there would hang `fermad`); a folder whose look is still out is no folder, without a

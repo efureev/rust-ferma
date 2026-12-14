@@ -4534,3 +4534,31 @@ fn a_folder_of_ones_own_that_may_not_be_entered_is_told() {
     assert_eq!(folder_of(&mut c, b), real(&d.dir));
     assert_eq!(gone, ["~/locked"], "told, once");
 }
+
+#[test]
+fn a_folder_off_this_disk_that_only_the_output_names_is_not_taken() {
+    // FR-TAB-14, review round 4: text any program prints (OSC 7 of this computer) named a
+    // folder not on a local disk, /net/<host>/x; the next Cmd+T looked there and started in
+    // it, reaching a server only that text named. Such a folder is taken only when the process
+    // is there too. A path that does not resolve here stands in for it: the same branch, and
+    // nothing on the network is asked.
+    let d = Daemon::start(&[]);
+    std::fs::create_dir_all(d.dir.join("here")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    w.send(&Msg::Input { session: first, bytes: b"cd here\r" }).unwrap();
+    wait_for("cd", Duration::from_secs(5), || folder_of(&mut c, first) == real(&d.dir.join("here")));
+    let named = d.dir.join("not-here/x");
+    let line = format!("printf '\\033]7;file://localhost{}\\007\\033]2;named\\007'\r", named.display());
+    w.send(&Msg::Input { session: first, bytes: line.as_bytes() }).unwrap();
+    loop {
+        if let Msg::SessionEvent { event: Event::Title(t), .. } = w.recv().unwrap()
+            && t == "named"
+        {
+            break;
+        }
+    }
+    let mut gone = Vec::new();
+    let tab = tab_new(&mut w, first, &mut gone);
+    assert_eq!(folder_of(&mut c, tab), real(&d.dir.join("here")), "the folder the process is in");
+}
