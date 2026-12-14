@@ -410,6 +410,10 @@ pub fn not_local() -> impl Fn(&Path, u64) -> bool {
         .map(|(m, _)| m.to_string_lossy().to_lowercase())
         .filter(|m| m != "/")
         .chain(["/net".to_string(), "/network".to_string()])
+        // The same places through the firmlinks of the data volume: /System/Volumes/Data/Volumes/x
+        // is /Volumes/x, and its folder is on the local data volume, so the device of the
+        // folder does not catch it.
+        .flat_map(|m| [format!("/system/volumes/data{m}"), m])
         .collect();
     move |p: &Path, dev: u64| {
         let low = p.to_string_lossy().to_lowercase();
@@ -924,6 +928,23 @@ mod tests {
         }
         assert_eq!(super::local_path(&d.join("a/../a")), std::fs::canonicalize(d.join("a")).ok());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_network_place_through_the_data_volume_is_not_local() {
+        // Review: /System/Volumes/Data/Volumes/<share> is /Volumes/<share> (a firmlink); its
+        // folder is on the local data volume, so only the name can stop the look.
+        use std::os::unix::fs::MetadataExt;
+        let stop = super::not_local();
+        let here = std::fs::metadata("/System/Volumes/Data").map_or(0, |m| m.dev());
+        for p in ["/System/Volumes/Data/net/host", "/system/volumes/data/Network/Servers"] {
+            assert!(stop(Path::new(p), here), "{p}");
+        }
+        for (m, _) in super::network_mounts() {
+            let data = PathBuf::from(format!("/System/Volumes/Data{}", m.display()));
+            assert!(stop(&data.join("x"), here), "{}", data.display());
+        }
+        assert!(!stop(Path::new("/System/Volumes/Data/Users"), here), "a local folder there");
     }
 
     #[test]
