@@ -10,12 +10,13 @@ Notifications (со значком в строке меню). Изменения
 Файл, все ключи необязательны:
 
 ```toml
-font = "Monaco"
-font_size = 12
+font = "Monaco"             # моноширинный шрифт из установленных в macOS
+font_size = 12              # кегль, от 6 до 72; Cmd+= и Cmd+- меняют его только в окне, до Cmd+0
 theme = "dark"              # тема из списка ниже или "system" — как в macOS
 dark_theme = "dark"         # темы, которые "system" берёт в тёмном и в светлом оформлении
 light_theme = "light"
-option_as_meta = "left"     # "right", "both", "none"
+option_as_meta = "left"     # какая Option работает как Meta (Alt): "left", "right", "both", "none";
+                            # другая печатает особые символы (Option+E)
 command = []                # команда новых вкладок, по умолчанию login-шелл
 new_tab_dir = "current"     # где открываются новые вкладки: "current" — папка текущей вкладки, "home" или путь ("~/work")
 new_window_dir = "home"     # то же для новых окон (см. «Папка новых вкладок и окон»)
@@ -25,7 +26,7 @@ status_line = true          # строка сессии под терминал�
 bell_sound = false          # BEL ещё и играет звук (вкладка вспыхивает всегда), не чаще раза в секунду
 clipboard_notice = "unexpected"  # копия программы (OSC 52): сразу после вашей клавиши или щелчка — слово в строке
                             # сессии, иначе карточка с программой и вкладкой; "always": карточка, "never": ничего
-notifications.enabled = true
+notifications.enabled = true      # уведомления macOS, когда агент ждёт ввода или закончил
 notifications.min_interval = 30   # секунд между уведомлениями одной вкладки
 updates.check = true        # раз в сутки искать новую Ferma и предлагать её; без Update ничего не ставится.
                             # Только в этом файле (в Settings флажка нет): false — ни одного запроса в сеть
@@ -35,10 +36,10 @@ shell_integration = true    # zsh новых вкладок отмечает с�
 [history]
 hot_rows = 2000             # строк над экраном в памяти; ячеек не больше 16 МиБ
 warm_mb = 8                 # тёплый уровень на сессию
-warm_total_mb = 64
+warm_total_mb = 64          # тёплый уровень всех сессий вместе
 cold_mb = 1024              # на диске, на сессию
 cold_total_mb = 10240       # на диске, все сессии
-disk = true
+disk = true                 # держать старую историю на диске; false — только в памяти
 
 [session]
 kill_grace = 3              # секунды между SIGHUP, SIGTERM и SIGKILL

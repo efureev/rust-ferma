@@ -10,12 +10,13 @@ lines are rewritten; comments stay. An edit of the file by hand applies when Fer
 The file, every key is optional:
 
 ```toml
-font = "Monaco"
-font_size = 12
+font = "Monaco"             # a monospaced font installed in macOS
+font_size = 12              # point size, 6 to 72; Cmd+= and Cmd+- change it in one window only, until Cmd+0
 theme = "dark"              # a theme below, or "system" to follow macOS
 dark_theme = "dark"         # the themes "system" takes in the dark and in the light appearance
 light_theme = "light"
-option_as_meta = "left"     # "right", "both", "none"
+option_as_meta = "left"     # which Option acts as Meta (Alt): "left", "right", "both", "none";
+                            # the other one types special characters (Option+E)
 command = []                # command for new tabs, the login shell by default
 new_tab_dir = "current"     # where new tabs open: "current" is the folder of the current tab, "home", or a path ("~/work")
 new_window_dir = "home"     # the same for new windows (see "Folder of new tabs and windows")
@@ -25,7 +26,7 @@ status_line = true          # the session line under the terminal: folder, git b
 bell_sound = false          # BEL plays the alert sound too (the tab flashes either way), once a second at most
 clipboard_notice = "unexpected"  # a program's copy (OSC 52): right after your key or click a word in the session
                             # line, otherwise a card naming the program and the tab; "always": a card, "never": nothing
-notifications.enabled = true
+notifications.enabled = true      # macOS notifications when an agent waits for input or has finished
 notifications.min_interval = 30   # seconds between notifications of one tab
 updates.check = true        # look for a new Ferma once a day and offer it; nothing is installed without Update.
                             # In this file only (no box in Settings): false asks nothing of the network
@@ -35,10 +36,10 @@ shell_integration = true    # zsh of new tabs marks its commands for Cmd+↑/↓
 [history]
 hot_rows = 2000             # rows above the screen kept in memory; cells capped at 16 MiB
 warm_mb = 8                 # warm tier per session
-warm_total_mb = 64
+warm_total_mb = 64          # warm tier, all sessions together
 cold_mb = 1024              # on disk, per session
 cold_total_mb = 10240       # on disk, all sessions
-disk = true
+disk = true                 # keep older history on disk; false: in memory only
 
 [session]
 kill_grace = 3              # seconds between SIGHUP, SIGTERM and SIGKILL
