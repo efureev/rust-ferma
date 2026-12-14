@@ -162,7 +162,7 @@ ferma ──► Центр уведомлений macOS, значок в Dock
 |---|---|---|
 | `fermactl status working` / UserPromptSubmit | работает | явный |
 | `fermactl status waiting` / Notification | ждёт ввода | явный |
-| `fermactl status turn-done` / Stop | ход завершён | явный |
+| `fermactl status turn-done --hook` / Stop | ход завершён (и последний ответ агента, FR-HIS-8) | явный |
 | `fermactl status idle` / SessionEnd | простаивает | явный |
 | OSC 9, OSC 777, BEL | ждёт ввода | терминал |
 | Пришёл вывод, явного статуса нет | работает | эвристика |
@@ -235,6 +235,7 @@ Unix-сокет. Кадр: `u32 длина | u16 тип | данные`, little-
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Управление вкладками внутри окна; имя задаёт `Rename` |
 | `TabNewWith { cols, rows, cwd, argv }` | Новая вкладка с `argv` (через login-шелл; пусто — шелл) в `cwd` (пусто — папка вкладки впереди), сразу активная: New Claude Code Tab Here и New Tab in Folder… палитры (FR-WIN-7). `cwd`, в которой нельзя начать сессию (проверка как в FR-TAB-14), ничего не открывает, ответ — `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: строки вывода последней команды (от её OSC 133;C до D, их помнит `Terminal::last_output`, и когда промпт ушёл в тёплый уровень) текстом со всех уровней, через `copy_text`; ответ — `Text` или `Error` с причиной |
+| `TurnText { session, text }` | FR-HIS-8: последний ответ агента от его хука Stop (`fermactl status turn-done --hook` читает `last_assistant_message`); fermad помнит последний на сессию (не больше 256 КБ, без управляющих символов, с `Terminal::command_starts` в тот момент) для `CopyLastOutput`, который отдаёт его, пока после него не началась команда (счёт, а не строка: перекладка перенумеровывает строки) |
 | `TabReopen { cols, rows }` | FR-TAB-3, Reopen Closed Tab: последняя вкладка, которую пользователь закрыл в этом окне (fermad помнит не больше 10 и 64 КБ, в памяти), возвращается на своё место — её аргументы в её папке, с её именем и Mute Tab; нечего вернуть или папки нет — `Error` |
 | `CloseOthers { session, force, asked }` | FR-TAB-3, Close Other Tabs: закрываются все вкладки окна сессии, кроме этой; без `force` на работу в любой из них ответ — `ConfirmOthers { session, what, asked }` (строка на сессию и номера, о которых спросили), и ничего не закрывается; с ним — только вкладки из `asked` (появившаяся, пока шёл вопрос, остаётся) |
 | `TabRestart { session, cols, rows }` | FR-SES-5, Restart Tab Command: аргументы завершённой сессии снова (их помнит fermad и передаёт в формате 3) в её папке, на месте её вкладки и с её именем; завершённая сессия уходит. На сессию, которая ещё работает или передана без аргументов, ответ — `Error` |

@@ -32,6 +32,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   without loading the history into memory; the file is readable by you only. A message says how many lines went where.
 - **Restart Tab Command** (FR-SES-5): in the palette, for a tab whose command ended — the same command with the same
   arguments again, in the tab's folder and place, with its name. fermad keeps the command across an update too.
+- **Copy the agent's last answer** (FR-HIS-8): in a Claude Code tab, Shift+Cmd+C copies what the agent last answered
+  — its text, without the frame and the input box. It comes from the agent's Stop hook: run Install Agent Hooks…
+  again to update the hook installed before.
 - **Cmd+P shows the way to the commands** (FR-WIN-7): its footer says "⌘/ commands", with the shortcut `[keys]` gives
   the commands now.
 - **Ferma from Finder** (FR-WIN-8): New Ferma Tab Here and New Ferma Window Here in Finder's context menu (Services),

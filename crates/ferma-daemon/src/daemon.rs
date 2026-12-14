@@ -260,6 +260,9 @@ impl Closed {
     }
 }
 
+/// FR-HIS-8: the agent's last answer kept a session, at most (its start).
+const TURN_BYTES: usize = 256 * 1024;
+
 /// Closed tabs kept for Reopen Closed Tab: so many, and so many bytes of what they ran.
 const CLOSED_KEPT: usize = 10;
 const CLOSED_BYTES: usize = 64 * 1024;
@@ -877,6 +880,21 @@ impl Daemon {
                     None => self.reply_error(slot, &format!("no session {session}")),
                 }
             }
+            // FR-HIS-8: the agent's last answer, at most TURN_BYTES (its start).
+            Msg::TurnText { session, text } => match self.session(session) {
+                Some(s) => {
+                    let mut end = text.len().min(TURN_BYTES);
+                    while !text.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    // Text for the clipboard: no control characters but line breaks and tabs.
+                    let clean: String =
+                        text[..end].chars().filter(|&c| !c.is_control() || c == '\n' || c == '\t').collect();
+                    s.last_turn = Some((clean, s.term.command_starts()));
+                    self.reply(slot, &Msg::Done);
+                }
+                None => self.reply_error(slot, &format!("no session {session}")),
+            },
             Msg::Focus { session } => {
                 if self.slot_of(session).is_some()
                     && let Some(mut w) = self.window_of(session)
@@ -1024,6 +1042,8 @@ impl Daemon {
                         s.term.clear_history();
                         s.term.drain_events().for_each(drop);
                     });
+                    // FR-IN-9: the agent's last answer goes with the rest (FR-HIS-8).
+                    s.last_turn = None;
                     // FR-IN-9: warm and cold tiers too, files included.
                     s.history.clear();
                     s.changed = true;
@@ -2734,6 +2754,8 @@ pub(crate) fn printable(s: &str, max: usize) -> String {
 fn recover_from_panic(s: &mut Session) {
     let (cols, rows) = (s.term.cols(), s.term.rows());
     s.term = Terminal::new(cols, rows, s.config.clone());
+    // FR-HIS-8: the new screen counts commands from 0: an answer kept with the old count goes.
+    s.last_turn = None;
     s.history.restart_at(0);
     s.term.advance(b"\x1b[2m[ferma: the screen was reset after an internal error]\x1b[0m\r\n", &mut NoScrollback);
     s.panics += 1;
@@ -2744,6 +2766,17 @@ fn recover_from_panic(s: &mut Session) {
 /// D) as text: lines without the spaces at their ends, no empty lines at the end; the limits
 /// of a copy (`copy_text`). Why there is none, when there is none.
 pub fn last_output_text(s: &mut Session) -> Result<String, &'static str> {
+    // The agent's last answer, while no command started after it (its own `claude` ending
+    // with /exit starts none).
+    if let Some((text, starts)) = &s.last_turn
+        && *starts == s.term.command_starts()
+    {
+        let out: String = text.lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+        let out = out.trim_end().to_string();
+        if !out.is_empty() {
+            return Ok(out);
+        }
+    }
     let (from, end) = s.term.last_output().ok_or(
         "no command here has its output marked — the shell's integration marks them (fermactl shell-integration)",
     )?;

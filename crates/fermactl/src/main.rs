@@ -257,6 +257,7 @@ fn status(args: &[String]) -> io::Result<()> {
     let state = args.first().ok_or_else(|| io::Error::other(format!("expected a status\n\n{USAGE}")))?;
     let status = Status::parse(state).ok_or_else(|| io::Error::other(format!("unknown status {state}")))?;
     let mut message = String::new();
+    let mut turn: Option<String> = None;
     let mut session = std::env::var("FERMA_SESSION").ok().and_then(|s| s.parse().ok());
     let mut i = 1;
     while i < args.len() {
@@ -270,11 +271,14 @@ fn status(args: &[String]) -> io::Result<()> {
                 session = Some(parse_id(args.get(i))?);
             }
             "--hook" => {
+                // A hook's input: Notification's "message"; Stop's "last_assistant_message",
+                // the agent's answer (FR-HIS-8), which may be long.
                 let mut input = String::new();
-                let _ = io::stdin().take(1024 * 1024).read_to_string(&mut input);
+                let _ = io::stdin().take(8 << 20).read_to_string(&mut input);
                 if let Some(m) = json_field(&input, "message") {
                     message = m;
                 }
+                turn = hook_answer(&input);
             }
             other => return Err(io::Error::other(format!("unknown option {other}"))),
         }
@@ -286,14 +290,35 @@ fn status(args: &[String]) -> io::Result<()> {
     c.set_read_timeout(Some(Duration::from_secs(2)))?;
     c.hello(ClientKind::Ctl)?;
     c.send(&Msg::SetStatus { session, status, message: &message })?;
-    expect_done(&mut c)
+    expect_done(&mut c)?;
+    if let Some(mut text) = turn.filter(|t| !t.trim().is_empty()) {
+        // fermad keeps 256 KiB of it (its start): no more goes.
+        let mut end = text.len().min(256 * 1024);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        c.send(&Msg::TurnText { session, text: &text })?;
+        expect_done(&mut c)?;
+    }
+    Ok(())
+}
+
+/// FR-HIS-8: the agent's answer of a Stop hook's input (`last_assistant_message`), its escapes
+/// undone; None when it is not there or the input is no JSON object.
+fn hook_answer(input: &str) -> Option<String> {
+    let hooks::Value::Object(fields) = hooks::parse(input).ok()? else { return None };
+    fields.iter().find(|(k, _)| hooks::decode(k) == "last_assistant_message").and_then(|(_, v)| match v {
+        hooks::Value::Raw(r) if r.starts_with('"') => Some(hooks::decode(r)),
+        _ => None,
+    })
 }
 
 const HOOKS: &str = r#"{
   "hooks": {
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "fermactl status working" }] }],
     "Notification": [{ "hooks": [{ "type": "command", "command": "fermactl status waiting --hook" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "fermactl status turn-done" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "fermactl status turn-done --hook" }] }],
     "SessionEnd": [{ "hooks": [{ "type": "command", "command": "fermactl status idle" }] }]
   }
 }"#;

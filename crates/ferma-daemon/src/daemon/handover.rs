@@ -447,6 +447,7 @@ impl Daemon {
                 command,
                 // Format 3 tells them after the records (`decode_argv`).
                 argv: None,
+                last_turn: None,
                 default_shell,
                 status,
                 source,
@@ -508,6 +509,7 @@ impl Daemon {
             start_cwd: ferma_pty::home_dir(),
             command: String::from("(continued after an update)"),
             argv: None,
+            last_turn: None,
             default_shell: false,
             status: Status::Unknown,
             source: Source::Heuristic,

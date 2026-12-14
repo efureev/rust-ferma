@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 24;
+pub const VERSION: u16 = 25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -557,6 +557,12 @@ pub enum Msg<'a> {
         force: bool,
         asked: List<'a>,
     },
+    /// FR-HIS-8: the agent's last answer (its Stop hook's `last_assistant_message`), for Copy
+    /// Last Command Output; answered by `Done`.
+    TurnText {
+        session: u32,
+        text: &'a str,
+    },
     /// FR-TAB-3, Reopen Closed Tab: the last tab closed in this window, again in its place.
     TabReopen {
         cols: u16,
@@ -765,6 +771,7 @@ mod ty {
     pub const CONFIRM_OTHERS: u16 = 44;
     pub const TAB_REOPEN: u16 = 45;
     pub const COPY_LAST_OUTPUT: u16 = 46;
+    pub const TURN_TEXT: u16 = 47;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -826,6 +833,7 @@ impl<'a> Msg<'a> {
             Msg::ConfirmOthers { .. } => CONFIRM_OTHERS,
             Msg::TabReopen { .. } => TAB_REOPEN,
             Msg::CopyLastOutput { .. } => COPY_LAST_OUTPUT,
+            Msg::TurnText { .. } => TURN_TEXT,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -957,6 +965,10 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 what.encode(out);
                 asked.encode(out);
+            }
+            Msg::TurnText { session, text } => {
+                put_u32(out, session);
+                put_str(out, text);
             }
             Msg::CopyLastOutput { request, session } => {
                 put_u32(out, request);
@@ -1147,6 +1159,7 @@ impl<'a> Msg<'a> {
             TAB_RESTART => Msg::TabRestart { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             TAB_REOPEN => Msg::TabReopen { cols: d.u16()?, rows: d.u16()? },
             COPY_LAST_OUTPUT => Msg::CopyLastOutput { request: d.u32()?, session: d.u32()? },
+            TURN_TEXT => Msg::TurnText { session: d.u32()?, text: d.str()? },
             CLOSE_OTHERS => Msg::CloseOthers { session: d.u32()?, force: d.bool()?, asked: List::decode(d)? },
             CONFIRM_OTHERS => Msg::ConfirmOthers { session: d.u32()?, what: List::decode(d)?, asked: List::decode(d)? },
             HISTORY_SAVED => Msg::HistorySaved {

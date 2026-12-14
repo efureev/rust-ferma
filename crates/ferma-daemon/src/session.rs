@@ -75,6 +75,9 @@ pub struct Session {
     /// FR-SES-5, Restart Tab Command: the arguments it started with (empty: the default
     /// command); None when not known (handed over by a fermad that did not keep them).
     pub argv: Option<Vec<String>>,
+    /// FR-HIS-8: the agent's last answer (its Stop hook) and the count of commands started
+    /// when it came: newer than the last command's output while no command started since.
+    pub last_turn: Option<(String, u64)>,
     /// Started as the default login shell (FR-SES-5 closes the tab on exit 0).
     pub default_shell: bool,
     pub status: Status,
@@ -239,6 +242,7 @@ impl Session {
             start_cwd: n.cwd,
             command,
             argv: Some(n.argv.clone()),
+            last_turn: None,
             default_shell,
             status: Status::Unknown,
             source: Source::Heuristic,

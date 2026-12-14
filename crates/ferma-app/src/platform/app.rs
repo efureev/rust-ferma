@@ -1997,8 +1997,8 @@ impl App {
                     set_clipboard(&text);
                     let n = text.lines().count();
                     let lines = if n == 1 { "1 line".to_string() } else { format!("{n} lines") };
-                    self.banners
-                        .say(Banner::text(format!("Copied the last command's output: {lines}")).kind(Kind::Done));
+                    // The last command's output, or the agent's last answer (FR-HIS-8).
+                    self.banners.say(Banner::text(format!("Copied the last output: {lines}")).kind(Kind::Done));
                 }
                 Note::Text { request, text } if Some(request) == self.copy_request => {
                     self.copy_request = None;

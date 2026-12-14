@@ -182,3 +182,71 @@ fn attach_shows_a_session_and_ctrl_bracket_leaves() {
     // The session lives on after attach left.
     assert!(c.ok(&["list"]).contains("sleep"));
 }
+
+/// The text Copy Last Command Output gets for `session` (FR-HIS-8), or why there is none.
+fn copied(ctl: &Ctl, session: u32) -> Result<String, String> {
+    use ferma_proto::{ClientKind, Msg};
+    let mut c = ferma_client::Conn::connect(&ctl.socket).unwrap();
+    c.hello(ClientKind::Ctl).unwrap();
+    c.send(&Msg::CopyLastOutput { request: 7, session }).unwrap();
+    loop {
+        match c.recv().unwrap() {
+            Msg::Text { request: 7, utf8 } => return Ok(utf8.to_string()),
+            Msg::Error { text } => return Err(text.to_string()),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_stop_hook_hands_the_agents_answer_over() {
+    // FR-HIS-8: `fermactl status turn-done --hook` with the agent's Stop input: its answer
+    // (escapes, an emoji, a code block) is what Copy Last Command Output gets; a command's
+    // output that ends after it is newer.
+    let ctl = Ctl::new();
+    let script = concat!(
+        "read x; printf '\\033]133;A\\007$ x\\r\\n\\033]133;C\\007'; echo out; ",
+        "printf '\\033]133;D;0\\007\\033]133;A\\007$ '; sleep 30"
+    );
+    let id: u32 = ctl.ok(&["new", "--", "sh", "-c", script]).trim().parse().unwrap();
+    let answer = "Готово 😀\n```rust\nfn main() { println!(\"\\\\ ok\"); }\n```";
+    let input = format!(
+        r#"{{"session_id": "x", "hook_event_name": "Stop", "stop_hook_active": false, "last_assistant_message": {}}}"#,
+        json(answer)
+    );
+    let mut hook = ctl.command(&["status", "turn-done", "--hook"]);
+    hook.env("FERMA_SESSION", id.to_string()).stdin(std::process::Stdio::piped());
+    let mut child = hook.spawn().unwrap();
+    use std::io::Write;
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(copied(&ctl, id).unwrap(), answer);
+    // A command that ends after the answer: its output is the newer one.
+    ctl.ok(&["send", &id.to_string(), "go\n"]);
+    let end = Instant::now() + Duration::from_secs(10);
+    while copied(&ctl, id).as_deref() != Ok("out") {
+        assert!(Instant::now() < end, "the command's output: {:?}", copied(&ctl, id));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// `s` as a JSON string, escaped.
+fn json(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if (c as u32) > 0xFFFF => {
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    out.push_str(&format!("\\u{:04x}", u));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}

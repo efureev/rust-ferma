@@ -347,8 +347,15 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     says why and the clipboard stays as it was. A change of the window's width (lines laid out again) or the screen erased while the
     command runs (`clear` in it) keeps the right rows; Ctrl+L at the prompt erases the last output (a message says
     so). A scroll region (DECSTBM) or IL/DL inside the output may leave some of its lines out. Its start gone from the history (its budget): what is left. An
-    update of Ferma without stopping the sessions forgets the last output; the next command is marked again. An
-    agent's last turn is not copied yet: its hooks mark no rows.
+    update of Ferma without stopping the sessions forgets the last output; the next command is marked again.
+  - **An agent's last answer.** In a tab of Claude Code with Ferma's hooks (FR-AG-3), ⇧⌘C copies the agent's last
+    answer instead, while no command started after it (also once the agent itself ended, after /exit): the text the
+    agent wrote (Markdown as it is), without the frame, tool calls and input box its screen shows, and no control
+    characters; Cmd+K forgets it. Commands are told by the shell's marks: without them (no integration) the answer
+    stays the last until the next one. Its Stop hook (`fermactl status turn-done --hook`)
+    hands `fermad` the `last_assistant_message` Claude Code gives it; `fermad` keeps the last one a session, at most
+    256 KB (longer: its start), in memory only. Hooks installed before this (Stop without `--hook`) give no answer
+    until Install Agent Hooks… runs again; it updates that hook in place.
 
 ### 5.6 Agent statuses and notifications
 

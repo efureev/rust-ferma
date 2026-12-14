@@ -4806,6 +4806,42 @@ fn the_last_command_output_is_copied_from_every_tier() {
 }
 
 #[test]
+fn the_agents_answer_is_copied_until_a_command_starts_after_it() {
+    // FR-HIS-8: the agent's answer (its Stop hook) is what ⇧⌘C copies while no command started
+    // after it — also once the agent itself ended (its D, no new C) and after a new width
+    // laid the lines out again; a command that starts after it wins. No control characters;
+    // Cmd+K forgets it.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = concat!(
+        "printf '\\033]133;A\\007$ claude\\r\\n\\033]133;C\\007'; read x; ",
+        "printf 'claude screen\\r\\n\\033]133;D;0\\007\\033]133;A\\007$ '; read y; ",
+        "printf 'git diff\\r\\n\\033]133;C\\007diff out\\r\\n\\033]133;D;0\\007\\033]133;A\\007$ '; sleep 30"
+    );
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$ claude");
+    c.send(&Msg::TurnText { session: id, text: "the answer\u{1b}[31m\u{7}\n\tok  " }).unwrap();
+    wait_for("taken", Duration::from_secs(5), || copied(&mut c, 1, id).is_ok_and(|t| t.starts_with("the answer")));
+    assert_eq!(copied(&mut c, 2, id).unwrap(), "the answer[31m\n\tok", "no control characters");
+    // The agent ends (its D, no C): still the answer; a new width changes nothing.
+    v.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    screen_until(&mut v, &mut m, "claude screen");
+    v.send(&Msg::Resize { session: id, cols: 25, rows: 10 }).unwrap();
+    assert_eq!(copied(&mut c, 3, id).unwrap(), "the answer[31m\n\tok");
+    // A command after it: its output.
+    v.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    wait_for("the command's output", Duration::from_secs(5), || copied(&mut c, 4, id).as_deref() == Ok("diff out"));
+    // Cmd+K: the answer goes too.
+    c.send(&Msg::TurnText { session: id, text: "again" }).unwrap();
+    wait_for("taken", Duration::from_secs(5), || copied(&mut c, 5, id).as_deref() == Ok("again"));
+    c.send(&Msg::ClearHistory { session: id }).unwrap();
+    wait_for("forgotten", Duration::from_secs(5), || copied(&mut c, 6, id).as_deref() != Ok("again"));
+}
+
+#[test]
 fn a_new_tab_or_window_takes_the_folder_of_the_current_tab() {
     // FR-TAB-14: Same as Current Tab — the folder the shell is in now; a new window takes the
     // tab in front of the window used last.

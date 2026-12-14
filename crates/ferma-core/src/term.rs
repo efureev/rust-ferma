@@ -517,6 +517,11 @@ impl Terminal {
         hide_current(self.st.primary.flags(i))
     }
 
+    /// FR-HIS-8: how many commands have started (OSC 133;C) on the primary screen.
+    pub fn command_starts(&self) -> u64 {
+        self.st.command_starts
+    }
+
     /// FR-HIS-8: where the output of the command that started last (OSC 133;C) begins, as an
     /// absolute row of the primary screen; None before any, and once it ended.
     pub fn output_row(&self) -> Option<u64> {
@@ -681,6 +686,9 @@ struct State {
     /// FR-HIS-8: the absolute row the cursor was on at the last OSC 133;C of the primary
     /// screen: where the output of the command that started then begins.
     output_row: Option<u64>,
+    /// FR-HIS-8: OSC 133;C of the primary screen so far: what came after something else
+    /// (the agent's answer) is told by a change of this count, not by rows a reflow renumbers.
+    command_starts: u64,
     /// The rows of the output of the last command that ended (C to D), the end not included.
     last_output: Option<(u64, u64)>,
     /// Cell the last printable went to, for combining marks.
@@ -733,6 +741,7 @@ impl State {
             last_char: None,
             prompt_at_wrap: false,
             output_row: None,
+            command_starts: 0,
             last_output: None,
             last_cell: None,
             join_next: false,
@@ -1991,6 +2000,7 @@ impl State {
                     if !self.modes.contains(Modes::ALT_SCREEN) {
                         let row = self.primary.history_len() + self.cur.y;
                         self.output_row = Some(self.primary.first_abs() + row as u64);
+                        self.command_starts += 1;
                     }
                     if self.mark_command(None) {
                         self.events.push(Event::CommandStart);

@@ -52,7 +52,7 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Shortcut | What it does | `[keys]` action |
 |---|---|---|
 | Cmd+C | Copy the selection | `copy` |
-| Shift+Cmd+C | Copy the output of the last command that ended (OSC 133 marks; Edit → Copy Last Command Output) | `copy_last_output` |
+| Shift+Cmd+C | Copy the output of the last command that ended (OSC 133 marks), or the agent's last answer when that came later (Edit → Copy Last Command Output) | `copy_last_output` |
 | Cmd+V | Paste; a long paste goes to the program in pieces | `paste` |
 | Cmd+A | Select all | `select_all` |
 | Cmd+X, Cmd+Z, Cmd+Shift+Z | Cut, undo, redo — in the fields of the Settings window | — |

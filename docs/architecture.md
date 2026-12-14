@@ -163,7 +163,7 @@ State machine per session:
 |---|---|---|
 | `fermactl status working` / UserPromptSubmit | working | explicit |
 | `fermactl status waiting` / Notification | waiting for input | explicit |
-| `fermactl status turn-done` / Stop | turn done | explicit |
+| `fermactl status turn-done --hook` / Stop | turn done (and the agent's last answer, FR-HIS-8) | explicit |
 | `fermactl status idle` / SessionEnd | idle | explicit |
 | OSC 9, OSC 777, BEL | waiting for input | terminal |
 | Output arrived, no explicit status | working | heuristic |
@@ -236,6 +236,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: the rows of the last command's output (from its OSC 133;C to its D, kept by `Terminal::last_output`, also when the prompt went to the warm tier) as text from every tier, through `copy_text`; answered by `Text` or by `Error` saying why there is none |
+| `TurnText { session, text }` | FR-HIS-8: the agent's last answer, from its Stop hook (`fermactl status turn-done --hook` reads `last_assistant_message`); fermad keeps the last one a session (256 KB at most, control characters out, with `Terminal::command_starts` then) for `CopyLastOutput`, which gives it while no command started after it (a count, not a row: a reflow renumbers rows) |
 | `TabReopen { cols, rows }` | FR-TAB-3, Reopen Closed Tab: the newest tab the user closed in this window (fermad keeps at most 10 and 64 KB, in memory) comes back in its place, its arguments in its folder, with its name and Mute Tab; nothing kept or its folder gone: `Error` |
 | `CloseOthers { session, force, asked }` | FR-TAB-3, Close Other Tabs: every tab of the session's window but this one closes; without `force`, work in any of them is answered by `ConfirmOthers { session, what, asked }` (one string a session, and the ids asked about) and nothing closes; with it, only the tabs `asked` names (a tab that came while the question was open stays) |
 | `TabRestart { session, cols, rows }` | FR-SES-5, Restart Tab Command: an ended session's arguments again (kept by fermad, handed over in format 3) in its folder, in its tab's place and with its name; the ended session goes. A session still running, or handed over without its arguments, is answered by `Error` |

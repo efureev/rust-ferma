@@ -68,6 +68,7 @@ mod tests {
             Msg::TabRestart { session: 5, cols: 120, rows: 40 },
             Msg::TabReopen { cols: 120, rows: 40 },
             Msg::CopyLastOutput { request: 9, session: 2 },
+            Msg::TurnText { session: 2, text: "Готово 😀\n```rust\nfn main() {}\n```" },
             Msg::CloseOthers { session: 5, force: false, asked: none.as_list() },
             Msg::CloseOthers { session: 5, force: true, asked: argv.as_list() },
             Msg::ConfirmOthers { session: 5, what: argv.as_list(), asked: argv.as_list() },

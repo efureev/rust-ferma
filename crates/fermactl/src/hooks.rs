@@ -20,9 +20,29 @@ pub enum Value {
 pub const OURS: [(&str, &str); 4] = [
     ("UserPromptSubmit", "fermactl status working"),
     ("Notification", "fermactl status waiting --hook"),
-    ("Stop", "fermactl status turn-done"),
+    // --hook: the agent's last answer goes along (FR-HIS-8, Copy Last Command Output).
+    ("Stop", "fermactl status turn-done --hook"),
     ("SessionEnd", "fermactl status idle"),
 ];
+
+/// Ferma's hooks as earlier versions installed them: Install updates them in place, Uninstall
+/// takes them out too.
+pub const LEGACY: [(&str, &str); 1] = [("Stop", "fermactl status turn-done")];
+
+/// `s` as a JSON string, escaped.
+fn json_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 
 fn quoted(s: &str) -> String {
     format!("\"{s}\"")
@@ -346,7 +366,54 @@ pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
             hooks.push((quoted(event), Value::Array(Vec::new())));
         }
         let Some(Value::Array(groups)) = get(hooks, event) else { continue };
-        if groups.iter().any(|g| runs(g, command)) {
+        // An earlier version's hook: the first updated in place (its group, its matcher, its
+        // path to fermactl stay: " --hook" goes after it), any other taken out, also when ours
+        // is there already (the agent would tell the end of its turn twice).
+        let old: Vec<&str> = LEGACY.iter().filter(|(e, _)| *e == event).map(|&(_, c)| c).collect();
+        let had = groups.iter().any(|g| runs(g, command));
+        let mut has = had;
+        let mut touched = false;
+        let mut emptied = vec![false; groups.len()];
+        for (i, g) in groups.iter_mut().enumerate() {
+            let Value::Object(fields) = g else { continue };
+            let Some(Value::Array(hs)) = get(fields, "hooks") else { continue };
+            let before = hs.len();
+            hs.retain_mut(|h| {
+                if !old.iter().any(|o| is(h, o)) {
+                    return true;
+                }
+                touched = true;
+                if has {
+                    return false;
+                }
+                if let Value::Object(o) = h
+                    && let Some(c) = get(o, "command")
+                    && let Value::Raw(raw) = c
+                {
+                    let now = format!("{} --hook", decode(raw));
+                    *c = Value::Raw(json_string(&now));
+                    has = true;
+                }
+                true
+            });
+            // A group this emptied goes; an empty one the user made stays.
+            emptied[i] = before > 0 && hs.is_empty();
+        }
+        let mut k = 0;
+        groups.retain(|_| {
+            k += 1;
+            !emptied[k - 1]
+        });
+        if has {
+            if touched {
+                // Updated in place, or ours was there and only an older one beside it goes.
+                let line = if had {
+                    format!("{event}: {command} (an older one taken out)")
+                } else {
+                    format!("{event}: {command}")
+                };
+                added.push(line);
+            }
             continue;
         }
         let hook = Value::Object(vec![
@@ -365,7 +432,8 @@ pub fn uninstall(root: &mut Value) -> Result<Vec<String>, String> {
     let Some(hooks_v) = get(top, "hooks") else { return Ok(Vec::new()) };
     let Value::Object(hooks) = hooks_v else { return Err("\"hooks\" in the file is not an object".into()) };
     let mut removed = Vec::new();
-    for (event, command) in OURS {
+    // Ours as they are and as earlier versions installed them.
+    for &(event, command) in OURS.iter().chain(LEGACY.iter()) {
         let Some(Value::Array(groups)) = get(hooks, event) else { continue };
         // The groups this emptied go; an empty one the user made stays.
         let mut emptied = vec![false; groups.len()];
@@ -552,6 +620,55 @@ mod tests {
             assert!(parse(bad).is_err(), "{bad}");
         }
         assert_eq!(decode(r#""a\u00e9\n\ud83d\ude00""#), "aé\n😀");
+    }
+
+    #[test]
+    fn an_earlier_stop_hook_is_updated_in_place() {
+        // FR-HIS-8: Stop now hands the agent's answer over (--hook). The hook an earlier
+        // version installed is updated where it is (its group and matcher stay), not doubled;
+        // Uninstall takes it out too.
+        let earlier = r#"{"hooks": {"Stop": [
+            {"matcher": "m", "hooks": [{"type": "command", "command": "fermactl status turn-done"}]},
+            {"hooks": [{"type": "command", "command": "say done"}]}
+        ]}}"#;
+        let mut v = parse(earlier).unwrap();
+        let added = install(&mut v).unwrap();
+        assert!(added.contains(&"Stop: fermactl status turn-done --hook".to_string()), "{added:?}");
+        let text = to_text(&v);
+        assert_eq!(text.matches("turn-done").count(), 1, "updated, not doubled: {text}");
+        assert!(text.find("\"matcher\": \"m\"").unwrap() < text.find("turn-done --hook").unwrap());
+        assert!(text.find("turn-done --hook").unwrap() < text.find("say done").unwrap(), "in its place: {text}");
+        let mut again = parse(&text).unwrap();
+        assert!(install(&mut again).unwrap().is_empty(), "a second run changes nothing");
+        let mut old = parse(earlier).unwrap();
+        uninstall(&mut old).unwrap();
+        let text = to_text(&old);
+        assert!(!text.contains("fermactl") && text.contains("say done"), "{text}");
+        // Review: a full path stays; a second old hook goes; the old one beside ours goes.
+        let mut v = parse(
+            r#"{"hooks": {"Stop": [
+                {"hooks": [{"type": "command", "command": "/opt/ferma/bin/fermactl status turn-done"}]},
+                {"hooks": [{"type": "command", "command": "fermactl status turn-done"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        install(&mut v).unwrap();
+        let text = to_text(&v);
+        assert!(text.contains("\"/opt/ferma/bin/fermactl status turn-done --hook\""), "{text}");
+        assert_eq!(text.matches("turn-done").count(), 1, "the second old one went: {text}");
+        let mut v = parse(
+            r#"{"hooks": {"Stop": [
+                {"hooks": [{"type": "command", "command": "fermactl status turn-done --hook"}]},
+                {"hooks": [{"type": "command", "command": "fermactl status turn-done"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        let added = install(&mut v).unwrap();
+        assert!(
+            added.contains(&"Stop: fermactl status turn-done --hook (an older one taken out)".to_string()),
+            "said: {added:?}"
+        );
+        assert_eq!(to_text(&v).matches("turn-done").count(), 1, "{}", to_text(&v));
     }
 
     #[test]
