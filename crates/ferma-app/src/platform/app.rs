@@ -2258,7 +2258,11 @@ impl App {
             // The menu matches its "/" and "p" by the character the layout types (⇧⌘7 on a German
             // keyboard), [keys] by the key: either is the palette's own.
             let typed = e.charactersIgnoringModifiers().map(|s| s.to_string()).unwrap_or_default();
-            let unbound = |a: ferma_config::KeyAction| !self.config.keys.iter().any(|(_, b)| *b == a);
+            // Only Command (Shift types "/" on some layouts), and only when [keys] gives neither
+            // the action nor this key anything.
+            let plain = !mods.intersects(NSEventModifierFlags::Control | NSEventModifierFlags::Option)
+                && shortcut.as_ref().is_none_or(|s| self.config.key_action(s).is_none());
+            let unbound = |a: ferma_config::KeyAction| plain && !self.config.keys.iter().any(|(_, b)| *b == a);
             if ours(ferma_config::KeyAction::CommandPalette)
                 || (typed == "/" && unbound(ferma_config::KeyAction::CommandPalette))
             {
@@ -2637,6 +2641,10 @@ impl App {
 
     /// Cursor cell in view points, for the IME candidate window.
     pub fn cursor_rect_points(&self) -> NSRect {
+        // FR-WIN-7: an input method composing in the palette shows its candidates at its field.
+        if let Some((x, y, w, h)) = self.palette.as_ref().and_then(|p| p.field()) {
+            return NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        }
         let s = self.shared.lock().unwrap();
         let c = s.mirror.cursor;
         let scale = self.scale() as f64;
@@ -3796,6 +3804,7 @@ impl App {
             } else {
                 p.model = crate::palette::Palette::new(mode, p.model.commands.clone(), super::palette::recent());
                 self.palette_draw();
+                self.palette_say(true);
             }
             return;
         }
@@ -4056,7 +4065,10 @@ impl App {
     fn palette_complete(&mut self) {
         let Some(p) = self.palette.as_mut() else { return };
         p.model.complete();
+        let query = p.model.query.clone();
         self.palette_draw();
+        super::palette::announce(&query);
+        self.palette_say(false);
     }
 
     /// Enter or a click: the chosen row runs and the palette closes (Settings: … opens into
@@ -4141,7 +4153,9 @@ impl App {
                 }
                 true
             }
-            MouseKind::Drag | MouseKind::Up | MouseKind::RightUp => hit.is_some(),
+            // A press the palette took keeps these by `palette_press`; one begun in the terminal
+            // before the palette opened ends there, wherever the pointer is.
+            MouseKind::Drag | MouseKind::Up | MouseKind::RightUp => false,
         }
     }
 
@@ -4755,7 +4769,11 @@ impl App {
             }
         }
         // FR-WIN-7: the palette over everything has the pointer; a press outside closes it.
-        // A press it took keeps its drag and release, also once it has closed.
+        // A press it took keeps its drag and release, also once it has closed; a new press or a
+        // move with no button starts afresh (a question may have taken the release).
+        if matches!(kind, MouseKind::Down | MouseKind::RightDown | MouseKind::Move) {
+            self.palette_press = false;
+        }
         if self.palette_press && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp) {
             self.palette_press = kind == MouseKind::Drag;
             return;

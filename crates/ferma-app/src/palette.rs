@@ -384,6 +384,8 @@ pub struct Palette {
     pub top: usize,
     /// Rows shown at most (as many as the window has room for); more scroll.
     pub visible: usize,
+    /// The user chose a row or typed: tabs that come later keep that choice.
+    moved: bool,
     recent: Vec<Act>,
 }
 
@@ -400,6 +402,7 @@ impl Palette {
             sel: 0,
             top: 0,
             visible: VISIBLE,
+            moved: false,
             recent,
         };
         p.refilter();
@@ -414,9 +417,9 @@ impl Palette {
     }
 
     /// The open tabs again (those of the other windows come a moment after the palette opens):
-    /// the chosen row stays chosen when it is still there.
+    /// a row the user chose stays chosen when it is still there; otherwise the first row is.
     pub fn set_tabs(&mut self, tabs: &[TabItem]) {
-        let chosen = self.selected().map(|c| c.act.clone());
+        let chosen = self.selected().map(|c| c.act.clone()).filter(|_| self.moved);
         self.commands.retain(|c| c.group != Group::Open);
         self.commands.extend(tab_commands(tabs));
         self.rows = rows(&self.commands, &self.query, self.mode, &self.recent);
@@ -431,6 +434,7 @@ impl Palette {
     pub fn set_query(&mut self, query: String) {
         if query != self.query {
             self.query = query;
+            self.moved = true;
             self.refilter();
         }
     }
@@ -452,6 +456,7 @@ impl Palette {
                 return;
             }
             if matches!(self.rows[i as usize], Row::Item { .. }) {
+                self.moved = true;
                 self.sel = i as usize;
                 self.keep_in_sight();
                 return;
@@ -462,6 +467,7 @@ impl Palette {
     /// A row chosen by the pointer (an index into `rows`); a title is not chosen.
     pub fn choose(&mut self, row: usize) -> bool {
         if matches!(self.rows.get(row), Some(Row::Item { .. })) {
+            self.moved = true;
             self.sel = row;
             self.keep_in_sight();
             true
@@ -666,6 +672,13 @@ mod tests {
         let n = names(&p.commands, &p.rows);
         let open = n.iter().position(|x| x == "# Open tabs").unwrap();
         assert_eq!(&n[open + 1..], ["api agent", "tests", "other window"], "waiting first, across windows");
+        // Cmd+P: untouched, the first row (a waiting tab of another window) is the one chosen.
+        let mut c = ctx(&[]);
+        c.tabs.retain(|t| !t.waiting);
+        let mut p = Palette::new(Mode::Tabs, commands(&c), Vec::new());
+        assert_eq!(p.selected().unwrap().name, "tests");
+        p.set_tabs(&ctx(&[]).tabs);
+        assert_eq!(p.selected().unwrap().name, "api agent", "the waiting one, shown first");
     }
 
     #[test]

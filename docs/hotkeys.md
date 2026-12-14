@@ -69,7 +69,10 @@ the tabs of every window; typing finds every command, with its shortcut beside i
 | Enter, a click on a row | Run the chosen row; the palette closes |
 | Backspace, Option+Backspace | Erase a character, a word |
 | Cmd+Backspace | Clear the query |
-| Esc, Cmd+/, a click outside | Close the palette |
+| Esc, a click outside | Close the palette |
+| Cmd+/ | Close the list of commands; over the tabs (Cmd+P), switch to the commands |
+| Cmd+P | Close the list of tabs; over the commands, switch to the tabs |
+| Another Cmd shortcut | Close the palette and do what the shortcut does |
 | The wheel over it | Choose a row up or down |
 
 ## Find bar

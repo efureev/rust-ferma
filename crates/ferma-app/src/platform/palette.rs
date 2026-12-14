@@ -166,6 +166,15 @@ impl Shown {
         first
     }
 
+    /// The field's line in points from the parent's top left (x, y, width, height); None before
+    /// the first picture.
+    pub fn field(&self) -> Option<(f64, f64, f64, f64)> {
+        (self.card.size.width > 0.0).then(|| {
+            let (x, y) = (self.origin.0 + self.card.origin.x, self.origin.1 + self.card.origin.y);
+            (x + 18.0, y + 14.0, self.card.size.width - 36.0, 22.0)
+        })
+    }
+
     /// What a point (points from the parent's top left) is on: Some(None) the card, Some(row)
     /// a row of the model, None outside the card.
     pub fn hit(&self, x: f64, y: f64) -> Option<Option<usize>> {

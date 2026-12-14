@@ -569,8 +569,9 @@ pub fn editor_folder_command(editor: &str, dir: &Path) -> Option<Vec<String>> {
         for place in [":{line}:{column}", ":{line}", "({line},{column})", "({line})"] {
             a = a.replace(place, "");
         }
-        // A line given on its own goes with the option it is the value of (`--line {line}`).
-        if a == "{line}" || a == "{column}" {
+        // A place given on its own goes, with the option it is the value of (`--line {line}`,
+        // `mate -l {line}:{column}`, `bbedit +{line}`).
+        if !a.contains("{file}") && (a.contains("{line}") || a.contains("{column}")) {
             if out.last().is_some_and(|o: &String| o.starts_with('-')) {
                 out.pop();
             }
@@ -611,6 +612,8 @@ mod tests {
         assert_eq!(f("subl {file}:{line}").unwrap(), ["subl", "/work/my app"]);
         assert_eq!(f("idea --line {line} {file}").unwrap(), ["idea", "/work/my app"]);
         assert_eq!(f("zed").unwrap(), ["zed", "/work/my app"]);
+        assert_eq!(f("mate -l {line}:{column} {file}").unwrap(), ["mate", "/work/my app"]);
+        assert_eq!(f("bbedit +{line} {file}").unwrap(), ["bbedit", "/work/my app"]);
         assert_eq!(editor_name("open -a Zed {file}"), "Zed");
         assert_eq!(
             editor_name("\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code\" -g {file}"),
