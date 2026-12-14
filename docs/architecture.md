@@ -231,6 +231,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `WindowBind { window }` | A hidden window binds its group again after a reconnect, without a screen: it is told its tabs, nothing is shown, activated, resized or marked seen, and new sessions do not go there (FR-TAB-13; protocol 12) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
 | `TabNewWith { cols, rows, argv }` | A new tab running `argv` (through the login shell) in the folder of the tab in front, made active: the palette's New Claude Code Tab Here (FR-WIN-7) |
+| `SetMuted { session, muted }` | The tab posts no notifications and is not counted on the Dock, or does again (FR-AG-10); fermad keeps the flag and every window hears it as bit 2 of the flags of `SessionInfo` |
 | `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |
 | `End { all, how }` | End the tabs of this window (close button) or every session (Cmd+Q): `Ask` only when none has work, `Force` all, `KeepBusy` all but those with work (FR-WIN-3) |
 | `Input { session, bytes }` | Keyboard input |
@@ -491,8 +492,8 @@ with what it last read, as it does the settings file: a theme file added, edited
 ### 6.8 Command palette (FR-WIN-7)
 
 - **Model** (`palette.rs`, plain functions): the commands are the `[keys]` actions with the names of their menu items,
-  a few commands of their own (New Claude Code Tab Here, Rename Tab, the folder in Finder, its path, the folder in the
-  editor, the panes of Settings) and the tabs of every window. An action's shortcut is the one `[keys]` binds to it, else
+  a few commands of their own (New Claude Code Tab Here, Rename Tab, Mute Tab or Unmute Tab, the folder in Finder, its
+  path, the folder in the editor, the panes of Settings) and the tabs of every window. An action's shortcut is the one `[keys]` binds to it, else
   the menu's unless `[keys]` gives that one away. An empty field shows the commands without a shortcut, the settings in
   one row and the tabs (those waiting first), the ones run last on top; a query keeps the commands whose name, detail
   or aliases hold every word, the whole query in the name first. 203 commands: 0.1 ms a query (release).

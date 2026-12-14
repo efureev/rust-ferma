@@ -138,6 +138,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     exit_code: t.exit_code,
                     activity: t.activity,
                     attention: t.attention,
+                    muted: t.muted,
                     pid: t.pid,
                     cwd: t.cwd.to_string(),
                     branch: t.branch.to_string(),
@@ -224,7 +225,8 @@ pub fn notification(
     since_last: Option<Duration>,
     detail: Option<String>,
 ) -> Option<String> {
-    if !config.notifications || seen {
+    // FR-AG-10: a muted tab tells nothing.
+    if !config.notifications || seen || tab.muted {
         return None;
     }
     if since_last.is_some_and(|d| d < Duration::from_secs_f64(config.notify_interval)) {
@@ -436,6 +438,16 @@ mod tests {
         assert_eq!(next_waiting(&one, 1), Some(1), "the only waiting tab is itself");
         assert_eq!(next_waiting(&[tab(1, Status::Working)], 1), None);
         assert_eq!(next_waiting(&[], 1), None);
+    }
+
+    #[test]
+    fn a_muted_tab_tells_nothing() {
+        // FR-AG-10.
+        let on = Config::default();
+        let mut waiting = tab(1, Status::Waiting);
+        waiting.muted = true;
+        assert_eq!(notification(&on, &waiting, false, None, None), None);
+        assert_eq!(notification(&on, &waiting, false, None, Some("needs input".into())), None);
     }
 
     #[test]

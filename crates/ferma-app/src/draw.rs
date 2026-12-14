@@ -71,6 +71,8 @@ pub struct Tab {
     pub exit_code: i32,
     pub activity: bool,
     pub attention: bool,
+    /// FR-AG-10: no notifications, not counted on the Dock; 🔕 beside the title.
+    pub muted: bool,
     /// The session's process and the folder it reported, where paths of its output start
     /// from (FR-IN-11).
     pub pid: i32,

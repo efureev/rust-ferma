@@ -4588,3 +4588,30 @@ fn a_tab_with_its_own_command_opens_in_the_folder_of_the_tab_in_front() {
     };
     assert_eq!(command, "sleep 30");
 }
+
+#[test]
+fn a_tab_is_muted_and_unmuted() {
+    // FR-AG-10: fermad keeps the flag; every window hears it with the tab list.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, tab) = window(&d);
+    let muted = |c: &mut Conn| {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                break l.sessions().map(Result::unwrap).find(|s| s.id == tab).unwrap().muted;
+            }
+        }
+    };
+    assert!(!muted(&mut c));
+    w.send(&Msg::SetMuted { session: tab, muted: true }).unwrap();
+    let told = loop {
+        if let Msg::WindowState { tabs, .. } = w.recv().unwrap() {
+            break tabs.sessions().map(Result::unwrap).find(|s| s.id == tab).unwrap().muted;
+        }
+    };
+    assert!(told, "the window hears it");
+    assert!(muted(&mut c));
+    w.send(&Msg::SetMuted { session: tab, muted: false }).unwrap();
+    wait_for("unmuted", Duration::from_secs(5), || !muted(&mut c));
+}

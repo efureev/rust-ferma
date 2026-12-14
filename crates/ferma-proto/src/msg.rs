@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 17;
+pub const VERSION: u16 = 18;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -108,6 +108,8 @@ pub struct SessionInfo<'a> {
     pub activity: bool,
     /// BEL or a notification since the tab was last shown.
     pub attention: bool,
+    /// FR-AG-10: the tab posts no notifications and is not counted on the Dock.
+    pub muted: bool,
     pub status_message: &'a str,
     /// FR-WIN-6: the git branch of `cwd` (a short commit when detached); empty outside a
     /// repository.
@@ -138,7 +140,7 @@ impl<'a> SessionInfo<'a> {
         put_u16(out, self.rows);
         put_u64(out, self.started_unix);
         put_u64(out, self.heap_bytes);
-        put_u8(out, self.activity as u8 | (self.attention as u8) << 1);
+        put_u8(out, self.activity as u8 | (self.attention as u8) << 1 | (self.muted as u8) << 2);
         put_str(out, self.status_message);
         put_str(out, self.branch);
         put_str(out, self.running);
@@ -177,6 +179,7 @@ impl<'a> SessionInfo<'a> {
             heap_bytes,
             activity: flags & 1 != 0,
             attention: flags & 2 != 0,
+            muted: flags & 4 != 0,
             status_message,
             branch,
             running,
@@ -522,6 +525,11 @@ pub enum Msg<'a> {
         rows: u16,
         argv: List<'a>,
     },
+    /// FR-AG-10: the tab posts notifications again (false) or not (true).
+    SetMuted {
+        session: u32,
+        muted: bool,
+    },
     TabActivate {
         session: u32,
     },
@@ -689,6 +697,7 @@ mod ty {
     pub const SEARCH_STEP: u16 = 35;
     pub const WINDOW_FRONT: u16 = 36;
     pub const TAB_NEW_WITH: u16 = 37;
+    pub const SET_MUTED: u16 = 38;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -741,6 +750,7 @@ impl<'a> Msg<'a> {
             Msg::SearchStep { .. } => SEARCH_STEP,
             Msg::TabNew { .. } => TAB_NEW,
             Msg::TabNewWith { .. } => TAB_NEW_WITH,
+            Msg::SetMuted { .. } => SET_MUTED,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -857,6 +867,10 @@ impl<'a> Msg<'a> {
                 put_u16(out, cols);
                 put_u16(out, rows);
                 argv.encode(out);
+            }
+            Msg::SetMuted { session, muted } => {
+                put_u32(out, session);
+                put_u8(out, u8::from(muted));
             }
             Msg::TabToWindow { session, window, index } => {
                 put_u32(out, session);
@@ -1012,6 +1026,7 @@ impl<'a> Msg<'a> {
             WINDOW_CLOSE => Msg::WindowClose { into: d.u32()? },
             TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
             TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, argv: List::decode(d)? },
+            SET_MUTED => Msg::SetMuted { session: d.u32()?, muted: d.u8()? != 0 },
             TAB_CLOSE => Msg::TabClose { session: d.u32()?, force: d.bool()? },
             TAB_MOVE => Msg::TabMove { session: d.u32()?, index: d.u32()? },
             WELCOME => Msg::Welcome { version: d.u16()?, daemon: d.str()?, build: d.str()? },

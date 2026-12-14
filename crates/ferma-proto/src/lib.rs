@@ -58,6 +58,8 @@ mod tests {
             Msg::PasteTaken { session: 2 },
             Msg::ReloadSettings,
             Msg::WindowFront,
+            Msg::SetMuted { session: 4, muted: true },
+            Msg::SetMuted { session: 4, muted: false },
             Msg::TabNewWith { cols: 80, rows: 24, argv: argv.as_list() },
             Msg::Appearance { dark: true },
             Msg::Appearance { dark: false },

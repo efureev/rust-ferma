@@ -89,6 +89,9 @@ pub struct Session {
     pub trim_armed: bool,
     pub activity: bool,
     pub attention: bool,
+    /// FR-AG-10: no notifications from the tab, not counted on the Dock (the windows act on
+    /// it). Not handed over (FR-SES-10): an update unmutes.
+    pub muted: bool,
     pub sync_since: Option<Instant>,
     /// The master returned EOF or an error; no more reads.
     pub eof: bool,
@@ -245,6 +248,7 @@ impl Session {
             trim_armed: false,
             activity: false,
             attention: false,
+            muted: false,
             sync_since: None,
             eof: false,
             writeq: VecDeque::new(),
@@ -354,6 +358,7 @@ impl Session {
             heap_bytes: self.term.heap_bytes() as u64,
             activity: self.activity,
             attention: self.attention,
+            muted: self.muted,
             status_message: &self.status_message,
             branch: &self.line.place.branch,
             running: self.line.running.as_ref().map_or("", |r| r.1.as_str()),

@@ -14,6 +14,8 @@ pub enum Act {
     /// `claude` in a new tab, in the folder of the tab in front.
     NewClaudeTab,
     RenameTab,
+    /// FR-AG-10: the tab in front without notifications, or with them again.
+    MuteTab,
     ShowFolder,
     CopyFolder,
     OpenFolderInEditor,
@@ -177,6 +179,8 @@ pub struct Context<'a> {
     /// The folder of the tab in front, with ~; empty when unknown.
     pub folder: String,
     pub title: String,
+    /// The tab in front posts no notifications (FR-AG-10).
+    pub muted: bool,
     /// The program of the `editor` setting ("Zed", "code"); empty: no such command.
     pub editor: String,
     pub tabs: Vec<TabItem>,
@@ -216,6 +220,12 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
     let here = if ctx.folder.is_empty() { String::new() } else { format!("claude in {}", ctx.folder) };
     push(Act::NewClaudeTab, Group::Agents, "New Claude Code Tab Here", here, "agent claude new", String::new());
     push(Act::RenameTab, Group::Tabs, "Rename Tab", ctx.title.clone(), "title name", String::new());
+    let (mute, what) = if ctx.muted {
+        ("Unmute Tab", "notifications and the Dock badge again")
+    } else {
+        ("Mute Tab", "no notifications, not counted on the Dock")
+    };
+    push(Act::MuteTab, Group::Tabs, mute, what.into(), "silence quiet notifications do not disturb", String::new());
     for (name, group, title, detail, aliases) in ACTIONS {
         let a = key(name);
         let s = short(&a);
@@ -514,6 +524,7 @@ mod tests {
             keys,
             folder: "~/ferma".into(),
             title: "ferma".into(),
+            muted: false,
             editor: "Zed".into(),
             tabs: vec![
                 TabItem {
@@ -568,6 +579,17 @@ mod tests {
                 "tests",
             ]
         );
+    }
+
+    #[test]
+    fn mute_or_unmute_by_the_tab_in_front() {
+        // FR-AG-10.
+        let mut c = ctx(&[]);
+        assert!(commands(&c).iter().any(|x| x.act == Act::MuteTab && x.name == "Mute Tab"));
+        c.muted = true;
+        let cs = commands(&c);
+        assert!(cs.iter().any(|x| x.act == Act::MuteTab && x.name == "Unmute Tab"));
+        assert_eq!(names(&cs, &rows(&cs, "quiet", Mode::Commands, &[])), ["Unmute Tab"]);
     }
 
     #[test]

@@ -106,6 +106,8 @@ pub struct Seen {
     pub bar_buttons: Vec<(&'static str, f32, f32)>,
     pub tab_grounds: Vec<([u8; 4], bool, f64)>,
     pub tab_marks: Vec<&'static str>,
+    /// The titles as the bar draws them (FR-AG-10: with 🔕).
+    pub bar_titles: Vec<String>,
     pub lights: Option<(f32, f32, f32, f32)>,
     /// How many pictures the bar has asked for so far.
     pub bar_jobs: u64,
@@ -216,6 +218,7 @@ pub fn seen() -> Vec<Seen> {
                     bar_buttons: a.bar_buttons(),
                     tab_grounds: a.bar.as_ref().map_or_else(Vec::new, |b| b.tab_grounds()),
                     tab_marks: a.tab_marks.clone(),
+                    bar_titles: a.bar_titles.clone(),
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
                     view_moves_window: a.view.as_ref().is_some_and(|v| v.mouseDownCanMoveWindow()),
@@ -687,8 +690,9 @@ fn set_badge(apps: &mut Apps) {
         let hidden = a.window.is_some() && !a.window_shown;
         for t in &a.shared.lock().unwrap().tabs {
             let (w, k) = (t.status == Status::Waiting, t.status == Status::Working);
-            waiting += usize::from(w);
-            working += usize::from(k);
+            // FR-AG-10: a muted tab is not counted on the Dock or in the menu bar.
+            waiting += usize::from(w && !t.muted);
+            working += usize::from(k && !t.muted);
             if hidden {
                 let d = usize::from(t.status == Status::TurnDone);
                 bg = (bg.0 + 1, bg.1 + usize::from(w), bg.2 + usize::from(k), bg.3 + d);
@@ -965,6 +969,8 @@ pub struct App {
     bar_seen: Option<u64>,
     tab_watch: crate::tabbar::Watch,
     tab_marks: Vec<&'static str>,
+    /// The titles the bar drew last (the tests: FR-AG-10).
+    bar_titles: Vec<String>,
     pub drag_window: bool,
     /// The press now coming was the first click of a window that was not key (AppKit asked
     /// `acceptsFirstMouse`): the user saw no close button on a tab in the back.
@@ -1152,6 +1158,7 @@ impl App {
             bar_seen: None,
             tab_watch: crate::tabbar::Watch::default(),
             tab_marks: Vec::new(),
+            bar_titles: Vec::new(),
             drag_window: false,
             first_click: false,
             watch_seen: None,
@@ -2149,7 +2156,12 @@ impl App {
             return;
         }
         let now = Instant::now();
-        if self.config.bell_sound && self.last_beep.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+        // FR-AG-10: a muted tab makes no sound; it still flashes.
+        let muted = self.shared.lock().unwrap().tabs.iter().any(|t| t.id == session && t.muted);
+        if self.config.bell_sound
+            && !muted
+            && self.last_beep.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1))
+        {
             self.last_beep = Some(now);
             #[cfg(feature = "appkit-tests")]
             BEEPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -3414,7 +3426,7 @@ impl App {
         (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover).hash(&mut h);
         (self.drag_tab, self.drag_at.map(|(x, out)| (x.to_bits(), out))).hash(&mut h);
         for t in &s.tabs {
-            (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, &t.last).hash(&mut h);
+            (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, t.muted, &t.last).hash(&mut h);
             t.running.as_ref().map(|r| &r.0).hash(&mut h);
         }
         self.renaming.as_ref().map(|r| (r.id, &r.text, r.selected)).hash(&mut h);
@@ -3491,7 +3503,9 @@ impl App {
                     spec: ferma_render::tabbar::TabSpec {
                         mark,
                         mark_color,
-                        title: tab.title.clone(),
+                        // FR-AG-10: a muted tab says so before its title (a long title is cut at
+                        // its end, the mark stays).
+                        title: if tab.muted { format!("🔕 {}", tab.title) } else { tab.title.clone() },
                         title_color: if is_active || tab.activity { t.bar_text } else { t.bar_dim },
                         // Cmd+1…8 go to those tabs, Cmd+9 to the last one.
                         number: if i < 8 { Some(i + 1) } else { (i + 1 == tab_count).then_some(9) },
@@ -3508,6 +3522,11 @@ impl App {
             .collect();
         drop(s);
         self.tab_marks = marks;
+        // Only the tests look at it: no copy of the titles in a real build.
+        #[cfg(feature = "appkit-tests")]
+        {
+            self.bar_titles = views.iter().map(|v| v.spec.title.clone()).collect();
+        }
         let drag = self.drag_tab.zip(self.drag_at).map(|(id, (x, out))| (id, x, out));
         let reduce_motion = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         let state = super::tabbar::State {
@@ -3854,16 +3873,21 @@ impl App {
             return;
         }
         let Some(layer) = self.layer.clone() else { return };
-        let (folder, title) = {
+        let (folder, title, muted) = {
             let s = self.shared.lock().unwrap();
             let t = s.tabs.iter().find(|t| t.id == s.active);
-            (t.map(|t| t.cwd.clone()).unwrap_or_default(), t.map(|t| t.title.clone()).unwrap_or_default())
+            (
+                t.map(|t| t.cwd.clone()).unwrap_or_default(),
+                t.map(|t| t.title.clone()).unwrap_or_default(),
+                t.is_some_and(|t| t.muted),
+            )
         };
         let editor = crate::links::editor_name(&self.config.editor);
         let ctx = crate::palette::Context {
             keys: &self.config.keys,
             folder: if folder.is_empty() { String::new() } else { super::overview::folder(&folder) },
             title,
+            muted,
             editor,
             tabs: Self::palette_items(tabs),
         };
@@ -4117,6 +4141,13 @@ impl App {
                 if id != 0 {
                     self.renaming = Some(state::NameEdit::new(id, title.unwrap_or_default()));
                     self.bar_sync();
+                }
+            }
+            Act::MuteTab => {
+                let session = self.active();
+                let muted = self.shared.lock().unwrap().tabs.iter().any(|t| t.id == session && t.muted);
+                if session != 0 {
+                    self.send(&Msg::SetMuted { session, muted: !muted });
                 }
             }
             Act::ShowFolder => self.show_line_folder(),

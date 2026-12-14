@@ -332,6 +332,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_narrower_window_wraps_lines_anew", config: "", steps: a_narrower_window_wraps_lines_anew },
     Scenario { name: "a_bell_flashes_its_tab", config: "bell_sound = true\n", steps: a_bell_flashes_its_tab },
     Scenario {
+        name: "a_muted_tab_flashes_without_a_sound",
+        config: "bell_sound = true\n",
+        steps: a_muted_tab_flashes_without_a_sound,
+    },
+    Scenario {
         name: "a_failed_disk_says_what_to_do",
         config: "history.warm_mb = 1\n",
         steps: a_failed_disk_says_what_to_do,
@@ -3748,6 +3753,64 @@ fn a_retry_takes_the_message_down_in_a_window_without_the_tab() -> Vec<Step> {
             c.send(&ferma_proto::Msg::RetryDisk).unwrap();
         }),
         until("no window keeps a message", move || banners().iter().all(Option::is_none)),
+    ]
+}
+
+fn a_muted_tab_flashes_without_a_sound() -> Vec<Step> {
+    // FR-AG-10: Mute Tab from the palette; a BEL then lights the tab but plays no sound;
+    // Unmute Tab brings the sound back. fermad keeps the flag.
+    use std::sync::atomic::Ordering::Relaxed;
+    fn muted() -> bool {
+        let Ok(mut c) = ferma_client::Conn::connect(&ferma_client::socket_path()) else { return false };
+        if c.hello(ferma_proto::ClientKind::Ctl).is_err() || c.send(&ferma_proto::Msg::List).is_err() {
+            return false;
+        }
+        loop {
+            match c.recv() {
+                Ok(ferma_proto::Msg::Sessions(l)) => return l.sessions().flatten().any(|s| s.muted),
+                Ok(_) => {}
+                Err(_) => return false,
+            }
+        }
+    }
+    fn flashing() -> Vec<u32> {
+        app::seen().first().map(|w| w.flashing.clone()).unwrap_or_default()
+    }
+    thread_local! {
+        static BEEPS_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let palette = |q: &'static str| {
+        move || {
+            app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+            app::later(move |a| a.insert_text(q));
+            app::later(|a| a.command("insertNewline:"));
+        }
+    };
+    vec![
+        until("the prompt", prompt),
+        act("Mute Tab from the palette", palette("mute tab")),
+        until("fermad keeps it", muted),
+        // Review: the bar drew again only when a title or a status changed.
+        until("🔕 before the title in the bar", || {
+            app::seen().first().is_some_and(|w| w.bar_titles.iter().any(|t| t.starts_with("🔕 ")))
+        }),
+        act("a BEL", || {
+            BEEPS_AT.set(app::BEEPS.load(Relaxed));
+            type_text("printf '\\a'\n");
+        }),
+        until("its tab is lit", || !flashing().is_empty()),
+        pause(300),
+        check("no sound", || app::BEEPS.load(Relaxed) == BEEPS_AT.get()),
+        until("the light goes out", || flashing().is_empty()),
+        act("Unmute Tab", palette("unmute tab")),
+        until("unmuted", || !muted()),
+        until("no 🔕 in the bar", || {
+            app::seen().first().is_some_and(|w| w.bar_titles.iter().all(|t| !t.contains('🔕')))
+        }),
+        // A BEL every half second for two seconds: one of them comes after the sound's
+        // one-second wait, however long the steps took.
+        act("BEL again", || type_text("for i in 1 2 3 4; do printf '\\a'; sleep 0.5; done\n")),
+        until("the sound again", || app::BEEPS.load(Relaxed) > BEEPS_AT.get()),
     ]
 }
 

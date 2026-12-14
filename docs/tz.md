@@ -286,6 +286,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-9 (S).** The Dock menu lists the sessions waiting for input and working, of every window, shown or hidden; a
   click shows the session. With `menu_bar_icon = true` the same list is in the menu bar, under an item with their
   number and a dot when one waits; the item is there only while something works or waits.
+- **FR-AG-10 (S).** A tab without notifications: Mute Tab in the palette (FR-WIN-7) — Unmute Tab brings them back. Such
+  a tab posts no macOS notifications, plays no bell sound (the flash stays), and is not counted in the Dock badge or the
+  menu bar; 🔕 stands before its title in the tab bar. Its status, Cmd+J and the Dock menu are as for the others.
+  `fermad` keeps the flag (the same in every window, it stays when the tab moves); an update of Ferma that keeps the
+  sessions resets it. Ferma's notifications follow the macOS Focus mode by themselves.
 
 ### 5.7 fermactl command line
 

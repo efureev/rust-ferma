@@ -1129,6 +1129,16 @@ impl Daemon {
                     Err(e) => self.reply_error(slot, &format!("cannot start the command: {e}")),
                 }
             }
+            // FR-AG-10: a tab without notifications, or with them again; every window hears it
+            // with the next tab list.
+            Msg::SetMuted { session, muted } => {
+                if let Some(s) = self.session(session)
+                    && s.muted != muted
+                {
+                    s.muted = muted;
+                    self.window_state_dirty = true;
+                }
+            }
             Msg::TabActivate { session } => {
                 // A window switches only among its own tabs.
                 if let Some(w) = self.client_window(slot)
