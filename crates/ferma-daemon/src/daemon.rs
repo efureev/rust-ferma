@@ -278,8 +278,6 @@ pub struct Daemon {
     upgrade_to: Option<(usize, PathBuf)>,
     /// FR-TAB-14: looks at folders that are not local, without hanging the loop.
     folders: crate::folder::Folders,
-    /// The name of this computer, to tell a shell here from one over ssh by its OSC 7.
-    host: String,
     /// The folders of one's own of new tabs and of new windows (as the settings write them)
     /// already told as not opening: each told once, again only after it has opened since
     /// (FR-TAB-14).
@@ -366,7 +364,6 @@ impl Daemon {
             build: std::env::current_exe().map(|p| ferma_client::build_of(&p)).unwrap_or_default(),
             upgrade_to: None,
             folders: crate::folder::Folders::default(),
-            host: ferma_pty::host_name(),
             folder_told: [None, None],
         })
     }
@@ -1167,6 +1164,14 @@ impl Daemon {
             // the settings is tried again.
             // The failure is answered either way: told no more, even when the settings have
             // turned the disk off since.
+            // FR-TAB-14: the window in front is the one a new window takes its folder from.
+            // A hidden window (FR-TAB-13) is no place for new sessions, whatever it says late.
+            Msg::WindowFront => {
+                let hidden = self.clients.get(slot).and_then(Option::as_ref).is_none_or(|c| c.hidden);
+                if let Some(w) = self.client_window(slot).filter(|_| !hidden) {
+                    self.last_window = self.windows[w].id;
+                }
+            }
             Msg::RetryDisk => {
                 let allowed = self.settings.budgets.disk && self.settings.history_root.is_some();
                 for s in self.sessions.iter_mut().flatten() {
@@ -2102,7 +2107,9 @@ impl Daemon {
             let s = self.sessions[slot].as_mut().unwrap();
             if let Some((p, host)) = cwd {
                 let p = printable(&p, 4096);
-                s.cwd_foreign = !crate::folder::this_host(&host, &self.host);
+                // Asked each time: the name changes with the network (DHCP), and OSC 7 comes
+                // once a prompt at most.
+                s.cwd_foreign = !host.is_empty() && !crate::folder::this_host(&host, &ferma_pty::host_name());
                 s.cwd.clone_from(&p);
                 self.broadcast_lossy(id, Event::Cwd(&p));
             }

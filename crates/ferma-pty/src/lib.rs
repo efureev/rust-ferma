@@ -555,6 +555,15 @@ pub fn user_shell() -> PathBuf {
     PathBuf::from("/bin/zsh")
 }
 
+/// Whether this process may enter the folder `path` (search permission): a folder it may not
+/// enter is no place to start a shell.
+pub fn can_enter(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    // SAFETY: access reads the NUL-terminated path, which lives until the call returns.
+    unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+}
+
 /// The name of this computer (gethostname), as a shell here names it in OSC 7; empty when
 /// it cannot be read.
 pub fn host_name() -> String {
@@ -838,6 +847,19 @@ mod tests {
         p.resize(100, 40).unwrap();
         let out = read_until(&mut p, "40 100", Duration::from_secs(5));
         assert!(out.contains("40 100"), "{out:?}");
+    }
+
+    #[test]
+    fn a_folder_that_may_not_be_entered() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ferma-enter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(can_enter(&dir));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!can_enter(&dir));
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(!can_enter(&dir), "gone");
     }
 
     #[test]

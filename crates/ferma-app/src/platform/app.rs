@@ -1569,6 +1569,8 @@ impl App {
         if focused {
             let active = self.active();
             self.last_notified.remove(&active);
+            // FR-TAB-14: a new window opens by the tab in front in this one.
+            self.send(&Msg::WindowFront);
         }
         self.blink_restart();
         self.redraw(false);

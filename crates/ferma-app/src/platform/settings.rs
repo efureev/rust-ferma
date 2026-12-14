@@ -455,7 +455,7 @@ impl SettingsWindow {
         r.wire(&tab_dir, sel!(tabDir:));
         let window_dir = r.popup("New windows open in:", &[]);
         r.wire(&window_dir, sel!(windowDir:));
-        r.note("Same as Current Tab: the folder of the tab in front. A folder that is gone, or on another computer over ssh, gives your home folder.");
+        r.note("Same as Current Tab: the folder of the tab in front; over ssh, the folder ssh runs in. A folder that is gone gives your home folder.");
         let editor = r.field("Editor for paths:", 300.0, "");
         editor.setPlaceholderString(Some(&NSString::from_str("Default text editor")));
         r.note("For files without a default app that shows them; {file}, {line} and {column} are put in.");

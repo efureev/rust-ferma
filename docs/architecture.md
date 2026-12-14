@@ -132,9 +132,9 @@ a program that sends queries and does not read the replies does not grow `fermad
 - The folder of a new tab and a new window (FR-TAB-14) is chosen in `fermad` by `new_tab_dir` and `new_window_dir`.
   OSC 7 with a host that is not this Mac (not empty, not `localhost`, not `gethostname` with `.local` or without)
   marks the session's folder foreign: the session line shows it, but a new tab does not take it. Whether a folder can
-  be used (`folder::Folders`): a path local all the way (`ferma_pty::local_path`) is looked at in place; any other by a
-  thread the loop waits for 0.2 s at most, and while it has not answered the path counts as unusable without a wait
-  (at most 16 such threads). A start that cannot enter the folder (removed after the look, no permission) is made
+  be used (`folder::Folders`; a folder that may be entered, `access(X_OK)`): a path local all the way (`ferma_pty::local_path`) is looked at in place; any other by a
+  thread the loop waits for 0.2 s at most; a folder whose answer came late is never waited for again: the answer of its
+  last look is taken, and a new look goes out when the last one came back (at most 16 such folders). A start that cannot enter the folder (removed after the look, no permission) is made
   again in the home folder. The window of the new tab hears of a folder of one's own that did not open by the event
   `Notice::FolderGone`, once until it next opens.
 
@@ -236,6 +236,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `FrameReady` | Frame credit |
 | `Copy { request, session, span }` | Get the selection text: absolute rows and columns, rectangular or not |
 | `ReloadSettings` | The settings file changed: read it again (section 6.7) |
+| `WindowFront` | The window came to the front: a new window takes the folder of the tab in front there (FR-TAB-14) |
 | `RetryDisk` | After a disk failure the user asks to write history to disk again (NFR-REL-5) |
 | `Appearance { dark }` | The system appearance, for `theme = "system"` (section 6.7) |
 | `Upgrade { path }` | Hand every session over to the `fermad` at `path`; accepted before `Hello` (section 4.8) |

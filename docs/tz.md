@@ -90,8 +90,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   shown window: their number, how many wait for input and the mark of the most urgent. A click lists them; Open Here
   brings one into this window, Show Background Windows shows the hidden windows. The chip is a layer of its own: a
   change of it draws no frame.
-- **FR-TAB-14 (S).** Folder of new tabs and windows. Settings → Shell: New Tabs Open In and New Windows Open In, each
-  with three values — Same as Current Tab, Home Folder, Folder… (a folder from the standard open panel, shown beside
+- **FR-TAB-14 (S).** Folder of new tabs and windows. Settings → Shell: New tabs open in and New windows open in, each
+  with three values — Same as Current Tab, Home Folder, Choose Folder… (a folder from the standard open panel, shown beside
   it with `~`). In the file — `new_tab_dir` and `new_window_dir`: `"current"`, `"home"` or a path, absolute or with
   `~`; any other value is an erroneous key (FR-CFG-1). Defaults keep the old behaviour: tabs `"current"`, windows
   `"home"`.
@@ -105,7 +105,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - **ssh.** OSC 7 with a foreign host is not the tab's folder: there is no such folder on this Mac, and one with the
     same name (`/tmp`) is not it. Our host is empty, `localhost` or this Mac's name (any case, with `.local` or
     without). Then the folder of the foreground process is taken — where `ssh` was started.
-  - **The folder is missing**, not a folder or not permitted — the home folder. For a folder of one's own (Folder…)
+  - **The folder is missing**, not a folder or not permitted — the home folder. For a folder of one's own (Choose Folder…)
     also a message at the bottom of the window with a Settings… button — once per value, not per tab; a vanished
     folder of the current tab is silent.
   - **Next to no waiting.** A network disk that does not answer holds the event loop of `fermad` up for 0.2 s at most,

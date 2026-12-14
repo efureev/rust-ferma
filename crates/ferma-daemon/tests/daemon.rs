@@ -4492,3 +4492,45 @@ fn gone_folders_of_tabs_and_of_windows_are_told_once_each() {
     }
     assert_eq!(gone, ["~/b", "~/a"], "each told once");
 }
+
+#[test]
+fn a_new_window_takes_the_folder_of_the_window_in_front() {
+    // FR-TAB-14, review: a window brought to the front by a click tells fermad nothing else;
+    // a new window took the folder of the window that last opened a tab.
+    let d = Daemon::start_with(&[], "new_window_dir = \"current\"\n");
+    for f in ["a", "b"] {
+        std::fs::create_dir_all(d.dir.join(f)).unwrap();
+    }
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut a, in_a) = window(&d);
+    let (mut b, in_b) = window(&d);
+    for (w, id, f) in [(&mut a, in_a, "a"), (&mut b, in_b, "b")] {
+        w.send(&Msg::Input { session: id, bytes: format!("cd {f}\r").as_bytes() }).unwrap();
+        wait_for("cd", Duration::from_secs(5), || folder_of(&mut c, id) == real(&d.dir.join(f)));
+    }
+    a.send(&Msg::WindowFront).unwrap();
+    let (_w, new) = window(&d);
+    assert_eq!(folder_of(&mut c, new), real(&d.dir.join("a")), "the window in front");
+    b.send(&Msg::WindowFront).unwrap();
+    let (_w, new) = window(&d);
+    assert_eq!(folder_of(&mut c, new), real(&d.dir.join("b")));
+}
+
+#[test]
+fn a_folder_of_ones_own_that_may_not_be_entered_is_told() {
+    // FR-TAB-14, review: a folder without search permission passed the look, the shell then
+    // started in the home folder and nothing was said, at every tab.
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start_with(&[], "new_tab_dir = \"~/locked\"\n");
+    let locked = d.dir.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    let mut gone = Vec::new();
+    let a = tab_new(&mut w, first, &mut gone);
+    let b = tab_new(&mut w, a, &mut gone);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(folder_of(&mut c, b), real(&d.dir));
+    assert_eq!(gone, ["~/locked"], "told, once");
+}

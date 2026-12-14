@@ -71,11 +71,11 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Shell | A tab is idle after | `session.idle_after` | секунды, 0,5–3600 |
 | Shell | Shell integration | `shell_integration` | `true`, `false` |
 | History | In memory | `history.hot_rows` | строки, 100–100 000 |
-| History | Compressed, per tab | `history.warm_mb` | МБ |
-| History | Compressed, all tabs | `history.warm_total_mb` | МБ |
+| History | Compressed, per tab | `history.warm_mb` | МБ, 1–4096 |
+| History | Compressed, all tabs | `history.warm_total_mb` | МБ, 1–16 384 |
 | History | Disk | `history.disk` | `true`, `false` |
-| History | On disk, per tab | `history.cold_mb` | МБ |
-| History | On disk, all tabs | `history.cold_total_mb` | МБ |
+| History | On disk, per tab | `history.cold_mb` | МБ, 0–1 048 576 |
+| History | On disk, all tabs | `history.cold_total_mb` | МБ, 0–16 777 216 |
 | Notifications | Notifications | `notifications.enabled` | `true`, `false` |
 | Notifications | At most one per tab every | `notifications.min_interval` | секунды, 0–3600 |
 | Notifications | Bell: Play the alert sound | `bell_sound` | `true`, `false` |
@@ -128,7 +128,7 @@ Settings → Appearance → Theme или `theme =` в файле. Смена д�
 
 ## Папка новых вкладок и окон
 
-Settings → Shell → New Tabs Open In и New Windows Open In, или `new_tab_dir` и `new_window_dir` в файле (FR-TAB-14):
+Settings → Shell → New tabs open in и New windows open in, или `new_tab_dir` и `new_window_dir` в файле (FR-TAB-14):
 
 | Значение | В Settings | Где открывается |
 |---|---|---|
@@ -139,12 +139,12 @@ Settings → Shell → New Tabs Open In и New Windows Open In, или `new_tab_
 По умолчанию новые вкладки — в папке текущей, новые окна — в домашней. Настройка действует на Cmd+T, кнопку +, Shell → New
 Tab, Cmd+N и пункты меню у + и в Dock. `fermactl new` открывает в папке, откуда его вызвали, или в `--cwd`.
 
-Для нового окна текущая вкладка — та, что впереди в окне, которым пользовались последним; окна нет — вкладка, которую
-показывали последней. Папка, которую шелл назвал на другом компьютере (ssh), здесь не берётся: вкладка откроется там,
+Для нового окна текущая вкладка — та, что впереди в окне на переднем плане; окна нет — вкладка, которую показывали
+последней. Папка, которую шелл назвал на другом компьютере (ssh), здесь не берётся: вкладка откроется там,
 где запущен `ssh`. Папки нет, это файл или в неё нельзя войти — вкладка открывается в домашней. О своей папке (не
 «current») окно говорит сообщением с кнопкой Settings… один раз, пока папка снова не откроется. Сетевой диск, который
-не отвечает, задерживает новую вкладку не больше чем на 0,2 с, и только первую: пока он молчит, следующие сразу
-открываются в домашней папке.
+не отвечает или отвечает медленно, задерживает новую вкладку не больше чем на 0,2 с, и только первую: следующие его
+не ждут — пока он молчит, они открываются в домашней папке.
 
 ## Ссылки и пути
 

@@ -553,6 +553,9 @@ pub enum Msg<'a> {
     ReloadSettings,
     /// The user asks to write history to disk again after a failure (NFR-REL-5).
     RetryDisk,
+    /// The window of this client came to the front: a new window takes its folder from the
+    /// tab in front there (FR-TAB-14).
+    WindowFront,
     /// The system appearance, for theme = "system" (FR-CFG-4).
     Appearance {
         dark: bool,
@@ -677,6 +680,7 @@ mod ty {
     pub const COMMAND_INFO: u16 = 33;
     pub const SEARCH: u16 = 34;
     pub const SEARCH_STEP: u16 = 35;
+    pub const WINDOW_FRONT: u16 = 36;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -735,6 +739,7 @@ impl<'a> Msg<'a> {
             Msg::Upgrade { .. } => UPGRADE,
             Msg::ReloadSettings => RELOAD_SETTINGS,
             Msg::RetryDisk => RETRY_DISK,
+            Msg::WindowFront => WINDOW_FRONT,
             Msg::Appearance { .. } => APPEARANCE,
             Msg::TabToWindow { .. } => TAB_TO_WINDOW,
             Msg::WindowClose { .. } => WINDOW_CLOSE,
@@ -772,6 +777,7 @@ impl<'a> Msg<'a> {
             | Msg::Shutdown
             | Msg::ReloadSettings
             | Msg::RetryDisk
+            | Msg::WindowFront
             | Msg::NoSessions => {}
             Msg::New { cwd, name, argv, cols, rows } => {
                 put_str(out, cwd);
@@ -954,6 +960,7 @@ impl<'a> Msg<'a> {
             SHUTDOWN => Msg::Shutdown,
             RELOAD_SETTINGS => Msg::ReloadSettings,
             RETRY_DISK => Msg::RetryDisk,
+            WINDOW_FRONT => Msg::WindowFront,
             NO_SESSIONS => Msg::NoSessions,
             END => Msg::End { all: d.bool()?, how: EndHow::from_u8(d.u8()?)? },
             CONFIRM_END => Msg::ConfirmEnd { all: d.bool()?, what: List::decode(d)? },

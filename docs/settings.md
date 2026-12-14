@@ -71,11 +71,11 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Shell | A tab is idle after | `session.idle_after` | seconds, 0.5–3600 |
 | Shell | Shell integration | `shell_integration` | `true`, `false` |
 | History | In memory | `history.hot_rows` | rows, 100–100,000 |
-| History | Compressed, per tab | `history.warm_mb` | MB |
-| History | Compressed, all tabs | `history.warm_total_mb` | MB |
+| History | Compressed, per tab | `history.warm_mb` | MB, 1–4096 |
+| History | Compressed, all tabs | `history.warm_total_mb` | MB, 1–16,384 |
 | History | Disk | `history.disk` | `true`, `false` |
-| History | On disk, per tab | `history.cold_mb` | MB |
-| History | On disk, all tabs | `history.cold_total_mb` | MB |
+| History | On disk, per tab | `history.cold_mb` | MB, 0–1,048,576 |
+| History | On disk, all tabs | `history.cold_total_mb` | MB, 0–16,777,216 |
 | Notifications | Notifications | `notifications.enabled` | `true`, `false` |
 | Notifications | At most one per tab every | `notifications.min_interval` | seconds, 0–3600 |
 | Notifications | Bell: Play the alert sound | `bell_sound` | `true`, `false` |
@@ -128,7 +128,7 @@ tables may be written as `[colors.primary]`, `primary.background =` or `primary 
 
 ## Folder of new tabs and windows
 
-Settings → Shell → New Tabs Open In and New Windows Open In, or `new_tab_dir` and `new_window_dir` in the file
+Settings → Shell → New tabs open in and New windows open in, or `new_tab_dir` and `new_window_dir` in the file
 (FR-TAB-14):
 
 | Value | In Settings | Opens in |
@@ -141,12 +141,12 @@ By default new tabs open in the folder of the current one, new windows in the ho
 the + button, Shell → New Tab, Cmd+N and the menu items at + and in the Dock. `fermactl new` opens in the folder it is
 called from, or in `--cwd`.
 
-For a new window, the current tab is the one in front in the window used last; with no window, the tab shown last. A
+For a new window, the current tab is the one in front in the frontmost window; with no window, the tab shown last. A
 folder a shell named on another computer (ssh) is not taken here: the tab opens where `ssh` runs. A folder that is
 gone, is a file, or may not be entered gives the home folder. For a folder of your own (not "current") the window says
-so in a message with a Settings… button, once, until the folder opens again. A network disk that does not answer holds
-a new tab up for 0.2 s at most, and only the first one: while it stays silent, the next ones open in the home folder
-at once.
+so in a message with a Settings… button, once, until the folder opens again. A network disk that does not answer, or
+answers slowly, holds a new tab up for 0.2 s at most, and only the first one: the next ones do not wait for it — while
+it stays silent, they open in the home folder.
 
 ## Links and paths
 
