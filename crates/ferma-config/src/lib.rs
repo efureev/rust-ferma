@@ -275,6 +275,9 @@ pub enum KeyAction {
     Find,
     FindNext,
     FindPrevious,
+    /// FR-WIN-7: the command palette, and the same panel at the search of tabs.
+    CommandPalette,
+    QuickOpen,
     /// The shortcut does nothing, not even what the menu gives it.
     Nothing,
     /// These bytes go to the program ("text:" in the file; \e is Escape).
@@ -306,6 +309,8 @@ impl KeyAction {
             "find" => KeyAction::Find,
             "find_next" => KeyAction::FindNext,
             "find_previous" => KeyAction::FindPrevious,
+            "command_palette" => KeyAction::CommandPalette,
+            "quick_open" => KeyAction::QuickOpen,
             "none" => KeyAction::Nothing,
             t => match t.strip_prefix("tab_").and_then(|n| n.parse::<u8>().ok()) {
                 Some(n) if (1..=9).contains(&n) => KeyAction::Tab(n),

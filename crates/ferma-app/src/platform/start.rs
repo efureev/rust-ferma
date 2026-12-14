@@ -119,6 +119,10 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         ],
     );
     let mut tabs = vec![
+        // FR-WIN-7: the command palette, and the same panel at the search of tabs.
+        item(mtm, "Commands…", Some(sel!(commandPalette:)), "/", cmd),
+        item(mtm, "Go to Tab…", Some(sel!(quickOpen:)), "p", cmd),
+        sep(),
         item(mtm, "Next Tab", Some(sel!(nextTab:)), "}", cmd),
         item(mtm, "Previous Tab", Some(sel!(previousTab:)), "{", cmd),
         item(mtm, "Next Session Waiting for Input", Some(sel!(nextWaiting:)), "j", cmd),
@@ -443,6 +447,25 @@ fn debug_hooks(mtm: MainThreadMarker) {
             };
             let _ = dispatch2::DispatchQueue::main().after(t, move || match action.split_once(' ') {
                 Some(("close", w)) => app::request_close(w.parse().unwrap_or(0)),
+                // FR-WIN-7: text typed into the palette's field, as an input method gives it.
+                Some(("palette_type", text)) => {
+                    let text = text.to_string();
+                    app::later(move |a| a.insert_text(&text));
+                }
+                // FR-WIN-7: a key in the palette: enter, escape, up, down, tab, backspace.
+                Some(("palette_key", key)) => {
+                    let key = key.to_string();
+                    app::later(move |a| {
+                        a.command(match key.as_str() {
+                            "enter" => "insertNewline:",
+                            "escape" => "cancelOperation:",
+                            "up" => "moveUp:",
+                            "down" => "moveDown:",
+                            "tab" => "insertTab:",
+                            _ => "deleteBackward:",
+                        })
+                    });
+                }
                 // Settings → Import Theme… with this file picked (FR-CFG-2).
                 Some(("import_theme", path)) => {
                     let path = path.to_string();
@@ -455,6 +478,9 @@ fn debug_hooks(mtm: MainThreadMarker) {
                     "move_tab" => app::later(|a| a.move_tab_to_new_window()),
                     "new_tab" => app::later(|a| a.new_tab()),
                     "settings" => app::later(|a| a.show_settings(None)),
+                    // FR-WIN-7: Cmd+/ and Cmd+P.
+                    "palette" => app::later(|a| a.palette_toggle(crate::palette::Mode::Commands)),
+                    "quick_open" => app::later(|a| a.palette_toggle(crate::palette::Mode::Tabs)),
                     // FR-UPD-1 checks: a check now, Update, Skip This Version.
                     "update_check" => super::update::check(),
                     "update_install" => super::update::install(),

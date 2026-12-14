@@ -18,6 +18,8 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+1 … Cmd+8 | The tab with this number | `tab_1` … `tab_8` |
 | Cmd+9 | The last tab | `tab_9` |
 | Cmd+J | The next session waiting for input | `next_waiting` |
+| Cmd+/ | The command palette ([below](#command-palette)); again closes it | `command_palette` |
+| Cmd+P | Go to a tab of any window: the palette at the search of tabs | `quick_open` |
 | — | Window → Move Tab to New Window | `move_tab_to_new_window` |
 | — | Window → Merge All Windows | `merge_windows` |
 | Cmd+Ctrl+F | Full screen and back | — |
@@ -52,6 +54,23 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+V | Paste; a long paste goes to the program in pieces | `paste` |
 | Cmd+A | Select all | `select_all` |
 | Cmd+X, Cmd+Z, Cmd+Shift+Z | Cut, undo, redo — in the fields of the Settings window | — |
+
+## Command palette
+
+Cmd+/ opens it over the terminal, Cmd+P at the search of tabs; also Window → Commands… and the first item of the menu
+beside "+" (FR-WIN-7). An empty field lists the commands without a shortcut of their own, the settings in one row and
+the tabs of every window; typing finds every command, with its shortcut beside it.
+
+| Key or action | What it does |
+|---|---|
+| Typing, Cmd+V | The query: the list follows it, the best match first |
+| ↑, ↓, Ctrl+P, Ctrl+N | Choose a row |
+| Tab | The chosen row's name into the field ("Settings: …" opens into the panes) |
+| Enter, a click on a row | Run the chosen row; the palette closes |
+| Backspace, Option+Backspace | Erase a character, a word |
+| Cmd+Backspace | Clear the query |
+| Esc, Cmd+/, a click outside | Close the palette |
+| The wheel over it | Choose a row up or down |
 
 ## Find bar
 

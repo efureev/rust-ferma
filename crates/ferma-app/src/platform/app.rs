@@ -158,6 +158,8 @@ pub struct Seen {
     /// FR-HIS-6: the find bar (its text, what it says, whether typing goes into it) and the
     /// matches marked on the screen (view row, first cell, one past the last, current).
     pub find: Option<(String, String, bool)>,
+    /// FR-WIN-7: the palette's query, chosen row and rows, while it is open.
+    pub palette: Option<(String, Option<String>, Vec<String>)>,
     pub found: Vec<(usize, usize, usize, bool)>,
 }
 
@@ -279,6 +281,7 @@ pub fn seen() -> Vec<Seen> {
                         .collect(),
                     tip: a.view.as_ref().and_then(|v| v.toolTip()).map(|t| t.to_string()),
                     find: a.find.as_ref().map(|f| (f.text.clone(), f.label.clone(), f.focused)),
+                    palette: a.palette_seen(),
                     found: a.find_spans.iter().map(|s| (s.y, s.from, s.to, s.current)).collect(),
                 }
             })
@@ -1065,6 +1068,10 @@ pub struct App {
     connected: bool,
     /// Tab being renamed (FR-TAB-6) and the name typed so far.
     renaming: Option<state::NameEdit>,
+    /// FR-WIN-7: the command palette while it is open.
+    palette: Option<super::palette::Shown>,
+    /// The wheel over the palette, gathered into steps of a row.
+    palette_wheel: f64,
     /// FR-HIS-6: the find bar, the matches it marks on the screen, what it says, and the
     /// query it had when closed (Cmd+F opens it with that).
     find: Option<crate::find::Find>,
@@ -1214,6 +1221,8 @@ impl App {
             mouse_button: None,
             connected: true,
             renaming: None,
+            palette: None,
+            palette_wheel: 0.0,
             find: None,
             find_spans: Vec::new(),
             find_scratch: crate::find::Scratch::default(),
@@ -1540,6 +1549,10 @@ impl App {
 
     pub fn resized(&mut self) {
         self.update_layout();
+        // FR-WIN-7: the palette keeps to the middle of the new width.
+        if self.palette.is_some() {
+            self.palette_draw();
+        }
         self.sync_size();
         // The chip's long text needs room: a narrow bar gets the number alone.
         self.update_chip();
@@ -1557,6 +1570,10 @@ impl App {
 
     pub fn focus_changed(&mut self, focused: bool) {
         self.focused = focused;
+        // FR-WIN-7: the palette is for the window in front; another app or window closes it.
+        if !focused {
+            self.palette_close();
+        }
         // ADR-0020: a drag cut short by another app or window settles.
         if !focused && (self.dragging || self.drag_at.is_some()) {
             self.drag_tab = None;
@@ -2227,6 +2244,29 @@ impl App {
         {
             return true;
         }
+        // FR-WIN-7: with the palette open its own shortcuts work, Cmd+V pastes into its field (the
+        // menu's Paste), Cmd+Backspace clears it; any other shortcut closes it and goes on as usual.
+        if self.palette.is_some() && mods.contains(NSEventModifierFlags::Command) {
+            let shortcut = Self::shortcut_of(e);
+            let ours = |a: ferma_config::KeyAction| {
+                shortcut.is_some() && crate::palette::shortcut_for(&a, &self.config.keys) == shortcut
+            };
+            if ours(ferma_config::KeyAction::CommandPalette) {
+                self.palette_toggle(crate::palette::Mode::Commands);
+                return true;
+            }
+            if ours(ferma_config::KeyAction::QuickOpen) {
+                self.palette_toggle(crate::palette::Mode::Tabs);
+                return true;
+            }
+            if e.keyCode() == 51 {
+                self.palette_set_query(String::new());
+                return true;
+            }
+            if !(only_cmd && e.keyCode() == 9) {
+                self.palette_close();
+            }
+        }
         // Typing into a field (a tab's name, the find bar) is the field's: Shift+Enter steps,
         // Option+Backspace erases a word there, whatever [keys] gives the program.
         let in_bar = self.find.as_ref().is_some_and(|f| f.focused);
@@ -2234,6 +2274,12 @@ impl App {
             return false;
         }
         let Some(action) = Self::shortcut_of(e).and_then(|s| self.config.key_action(&s).cloned()) else { return false };
+        self.perform(action);
+        true
+    }
+
+    /// Runs an action of [keys], as its shortcut or the palette does (FR-CFG-5, FR-WIN-7).
+    pub fn perform(&mut self, action: ferma_config::KeyAction) {
         use ferma_config::KeyAction as A;
         match action {
             A::NewWindow => open_new_window(0),
@@ -2257,14 +2303,19 @@ impl App {
             A::Find => self.find_open(),
             A::FindNext => self.find_step(true),
             A::FindPrevious => self.find_step(false),
+            A::CommandPalette => self.palette_toggle(crate::palette::Mode::Commands),
+            A::QuickOpen => self.palette_toggle(crate::palette::Mode::Tabs),
             A::Nothing => {}
             A::Text(t) => self.input(t.as_bytes()),
         }
-        true
     }
 
     pub fn key_down(&mut self, e: &NSEvent) -> KeyOutcome {
         self.user_acted();
+        // FR-WIN-7: the palette's field has the keys while it is open.
+        if self.palette.is_some() {
+            return self.palette_key(e);
+        }
         // Shortcuts without Cmd come here rather than to performKeyEquivalent.
         if self.key_binding(e) {
             return KeyOutcome::Handled;
@@ -2452,6 +2503,10 @@ impl App {
 
     pub fn insert_text(&mut self, text: &str) {
         self.user_acted();
+        if self.palette.is_some() {
+            self.palette_type(text);
+            return;
+        }
         if let Some(edit) = &mut self.renaming {
             edit.insert(text);
             self.bar_sync();
@@ -2480,6 +2535,19 @@ impl App {
     /// AppKit commands from interpretKeyEvents for keys an input method passes on
     /// (Korean IME: Enter after a syllable).
     pub fn command(&mut self, selector: &str) {
+        // FR-WIN-7: editing commands an input method passes on stay in the palette.
+        if self.palette.is_some() {
+            match selector {
+                "insertNewline:" | "insertLineBreak:" => self.palette_run(),
+                "cancelOperation:" => self.palette_close(),
+                "deleteBackward:" => self.palette_backspace(false),
+                "moveUp:" => self.palette_step(-1),
+                "moveDown:" => self.palette_step(1),
+                "insertTab:" => self.palette_complete(),
+                _ => {}
+            }
+            return;
+        }
         // FR-TAB-6: while a tab is renamed, editing commands stay in the name field; an
         // arrow ends the selection, nothing reaches the program.
         if let Some(edit) = &mut self.renaming {
@@ -2532,7 +2600,7 @@ impl App {
             return;
         }
         // FR-HIS-6: what an input method was composing in the find bar ends there.
-        if self.find.as_ref().is_some_and(|f| f.focused) {
+        if self.find.as_ref().is_some_and(|f| f.focused) || self.palette.is_some() {
             self.insert_text(&text);
             return;
         }
@@ -2541,6 +2609,13 @@ impl App {
     }
 
     pub fn set_marked(&mut self, text: String) {
+        // FR-WIN-7: composing in the palette's field draws its picture, not a frame.
+        if let Some(p) = self.palette.as_mut() {
+            p.marked = text.clone();
+            self.marked = text;
+            self.palette_draw();
+            return;
+        }
         self.marked = text;
         self.redraw(false);
     }
@@ -2673,8 +2748,8 @@ impl App {
         let pb = NSPasteboard::generalPasteboard();
         // SAFETY: a standard pasteboard type constant.
         let Some(text) = pb.stringForType(unsafe { NSPasteboardTypeString }) else { return };
-        // FR-HIS-6: into the find bar while it has the focus (its first line).
-        if self.find.as_ref().is_some_and(|f| f.focused) {
+        // FR-HIS-6, FR-WIN-7: into the find bar or the palette's field (its first line).
+        if self.find.as_ref().is_some_and(|f| f.focused) || self.palette.is_some() {
             self.insert_text(&text.to_string());
             return;
         }
@@ -3699,6 +3774,348 @@ impl App {
         }
     }
 
+    // ---- the command palette (FR-WIN-7) ----
+
+    /// Cmd+/ (commands) and Cmd+P (tabs): opens the palette, switches it to the other list,
+    /// or closes it. The tabs of every window are gathered outside this window's borrow.
+    pub fn palette_toggle(&mut self, mode: crate::palette::Mode) {
+        if let Some(p) = self.palette.as_mut() {
+            if p.model.mode == mode {
+                self.palette_close();
+            } else {
+                p.model = crate::palette::Palette::new(mode, p.model.commands.clone(), super::palette::recent());
+                self.palette_draw();
+            }
+            return;
+        }
+        timing::mark("palette_request");
+        let wid = self.wid;
+        later_global(move |apps| {
+            let tabs: Vec<super::overview::Item> =
+                apps.iter().flatten().filter(|a| a.connected || a.reconnecting).flat_map(|a| a.items()).collect();
+            if let Some(a) = apps.get_mut(wid).and_then(Option::as_mut) {
+                a.palette_open(mode, tabs);
+            }
+        });
+    }
+
+    fn palette_open(&mut self, mode: crate::palette::Mode, tabs: Vec<super::overview::Item>) {
+        if self.palette.is_some() || !self.window_shown {
+            return;
+        }
+        let Some(layer) = self.layer.clone() else { return };
+        let (folder, title) = {
+            let s = self.shared.lock().unwrap();
+            let t = s.tabs.iter().find(|t| t.id == s.active);
+            (t.map(|t| t.cwd.clone()).unwrap_or_default(), t.map(|t| t.title.clone()).unwrap_or_default())
+        };
+        let editor = ferma_config::split_command(&self.config.editor)
+            .first()
+            .and_then(|p| Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default();
+        let ctx = crate::palette::Context {
+            keys: &self.config.keys,
+            folder: if folder.is_empty() { String::new() } else { super::overview::folder(&folder) },
+            title,
+            editor,
+            tabs: tabs
+                .into_iter()
+                .map(|t| crate::palette::TabItem {
+                    session: t.session,
+                    title: t.title,
+                    folder: super::overview::folder(&t.cwd),
+                    status: super::overview::status_word(t.status).to_string(),
+                    waiting: t.status == Status::Waiting,
+                })
+                .collect(),
+        };
+        let model = crate::palette::Palette::new(mode, crate::palette::commands(&ctx), super::palette::recent());
+        let parent: Retained<objc2_quartz_core::CALayer> = Retained::into_super(layer);
+        self.marked.clear();
+        self.palette = Some(super::palette::Shown::new(model, &parent));
+        self.palette_draw();
+    }
+
+    pub fn palette_close(&mut self) {
+        if self.palette.take().is_some() {
+            self.marked.clear();
+            self.palette_wheel = 0.0;
+            self.write_snapshot();
+        }
+    }
+
+    /// A new picture of the palette, drawn off the main thread; the terminal draws nothing.
+    fn palette_draw(&mut self) {
+        let Some(place) = self.notice_place() else { return };
+        let bar = f64::from(self.layout.bar_h) / place.scale;
+        let t = &self.theme;
+        let (card, text, dim, accent, selection, dark) = (
+            t.notice_card,
+            t.notice_title,
+            t.notice_text,
+            t.notice_kinds[draw::Kind::Progress as usize],
+            t.selection,
+            t.dark,
+        );
+        let Some(p) = self.palette.as_mut() else { return };
+        // As many rows as fit between the bar and the window's bottom, under the field and the
+        // footer (a row is 34 points).
+        p.model.set_visible(((place.height - bar - 2.0 * super::palette::GAP - 80.0 - 40.0) / 34.0).max(0.0) as usize);
+        let m = &p.model;
+        let width = (place.width - 2.0 * super::palette::SIDES).clamp(320.0, super::palette::WIDTH);
+        let rows: Vec<ferma_render::palette::PaletteRow> = m
+            .shown()
+            .map(|i| match &m.rows[i] {
+                crate::palette::Row::Header(g) => ferma_render::palette::PaletteRow {
+                    header: true,
+                    name: g.title().to_string(),
+                    lit: None,
+                    detail: String::new(),
+                    shortcut: String::new(),
+                    selected: false,
+                },
+                crate::palette::Row::Item { index, matched } => {
+                    let c = &m.commands[*index];
+                    ferma_render::palette::PaletteRow {
+                        header: false,
+                        name: c.name.clone(),
+                        lit: *matched,
+                        detail: c.detail.clone(),
+                        shortcut: c.shortcut.clone(),
+                        selected: i == m.sel,
+                    }
+                }
+            })
+            .collect();
+        let found = m.rows.iter().filter(|r| matches!(r, crate::palette::Row::Item { .. })).count();
+        let tabs = m.mode == crate::palette::Mode::Tabs;
+        let spec = ferma_render::palette::PaletteSpec {
+            query: m.query.clone(),
+            marked: p.marked.clone(),
+            placeholder: if tabs { "Go to tab…" } else { "Type a command or a tab…" }.into(),
+            rows,
+            nothing: format!("Nothing matches “{}”", m.query.trim()),
+            footer_left: if m.query.is_empty() && !tabs {
+                "commands with a shortcut: type to find them".into()
+            } else {
+                "↑↓ select    ⇥ complete    ↵ run    esc close".into()
+            },
+            footer_right: match (tabs, found) {
+                (true, 1) => "1 tab".into(),
+                (true, n) => format!("{n} tabs"),
+                (false, 1) => "1 result".into(),
+                (false, n) => format!("{n} results"),
+            },
+            dark,
+            card,
+            text,
+            dim,
+            accent,
+            selection,
+            width,
+            scale: place.scale,
+        };
+        let shadow = ferma_render::palette::SHADOW;
+        let left = ((place.width - width) / 2.0 - shadow).round();
+        let top = bar + super::palette::GAP - shadow;
+        let wid = self.wid;
+        p.draw(spec, move |job, pic| later_window(wid, move |a| a.palette_drawn(job, &pic, left, top)));
+    }
+
+    fn palette_drawn(&mut self, job: u64, pic: &ferma_render::palette::PalettePicture, left: f64, top: f64) {
+        let Some(place) = self.notice_place() else { return };
+        let Some(p) = self.palette.as_mut() else { return };
+        let at = super::palette::At {
+            left,
+            top,
+            height: place.height,
+            flipped: place.flipped,
+            scale: place.scale,
+            dark: place.dark,
+        };
+        p.drawn(job, pic, &at);
+        if job == 1 {
+            timing::mark("palette_shown");
+        }
+        self.write_snapshot();
+    }
+
+    /// A key in the palette's field. Letters go through the input method (insert_text).
+    fn palette_key(&mut self, e: &NSEvent) -> KeyOutcome {
+        // An input method composing has the keys until it is done.
+        if !self.marked.is_empty() {
+            return KeyOutcome::Interpret;
+        }
+        let flags = modifier_flags(e);
+        let ctrl = flags.contains(NSEventModifierFlags::Control);
+        match e.keyCode() {
+            53 => self.palette_close(),
+            36 | 76 => self.palette_run(),
+            126 => self.palette_step(-1),
+            125 => self.palette_step(1),
+            48 => self.palette_complete(),
+            51 if flags.contains(NSEventModifierFlags::Command) => self.palette_set_query(String::new()),
+            51 => self.palette_backspace(flags.contains(NSEventModifierFlags::Option)),
+            // The caret stays at the end of the field.
+            123 | 124 | 115 | 119 | 116 | 121 => {}
+            // Ctrl+P and Ctrl+N, as in Claude Code's lists and Emacs.
+            35 if ctrl => self.palette_step(-1),
+            45 if ctrl => self.palette_step(1),
+            _ if flags.contains(NSEventModifierFlags::Command) || ctrl => {}
+            _ => return KeyOutcome::Interpret,
+        }
+        KeyOutcome::Handled
+    }
+
+    /// Text typed or pasted into the field: its first line, no control characters.
+    fn palette_type(&mut self, text: &str) {
+        self.marked.clear();
+        let Some(p) = self.palette.as_mut() else { return };
+        p.marked.clear();
+        let line = text.split(['\n', '\r']).next().unwrap_or("");
+        let mut q = p.model.query.clone();
+        q.extend(line.chars().filter(|c| !c.is_control()));
+        // A query longer than any name finds nothing more.
+        let q: String = q.chars().take(200).collect();
+        self.palette_set_query(q);
+    }
+
+    fn palette_set_query(&mut self, q: String) {
+        let Some(p) = self.palette.as_mut() else { return };
+        p.marked.clear();
+        p.model.set_query(q);
+        self.palette_draw();
+    }
+
+    /// Backspace takes a character; with Option, the last word.
+    fn palette_backspace(&mut self, word: bool) {
+        let Some(p) = self.palette.as_ref() else { return };
+        let mut q = p.model.query.clone();
+        if word {
+            let t = q.trim_end_matches(' ').len();
+            q.truncate(q[..t].rfind(' ').map_or(0, |i| i + 1));
+        } else {
+            q.pop();
+        }
+        self.palette_set_query(q);
+    }
+
+    fn palette_step(&mut self, by: i32) {
+        let Some(p) = self.palette.as_mut() else { return };
+        let was = p.model.sel;
+        p.model.step(by);
+        if p.model.sel != was {
+            let said = p.model.selected().map(|c| format!("{} {}", c.name, c.shortcut)).unwrap_or_default();
+            self.palette_draw();
+            super::palette::announce(said.trim());
+        }
+    }
+
+    fn palette_complete(&mut self) {
+        let Some(p) = self.palette.as_mut() else { return };
+        p.model.complete();
+        self.palette_draw();
+    }
+
+    /// Enter or a click: the chosen row runs and the palette closes (Settings: … opens into
+    /// its panes instead).
+    fn palette_run(&mut self) {
+        use crate::palette::Act;
+        let Some(act) = self.palette.as_ref().and_then(|p| p.model.selected()).map(|c| c.act.clone()) else { return };
+        if act == Act::SettingsPanes {
+            self.palette_set_query("settings ".into());
+            return;
+        }
+        super::palette::ran(&act);
+        self.palette_close();
+        match act {
+            Act::Key(a) => self.perform(a),
+            Act::FullScreen => {
+                if let Some(w) = &self.window {
+                    w.toggleFullScreen(None);
+                }
+            }
+            Act::NewClaudeTab => {
+                let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+                let mut argv = ferma_proto::ListBuf::default();
+                argv.push_str("claude");
+                self.send(&Msg::TabNewWith { cols, rows, argv: argv.as_list() });
+            }
+            Act::RenameTab => {
+                let id = self.active();
+                let title = self.shared.lock().unwrap().tabs.iter().find(|t| t.id == id).map(|t| t.title.clone());
+                if id != 0 {
+                    self.renaming = Some(state::NameEdit::new(id, title.unwrap_or_default()));
+                    self.bar_sync();
+                }
+            }
+            Act::ShowFolder => self.show_line_folder(),
+            Act::CopyFolder => self.copy_line_folder(),
+            Act::OpenFolderInEditor => {
+                let program = ferma_config::split_command(&self.config.editor).into_iter().next();
+                if let (Some(program), Some(dir)) = (program, self.line_folder()) {
+                    run(vec![program, dir]);
+                }
+            }
+            Act::SettingsPane(i) => later_settings(move |a| a.show_settings(Some(i))),
+            Act::Tab(id) => focus_anywhere(id),
+            Act::SettingsPanes => {}
+        }
+    }
+
+    /// The pointer over the palette (pixels from the top left): true when it is the
+    /// palette's. A press on a row runs it; a press outside closes the palette.
+    fn palette_mouse(&mut self, x: f32, y: f32, kind: MouseKind) -> bool {
+        let s = f64::from(self.scale());
+        let Some(hit) = self.palette.as_ref().map(|p| p.hit(f64::from(x) / s, f64::from(y) / s)) else { return false };
+        match kind {
+            MouseKind::Move => {
+                if let Some(Some(row)) = hit
+                    && let Some(p) = self.palette.as_mut()
+                    && p.model.sel != row
+                    && p.model.choose(row)
+                {
+                    self.palette_draw();
+                }
+                hit.is_some()
+            }
+            MouseKind::Down => {
+                match hit {
+                    None => self.palette_close(),
+                    Some(Some(row)) => {
+                        if self.palette.as_mut().is_some_and(|p| p.model.choose(row)) {
+                            self.palette_run();
+                        }
+                    }
+                    Some(None) => {}
+                }
+                true
+            }
+            MouseKind::RightDown => {
+                if hit.is_none() {
+                    self.palette_close();
+                }
+                true
+            }
+            MouseKind::Drag | MouseKind::Up | MouseKind::RightUp => hit.is_some(),
+        }
+    }
+
+    /// FERMA_DEBUG and the tests: the palette's query, chosen row and card, when it is open.
+    pub fn palette_seen(&self) -> Option<(String, Option<String>, Vec<String>)> {
+        let p = self.palette.as_ref()?;
+        let names = p
+            .model
+            .rows
+            .iter()
+            .map(|r| match r {
+                crate::palette::Row::Header(g) => format!("# {}", g.title()),
+                crate::palette::Row::Item { index, .. } => p.model.commands[*index].name.clone(),
+            })
+            .collect();
+        Some((p.model.query.clone(), p.model.selected().map(|c| c.name.clone()), names))
+    }
+
     // ---- notices (ADR-0019) ----
 
     /// Where the cards go and how they look, as the window is now.
@@ -4274,6 +4691,10 @@ impl App {
                 return;
             }
         }
+        // FR-WIN-7: the palette over everything has the pointer; a press outside closes it.
+        if self.palette.is_some() && self.palette_mouse(x, y, kind) {
+            return;
+        }
         // ADR-0019: a press on a card is the card's, with its drag and release.
         if self.notice_mouse(x, y, kind) {
             return;
@@ -4671,6 +5092,20 @@ impl App {
 
     pub fn scroll(&mut self, e: &NSEvent) {
         let dy = e.scrollingDeltaY();
+        // FR-WIN-7: the wheel over the palette moves its choice, a row a step.
+        if self.palette.is_some() {
+            let (x, y) = self.point_px(e);
+            let s = f64::from(self.scale());
+            if self.palette.as_ref().and_then(|p| p.hit(f64::from(x) / s, f64::from(y) / s)).is_some() {
+                self.palette_wheel += dy;
+                let steps = (self.palette_wheel / 6.0).trunc();
+                if steps != 0.0 {
+                    self.palette_wheel -= steps * 6.0;
+                    self.palette_step(-(steps as i32));
+                }
+                return;
+            }
+        }
         let lines = if e.hasPreciseScrollingDeltas() {
             self.scroll_accum += dy / (self.layout.cell_h as f64 / self.scale() as f64);
             let n = self.scroll_accum.trunc();

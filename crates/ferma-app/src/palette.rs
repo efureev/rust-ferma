@@ -1,0 +1,676 @@
+//! FR-WIN-7: the command palette's list — what it holds, what an empty field shows, what
+//! typing finds and which row is chosen. Plain functions: the window gathers what the list is
+//! made of, and the picture is drawn off the main thread (`ferma_render::palette`).
+
+use ferma_config::{KeyAction, Shortcut};
+
+/// What a row does when it is chosen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Act {
+    /// An action of `[keys]`, as its shortcut runs it.
+    Key(KeyAction),
+    /// View → Enter Full Screen (a menu item with no `[keys]` action).
+    FullScreen,
+    /// `claude` in a new tab, in the folder of the tab in front.
+    NewClaudeTab,
+    RenameTab,
+    ShowFolder,
+    CopyFolder,
+    OpenFolderInEditor,
+    /// The one row an empty field shows for the settings: it opens into the panes.
+    SettingsPanes,
+    /// A pane of the settings window, by its number.
+    SettingsPane(usize),
+    /// An open tab, in whatever window it is.
+    Tab(u32),
+}
+
+/// The groups of an empty field, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    Recent,
+    Agents,
+    Tabs,
+    Output,
+    Folder,
+    Ferma,
+    /// The open tabs of every window.
+    Open,
+}
+
+impl Group {
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::Recent => "Recent",
+            Group::Agents => "Agents",
+            Group::Tabs => "Tabs",
+            Group::Output => "Output",
+            Group::Folder => "Folder",
+            Group::Ferma => "Ferma",
+            Group::Open => "Open tabs",
+        }
+    }
+}
+
+/// A row of the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    pub act: Act,
+    pub group: Group,
+    pub name: String,
+    pub detail: String,
+    /// Other words that find it ("theme" finds Settings: Appearance).
+    pub aliases: &'static str,
+    /// As the menu shows it ("⇧⌘G"); empty: none.
+    pub shortcut: String,
+}
+
+/// Cmd+/ opens the commands, Cmd+P the same panel at the search of tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Commands,
+    Tabs,
+}
+
+/// A line of the list as shown: a group's title, or a command with the part of its name the
+/// query matched (characters, from..to).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Row {
+    Header(Group),
+    Item { index: usize, matched: Option<(usize, usize)> },
+}
+
+/// The panes of the settings window, with what finds each besides its name.
+pub const PANES: [(&str, &str, &str); 6] = [
+    ("Appearance", "theme, font, cursor", "theme colors font cursor"),
+    ("Colors", "text, background, palette", "colors"),
+    ("Keyboard", "Option as Meta, shortcuts", "keys meta"),
+    ("Shell", "command, folder of new tabs and windows", "directory folder command"),
+    ("History", "memory and disk limits", "scrollback memory disk"),
+    ("Notifications", "notifications, bell, clipboard", "bell clipboard"),
+];
+
+/// The shortcuts the menus give, before `[keys]` changes them.
+const DEFAULTS: [(&str, &str); 19] = [
+    ("new_window", "cmd+n"),
+    ("new_tab", "cmd+t"),
+    ("close_tab", "cmd+w"),
+    ("next_tab", "cmd+}"),
+    ("previous_tab", "cmd+{"),
+    ("next_waiting", "cmd+j"),
+    ("clear_history", "cmd+k"),
+    ("copy", "cmd+c"),
+    ("paste", "cmd+v"),
+    ("select_all", "cmd+a"),
+    ("bigger", "cmd+="),
+    ("smaller", "cmd+-"),
+    ("reset_font", "cmd+0"),
+    ("settings", "cmd+,"),
+    ("find", "cmd+f"),
+    ("find_next", "cmd+g"),
+    ("find_previous", "cmd+shift+g"),
+    ("command_palette", "cmd+/"),
+    ("quick_open", "cmd+p"),
+];
+
+/// The shortcut of `action` now: the last one `[keys]` binds to it, else the menu's, unless
+/// `[keys]` gives that one to something else (or to nothing).
+pub fn shortcut_for(action: &KeyAction, keys: &[(Shortcut, KeyAction)]) -> Option<Shortcut> {
+    if let Some((s, _)) = keys.iter().rev().find(|(_, a)| a == action) {
+        return Some(s.clone());
+    }
+    let default = DEFAULTS
+        .iter()
+        .find(|(name, _)| KeyAction::parse(name).as_ref() == Some(action))
+        .and_then(|(_, s)| Shortcut::parse(s))?;
+    let taken = keys.iter().rev().find(|(s, _)| *s == default).is_some_and(|(_, a)| a != action);
+    (!taken).then_some(default)
+}
+
+/// A shortcut as menus show it: ⌃⌥⇧⌘ then the key ("⇧⌘G", "⌘}").
+pub fn shortcut_text(s: &Shortcut) -> String {
+    let mut out = String::new();
+    // A symbol typed with Shift shows as itself ("⌘}"), as the menu shows it.
+    let shifted = (s.shift && s.key.chars().count() == 1 && !s.key.chars().all(char::is_alphanumeric))
+        .then(|| ferma_config::with_shift(&s.key));
+    for (on, m) in [(s.ctrl, '⌃'), (s.alt, '⌥'), (s.shift && shifted.is_none(), '⇧'), (s.cmd, '⌘')] {
+        if on {
+            out.push(m);
+        }
+    }
+    let key = match s.key.as_str() {
+        "enter" => "↩".to_string(),
+        "escape" => "⎋".to_string(),
+        "tab" => "⇥".to_string(),
+        "space" => "Space".to_string(),
+        "backspace" => "⌫".to_string(),
+        "delete" => "⌦".to_string(),
+        "up" => "↑".to_string(),
+        "down" => "↓".to_string(),
+        "left" => "←".to_string(),
+        "right" => "→".to_string(),
+        "home" => "↖".to_string(),
+        "end" => "↘".to_string(),
+        "pageup" => "⇞".to_string(),
+        "pagedown" => "⇟".to_string(),
+        k => shifted.unwrap_or_else(|| k.to_uppercase()),
+    };
+    out.push_str(&key);
+    out
+}
+
+/// An open tab as the palette lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TabItem {
+    pub session: u32,
+    pub title: String,
+    /// The folder as the window shows it (with ~), and the status in a word.
+    pub folder: String,
+    pub status: String,
+    pub waiting: bool,
+}
+
+/// What the commands are made of, gathered by the window.
+#[derive(Default)]
+pub struct Context<'a> {
+    pub keys: &'a [(Shortcut, KeyAction)],
+    /// The folder of the tab in front, with ~; empty when unknown.
+    pub folder: String,
+    pub title: String,
+    /// The program of the `editor` setting ("Zed", "code"); empty: no such command.
+    pub editor: String,
+    pub tabs: Vec<TabItem>,
+}
+
+/// The `[keys]` actions the palette offers, as the menus name them.
+const ACTIONS: [(&str, Group, &str, &str, &str); 19] = [
+    ("next_waiting", Group::Agents, "Next Session Waiting for Input", "", "jump wait permission"),
+    ("new_tab", Group::Tabs, "New Tab", "", "open"),
+    ("new_window", Group::Tabs, "New Window", "", "open"),
+    ("close_tab", Group::Tabs, "Close Tab", "", "kill end"),
+    ("next_tab", Group::Tabs, "Next Tab", "", "switch"),
+    ("previous_tab", Group::Tabs, "Previous Tab", "", "switch"),
+    ("quick_open", Group::Tabs, "Go to Tab…", "by name, folder, status", "switch find"),
+    ("move_tab_to_new_window", Group::Tabs, "Move Tab to New Window", "", "split"),
+    ("merge_windows", Group::Tabs, "Merge All Windows", "", "join"),
+    ("find", Group::Output, "Find in History", "the whole history of the tab", "search scrollback"),
+    ("find_next", Group::Output, "Find Next", "", "search"),
+    ("find_previous", Group::Output, "Find Previous", "", "search"),
+    ("clear_history", Group::Output, "Clear Screen and History", "", "reset scrollback"),
+    ("copy", Group::Output, "Copy", "", ""),
+    ("paste", Group::Output, "Paste", "", ""),
+    ("select_all", Group::Output, "Select All", "", ""),
+    ("bigger", Group::Ferma, "Bigger", "the font of this window", "font size zoom"),
+    ("smaller", Group::Ferma, "Smaller", "the font of this window", "font size zoom"),
+    ("reset_font", Group::Ferma, "Actual Size", "the font size of the settings", "font zoom"),
+];
+
+/// Every command the palette knows now, in the order of an empty field's groups.
+pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
+    let key = |name: &str| KeyAction::parse(name).expect("a known action");
+    let short = |a: &KeyAction| shortcut_for(a, ctx.keys).map(|s| shortcut_text(&s)).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut push = |act: Act, group: Group, name: &str, detail: String, aliases: &'static str, shortcut: String| {
+        out.push(Command { act, group, name: name.to_string(), detail, aliases, shortcut });
+    };
+    let here = if ctx.folder.is_empty() { String::new() } else { format!("claude in {}", ctx.folder) };
+    push(Act::NewClaudeTab, Group::Agents, "New Claude Code Tab Here", here, "agent claude new", String::new());
+    push(Act::RenameTab, Group::Tabs, "Rename Tab", ctx.title.clone(), "title name", String::new());
+    for (name, group, title, detail, aliases) in ACTIONS {
+        let a = key(name);
+        let s = short(&a);
+        push(Act::Key(a), group, title, detail.to_string(), aliases, s);
+    }
+    push(Act::FullScreen, Group::Ferma, "Enter Full Screen", String::new(), "zoom maximize", "⌃⌘F".into());
+    if !ctx.folder.is_empty() {
+        push(Act::ShowFolder, Group::Folder, "Show Folder in Finder", ctx.folder.clone(), "reveal open", String::new());
+        push(Act::CopyFolder, Group::Folder, "Copy Folder Path", ctx.folder.clone(), "clipboard", String::new());
+        if !ctx.editor.is_empty() {
+            let detail = format!("{} in {}", ctx.folder, ctx.editor);
+            push(Act::OpenFolderInEditor, Group::Folder, "Open Folder in Editor", detail, "code", String::new());
+        }
+    }
+    let settings = key("settings");
+    let s = short(&settings);
+    push(Act::Key(settings), Group::Ferma, "Settings…", String::new(), "preferences config", s);
+    let panes: Vec<&str> = PANES.iter().map(|p| p.0).collect();
+    push(Act::SettingsPanes, Group::Ferma, "Settings: …", panes.join(", "), "", String::new());
+    for (i, (pane, detail, aliases)) in PANES.iter().enumerate() {
+        let name = format!("Settings: {pane}");
+        push(Act::SettingsPane(i), Group::Ferma, &name, detail.to_string(), aliases, String::new());
+    }
+    // Waiting tabs first, then the others as the windows have them.
+    let mut tabs = ctx.tabs.clone();
+    tabs.sort_by_key(|t| !t.waiting);
+    for t in tabs {
+        let detail = if t.status.is_empty() { t.folder.clone() } else { format!("{} · {}", t.folder, t.status) };
+        push(Act::Tab(t.session), Group::Open, &t.title, detail, "tab", String::new());
+    }
+    out
+}
+
+/// Shown in an empty field: no shortcut of its own (the keyboard has the rest), not a pane
+/// (one row stands for them), and every open tab.
+fn in_empty(c: &Command) -> bool {
+    c.group == Group::Open || (c.shortcut.is_empty() && !matches!(c.act, Act::SettingsPane(_)))
+}
+
+/// Characters of `hay` where `needle` (lower case) starts, case ignored; None when absent.
+fn find_chars(hay: &str, needle: &[char]) -> Option<usize> {
+    if needle.is_empty() {
+        return None;
+    }
+    let hay: Vec<char> = hay.chars().flat_map(char::to_lowercase).collect();
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+/// How well `c` answers `words` (lower case); lower is better, None: not at all. The name
+/// counts first: its start, then the start of a word in it, then anywhere; then the detail
+/// and the aliases. Every word must be somewhere.
+fn score(c: &Command, words: &[Vec<char>]) -> Option<(u8, Option<(usize, usize)>)> {
+    let hay = format!("{} {} {}", c.name, c.detail, c.aliases);
+    if !words.iter().all(|w| find_chars(&hay, w).is_some()) {
+        return None;
+    }
+    let first = &words[0];
+    let whole: Vec<char> = words
+        .iter()
+        .enumerate()
+        .flat_map(|(i, w)| {
+            let sep = if i == 0 { None } else { Some(' ') };
+            sep.into_iter().chain(w.iter().copied())
+        })
+        .collect();
+    let name: Vec<char> = c.name.chars().collect();
+    // Where a piece starts in the name: its start, the start of a word in it, anywhere.
+    let place = |at: usize| {
+        if at == 0 {
+            0
+        } else if !name[at - 1].is_alphanumeric() {
+            1
+        } else {
+            2
+        }
+    };
+    // The whole query in the name before its first word alone, before the detail.
+    let (rank, lit) = if let Some(at) = find_chars(&c.name, &whole) {
+        (place(at), Some((at, at + whole.len())))
+    } else if let Some(at) = find_chars(&c.name, first) {
+        (3 + place(at), Some((at, at + first.len())))
+    } else {
+        (6, None)
+    };
+    Some((rank, lit))
+}
+
+/// The rows for `query`: an empty field shows the recent commands, then the groups, then
+/// the open tabs; a query shows the commands it finds best first, then the tabs it finds.
+pub fn rows(commands: &[Command], query: &str, mode: Mode, recent: &[Act]) -> Vec<Row> {
+    let words: Vec<Vec<char>> =
+        query.split_whitespace().map(|w| w.chars().flat_map(char::to_lowercase).collect()).collect();
+    let tabs_only = mode == Mode::Tabs;
+    let mut out = Vec::new();
+    if words.is_empty() {
+        let mut taken = vec![false; commands.len()];
+        if !tabs_only {
+            let mut first = true;
+            for act in recent {
+                let Some(i) = commands.iter().position(|c| c.act == *act && in_empty(c) && c.group != Group::Open)
+                else {
+                    continue;
+                };
+                if std::mem::take(&mut first) {
+                    out.push(Row::Header(Group::Recent));
+                }
+                taken[i] = true;
+                out.push(Row::Item { index: i, matched: None });
+            }
+        }
+        let mut last = None;
+        for (i, c) in commands.iter().enumerate() {
+            if taken[i] || !in_empty(c) || (tabs_only && c.group != Group::Open) {
+                continue;
+            }
+            if last != Some(c.group) && !tabs_only {
+                out.push(Row::Header(c.group));
+                last = Some(c.group);
+            }
+            out.push(Row::Item { index: i, matched: None });
+        }
+        return out;
+    }
+    // How well, which command, the part of its name lit.
+    type Found = (u8, usize, Option<(usize, usize)>);
+    let mut found: Vec<Found> = commands
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.act != Act::SettingsPanes && (!tabs_only || c.group == Group::Open))
+        .filter_map(|(i, c)| score(c, &words).map(|(r, lit)| (r, i, lit)))
+        .collect();
+    found.sort_by_key(|&(r, i, _)| (commands[i].group == Group::Open, r, i));
+    let mut header = false;
+    for (_, i, lit) in found {
+        if commands[i].group == Group::Open && !header && !tabs_only {
+            out.push(Row::Header(Group::Open));
+            header = true;
+        }
+        out.push(Row::Item { index: i, matched: lit });
+    }
+    out
+}
+
+/// The palette of a window: its commands, its query and the chosen row.
+#[derive(Clone, Debug)]
+pub struct Palette {
+    pub mode: Mode,
+    pub commands: Vec<Command>,
+    pub query: String,
+    pub rows: Vec<Row>,
+    /// The chosen row (an index into `rows`, always an item when there is one).
+    pub sel: usize,
+    /// The first row shown: the list scrolls to keep `sel` in sight.
+    pub top: usize,
+    /// Rows shown at most (as many as the window has room for); more scroll.
+    pub visible: usize,
+    recent: Vec<Act>,
+}
+
+/// Rows a picture shows at most in a window with room for them; more scroll.
+pub const VISIBLE: usize = 16;
+
+impl Palette {
+    pub fn new(mode: Mode, commands: Vec<Command>, recent: Vec<Act>) -> Palette {
+        let mut p = Palette {
+            mode,
+            commands,
+            query: String::new(),
+            rows: Vec::new(),
+            sel: 0,
+            top: 0,
+            visible: VISIBLE,
+            recent,
+        };
+        p.refilter();
+        p
+    }
+
+    fn refilter(&mut self) {
+        self.rows = rows(&self.commands, &self.query, self.mode, &self.recent);
+        self.sel = self.rows.iter().position(|r| matches!(r, Row::Item { .. })).unwrap_or(0);
+        self.top = 0;
+        self.keep_in_sight();
+    }
+
+    pub fn set_query(&mut self, query: String) {
+        if query != self.query {
+            self.query = query;
+            self.refilter();
+        }
+    }
+
+    /// The chosen command.
+    pub fn selected(&self) -> Option<&Command> {
+        match self.rows.get(self.sel)? {
+            Row::Item { index, .. } => self.commands.get(*index),
+            Row::Header(_) => None,
+        }
+    }
+
+    /// ↑ (-1) and ↓ (+1): the next item, over the groups' titles; at an end it stays.
+    pub fn step(&mut self, by: i32) {
+        let mut i = self.sel as i64;
+        loop {
+            i += i64::from(by.signum());
+            if i < 0 || i >= self.rows.len() as i64 {
+                return;
+            }
+            if matches!(self.rows[i as usize], Row::Item { .. }) {
+                self.sel = i as usize;
+                self.keep_in_sight();
+                return;
+            }
+        }
+    }
+
+    /// A row chosen by the pointer (an index into `rows`); a title is not chosen.
+    pub fn choose(&mut self, row: usize) -> bool {
+        if matches!(self.rows.get(row), Some(Row::Item { .. })) {
+            self.sel = row;
+            self.keep_in_sight();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn keep_in_sight(&mut self) {
+        if self.sel < self.top {
+            // A group's title above the first item of the list stays in sight.
+            self.top =
+                if self.sel > 0 && matches!(self.rows[self.sel - 1], Row::Header(_)) { self.sel - 1 } else { self.sel };
+        } else if self.sel >= self.top + self.visible {
+            self.top = self.sel + 1 - self.visible;
+        }
+    }
+
+    /// As many rows as the window has room for (at least 3, at most [`VISIBLE`]).
+    pub fn set_visible(&mut self, rows: usize) {
+        self.visible = rows.clamp(3, VISIBLE);
+        self.keep_in_sight();
+    }
+
+    /// The rows shown now.
+    pub fn shown(&self) -> std::ops::Range<usize> {
+        self.top..(self.top + self.visible).min(self.rows.len())
+    }
+
+    /// Tab: the chosen command's name into the field (Settings: … opens into its panes).
+    pub fn complete(&mut self) {
+        let Some(c) = self.selected() else { return };
+        let text = if c.act == Act::SettingsPanes { "settings ".to_string() } else { c.name.clone() };
+        self.set_query(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(keys: &[(Shortcut, KeyAction)]) -> Context<'_> {
+        Context {
+            keys,
+            folder: "~/ferma".into(),
+            title: "ferma".into(),
+            editor: "Zed".into(),
+            tabs: vec![
+                TabItem {
+                    session: 1,
+                    title: "tests".into(),
+                    folder: "~/ferma".into(),
+                    status: "done".into(),
+                    waiting: false,
+                },
+                TabItem {
+                    session: 2,
+                    title: "api agent".into(),
+                    folder: "~/api".into(),
+                    status: "waits".into(),
+                    waiting: true,
+                },
+            ],
+        }
+    }
+
+    fn names(cs: &[Command], rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| match r {
+                Row::Header(g) => format!("# {}", g.title()),
+                Row::Item { index, .. } => cs[*index].name.clone(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_empty_field_leaves_out_what_the_keyboard_has() {
+        // FR-WIN-7: commands without a shortcut, one row for the settings, the open tabs.
+        let cs = commands(&ctx(&[]));
+        let r = rows(&cs, "", Mode::Commands, &[]);
+        assert_eq!(
+            names(&cs, &r),
+            [
+                "# Agents",
+                "New Claude Code Tab Here",
+                "# Tabs",
+                "Rename Tab",
+                "Move Tab to New Window",
+                "Merge All Windows",
+                "# Folder",
+                "Show Folder in Finder",
+                "Copy Folder Path",
+                "Open Folder in Editor",
+                "# Ferma",
+                "Settings: …",
+                "# Open tabs",
+                "api agent",
+                "tests",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rule_follows_the_keys_in_force() {
+        // A shortcut unbound brings its command back to the empty field, one bound takes it out.
+        let keys = vec![
+            (Shortcut::parse("cmd+k").unwrap(), KeyAction::Nothing),
+            (Shortcut::parse("cmd+shift+r").unwrap(), KeyAction::MergeWindows),
+        ];
+        let cs = commands(&ctx(&keys));
+        let n = names(&cs, &rows(&cs, "", Mode::Commands, &[]));
+        assert!(n.contains(&"Clear Screen and History".to_string()), "{n:?}");
+        assert!(!n.contains(&"Merge All Windows".to_string()), "{n:?}");
+        let merge = cs.iter().find(|c| c.name == "Merge All Windows").unwrap();
+        assert_eq!(merge.shortcut, "⇧⌘R");
+    }
+
+    #[test]
+    fn typing_finds_commands_with_a_shortcut_too() {
+        let cs = commands(&ctx(&[]));
+        let r = rows(&cs, "new tab", Mode::Commands, &[]);
+        let n = names(&cs, &r);
+        assert_eq!(n[0], "New Tab", "{n:?}");
+        assert_eq!(cs.iter().find(|c| c.name == "New Tab").unwrap().shortcut, "⌘T");
+        assert_eq!(
+            r[0],
+            Row::Item { index: cs.iter().position(|c| c.name == "New Tab").unwrap(), matched: Some((0, 7)) }
+        );
+        // The settings open into their panes; "theme" finds Appearance.
+        let n = names(&cs, &rows(&cs, "settings", Mode::Commands, &[]));
+        assert_eq!(n.iter().filter(|x| x.starts_with("Settings: ")).count(), 6, "{n:?}");
+        assert!(!n.contains(&"Settings: …".to_string()));
+        assert!(n.contains(&"Settings…".to_string()));
+        assert_eq!(names(&cs, &rows(&cs, "theme", Mode::Commands, &[])), ["Settings: Appearance"]);
+        assert_eq!(names(&cs, &rows(&cs, "settings shell", Mode::Commands, &[]))[0], "Settings: Shell");
+        // Tabs come after the commands, under their title.
+        let n = names(&cs, &rows(&cs, "api", Mode::Commands, &[]));
+        assert_eq!(n, ["# Open tabs", "api agent"]);
+        assert!(rows(&cs, "zzz", Mode::Commands, &[]).is_empty());
+    }
+
+    #[test]
+    fn the_best_answer_first() {
+        // The start of a name before a word in it, before anywhere, before the detail.
+        let cs = commands(&ctx(&[]));
+        let n = names(&cs, &rows(&cs, "find", Mode::Commands, &[]));
+        assert_eq!(&n[..3], ["Find in History", "Find Next", "Find Previous"], "{n:?}");
+        let n = names(&cs, &rows(&cs, "tab", Mode::Commands, &[]));
+        assert!(n.iter().position(|x| x == "Close Tab") < n.iter().position(|x| x == "Go to Tab…").map(|i| i + 100));
+    }
+
+    #[test]
+    fn cmd_p_lists_the_tabs_only_those_waiting_first() {
+        let cs = commands(&ctx(&[]));
+        assert_eq!(names(&cs, &rows(&cs, "", Mode::Tabs, &[])), ["api agent", "tests"]);
+        assert_eq!(names(&cs, &rows(&cs, "te", Mode::Tabs, &[])), ["tests"]);
+        assert!(rows(&cs, "new tab", Mode::Tabs, &[]).is_empty());
+    }
+
+    #[test]
+    fn recent_commands_come_first_once() {
+        let cs = commands(&ctx(&[]));
+        let n = names(&cs, &rows(&cs, "", Mode::Commands, &[Act::CopyFolder, Act::Key(KeyAction::NewTab)]));
+        assert_eq!(&n[..2], ["# Recent", "Copy Folder Path"], "a command with a shortcut is not recent: {n:?}");
+        assert_eq!(n.iter().filter(|x| *x == "Copy Folder Path").count(), 1);
+    }
+
+    #[test]
+    fn choosing_steps_over_titles_and_keeps_in_sight() {
+        let mut p = Palette::new(Mode::Commands, commands(&ctx(&[])), Vec::new());
+        assert_eq!(p.selected().unwrap().name, "New Claude Code Tab Here");
+        p.step(-1);
+        assert_eq!(p.selected().unwrap().name, "New Claude Code Tab Here", "stays at the top");
+        p.step(1);
+        assert_eq!(p.selected().unwrap().name, "Rename Tab", "over the title of Tabs");
+        for _ in 0..20 {
+            p.step(1);
+        }
+        assert_eq!(p.selected().unwrap().name, "tests", "stays at the end");
+        assert!(p.shown().contains(&p.sel));
+        assert_eq!(p.shown().len(), VISIBLE.min(p.rows.len()));
+        p.set_visible(5);
+        assert_eq!(p.shown().len(), 5);
+        assert!(p.shown().contains(&p.sel));
+        p.step(-20);
+        assert!(p.shown().contains(&p.sel));
+        p.set_query("Settings: …".into());
+        p.set_query(String::new());
+        p.sel = p
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::Item { index, .. } if p.commands[*index].act == Act::SettingsPanes))
+            .unwrap();
+        p.complete();
+        assert_eq!(p.query, "settings ");
+        assert_eq!(p.selected().unwrap().name, "Settings…");
+    }
+
+    #[test]
+    fn shortcuts_as_menus_show_them() {
+        let t = |s: &str| shortcut_text(&Shortcut::parse(s).unwrap());
+        assert_eq!(t("cmd+shift+g"), "⇧⌘G");
+        assert_eq!(t("cmd+}"), "⌘}");
+        assert_eq!(t("cmd+/"), "⌘/");
+        assert_eq!(t("ctrl+alt+enter"), "⌃⌥↩");
+        assert_eq!(shortcut_for(&KeyAction::CommandPalette, &[]).map(|s| shortcut_text(&s)).as_deref(), Some("⌘/"));
+        let keys = [(Shortcut::parse("cmd+shift+p").unwrap(), KeyAction::CommandPalette)];
+        assert_eq!(shortcut_for(&KeyAction::CommandPalette, &keys).map(|s| shortcut_text(&s)).as_deref(), Some("⇧⌘P"));
+        let keys = [(Shortcut::parse("cmd+p").unwrap(), KeyAction::Nothing)];
+        assert_eq!(shortcut_for(&KeyAction::QuickOpen, &keys), None, "taken by none");
+    }
+
+    #[test]
+    #[ignore = "a measure: cargo test --release -p ferma-app palette::tests::filtering_is_quick -- --ignored --nocapture"]
+    fn filtering_is_quick() {
+        // FR-WIN-7: 200 commands are filtered within 1 ms.
+        let mut c = ctx(&[]);
+        c.tabs = (0..170)
+            .map(|i| TabItem {
+                session: i,
+                title: format!("agent {i} работает"),
+                folder: format!("~/work/project-{i}"),
+                status: "working".into(),
+                waiting: i % 7 == 0,
+            })
+            .collect();
+        let cs = commands(&c);
+        assert!(cs.len() >= 200, "{}", cs.len());
+        let at = std::time::Instant::now();
+        let n = 1000;
+        for i in 0..n {
+            let q = ["s", "se", "set", "sett", "agent 1", "pro", "x"][i % 7];
+            std::hint::black_box(rows(&cs, q, Mode::Commands, &[]));
+        }
+        let each = at.elapsed() / n as u32;
+        println!("{} commands: {each:?} a query", cs.len());
+        assert!(each < std::time::Duration::from_millis(1), "{each:?}");
+    }
+}

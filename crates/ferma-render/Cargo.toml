@@ -20,4 +20,7 @@ objc2-quartz-core = "0.3"
 objc2-core-foundation = "0.3"
 objc2-core-graphics = "0.3"
 objc2-core-text = "0.3"
+# FR-WIN-7: the palette's picture as a surface the render server shows without a copy. Already
+# in the build (objc2-metal and objc2-quartz-core depend on it): no new crate.
+objc2-io-surface = "0.3"
 dispatch2 = "0.3"

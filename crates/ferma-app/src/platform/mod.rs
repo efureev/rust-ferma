@@ -7,6 +7,7 @@ mod net;
 mod notices;
 pub mod notify;
 pub mod overview;
+mod palette;
 pub mod settings;
 pub mod start;
 mod tabbar;

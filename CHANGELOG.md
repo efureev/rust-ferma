@@ -9,6 +9,15 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **Command palette** (FR-WIN-7): Cmd+/ opens a list of commands over the terminal, like the "/" list of agents, while
+  "/" itself stays with the shell and its programs. An empty field lists what has no shortcut of its own — a new Claude
+  Code tab in this folder, Rename Tab, Move Tab to New Window, Merge All Windows, the folder in Finder, its path, the
+  folder in your editor, a pane of Settings — and the tabs of every window, those waiting for input first; typing finds
+  every command, with its shortcut beside it. Cmd+P opens it at the search of tabs. Also Window → Commands… and the menu
+  beside "+". The palette is drawn off the main thread and costs nothing while closed.
+
 ## [0.1.19] — 2026-12-14
 
 ### Changed

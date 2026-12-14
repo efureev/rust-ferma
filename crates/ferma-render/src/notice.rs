@@ -101,7 +101,7 @@ pub(crate) fn attributed(text: &str, font: &CTFont) -> Option<CFRetained<CFAttri
 
 /// `text` broken into lines of at most `width` points, at most `max` of them; the last one
 /// ends in "…" when text is left over.
-fn lines(text: &str, font: &CTFont, width: f64, max: usize) -> Vec<CFRetained<CTLine>> {
+pub(crate) fn lines(text: &str, font: &CTFont, width: f64, max: usize) -> Vec<CFRetained<CTLine>> {
     let mut out = Vec::new();
     let Some(attr) = attributed(text, font) else { return out };
     let total = text.encode_utf16().count() as isize;

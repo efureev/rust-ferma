@@ -6,6 +6,7 @@ pub mod draw;
 pub mod find;
 pub mod keys;
 pub mod links;
+pub mod palette;
 #[allow(unsafe_code)]
 pub mod platform;
 pub mod state;

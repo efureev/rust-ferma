@@ -6,6 +6,7 @@
 mod boxes;
 mod font;
 pub mod notice;
+pub mod palette;
 pub mod png;
 pub mod tabbar;
 

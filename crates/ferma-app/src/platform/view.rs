@@ -237,6 +237,17 @@ define_class!(
             app::with_window(*self.ivars(), |a| a.show_line_folder());
         }
 
+        /// FR-WIN-7: Window → Commands… (Cmd+/) and Go to Tab… (Cmd+P).
+        #[unsafe(method(commandPalette:))]
+        fn command_palette(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.palette_toggle(crate::palette::Mode::Commands));
+        }
+
+        #[unsafe(method(quickOpen:))]
+        fn quick_open(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.palette_toggle(crate::palette::Mode::Tabs));
+        }
+
         #[unsafe(method(nextWaiting:))]
         fn next_waiting(&self, _sender: Option<&AnyObject>) {
             app::with_window(*self.ivars(), |a| a.next_waiting());

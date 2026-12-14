@@ -355,5 +355,5 @@ Cmd+← и Cmd+→ интеграции не нужны: это Ctrl+A и Ctrl+E
 `delete`, `home`, `end`, `pageup`, `pagedown`, стрелки `left` `right` `up` `down`, `f1`…`f12`. Действия: `new_window`,
 `new_tab`, `close_tab`, `next_tab`, `previous_tab`, `next_waiting`, `tab_1`…`tab_9` (9 — последняя), `clear_history`, `copy`,
 `paste`, `select_all`, `bigger`, `smaller`, `reset_font`, `settings`, `move_tab_to_new_window`, `merge_windows`, `find`,
-`find_next`, `find_previous`, `none`,
+`find_next`, `find_previous`, `command_palette`, `quick_open`, `none`,
 `text:…`.

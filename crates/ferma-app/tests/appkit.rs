@@ -399,6 +399,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_folder_for_new_tabs_that_is_gone_is_told_once_with_its_setting,
     },
     Scenario {
+        name: "the_palette_finds_and_runs_without_a_terminal_frame",
+        config: "",
+        steps: the_palette_finds_and_runs_without_a_terminal_frame,
+    },
+    Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
         steps: cmd_click_opens_paths_and_urls,
@@ -854,6 +859,77 @@ fn a_folder_for_new_tabs_that_is_gone_is_told_once_with_its_setting() -> Vec<Ste
         }),
         act("New tabs open in: Home Folder", || app::later_settings(|a| a.settings_debug_set("new_tab_dir", "home"))),
         until("the file says so", || config_text().contains("new_tab_dir = \"home\"")),
+    ]
+}
+
+fn the_palette_finds_and_runs_without_a_terminal_frame() -> Vec<Step> {
+    // FR-WIN-7: Cmd+/ lists the commands without a shortcut and the tabs; typing finds the
+    // others; Enter runs the chosen one; Cmd+P lists the tabs; a press outside closes it. The
+    // palette is a layer of its own: typing into it draws no frame of the terminal.
+    let palette = || shown().first().and_then(|w| w.palette.clone());
+    let frames = std::rc::Rc::new(std::cell::Cell::new(0u64));
+    let (f1, f2) = (frames.clone(), frames.clone());
+    vec![
+        until("the prompt", prompt),
+        act("Cmd+/", || app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette))),
+        until("the empty list: no shortcut, the settings in one row, the tabs", move || {
+            palette().is_some_and(|(q, sel, rows)| {
+                q.is_empty()
+                    && sel.as_deref() == Some("New Claude Code Tab Here")
+                    && rows.contains(&"Settings: …".to_string())
+                    && rows.contains(&"# Open tabs".to_string())
+                    && !rows.contains(&"New Tab".to_string())
+            })
+        }),
+        pause(400),
+        act("typing", move || {
+            f1.set(shown()[0].frames);
+            type_text("set");
+        }),
+        until("the settings found, Settings… first", move || {
+            palette().is_some_and(|(q, sel, rows)| {
+                q == "set" && sel.as_deref() == Some("Settings…") && rows.contains(&"Settings: Shell".to_string())
+            })
+        }),
+        pause(300),
+        check("typing drew no frame of the terminal", move || shown()[0].frames == f2.get()),
+        act("↓, then Enter", || {
+            app::later(|a| a.command("moveDown:"));
+            app::later(|a| a.command("insertNewline:"));
+        }),
+        until("the settings window, the palette gone", move || {
+            shown().first().is_some_and(|w| w.settings_open) && palette().is_none()
+        }),
+        act("close the settings; Cmd+/, new tab, Enter", || {
+            app::later_settings(|a| a.settings_close());
+            app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        }),
+        until("the palette again", move || palette().is_some()),
+        act("new tab, Enter", || {
+            type_text("new tab");
+            app::later(|a| a.command("insertNewline:"));
+        }),
+        until("a second tab", || tabs().len() == 2),
+        act("Cmd+P", || app::later(|a| a.perform(ferma_config::KeyAction::QuickOpen))),
+        until("the tabs only", move || {
+            palette().is_some_and(|(_, _, rows)| rows.len() == 2 && rows.iter().all(|r| !r.starts_with('#')))
+        }),
+        act("a press outside", || {
+            let w = &shown()[0];
+            click(wid(), 30.0, w.frame.1 * 0.8, 1);
+        }),
+        until("the palette gone", move || palette().is_none()),
+        check("still two tabs", || tabs().len() == 2),
+        act("Commands… from the menu beside +", || {
+            ferma_app::platform::overview::hold_menus();
+            ferma_app::platform::overview::forget_menu();
+            let w = &shown()[0];
+            let (_, x, y) = *w.bar_buttons.iter().find(|b| b.0 == "menu").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("the menu", || ferma_app::platform::overview::last_menu().first().is_some_and(|t| t == "Commands…")),
+        act("Commands…", || ferma_app::platform::overview::choose(0)),
+        until("the palette from the menu", move || palette().is_some_and(|(q, _, _)| q.is_empty())),
     ]
 }
 

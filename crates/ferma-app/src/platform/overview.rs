@@ -72,6 +72,12 @@ define_class!(
             app::show_background();
         }
 
+        /// FR-WIN-7: the first item of the menu beside "+".
+        #[unsafe(method(commandsHere:))]
+        fn commandsHere(&self, _sender: Option<&AnyObject>) {
+            app::later_window(MENU_WID.with(Cell::get), |a| a.palette_toggle(crate::palette::Mode::Commands));
+        }
+
         /// ADR-0020: the menu beside "+".
         #[unsafe(method(newTabHere:))]
         fn newTabHere(&self, _sender: Option<&AnyObject>) {
@@ -224,7 +230,7 @@ fn session_item(mtm: MainThreadMarker, it: &Item, detail: &str, sel: objc2::runt
     i
 }
 
-fn status_word(s: Status) -> &'static str {
+pub(crate) fn status_word(s: Status) -> &'static str {
     match s {
         Status::Waiting => "waiting for input",
         Status::Working => "working",
@@ -234,7 +240,7 @@ fn status_word(s: Status) -> &'static str {
     }
 }
 
-fn folder(cwd: &str) -> String {
+pub(crate) fn folder(cwd: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     match cwd.strip_prefix(&home) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),
@@ -321,6 +327,11 @@ pub fn pop_new_menu(wid: usize) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
+    let commands = action(mtm, "Commands…", sel!(commandsHere:));
+    commands.setKeyEquivalent(&NSString::from_str("/"));
+    commands.setKeyEquivalentModifierMask(objc2_app_kit::NSEventModifierFlags::Command);
+    menu.addItem(&commands);
+    menu.addItem(&NSMenuItem::separatorItem(mtm));
     menu.addItem(&action(mtm, "New Tab", sel!(newTabHere:)));
     menu.addItem(&action(mtm, "New Window", sel!(newWindowHere:)));
     pop_under(&menu, wid, "menu");

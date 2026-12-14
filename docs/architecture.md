@@ -230,6 +230,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `WindowAttach { window, adopt, cols, rows }` | Show a window: a new one around tab `adopt`, else a window no client shows yet, else a new one (section 5.4) |
 | `WindowBind { window }` | A hidden window binds its group again after a reconnect, without a screen: it is told its tabs, nothing is shown, activated, resized or marked seen, and new sessions do not go there (FR-TAB-13; protocol 12) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
+| `TabNewWith { cols, rows, argv }` | A new tab running `argv` (through the login shell) in the folder of the tab in front, made active: the palette's New Claude Code Tab Here (FR-WIN-7) |
 | `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |
 | `End { all, how }` | End the tabs of this window (close button) or every session (Cmd+Q): `Ask` only when none has work, `Force` all, `KeepBusy` all but those with work (FR-WIN-3) |
 | `Input { session, bytes }` | Keyboard input |
@@ -487,7 +488,30 @@ with what it last read, as it does the settings file: a theme file added, edited
   for changes not committed); `CFBundleVersion` is the number of commits, as Apple wants a number. The credits carry
   the site from `repository` in `Cargo.toml` as a link and the license.
 
-### 6.8 Updates (FR-UPD-1, ADR-0015)
+### 6.8 Command palette (FR-WIN-7)
+
+- **Model** (`palette.rs`, plain functions): the commands are the `[keys]` actions with the names of their menu items,
+  a few commands of their own (New Claude Code Tab Here, Rename Tab, the folder in Finder, its path, the folder in the
+  editor, the panes of Settings) and the tabs of every window. An action's shortcut is the one `[keys]` binds to it, else
+  the menu's unless `[keys]` gives that one away. An empty field shows the commands without a shortcut, the settings in
+  one row and the tabs (those waiting first), the ones run last on top; a query keeps the commands whose name, detail
+  or aliases hold every word, the whole query in the name first. 203 commands: 0.1 ms a query (release).
+- **Picture** (`ferma_render::palette`): drawn whole with Core Graphics and Core Text, as the notices, on a serial
+  dispatch queue of its own, into an IOSurface: Core Animation shows a surface as it is, while a CGImage on a layer is
+  copied, and malloc kept those copies after the palette closed (11.7 MB). The layer casts the shadow from its path.
+  A picture asked for before the newest one is skipped there. Measured (release, 10 opens with typing, then idle): the
+  window 37–38 MB against 31 MB never opened, of which ~1 MB live objects (Core Text, the recent list); open to picture
+  on screen 8–11 ms. The main thread only takes
+  the key, filters (microseconds) and, when the picture comes, puts it on the palette's layer in a transaction without
+  actions. Typing draws no frame of the terminal (AppKit scenario `the_palette_finds_and_runs_without_a_terminal_frame`);
+  the caret does not blink. The layer is made when the palette opens and goes when it closes; a closed palette holds
+  nothing and wakes nothing.
+- **Input**: while it is open, `key_down` gives the keys to the palette; letters go through the input method
+  (`insert_text`, composing shown underlined); Cmd shortcuts other than its own close it and go on. The pointer: a
+  press on a row runs it, outside closes it, the wheel steps through the rows. VoiceOver is told the chosen row by an
+  announcement. Losing the focus closes it.
+
+### 6.9 Updates (FR-UPD-1, ADR-0015)
 
 The window has no network code: `ferma-update` next to it does the work and writes one line of JSON per report to
 stdout (`ferma_update::Report`: `newer`, `current`, `unsigned`, `progress`, `ready`, `error`). `platform::update`
