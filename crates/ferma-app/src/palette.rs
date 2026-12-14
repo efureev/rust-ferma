@@ -807,6 +807,7 @@ mod tests {
                 "# Tabs",
                 "Rename Tab",
                 "Mute Tab",
+                "Keep Tab in Background",
                 "Move Tab to New Window",
                 "Merge All Windows",
                 "# Folder",
