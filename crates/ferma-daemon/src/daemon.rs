@@ -1107,6 +1107,24 @@ impl Daemon {
                     }
                 }
             }
+            // FR-WIN-7: New Claude Code Tab Here — its command in the folder of the tab in front,
+            // whatever the setting for new tabs says ("Here").
+            Msg::TabNewWith { cols, rows, argv } => {
+                let argv: Result<Vec<String>, _> = argv.strs().map(|s| s.map(str::to_string)).collect();
+                let Some(argv) = argv.ok().filter(|a| !a.is_empty() && a.len() <= 4096) else {
+                    self.reply_error(slot, "bad argument list");
+                    return;
+                };
+                let window = self.client_window(slot).map(|w| self.windows[w].id);
+                let cwd = self.current_tab(window).and_then(|id| self.session(id)).map(|s| s.new_tab_dir());
+                if let Some(id) = window {
+                    self.last_window = id;
+                }
+                match self.new_session(argv, cwd, String::new(), cols, rows, window) {
+                    Ok(id) => self.activate(id),
+                    Err(e) => self.reply_error(slot, &format!("cannot start the command: {e}")),
+                }
+            }
             Msg::TabActivate { session } => {
                 // A window switches only among its own tabs.
                 if let Some(w) = self.client_window(slot)

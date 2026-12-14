@@ -4562,3 +4562,29 @@ fn a_folder_off_this_disk_that_only_the_output_names_is_not_taken() {
     let tab = tab_new(&mut w, first, &mut gone);
     assert_eq!(folder_of(&mut c, tab), real(&d.dir.join("here")), "the folder the process is in");
 }
+
+#[test]
+fn a_tab_with_its_own_command_opens_in_the_folder_of_the_tab_in_front() {
+    // FR-WIN-7: New Claude Code Tab Here — "here" whatever the setting for new tabs says.
+    let d = Daemon::start_with(&[], "new_tab_dir = \"home\"\n");
+    std::fs::create_dir_all(d.dir.join("work")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    w.send(&Msg::Input { session: first, bytes: b"cd work\r" }).unwrap();
+    wait_for("cd", Duration::from_secs(5), || folder_of(&mut c, first) == real(&d.dir.join("work")));
+    let mut argv = ListBuf::default();
+    for a in ["sleep", "30"] {
+        argv.push_str(a);
+    }
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, argv: argv.as_list() }).unwrap();
+    let mut gone = Vec::new();
+    let tab = window_tab(&mut w, first, &mut gone);
+    assert_eq!(folder_of(&mut c, tab), real(&d.dir.join("work")), "in the folder of the tab in front, active");
+    c.send(&Msg::List).unwrap();
+    let command = loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            break l.sessions().map(Result::unwrap).find(|s| s.id == tab).map(|s| s.command.to_string()).unwrap();
+        }
+    };
+    assert_eq!(command, "sleep 30");
+}

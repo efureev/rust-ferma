@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 16;
+pub const VERSION: u16 = 17;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -515,6 +515,13 @@ pub enum Msg<'a> {
         cols: u16,
         rows: u16,
     },
+    /// A new tab running `argv` in the folder of the tab in front (FR-WIN-7: New Claude Code
+    /// Tab Here), through the login shell as `fermactl new -- …` runs it.
+    TabNewWith {
+        cols: u16,
+        rows: u16,
+        argv: List<'a>,
+    },
     TabActivate {
         session: u32,
     },
@@ -681,6 +688,7 @@ mod ty {
     pub const SEARCH: u16 = 34;
     pub const SEARCH_STEP: u16 = 35;
     pub const WINDOW_FRONT: u16 = 36;
+    pub const TAB_NEW_WITH: u16 = 37;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -732,6 +740,7 @@ impl<'a> Msg<'a> {
             Msg::Search { .. } => SEARCH,
             Msg::SearchStep { .. } => SEARCH_STEP,
             Msg::TabNew { .. } => TAB_NEW,
+            Msg::TabNewWith { .. } => TAB_NEW_WITH,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -843,6 +852,11 @@ impl<'a> Msg<'a> {
             Msg::TabNew { cols, rows } => {
                 put_u16(out, cols);
                 put_u16(out, rows);
+            }
+            Msg::TabNewWith { cols, rows, argv } => {
+                put_u16(out, cols);
+                put_u16(out, rows);
+                argv.encode(out);
             }
             Msg::TabToWindow { session, window, index } => {
                 put_u32(out, session);
@@ -997,6 +1011,7 @@ impl<'a> Msg<'a> {
             TAB_TO_WINDOW => Msg::TabToWindow { session: d.u32()?, window: d.u32()?, index: d.u32()? },
             WINDOW_CLOSE => Msg::WindowClose { into: d.u32()? },
             TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
+            TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, argv: List::decode(d)? },
             TAB_CLOSE => Msg::TabClose { session: d.u32()?, force: d.bool()? },
             TAB_MOVE => Msg::TabMove { session: d.u32()?, index: d.u32()? },
             WELCOME => Msg::Welcome { version: d.u16()?, daemon: d.str()?, build: d.str()? },
