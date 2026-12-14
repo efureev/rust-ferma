@@ -939,6 +939,24 @@ fn the_palette_finds_and_runs_without_a_terminal_frame() -> Vec<Step> {
             press("ctrl+c");
             type_text("printf '\\033[?1002l'\n");
         }),
+        // Review, round 2: a press the palette took whose release a question ate (Close Tab
+        // with work, a modal alert) left its flag on, and the next drag in the terminal was lost.
+        pause(400),
+        act("Cmd+/, a press outside with no release", || {
+            app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        }),
+        until("open once more", move || palette().is_some()),
+        act("the press, its release eaten", || {
+            use objc2_app_kit::{NSEventModifierFlags as F, NSEventType as T};
+            let h = shown()[0].frame.1;
+            ferma_app::platform::testing::mouse(wid(), 30.0, h * 0.6, T::LeftMouseDown, 1, F::empty());
+        }),
+        until("closed by it", move || palette().is_none()),
+        act("a selection dragged in the terminal", || {
+            let (from, to) = (cell_px(0, 0), cell_px(4, 0));
+            drag(wid(), from, to);
+        }),
+        until("it is made and ended", || shown()[0].selected && !shown()[0].selecting),
         act("Commands… from the menu beside +", || {
             ferma_app::platform::overview::hold_menus();
             ferma_app::platform::overview::forget_menu();
