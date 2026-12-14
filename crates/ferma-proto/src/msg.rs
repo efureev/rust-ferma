@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 15;
+pub const VERSION: u16 = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -315,6 +315,9 @@ pub enum Notice {
     /// A disk failure was answered (a retry, or the disk turned off): what windows show
     /// about it goes.
     HistoryDiskRetried = 4,
+    /// A new tab or window could not open in the folder of one's own the settings name (the
+    /// detail, as written there): it opened in the home folder (FR-TAB-14).
+    FolderGone = 5,
 }
 
 impl Notice {
@@ -324,6 +327,7 @@ impl Notice {
             2 => Notice::HistoryDiskFull,
             3 => Notice::HistoryDropped,
             4 => Notice::HistoryDiskRetried,
+            5 => Notice::FolderGone,
             _ => return Err(ProtoError::BadValue),
         })
     }

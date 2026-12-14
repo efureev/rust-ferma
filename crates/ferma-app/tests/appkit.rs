@@ -394,6 +394,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_retry_from_elsewhere_takes_the_message_down,
     },
     Scenario {
+        name: "a_folder_for_new_tabs_that_is_gone_is_told_once_with_its_setting",
+        config: "new_tab_dir = \"~/gone\"\n",
+        steps: a_folder_for_new_tabs_that_is_gone_is_told_once_with_its_setting,
+    },
+    Scenario {
         name: "cmd_click_opens_paths_and_urls",
         config: "editor = \"~/opened.sh {file} {line} {column}\"\n",
         steps: cmd_click_opens_paths_and_urls,
@@ -809,6 +814,46 @@ fn settings_window_writes_only_the_changed_line() -> Vec<Step> {
         act("hot rows: lots", || app::later_settings(|a| a.settings_debug_set("hot_rows", "lots"))),
         pause(600),
         check("a wrong value leaves the file", || !config_text().contains("hot_rows")),
+    ]
+}
+
+fn a_folder_for_new_tabs_that_is_gone_is_told_once_with_its_setting() -> Vec<Step> {
+    // FR-TAB-14: the tab opens in the home folder, the window says why and offers the setting;
+    // Home Folder chosen there goes into the file.
+    let gone = || banner().is_some_and(|b| b.contains("Can't open the folder from Settings") && b.contains("~/gone"));
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("Cmd+T", || app::later(|a| a.new_tab())),
+        until("the second tab", || tabs().len() == 2),
+        until("the message with Settings…", move || gone() && banner_button("Settings…").is_some()),
+        act("×", || {
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("the message gone", move || !gone()),
+        act("another tab", || app::later(|a| a.new_tab())),
+        until("the third tab", || tabs().len() == 3),
+        pause(600),
+        check("told once, not for every tab", move || !gone()),
+        act("the folder comes, a tab", || {
+            std::fs::create_dir_all(PathBuf::from(std::env::var_os("HOME").unwrap()).join("gone")).unwrap();
+            app::later(|a| a.new_tab());
+        }),
+        until("the fourth tab", || tabs().len() == 4),
+        act("the folder goes again, a tab", || {
+            std::fs::remove_dir_all(PathBuf::from(std::env::var_os("HOME").unwrap()).join("gone")).unwrap();
+            app::later(|a| a.new_tab());
+        }),
+        until("told again: it had opened since", move || gone() && banner_button("Settings…").is_some()),
+        act("Settings…", || {
+            let (x, y) = banner_button("Settings…").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("the settings window, the message gone", move || {
+            shown().first().is_some_and(|w| w.settings_open) && !gone()
+        }),
+        act("New tabs open in: Home Folder", || app::later_settings(|a| a.settings_debug_set("new_tab_dir", "home"))),
+        until("the file says so", || config_text().contains("new_tab_dir = \"home\"")),
     ]
 }
 

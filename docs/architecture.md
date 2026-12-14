@@ -129,6 +129,14 @@ a program that sends queries and does not read the replies does not grow `fermad
 - Termination — FR-SES-4. Escalation deadlines live in the event loop.
 - Working directory of the foreground process (for Cmd+T without OSC 7): `tcgetpgrp` of the master, then
   `proc_pidinfo(PROC_PIDVNODEPATHINFO)`.
+- The folder of a new tab and a new window (FR-TAB-14) is chosen in `fermad` by `new_tab_dir` and `new_window_dir`.
+  OSC 7 with a host that is not this Mac (not empty, not `localhost`, not `gethostname` with `.local` or without)
+  marks the session's folder foreign: the session line shows it, but a new tab does not take it. Whether a folder can
+  be used (`folder::Folders`): a path local all the way (`ferma_pty::local_path`) is looked at in place; any other by a
+  thread the loop waits for 0.2 s at most, and while it has not answered the path counts as unusable without a wait
+  (at most 16 such threads). A start that cannot enter the folder (removed after the look, no permission) is made
+  again in the home folder. The window of the new tab hears of a folder of one's own that did not open by the event
+  `Notice::FolderGone`, once until it next opens.
 
 ### 4.5 Panic isolation
 
@@ -439,7 +447,7 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
 
 - **Settings window** (FR-CFG-6): Ferma → Settings… (Cmd+,), AppKit controls in six panes: Appearance (theme,
   font, size, cursor blinking), Colors (text, background, cursor, selection, 16 palette colors, back to the theme's),
-  Keyboard (Option as Meta), Shell (command of new tabs, editor for paths, closing timeout, idle threshold), History (all budgets and
+  Keyboard (Option as Meta), Shell (command of new tabs, folder of new tabs and windows, editor for paths, closing timeout, idle threshold), History (all budgets and
   disk), Notifications (the bell sound, updates, the menu bar item). The window is created when opened and released when closed.
 - **Writing.** A changed control: the window reads all controls, checks numbers with the same rules as the
   file (`ferma_config::with_value`; a value out of range beeps and goes back; a comma before exactly three digits,
@@ -454,7 +462,8 @@ The settings file is the only source of truth (FR-CFG-1, ADR-0012); `ferma` and 
   apply at once, and `ReloadSettings` goes to `fermad`; the window also sends it once at start, since `fermad` may have
   outlived an edit made while Ferma was closed. `fermad` reads the file too: colors for programs (OSC 10/11/12)
   of running sessions too, the closing timeout and the idle threshold at once, the budgets for all sessions at once;
-  the command, hot rows, the budgets of one session and the disk choice apply to sessions started afterwards. A key
+  the command, the folder of new tabs and windows, hot rows, the budgets of one session and the disk choice apply to
+  sessions started afterwards. A key
   with a wrong value keeps the value in force (`ferma_config::load_over`) and the window shows a warning; while the file
   has any warning, limits for all tabs do not get smaller.
   `--idle-after` and `--kill-grace` on the command line win over the file.

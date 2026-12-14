@@ -1998,6 +1998,19 @@ impl App {
             self.banners.clear(draw::Topic::History);
             return;
         }
+        // FR-TAB-14: told to the window of the new tab, maybe before its tab list has it.
+        if kind == ferma_proto::Notice::FolderGone {
+            // The path is in the text, not in the title: a long one, or one with ": ", keeps the
+            // title whole.
+            self.banners.say(Banner::with(
+                draw::Topic::Folder,
+                format!(
+                    "Can't open the folder from Settings: {detail} — this tab opened in your home folder, and so will the next ones until the folder opens."
+                ),
+                &[BannerAction::ShellSettings],
+            ));
+            return;
+        }
         let tab = {
             let s = self.shared.lock().unwrap();
             s.tabs.iter().position(|t| t.id == session).map(|i| (i + 1, s.tabs[i].title.clone()))
@@ -2028,7 +2041,7 @@ impl App {
                 Banner::text(format!("The disk is too slow for this output: {who} lost its oldest history."))
             }
             // Answered above.
-            Notice::HistoryDiskRetried => return,
+            Notice::HistoryDiskRetried | Notice::FolderGone => return,
         });
     }
 
@@ -2068,6 +2081,11 @@ impl App {
                 run(vec!["/usr/bin/open".into(), "x-apple.systempreferences:com.apple.settings.Storage".into()]);
             }
             BannerAction::OpenSettingsFile => self.settings_open_file(),
+            BannerAction::ShellSettings => {
+                self.banners.close();
+                let shell = super::settings::PANES.iter().position(|p| *p == "Shell");
+                self.show_settings(shell);
+            }
             BannerAction::Update => super::update::install(),
             BannerAction::SkipUpdate => super::update::skip(),
             BannerAction::ReleasePage => super::update::open_page(),
@@ -2866,6 +2884,56 @@ impl App {
     pub fn settings_theme_colors(&mut self) {
         let mut c = self.config.clone();
         c.colors = ferma_config::Colors::default();
+        self.save_settings(c);
+    }
+
+    /// New Tabs Open In or New Windows Open In changed (FR-TAB-14): Choose Folder… asks for
+    /// the folder in a sheet; anything else is saved as any other control.
+    pub fn settings_new_dir(&mut self, for_window: bool) {
+        let Some(w) = &self.settings else { return };
+        if w.new_dir(for_window).is_some() {
+            self.settings_edited();
+            return;
+        }
+        let panel = objc2_app_kit::NSOpenPanel::openPanel(self.mtm);
+        panel.setCanChooseFiles(false);
+        panel.setCanChooseDirectories(true);
+        panel.setCanCreateDirectories(true);
+        panel.setAllowsMultipleSelection(false);
+        panel.setPrompt(Some(&NSString::from_str("Choose")));
+        let what = if for_window { "new windows" } else { "new tabs" };
+        panel.setMessage(Some(&NSString::from_str(&format!("Choose the folder {what} open in."))));
+        let chosen = panel.clone();
+        let done = block2::RcBlock::new(move |answer: objc2_app_kit::NSModalResponse| {
+            let path = (answer == objc2_app_kit::NSModalResponseOK)
+                .then(|| chosen.URL().and_then(|u| u.path()).map(|p| p.to_string()))
+                .flatten();
+            later_settings(move |a| a.settings_new_dir_chosen(for_window, path.as_deref()));
+        });
+        panel.beginSheetModalForWindow_completionHandler(w.window(), &done);
+    }
+
+    /// The folder picked for new tabs or windows, written with `~` under the home folder;
+    /// None (Cancel) puts the list back as it was.
+    pub fn settings_new_dir_chosen(&mut self, for_window: bool, path: Option<&str>) {
+        let Some(path) = path else {
+            self.settings_revert();
+            return;
+        };
+        self.check_settings_file();
+        let home = ferma_pty::home_dir();
+        let d = ferma_config::NewDir::Path(ferma_config::tilde_path(Path::new(path), &home));
+        let mut c = self.config.clone();
+        if for_window {
+            c.new_window_dir = d;
+        } else {
+            c.new_tab_dir = d;
+        }
+        if c == self.config {
+            // The folder in force picked again: nothing to save, the list shows it again.
+            self.settings_revert();
+            return;
+        }
         self.save_settings(c);
     }
 

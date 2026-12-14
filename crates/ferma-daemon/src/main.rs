@@ -2,6 +2,7 @@
 //! (docs/architecture.md, section 4).
 
 mod daemon;
+mod folder;
 mod place;
 mod search;
 mod session;

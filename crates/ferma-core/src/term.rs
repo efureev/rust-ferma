@@ -47,7 +47,12 @@ impl Default for Config {
 pub enum Event {
     Title(String),
     Bell,
-    WorkingDirectory(String),
+    /// OSC 7: the folder, and the host the program named for it (empty when it named none):
+    /// a shell on another computer (ssh) names that computer.
+    WorkingDirectory {
+        path: String,
+        host: String,
+    },
     Notification {
         title: String,
         body: String,
@@ -1871,8 +1876,8 @@ impl State {
         match cmd {
             b"0" | b"2" => self.events.push(Event::Title(osc::join(&params[1..]))),
             b"7" => {
-                if let Some(path) = osc::file_url_path(&osc::join(&params[1..])) {
-                    self.events.push(Event::WorkingDirectory(path));
+                if let Some((host, path)) = osc::file_url(&osc::join(&params[1..])) {
+                    self.events.push(Event::WorkingDirectory { path, host });
                 }
             }
             b"8" => {

@@ -9,15 +9,15 @@ use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSBitmapImageFileType, NSButton, NSColor, NSColorSpace, NSColorWell,
-    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSPopUpButton, NSSegmentSwitchTracking,
-    NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType, NSTextAlignment, NSTextField, NSView,
-    NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSMenuItem, NSPopUpButton,
+    NSSegmentSwitchTracking, NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType, NSTextAlignment,
+    NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
 use crate::theme::Theme;
 use ferma_config::themes::ThemeEntry;
-use ferma_config::{ClipboardNotice, Config, OptionAsMeta, ThemeName};
+use ferma_config::{ClipboardNotice, Config, NewDir, OptionAsMeta, ThemeName};
 
 use super::app;
 
@@ -25,7 +25,7 @@ use super::app;
 pub const PANES: [&str; 6] = ["Appearance", "Colors", "Keyboard", "Shell", "History", "Notifications"];
 
 const WIDTH: f64 = 600.0;
-const HEIGHT: f64 = 470.0;
+const HEIGHT: f64 = 560.0;
 const LABEL_W: f64 = 210.0;
 const CONTROL_X: f64 = 236.0;
 const ROW: f64 = 34.0;
@@ -102,6 +102,17 @@ define_class!(
             app::later_settings(|a| a.settings_import_theme());
         }
 
+        /// New Tabs Open In and New Windows Open In (FR-TAB-14).
+        #[unsafe(method(tabDir:))]
+        fn tabDir(&self, _sender: Option<&AnyObject>) {
+            app::later_settings(|a| a.settings_new_dir(false));
+        }
+
+        #[unsafe(method(windowDir:))]
+        fn windowDir(&self, _sender: Option<&AnyObject>) {
+            app::later_settings(|a| a.settings_new_dir(true));
+        }
+
         #[unsafe(method(openFile:))]
         fn openFile(&self, _sender: Option<&AnyObject>) {
             app::later_settings(|a| a.settings_open_file());
@@ -153,6 +164,12 @@ pub struct SettingsWindow {
     wells: Wells,
     meta: Retained<NSPopUpButton>,
     command: Retained<NSTextField>,
+    /// FR-TAB-14: New Tabs Open In, New Windows Open In.
+    tab_dir: Retained<NSPopUpButton>,
+    window_dir: Retained<NSPopUpButton>,
+    /// The folders of one's own of the two lists, as the file writes them: one stays in its
+    /// list while the window is open, also after another choice.
+    custom_dirs: std::cell::RefCell<[Option<String>; 2]>,
     editor: Retained<NSTextField>,
     kill_grace: Retained<NSTextField>,
     idle_after: Retained<NSTextField>,
@@ -434,6 +451,11 @@ impl SettingsWindow {
         let command = r.field("Command for new tabs:", 300.0, "");
         command.setPlaceholderString(Some(&NSString::from_str("Login shell")));
         r.note("Empty: your login shell. Applies to new tabs.");
+        let tab_dir = r.popup("New tabs open in:", &[]);
+        r.wire(&tab_dir, sel!(tabDir:));
+        let window_dir = r.popup("New windows open in:", &[]);
+        r.wire(&window_dir, sel!(windowDir:));
+        r.note("Same as Current Tab: the folder of the tab in front. A folder that is gone, or on another computer over ssh, gives your home folder.");
         let editor = r.field("Editor for paths:", 300.0, "");
         editor.setPlaceholderString(Some(&NSString::from_str("Default text editor")));
         r.note("For files without a default app that shows them; {file}, {line} and {column} are put in.");
@@ -510,6 +532,9 @@ impl SettingsWindow {
             wells: Wells { foreground, background, cursor, selection, palette },
             meta,
             command,
+            tab_dir,
+            window_dir,
+            custom_dirs: std::cell::RefCell::new([None, None]),
             editor,
             kill_grace,
             idle_after,
@@ -554,6 +579,15 @@ impl SettingsWindow {
             "blink" => set_on(&self.blink, value == "on"),
             "status_line" => set_on(&self.status_line, value == "on"),
             "command" => self.command.setStringValue(&s),
+            // "current", "home" or a folder, as if picked in the list or in its open panel.
+            "new_tab_dir" | "new_window_dir" => {
+                let i = usize::from(name == "new_window_dir");
+                let popup = if i == 1 { &self.window_dir } else { &self.tab_dir };
+                match NewDir::parse(value) {
+                    Some(d) => self.fill_dir(popup, i, &d),
+                    None => eprintln!("ferma: FERMA_DEBUG_SETTINGS_SET: {name} takes current, home or a path"),
+                }
+            }
             "bell_sound" => set_on(&self.bell_sound, value == "on"),
             "clipboard_notice" => self.clipboard.selectItemAtIndex(match value {
                 "always" => 1,
@@ -604,6 +638,42 @@ impl SettingsWindow {
         self.themes = themes;
     }
 
+    /// A folder list (FR-TAB-14): Same as Current Tab, Home Folder, the folder of one's own
+    /// (the one chosen, else the one chosen before while the window is open), Choose Folder….
+    fn fill_dir(&self, popup: &NSPopUpButton, which: usize, d: &NewDir) {
+        if let NewDir::Path(p) = d {
+            self.custom_dirs.borrow_mut()[which] = Some(p.clone());
+        }
+        let custom = self.custom_dirs.borrow()[which].clone();
+        popup.removeAllItems();
+        popup.addItemWithTitle(&NSString::from_str("Same as Current Tab"));
+        popup.addItemWithTitle(&NSString::from_str("Home Folder"));
+        if let Some(menu) = popup.menu() {
+            menu.addItem(&NSMenuItem::separatorItem(self.window.mtm()));
+        }
+        if let Some(p) = &custom {
+            popup.addItemWithTitle(&NSString::from_str(p));
+        }
+        popup.addItemWithTitle(&NSString::from_str("Choose Folder…"));
+        popup.selectItemAtIndex(match d {
+            NewDir::Current => 0,
+            NewDir::Home => 1,
+            NewDir::Path(_) => 3,
+        });
+    }
+
+    /// What a folder list shows: None while Choose Folder… is picked.
+    pub fn new_dir(&self, for_window: bool) -> Option<NewDir> {
+        let (popup, which) = if for_window { (&self.window_dir, 1) } else { (&self.tab_dir, 0) };
+        let custom = self.custom_dirs.borrow()[which].clone();
+        match (popup.indexOfSelectedItem(), custom) {
+            (0, _) => Some(NewDir::Current),
+            (1, _) => Some(NewDir::Home),
+            (3, Some(p)) => Some(NewDir::Path(p)),
+            _ => None,
+        }
+    }
+
     /// Puts the settings into the controls (on open, after a save, after an outside edit).
     pub fn show_values(&mut self, c: &Config) {
         let values: std::collections::HashMap<String, Option<String>> = ferma_config::entries(c).into_iter().collect();
@@ -645,6 +715,8 @@ impl SettingsWindow {
         }
         self.meta.selectItemAtIndex(METAS.iter().position(|m| *m == c.option_as_meta).unwrap_or(0) as isize);
         self.command.setStringValue(&NSString::from_str(&ferma_config::join_command(&c.command)));
+        self.fill_dir(&self.tab_dir, 0, &c.new_tab_dir);
+        self.fill_dir(&self.window_dir, 1, &c.new_window_dir);
         self.editor.setStringValue(&NSString::from_str(&c.editor));
         for (field, key) in [
             (&self.kill_grace, "session.kill_grace"),
@@ -688,6 +760,8 @@ impl SettingsWindow {
         c.option_as_meta = METAS[usize::try_from(self.meta.indexOfSelectedItem()).unwrap_or(0).min(3)];
         c.command = ferma_config::split_command(&text_of(&self.command));
         c.editor = text_of(&self.editor).trim().to_string();
+        c.new_tab_dir = self.new_dir(false).unwrap_or(c.new_tab_dir);
+        c.new_window_dir = self.new_dir(true).unwrap_or(c.new_window_dir);
         c.history_disk = on(&self.disk);
         c.notifications = on(&self.notifications);
         c.bell_sound = on(&self.bell_sound);

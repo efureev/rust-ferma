@@ -9,6 +9,18 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- Settings → Shell: where new tabs and new windows open — in the folder of the current tab, the home folder or a
+  folder of your own, separately for tabs and for windows (`new_tab_dir`, `new_window_dir`). Defaults are as before.
+  A folder of your own that is gone gives the home folder and a message with a Settings… button, once (FR-TAB-14).
+
+### Fixed
+
+- A new tab after `ssh` no longer takes the folder of the remote computer (or the one of the same name here): it opens
+  where `ssh` runs. A network disk that does not answer no longer stops Ferma when a tab opens in a folder on it
+  (FR-TAB-14).
+
 ## [0.1.18] — 2026-12-10
 
 ### Changed

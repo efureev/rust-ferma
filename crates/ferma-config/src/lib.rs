@@ -4,7 +4,7 @@
 //! window shows and, on the first read, the default; on a reload the value in force
 //! stays (`load_over`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub mod themes;
 
@@ -28,6 +28,57 @@ pub enum ClipboardNotice {
     Always,
     /// Nothing.
     Never,
+}
+
+/// FR-TAB-14: the folder a new tab or a new window opens in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewDir {
+    /// The folder of the current tab (FR-TAB-2).
+    Current,
+    /// The home folder.
+    Home,
+    /// A folder of one's own, as the file has it: absolute, or `~` and what follows it.
+    Path(String),
+}
+
+impl NewDir {
+    /// `"current"`, `"home"` or a path; None for anything else (a relative path says nothing
+    /// about where it starts).
+    pub fn parse(s: &str) -> Option<NewDir> {
+        Some(match s {
+            "current" => NewDir::Current,
+            "home" => NewDir::Home,
+            p if p.starts_with('/') || p == "~" || p.starts_with("~/") => NewDir::Path(p.to_string()),
+            _ => return None,
+        })
+    }
+
+    /// The value in file syntax, unquoted.
+    pub fn id(&self) -> &str {
+        match self {
+            NewDir::Current => "current",
+            NewDir::Home => "home",
+            NewDir::Path(p) => p,
+        }
+    }
+
+    /// The folder of one's own with `~` put in as `home`; None for the other two.
+    pub fn folder(&self, home: &Path) -> Option<PathBuf> {
+        let NewDir::Path(p) = self else { return None };
+        Some(match p.strip_prefix('~') {
+            Some(rest) => home.join(rest.trim_start_matches('/')),
+            None => PathBuf::from(p),
+        })
+    }
+}
+
+/// `path` as the settings show it: under `home`, with `~` in its place.
+pub fn tilde_path(path: &Path, home: &Path) -> String {
+    match path.strip_prefix(home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Ok(rest) if home != Path::new("/") => format!("~/{}", rest.display()),
+        _ => path.display().to_string(),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +330,9 @@ pub struct Config {
     /// FR-IN-11: the command that opens a path from the output, with {file}, {line} and
     /// {column}; empty means the default text editor of macOS.
     pub editor: String,
+    /// FR-TAB-14: where new tabs and new windows open.
+    pub new_tab_dir: NewDir,
+    pub new_window_dir: NewDir,
     pub cursor_blink: bool,
     /// FR-WIN-6: the session line under the terminal (folder, branch, commands).
     pub status_line: bool,
@@ -378,6 +432,8 @@ impl Default for Config {
             option_as_meta: OptionAsMeta::Left,
             command: Vec::new(),
             editor: String::new(),
+            new_tab_dir: NewDir::Current,
+            new_window_dir: NewDir::Home,
             cursor_blink: false,
             status_line: true,
             history_rows: 2000,
@@ -607,6 +663,14 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("command", Array(a)) => c.command = a,
         ("command", Str(s)) => c.command = vec![s],
         ("editor", Str(s)) => c.editor = s,
+        ("new_tab_dir" | "new_window_dir", Str(s)) => {
+            let Some(d) = NewDir::parse(&s) else { return false };
+            if key == "new_tab_dir" {
+                c.new_tab_dir = d;
+            } else {
+                c.new_window_dir = d;
+            }
+        }
         ("cursor_blink", Bool(b)) => c.cursor_blink = b,
         ("status_line", Bool(b)) => c.status_line = b,
         ("history.hot_rows", Num(n)) if (100.0..=100_000.0).contains(&n) => c.history_rows = n as usize,
@@ -704,6 +768,8 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ),
         ("command".into(), Some(format!("[{}]", c.command.iter().map(|a| quote(a)).collect::<Vec<_>>().join(", ")))),
         ("editor".into(), s(&c.editor)),
+        ("new_tab_dir".into(), s(c.new_tab_dir.id())),
+        ("new_window_dir".into(), s(c.new_window_dir.id())),
         ("session.kill_grace".into(), n(c.kill_grace)),
         ("session.idle_after".into(), n(c.idle_after)),
         ("history.hot_rows".into(), n(c.history_rows as f64)),
@@ -1129,6 +1195,8 @@ mod tests {
             option_as_meta: OptionAsMeta::None,
             command: vec!["claude".into(), "--resume".into()],
             editor: "code -g \"{file}\":{line}:{column}".into(),
+            new_tab_dir: NewDir::Path("~/work/my \"repo\"".into()),
+            new_window_dir: NewDir::Current,
             bell_sound: true,
             clipboard_notice: ClipboardNotice::Never,
             cursor_blink: true,
@@ -1157,6 +1225,31 @@ mod tests {
         assert!(warnings.is_empty(), "{warnings:?}\n{text}");
         assert_eq!(back, c, "{text}");
         assert_eq!(edit(&text, &back, &c), text, "nothing changes, nothing is written");
+    }
+
+    #[test]
+    fn the_folder_of_new_tabs_and_windows() {
+        // FR-TAB-14: like before by default, a keyword or a path that says where it starts.
+        let c = Config::default();
+        assert_eq!((c.new_tab_dir.clone(), c.new_window_dir.clone()), (NewDir::Current, NewDir::Home));
+        let (c, warnings) = parse("new_tab_dir = \"~/work\"\nnew_window_dir = \"current\"\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(c.new_tab_dir, NewDir::Path("~/work".into()));
+        assert_eq!(c.new_window_dir, NewDir::Current);
+        for bad in ["work", "./work", "~user/work", "", "Home"] {
+            let (c, warnings) = parse(&format!("new_tab_dir = \"{bad}\"\n"));
+            assert_eq!(c.new_tab_dir, NewDir::Current, "{bad}");
+            assert_eq!(warnings.len(), 1, "{bad}: {warnings:?}");
+        }
+        let home = Path::new("/Users/me");
+        assert_eq!(NewDir::Path("~".into()).folder(home).unwrap(), home);
+        assert_eq!(NewDir::Path("~/a b".into()).folder(home).unwrap(), home.join("a b"));
+        assert_eq!(NewDir::Path("/srv/x".into()).folder(home).unwrap(), Path::new("/srv/x"));
+        assert_eq!(NewDir::Home.folder(home), None);
+        assert_eq!(tilde_path(Path::new("/Users/me/work"), home), "~/work");
+        assert_eq!(tilde_path(home, home), "~");
+        assert_eq!(tilde_path(Path::new("/Users/meta"), home), "/Users/meta");
+        assert_eq!(tilde_path(Path::new("/tmp"), Path::new("/")), "/tmp");
     }
 
     #[test]

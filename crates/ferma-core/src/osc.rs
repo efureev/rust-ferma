@@ -38,11 +38,11 @@ pub(crate) fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// Path from a `file://host/path` URL (OSC 7), percent-decoded.
-pub(crate) fn file_url_path(url: &str) -> Option<String> {
+/// Host and path of a `file://host/path` URL (OSC 7), percent-decoded.
+pub(crate) fn file_url(url: &str) -> Option<(String, String)> {
     let rest = url.strip_prefix("file://")?;
-    let path = &rest[rest.find('/')?..];
-    Some(percent_decode(path))
+    let at = rest.find('/')?;
+    Some((percent_decode(&rest[..at]), percent_decode(&rest[at..])))
 }
 
 fn percent_decode(s: &str) -> String {
@@ -87,9 +87,10 @@ mod tests {
 
     #[test]
     fn file_url() {
-        assert_eq!(file_url_path("file://mac.local/Users/me/My%20Dir").unwrap(), "/Users/me/My Dir");
-        assert_eq!(file_url_path("file:///tmp").unwrap(), "/tmp");
-        assert!(file_url_path("http://x/y").is_none());
-        assert_eq!(file_url_path("file://h/a%2").unwrap(), "/a%2");
+        let url = super::file_url;
+        assert_eq!(url("file://mac.local/Users/me/My%20Dir").unwrap(), ("mac.local".into(), "/Users/me/My Dir".into()));
+        assert_eq!(url("file:///tmp").unwrap(), (String::new(), "/tmp".into()));
+        assert!(url("http://x/y").is_none());
+        assert_eq!(url("file://h/a%2").unwrap(), ("h".into(), "/a%2".into()));
     }
 }

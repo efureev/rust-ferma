@@ -18,6 +18,7 @@ use ferma_proto::{
 };
 
 use crate::session::{NewSession, Session, Source};
+use ferma_config::NewDir;
 
 const LISTENER: Token = Token(0);
 const SIGNALS: Token = Token(1);
@@ -275,6 +276,14 @@ pub struct Daemon {
     build: String,
     /// A client asked for a hand-over to this program; done once replies are out.
     upgrade_to: Option<(usize, PathBuf)>,
+    /// FR-TAB-14: looks at folders that are not local, without hanging the loop.
+    folders: crate::folder::Folders,
+    /// The name of this computer, to tell a shell here from one over ssh by its OSC 7.
+    host: String,
+    /// The folders of one's own of new tabs and of new windows (as the settings write them)
+    /// already told as not opening: each told once, again only after it has opened since
+    /// (FR-TAB-14).
+    folder_told: [Option<String>; 2],
 }
 
 fn session_token(slot: usize) -> Token {
@@ -356,6 +365,9 @@ impl Daemon {
             pressure: false,
             build: std::env::current_exe().map(|p| ferma_client::build_of(&p)).unwrap_or_default(),
             upgrade_to: None,
+            folders: crate::folder::Folders::default(),
+            host: ferma_pty::host_name(),
+            folder_told: [None, None],
         })
     }
 
@@ -977,11 +989,18 @@ impl Daemon {
             Msg::WindowAttach { window, adopt, cols, rows } => {
                 let w = self.attach_window(slot, window, adopt);
                 let id = self.windows[w].id;
-                if self.windows[w].tabs.is_empty()
-                    && adopt == 0
-                    && let Err(e) = self.new_session(Vec::new(), None, String::new(), cols, rows, Some(id))
-                {
-                    self.reply_error(slot, &format!("cannot start the shell: {e}"));
+                if self.windows[w].tabs.is_empty() && adopt == 0 {
+                    // A new window (FR-TAB-14): the tab it takes its folder from is in another.
+                    let (cwd, gone) = self.start_dir(true, None);
+                    match self.new_session(Vec::new(), cwd, String::new(), cols, rows, Some(id)) {
+                        Ok(session) => self.tell_folder_gone(session, gone.as_deref()),
+                        Err(e) => {
+                            if gone.is_some() {
+                                self.folder_told[1] = None;
+                            }
+                            self.reply_error(slot, &format!("cannot start the shell: {e}"));
+                        }
+                    }
                 }
                 let Some(w) = self.win(id) else { return };
                 let win = &mut self.windows[w];
@@ -1072,14 +1091,22 @@ impl Daemon {
             }
             Msg::TabNew { cols, rows } => {
                 let window = self.client_window(slot).map(|w| self.windows[w].id);
-                let active = window.and_then(|id| self.win(id)).map_or(0, |w| self.windows[w].active);
-                let cwd = self.session(active).map(|s| s.current_dir());
+                let (cwd, gone) = self.start_dir(false, window);
                 if let Some(id) = window {
                     self.last_window = id;
                 }
                 match self.new_session(Vec::new(), cwd, String::new(), cols, rows, window) {
-                    Ok(id) => self.activate(id),
-                    Err(e) => self.reply_error(slot, &format!("cannot start the shell: {e}")),
+                    Ok(id) => {
+                        self.activate(id);
+                        self.tell_folder_gone(id, gone.as_deref());
+                    }
+                    Err(e) => {
+                        // Not told: the next tab tells it.
+                        if gone.is_some() {
+                            self.folder_told[0] = None;
+                        }
+                        self.reply_error(slot, &format!("cannot start the shell: {e}"));
+                    }
                 }
             }
             Msg::TabActivate { session } => {
@@ -1498,6 +1525,56 @@ impl Daemon {
         Budgets { disk: self.settings.budgets.disk && self.settings.history_root.is_some(), ..self.settings.budgets }
     }
 
+    /// FR-TAB-14: the session a new tab or window takes its folder from: the tab in front of
+    /// `window`, else in front of the window used last, else the tab shown last.
+    fn current_tab(&self, window: Option<u32>) -> Option<u32> {
+        let live = |id: u32| self.sessions.iter().flatten().any(|s| s.id == id && s.kill.is_none());
+        let front = |w: u32| self.win(w).map(|w| self.windows[w].active).filter(|&a| live(a));
+        window.and_then(front).or_else(|| front(self.last_window)).or_else(|| {
+            self.sessions.iter().flatten().filter(|s| s.kill.is_none()).max_by_key(|s| s.last_shown).map(|s| s.id)
+        })
+    }
+
+    /// FR-TAB-14: where a new tab (or, with `for_window`, a new window) opens by the settings;
+    /// None is the home folder. Also the folder of one's own the settings name when it does not
+    /// open, once, for the window to tell.
+    fn start_dir(&mut self, for_window: bool, window: Option<u32>) -> (Option<PathBuf>, Option<String>) {
+        let config = &self.settings.config;
+        let setting = if for_window { config.new_window_dir.clone() } else { config.new_tab_dir.clone() };
+        match setting {
+            NewDir::Home => (None, None),
+            NewDir::Current => {
+                let id = self.current_tab(window);
+                (id.and_then(|id| self.session(id)).map(|s| s.current_dir()), None)
+            }
+            NewDir::Path(written) => {
+                let dir = NewDir::Path(written.clone()).folder(&ferma_pty::home_dir()).unwrap_or_default();
+                let told = &mut self.folder_told[usize::from(for_window)];
+                if self.folders.usable(&dir) {
+                    *told = None;
+                    // `new_session` takes the answer: one look at a disk that is not local.
+                    self.folders.vouch(&dir);
+                    return (Some(dir), None);
+                }
+                if told.as_deref() == Some(written.as_str()) {
+                    return (None, None);
+                }
+                *told = Some(written.clone());
+                (None, Some(written))
+            }
+        }
+    }
+
+    /// The window of a new `session` says its folder of one's own did not open (FR-TAB-14).
+    fn tell_folder_gone(&mut self, session: u32, written: Option<&str>) {
+        let Some(written) = written else { return };
+        let client = self.window_of(session).and_then(|w| self.windows[w].client);
+        if let Some(c) = client.and_then(|c| self.clients[c].as_mut()) {
+            let event = Event::Notice { kind: ferma_proto::Notice::FolderGone, detail: written };
+            c.send(&Msg::SessionEvent { session, event });
+        }
+    }
+
     fn new_session(
         &mut self,
         argv: Vec<String>,
@@ -1510,8 +1587,9 @@ impl Daemon {
         let id = self.next_id;
         let use_default = argv.is_empty();
         let argv = if use_default { self.settings.default_command.clone() } else { argv };
-        let cwd = cwd.filter(|p| p.is_dir()).unwrap_or_else(ferma_pty::home_dir);
-        let mut s = Session::spawn(NewSession {
+        let home = ferma_pty::home_dir();
+        let cwd = cwd.filter(|p| self.folders.usable(p)).unwrap_or_else(|| home.clone());
+        let new = NewSession {
             id,
             argv,
             cwd,
@@ -1529,7 +1607,16 @@ impl Daemon {
             worker: Some(self.worker.clone()),
             config: self.term_config(),
             integration: if self.settings.shell_integration { crate::shell::dir() } else { None },
-        })?;
+        };
+        // A folder that went, or that it may not enter, between the look and the start: the
+        // home folder (FR-TAB-14).
+        let mut s = match Session::spawn(new.clone()) {
+            Err(e) if new.cwd != home => {
+                log!("session {id} cannot start in {}: {e}; starting in the home folder", new.cwd.display());
+                Session::spawn(NewSession { cwd: home, ..new })?
+            }
+            r => r?,
+        };
         // The default command, even when configured, closes its tab on exit 0 (FR-SES-5).
         s.default_shell = use_default;
         self.next_id += 1;
@@ -1906,7 +1993,7 @@ impl Daemon {
             for e in s.term.drain_events() {
                 match e {
                     CoreEvent::Title(t) => title = Some(t),
-                    CoreEvent::WorkingDirectory(p) => cwd = Some(p),
+                    CoreEvent::WorkingDirectory { path, host } => cwd = Some((path, host)),
                     CoreEvent::Bell => bell = true,
                     CoreEvent::Notification { title, body } => note = Some((title, body)),
                     CoreEvent::ClipboardWrite(data) => clip = Some(data),
@@ -1983,7 +2070,7 @@ impl Daemon {
             if prompted || cwd.is_some() {
                 // A folder reported in this pass is taken below; it is the folder now.
                 let dir = match &cwd {
-                    Some(p) => std::path::PathBuf::from(printable(p, 4096)),
+                    Some((p, _)) => std::path::PathBuf::from(printable(p, 4096)),
                     None => s.current_dir(),
                 };
                 if dir != s.line.place.dir {
@@ -2013,8 +2100,9 @@ impl Daemon {
                 self.window_state_dirty = true;
             }
             let s = self.sessions[slot].as_mut().unwrap();
-            if let Some(p) = cwd {
+            if let Some((p, host)) = cwd {
                 let p = printable(&p, 4096);
+                s.cwd_foreign = !crate::folder::this_host(&host, &self.host);
                 s.cwd.clone_from(&p);
                 self.broadcast_lossy(id, Event::Cwd(&p));
             }

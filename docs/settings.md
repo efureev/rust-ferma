@@ -17,6 +17,8 @@ dark_theme = "dark"         # the themes "system" takes in the dark and in the l
 light_theme = "light"
 option_as_meta = "left"     # "right", "both", "none"
 command = []                # command for new tabs, the login shell by default
+new_tab_dir = "current"     # where new tabs open: "current" is the folder of the current tab, "home", or a path ("~/work")
+new_window_dir = "home"     # the same for new windows (see "Folder of new tabs and windows")
 editor = ""                 # Cmd+click on a path whose default app would not just show it; empty: the default text editor
 cursor_blink = false        # cursor blinking, only while the window has focus
 status_line = true          # the session line under the terminal: folder, git branch, commands (FR-WIN-6)
@@ -86,6 +88,28 @@ tables may be written as `[colors.primary]`, `primary.background =` or `primary 
 
 **Colours over a theme.** `[colors]` sets single colours over any theme: `background`, `foreground`, `cursor`,
 `selection`, `color0` … `color15` (Settings → Colors; Use Theme Colors brings the theme's back).
+
+## Folder of new tabs and windows
+
+Settings → Shell → New Tabs Open In and New Windows Open In, or `new_tab_dir` and `new_window_dir` in the file
+(FR-TAB-14):
+
+| Value | In Settings | Opens in |
+|---|---|---|
+| `"current"` | Same as Current Tab | The folder of the tab in front: the one its shell tells (OSC 7), otherwise the folder of the program running in the tab now |
+| `"home"` | Home Folder | The home folder |
+| `"~/work"`, `"/srv/app"` | the path, Choose Folder… | That folder; the path is absolute or starts with `~` |
+
+By default new tabs open in the folder of the current one, new windows in the home folder. The setting applies to Cmd+T,
+the + button, Shell → New Tab, Cmd+N and the menu items at + and in the Dock. `fermactl new` opens in the folder it is
+called from, or in `--cwd`.
+
+For a new window, the current tab is the one in front in the window used last; with no window, the tab shown last. A
+folder a shell named on another computer (ssh) is not taken here: the tab opens where `ssh` runs. A folder that is
+gone, is a file, or may not be entered gives the home folder. For a folder of your own (not "current") the window says
+so in a message with a Settings… button, once, until the folder opens again. A network disk that does not answer holds
+a new tab up for 0.2 s at most, and only the first one: while it stays silent, the next ones open in the home folder
+at once.
 
 ## Links and paths
 

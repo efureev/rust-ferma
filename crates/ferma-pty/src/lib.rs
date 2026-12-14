@@ -555,6 +555,18 @@ pub fn user_shell() -> PathBuf {
     PathBuf::from("/bin/zsh")
 }
 
+/// The name of this computer (gethostname), as a shell here names it in OSC 7; empty when
+/// it cannot be read.
+pub fn host_name() -> String {
+    let mut buf = [0u8; 256];
+    // SAFETY: gethostname writes at most `len` bytes into the buffer on the stack.
+    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
+        return String::new();
+    }
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..end]).into_owned()
+}
+
 /// Home directory of the user.
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
@@ -826,6 +838,14 @@ mod tests {
         p.resize(100, 40).unwrap();
         let out = read_until(&mut p, "40 100", Duration::from_secs(5));
         assert!(out.contains("40 100"), "{out:?}");
+    }
+
+    #[test]
+    fn the_name_of_this_computer() {
+        // FR-TAB-14: the name a shell here puts in OSC 7 ($HOST of zsh is gethostname too).
+        let out = std::process::Command::new("/bin/hostname").output().unwrap();
+        assert_eq!(host_name(), String::from_utf8_lossy(&out.stdout).trim());
+        assert!(!host_name().is_empty());
     }
 
     #[test]

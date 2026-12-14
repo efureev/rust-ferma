@@ -4326,3 +4326,169 @@ fn option_arrows_move_by_words_in_zsh_and_bash_and_a_binding_of_the_user_stays()
         screen_until(&mut v, &mut m, shows);
     }
 }
+
+/// The folder `fermactl list` gives for each session, by id, with symlinks resolved.
+fn folders(c: &mut Conn) -> Vec<(u32, PathBuf)> {
+    c.send(&Msg::List).unwrap();
+    loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            return l
+                .sessions()
+                .map(|s| {
+                    let s = s.unwrap();
+                    (s.id, std::fs::canonicalize(s.cwd).unwrap_or_else(|_| PathBuf::from(s.cwd)))
+                })
+                .collect();
+        }
+    }
+}
+
+fn folder_of(c: &mut Conn, id: u32) -> PathBuf {
+    folders(c).into_iter().find(|(s, _)| *s == id).map(|(_, f)| f).expect("the session in the list")
+}
+
+/// A window of the app: its first tab, as `WindowAttach` starts it.
+fn window(d: &Daemon) -> (Conn, u32) {
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let mut gone = Vec::new();
+    let id = window_tab(&mut w, 0, &mut gone);
+    assert!(gone.is_empty(), "{gone:?}");
+    (w, id)
+}
+
+/// The tab a window shows in front once it is no longer `before`; what the window was told
+/// meanwhile of folders that did not open (FR-TAB-14) goes into `gone`.
+fn window_tab(w: &mut Conn, before: u32, gone: &mut Vec<String>) -> u32 {
+    loop {
+        match w.recv().unwrap() {
+            Msg::WindowState { active, .. } if active != 0 && active != before => return active,
+            Msg::SessionEvent { event: Event::Notice { kind: ferma_proto::Notice::FolderGone, detail }, .. } => {
+                gone.push(detail.to_string());
+            }
+            Msg::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+}
+
+fn tab_new(w: &mut Conn, before: u32, gone: &mut Vec<String>) -> u32 {
+    w.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    window_tab(w, before, gone)
+}
+
+fn real(p: &std::path::Path) -> PathBuf {
+    std::fs::canonicalize(p).unwrap()
+}
+
+#[test]
+fn new_tabs_and_windows_open_where_the_settings_say() {
+    // FR-TAB-14: a folder of one's own for each, absolute or with ~.
+    let base = std::env::temp_dir().join(format!("ferma-tab-dir-{}-{}", std::process::id(), rand()));
+    std::fs::create_dir_all(base.join("tabs")).unwrap();
+    let config = format!("new_tab_dir = \"{}\"\nnew_window_dir = \"~/win\"\n", base.join("tabs").display());
+    let d = Daemon::start_with(&[], &config);
+    std::fs::create_dir_all(d.dir.join("win")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    assert_eq!(folder_of(&mut c, first), real(&d.dir.join("win")));
+    let mut gone = Vec::new();
+    let tab = tab_new(&mut w, first, &mut gone);
+    assert_eq!(folder_of(&mut c, tab), real(&base.join("tabs")));
+    assert!(gone.is_empty(), "{gone:?}");
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[test]
+fn a_new_tab_or_window_takes_the_folder_of_the_current_tab() {
+    // FR-TAB-14: Same as Current Tab — the folder the shell is in now; a new window takes the
+    // tab in front of the window used last.
+    let d = Daemon::start_with(&[], "new_window_dir = \"current\"\n");
+    std::fs::create_dir_all(d.dir.join("sub dir")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    assert_eq!(folder_of(&mut c, first), real(&d.dir), "the first window has no current tab: home");
+    w.send(&Msg::Input { session: first, bytes: b"cd 'sub dir'\r" }).unwrap();
+    wait_for("cd", Duration::from_secs(5), || folder_of(&mut c, first) == real(&d.dir.join("sub dir")));
+    let mut gone = Vec::new();
+    let tab = tab_new(&mut w, first, &mut gone);
+    assert_eq!(folder_of(&mut c, tab), real(&d.dir.join("sub dir")));
+    let (_w2, other) = window(&d);
+    assert_eq!(folder_of(&mut c, other), real(&d.dir.join("sub dir")), "a new window");
+}
+
+#[test]
+fn a_folder_over_ssh_is_no_place_for_a_new_tab() {
+    // FR-TAB-14: OSC 7 naming another computer is that computer's folder; OSC 7 of this one
+    // (no host, localhost) is taken.
+    let d = Daemon::start(&[]);
+    std::fs::create_dir_all(d.dir.join("here")).unwrap();
+    std::fs::create_dir_all(d.dir.join("told")).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    w.send(&Msg::Input { session: first, bytes: b"cd here\r" }).unwrap();
+    wait_for("cd", Duration::from_secs(5), || folder_of(&mut c, first) == real(&d.dir.join("here")));
+    // The title comes after the folder in the output: once it is seen, the folder was read.
+    let say = |w: &mut Conn, url: &str, title: &str| {
+        let line = format!("printf '\\033]7;{url}\\007\\033]2;{title}\\007'\r");
+        w.send(&Msg::Input { session: first, bytes: line.as_bytes() }).unwrap();
+        loop {
+            if let Msg::SessionEvent { event: Event::Title(t), .. } = w.recv().unwrap()
+                && t == title
+            {
+                break;
+            }
+        }
+    };
+    // A folder that exists here too: still not the one over there.
+    let told = d.dir.join("told");
+    say(&mut w, &format!("file://far-away.example.com{}", told.display()), "far");
+    let mut gone = Vec::new();
+    let tab = tab_new(&mut w, first, &mut gone);
+    assert_eq!(folder_of(&mut c, tab), real(&d.dir.join("here")), "the folder of the shell, where ssh runs");
+    w.send(&Msg::TabActivate { session: first }).unwrap();
+    say(&mut w, &format!("file://localhost{}", told.display()), "here");
+    let tab = tab_new(&mut w, tab, &mut gone);
+    assert_eq!(folder_of(&mut c, tab), real(&told));
+}
+
+#[test]
+fn a_folder_of_ones_own_that_is_gone_gives_home_and_is_told_once() {
+    // FR-TAB-14.
+    let d = Daemon::start_with(&[], "new_tab_dir = \"~/gone\"\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    let mut gone = Vec::new();
+    let a = tab_new(&mut w, first, &mut gone);
+    assert_eq!(folder_of(&mut c, a), real(&d.dir));
+    let b = tab_new(&mut w, a, &mut gone);
+    assert_eq!(folder_of(&mut c, b), real(&d.dir));
+    assert_eq!(gone, ["~/gone"], "told once, not for every tab");
+    std::fs::create_dir_all(d.dir.join("gone")).unwrap();
+    let e = tab_new(&mut w, b, &mut gone);
+    assert_eq!(folder_of(&mut c, e), real(&d.dir.join("gone")));
+    std::fs::remove_dir_all(d.dir.join("gone")).unwrap();
+    let f = tab_new(&mut w, e, &mut gone);
+    assert_eq!(folder_of(&mut c, f), real(&d.dir));
+    assert_eq!(gone, ["~/gone", "~/gone"], "told again: it had opened since");
+}
+
+#[test]
+fn gone_folders_of_tabs_and_of_windows_are_told_once_each() {
+    // FR-TAB-14, review: one memory for both settings told the message again at each turn
+    // from tabs to windows.
+    let d = Daemon::start_with(&[], "new_tab_dir = \"~/a\"\nnew_window_dir = \"~/b\"\n");
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let mut gone = Vec::new();
+    let mut tab = window_tab(&mut w, 0, &mut gone);
+    let mut windows = Vec::new();
+    for _ in 0..2 {
+        tab = tab_new(&mut w, tab, &mut gone);
+        let mut w2 = d.conn(ClientKind::Window);
+        w2.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+        window_tab(&mut w2, 0, &mut gone);
+        windows.push(w2);
+    }
+    assert_eq!(gone, ["~/b", "~/a"], "each told once");
+}

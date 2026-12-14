@@ -67,6 +67,9 @@ pub struct Session {
     pub title: String,
     /// From OSC 7 when the shell reports it.
     pub cwd: String,
+    /// `cwd` is a folder of another computer (OSC 7 named another host: ssh), no place for a
+    /// new tab here (FR-TAB-14). Not handed over (FR-SES-10): the next prompt says it again.
+    pub cwd_foreign: bool,
     pub start_cwd: PathBuf,
     pub command: String,
     /// Started as the default login shell (FR-SES-5 closes the tab on exit 0).
@@ -110,6 +113,7 @@ pub struct Session {
     pub disk_notice: Option<(ferma_proto::Notice, String)>,
 }
 
+#[derive(Clone)]
 pub struct NewSession {
     pub id: u32,
     pub argv: Vec<String>,
@@ -225,6 +229,7 @@ impl Session {
             name: n.name,
             title: String::new(),
             cwd: String::new(),
+            cwd_foreign: false,
             start_cwd: n.cwd,
             command,
             default_shell,
@@ -257,9 +262,10 @@ impl Session {
         })
     }
 
-    /// Current directory: OSC 7, else the foreground process, else where it started.
+    /// Current directory: OSC 7 of this computer, else the foreground process, else where it
+    /// started.
     pub fn current_dir(&self) -> PathBuf {
-        if !self.cwd.is_empty() {
+        if !self.cwd.is_empty() && !self.cwd_foreign {
             return PathBuf::from(&self.cwd);
         }
         let pid = self.pty.foreground_group().unwrap_or(self.pty.pid());

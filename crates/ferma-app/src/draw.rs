@@ -255,6 +255,8 @@ pub enum BannerAction {
     StorageSettings,
     /// The settings file has a problem: open it.
     OpenSettingsFile,
+    /// Settings → Shell (FR-TAB-14: the folder of new tabs and windows).
+    ShellSettings,
     /// A new release: download and install it (FR-UPD-1).
     Update,
     /// A new release: say nothing about this version again.
@@ -270,6 +272,7 @@ impl BannerAction {
             BannerAction::RetryDisk => "Try the disk again",
             BannerAction::StorageSettings => "Storage…",
             BannerAction::OpenSettingsFile => "Open the file",
+            BannerAction::ShellSettings => "Settings…",
             BannerAction::Update => "Update",
             BannerAction::SkipUpdate => "Skip This Version",
             BannerAction::ReleasePage => "Release Page",
@@ -289,6 +292,9 @@ pub enum Topic {
     History,
     /// The settings file.
     Settings,
+    /// A folder of one's own for new tabs or windows that did not open (FR-TAB-14): its own
+    /// topic, so a settings file warning is neither replaced by it nor clears it.
+    Folder,
     /// A program wrote to the clipboard (OSC 52): the user must see it, so it waits rather
     /// than goes when another message is in front.
     Clipboard,
@@ -353,7 +359,7 @@ impl Banner {
             Topic::Info => Kind::Info,
             Topic::Connection if actions.is_empty() => Kind::Progress,
             Topic::Connection => Kind::Error,
-            Topic::History | Topic::Settings => Kind::Warning,
+            Topic::History | Topic::Settings | Topic::Folder => Kind::Warning,
             Topic::Clipboard => Kind::Security,
             Topic::Update if actions.contains(&BannerAction::Update) => Kind::Offer,
             Topic::Update if actions.contains(&BannerAction::ReleasePage) => Kind::Error,
