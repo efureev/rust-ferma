@@ -1078,6 +1078,7 @@ impl State {
         } else {
             self.grid_mut().region_up(top, bottom, n, fill);
             self.mark_dirty_range(top, bottom);
+            self.output_moved(top, bottom, n, true);
         }
     }
 
@@ -1086,6 +1087,65 @@ impl State {
         let fill = self.cur.pen.erase;
         self.grid_mut().region_down(top, bottom, n, fill);
         self.mark_dirty_range(top, bottom);
+        self.output_moved(top, bottom, n, false);
+    }
+
+    /// FR-HIS-8: rows `top..=bottom` of the screen moved `n` up (or down) without going to the
+    /// history (a scroll region, IL, DL): where a command's output begins and ends goes with its
+    /// text. Rows pushed out of the region are gone, and so is the output on them.
+    #[inline]
+    fn output_moved(&mut self, top: usize, bottom: usize, n: usize, up: bool) {
+        if self.alt.is_some() {
+            return;
+        }
+        let base = self.primary.first_abs() + self.primary.history_len() as u64;
+        let (lo, hi) = (base + top as u64, base + bottom as u64);
+        // The usual case, at the cost of a few compares a line: nothing tracked moves. Outside
+        // the region nothing does; going up, a start at its top stays there (a long output
+        // scrolling in a region keeps its start there). The running command's start stays at
+        // the top going down too: a row it inserts there (IL, RI: a log above a status line) is
+        // its own output.
+        let stays = |abs: u64| abs < lo || abs > hi || (up && abs == lo);
+        let last_stays = |end: u64, from: u64| end == from || end - 1 < lo || end - 1 > hi;
+        if self.output_row.is_none_or(|r| r == lo || stays(r))
+            && self.last_output.is_none_or(|(f, e)| stays(f) && last_stays(e, f))
+        {
+            return;
+        }
+        self.output_shift(top, bottom, n, up, base);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn output_shift(&mut self, top: usize, bottom: usize, n: usize, up: bool, base: u64) {
+        let n = n.min(bottom + 1 - top);
+        // Where a row now is: unmoved outside the region; `None` when pushed out of it.
+        let goes = |abs: u64| -> Option<Option<u64>> {
+            let y = abs.checked_sub(base).map(|y| y as usize).filter(|&y| (top..=bottom).contains(&y))?;
+            let m = if up { y.checked_sub(n).filter(|&m| m >= top) } else { Some(y + n).filter(|&m| m <= bottom) };
+            Some(m.map(|m| base + m as u64))
+        };
+        // A start pushed out: the output left begins after the rows gone (the region's top
+        // going up; below the region going down).
+        let start = |abs: u64| match goes(abs) {
+            None => abs,
+            Some(m) => m.unwrap_or(base + if up { top } else { bottom + 1 } as u64),
+        };
+        if let Some(r) = self.output_row.filter(|&r| r != base + top as u64) {
+            self.output_row = Some(start(r));
+        }
+        if let Some((from, end)) = self.last_output {
+            let f = start(from);
+            // The end (past its last row): a last row pushed out leaves the output up to the
+            // region's top going up, up to its bottom going down.
+            let e = match (end > from).then(|| goes(end - 1)).flatten() {
+                None if end > from => end,
+                None => f,
+                Some(Some(m)) => m + 1,
+                Some(None) => base + if up { top } else { bottom + 1 } as u64,
+            };
+            self.last_output = Some((f.min(e), e));
+        }
     }
 
     fn insert_lines(&mut self, n: usize) {
@@ -1096,6 +1156,7 @@ impl State {
         let (bottom, fill) = (self.scroll_bottom, self.cur.pen.erase);
         self.grid_mut().region_down(y, bottom, n, fill);
         self.mark_dirty_range(y, bottom);
+        self.output_moved(y, bottom, n, false);
         self.cur.x = 0;
         self.cur.pending_wrap = false;
     }
@@ -1108,6 +1169,7 @@ impl State {
         let (bottom, fill) = (self.scroll_bottom, self.cur.pen.erase);
         self.grid_mut().region_up(y, bottom, n, fill);
         self.mark_dirty_range(y, bottom);
+        self.output_moved(y, bottom, n, true);
         self.cur.x = 0;
         self.cur.pending_wrap = false;
     }

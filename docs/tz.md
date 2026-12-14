@@ -352,7 +352,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     many lines. Without the marks (no shell integration, a program of its own) or with no command ended yet, a message
     says why and the clipboard stays as it was. A change of the window's width (lines laid out again) or the screen erased while the
     command runs (`clear` in it) keeps the right rows; Ctrl+L at the prompt erases the last output (a message says
-    so). A scroll region (DECSTBM) or IL/DL inside the output may leave some of its lines out. Its start gone from the history (its budget): what is left. An
+    so). Output that scrolls in a region (DECSTBM: apt keeps its progress line so) or is moved by IL/DL keeps its rows;
+    lines scrolled out of a region (into no history) are gone from the screen and so from the copy. Its start gone from the history (its budget): what is left. An
     update of Ferma without stopping the sessions forgets the last output; the next command is marked again.
   - **An agent's last answer.** In a tab of Claude Code with Ferma's hooks (FR-AG-3), ⇧⌘C copies the agent's last
     answer instead, while no command started after it (also once the agent itself ended, after /exit): the text the

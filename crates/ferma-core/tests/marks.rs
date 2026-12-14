@@ -555,3 +555,76 @@ fn ctrl_l_and_a_clear_from_the_cursor_keep_the_right_rows() {
     let (from, end) = t.last_output().unwrap();
     assert_eq!(rows_text(&t, from, end), ["after1", "after2"]);
 }
+
+#[test]
+fn a_scroll_region_and_inserted_lines_keep_the_output_rows() {
+    // FR-HIS-8: output that scrolls in a region (a progress line kept at the bottom, as apt
+    // does) or that IL and DL move keeps its start with its text.
+    let mut t = term_with_history(20, 6, 100);
+    // The prompt on row 0, the output from row 1; a region of rows 0..=4 (row 5 keeps a
+    // progress line). The output scrolls up past where it began: its start goes with it; the
+    // prompt and line1 scroll out of the region's top and are gone.
+    feed(&mut t, &format!("{A}$ apt\r\n{C}\x1b[1;5r\x1b[6;1Hprogress\x1b[2;1H"));
+    feed(&mut t, "line1\r\nline2\r\nline3\r\nline4\r\nline5\r\nline6");
+    feed(&mut t, &format!("\x1b[r\x1b[6;1H\r\n{}{A}$ ", d(0)));
+    let (from, end) = t.last_output().unwrap();
+    let rows = rows_text(&t, from, end);
+    assert_eq!(rows.first().map(String::as_str), Some("line2"), "{rows:?}");
+    assert!(rows.contains(&"line6".to_string()) && rows.contains(&"progress".to_string()), "{rows:?}");
+    // DL of the row above the output pulls it up: the start goes with it; IL pushes it down.
+    let mut u = term_with_history(20, 6, 100);
+    feed(&mut u, &format!("{A}$ x\r\n{C}one\r\ntwo\r\n\x1b[1;1H\x1b[1M\x1b[3;1H{}{A}$ ", d(0)));
+    let (from, end) = u.last_output().unwrap();
+    assert_eq!(rows_text(&u, from, end), ["one", "two"], "DL above");
+    let mut w = term_with_history(20, 6, 100);
+    feed(&mut w, &format!("{A}$ x\r\n{C}one\r\ntwo\r\n\x1b[1;1H\x1b[2L\x1b[6;1H{}{A}$ ", d(0)));
+    let (from, end) = w.last_output().unwrap();
+    assert_eq!(rows_text(&w, from, end), ["one", "two"], "IL above");
+    // Output scrolled wholly out of a region's top: nothing of it is left to copy.
+    let mut g = term_with_history(20, 6, 100);
+    feed(&mut g, &format!("{A}$ x\r\n{C}one\r\ntwo\r\n{}{A}$ \x1b[1;4r\x1b[4;1H\n\n\n\n\x1b[r", d(0)));
+    let (from, end) = g.last_output().unwrap();
+    assert_eq!(from, end, "{:?}", rows_text(&g, from, end));
+}
+
+#[test]
+fn rows_inserted_at_the_start_of_a_running_output_are_its_own() {
+    // FR-HIS-8, review: a log above a status line (IL at the row the output began on, the
+    // line, the status pushed down) kept only the status: the start went down with it.
+    let mut t = term_with_history(30, 8, 100);
+    feed(&mut t, &format!("{A}$ x\r\n{C}status"));
+    feed(&mut t, "\r\x1b[Llog1\r\n\x1b[Llog2\r\n");
+    feed(&mut t, &format!("\x1b[5;1H{}{A}$ ", d(0)));
+    let (from, end) = t.last_output().unwrap();
+    assert_eq!(rows_text(&t, from, end), ["log1", "log2", "status"]);
+    // RI at the top of the screen after `clear` in the command: the line it opens is output.
+    let mut u = term_with_history(30, 8, 100);
+    feed(&mut u, &format!("{A}$ x\r\n{C}\x1b[H\x1b[2Jlast\x1b[H\x1bMfirst\x1b[3;1H{}{A}$ ", d(0)));
+    let (from, end) = u.last_output().unwrap();
+    assert_eq!(rows_text(&u, from, end), ["first", "last"]);
+}
+
+#[test]
+fn scrolling_down_moves_the_output_too() {
+    // FR-HIS-8, review: RI at a region's top and SD move an ended output down with its text;
+    // rows pushed out of the region's bottom are gone.
+    let ended = || {
+        let mut t = term_with_history(20, 8, 100);
+        feed(&mut t, &format!("{A}$ x\r\n{C}one\r\ntwo\r\n{}{A}$ ", d(0)));
+        t
+    };
+    let mut t = ended();
+    feed(&mut t, "\x1b[2;6r\x1b[2;1H\x1bM\x1b[r");
+    let (from, end) = t.last_output().unwrap();
+    assert_eq!(rows_text(&t, from, end), ["one", "two"], "RI");
+    // SD 2 in rows 1..=3: "one" goes to the last row of the region, "two" out of it.
+    let mut u = ended();
+    feed(&mut u, "\x1b[2;4r\x1b[2T\x1b[r");
+    let (from, end) = u.last_output().unwrap();
+    assert_eq!(rows_text(&u, from, end), ["one"], "SD 2");
+    // SD 3: all of it out.
+    let mut w = ended();
+    feed(&mut w, "\x1b[2;4r\x1b[3T\x1b[r");
+    let (from, end) = w.last_output().unwrap();
+    assert_eq!(from, end, "SD 3: {:?}", rows_text(&w, from, end));
+}

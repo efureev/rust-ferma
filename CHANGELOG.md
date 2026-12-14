@@ -44,7 +44,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   running for it; Finder keeps opening folders itself.
 - **Copy Last Command Output** (FR-HIS-8): Shift+Cmd+C (Edit → Copy Last Command Output, `copy_last_output` in
   `[keys]`) puts what the last command that ended printed on the clipboard — from every tier, wrapped lines joined, no
-  trailing spaces. It needs the shell's marks (zsh and fish 4 by themselves; `fermactl shell-integration` for bash).
+  trailing spaces, also when the output scrolled in a region (apt with its progress line) or was moved by IL/DL. It
+  needs the shell's marks (zsh and fish 4 by themselves; `fermactl shell-integration` for bash).
 - **Reopen Closed Tab** (FR-TAB-3): Shift+Cmd+T (Shell → Reopen Closed Tab, `reopen_closed_tab` in `[keys]`) brings
   back the last tab closed in the window — its command in its folder, in its place, with its name; again for the one
   before. The output does not come back.
