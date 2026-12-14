@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.21] — 2026-12-14
+
 ### Added
 
 - **Mute Tab** (FR-AG-10): from the palette (Cmd+/), a tab posts no notifications, plays no bell sound (it still
@@ -358,7 +360,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.20...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.21...HEAD
+[0.1.21]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.21
 [0.1.20]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.20
 [0.1.19]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.19
 [0.1.18]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.18
