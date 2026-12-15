@@ -638,8 +638,8 @@ fn lines_and_holes(rows: &[String]) -> (Vec<usize>, usize) {
 }
 
 #[test]
-fn the_disk_turned_off_and_on_leaves_no_hole() {
-    // FR-HIS-4 on a pinned tab.
+fn the_disk_turned_off_and_on_keeps_what_was_saved() {
+    // FR-HIS-4 on a pinned tab, and Try Again after a full disk (NFR-REL-5).
     let dir = temp_dir("off").join("p");
     let mut tab = Tab::new(1, &temp_dir("unused"));
     tab.h.keep(dir.clone());
@@ -656,19 +656,51 @@ fn the_disk_turned_off_and_on_leaves_no_hole() {
     tab.feed(40_000..60_000);
     tab.idle();
     expect_lines(&tab.rows(), 0..60_000);
-    // Off for longer than memory holds: the rows before the gap go, no "unavailable" ones stay.
-    tab.h.set_disk(false);
-    tab.feed(60_000..400_000);
-    tab.h.set_disk(true);
-    tab.feed(400_000..420_000);
-    let saved = tab.state();
-    tab.idle();
-    drop(tab);
-    let mut back = Tab::open(2, &dir, &saved);
-    let rows = back.rows();
-    assert!(!rows.iter().any(|r| r.contains("unavailable")), "a hole");
-    let n: Vec<u32> = rows.iter().filter_map(|r| r.strip_prefix("line ")?.parse().ok()).collect();
-    assert!(n.windows(2).all(|p| p[1] == p[0] + 1) && *n.last().unwrap() > 419_000);
+    // Off for longer than memory holds, twice: what was saved stays, one row for each gap.
+    for (from, holes) in [(60_000, 1), (460_000, 2)] {
+        tab.h.set_disk(false);
+        tab.feed(from..from + 350_000);
+        tab.h.set_disk(true);
+        tab.feed(from + 350_000..from + 400_000);
+        tab.idle();
+        let rows = tab.rows();
+        let (n, unavailable) = lines_and_holes(&rows);
+        assert_eq!((unavailable, n.len() + holes), (holes, rows.len()));
+        // All but what was still in memory when the disk went.
+        let wrong = n[..50_000].iter().enumerate().find(|(i, l)| i != *l);
+        assert_eq!(wrong, None, "what was saved before: {:?}", tab.h.range());
+        assert!(n.windows(2).filter(|p| p[1] != p[0] + 1).count() == holes && n[n.len() - 1] > from + 399_000);
+        let prompts: Vec<_> = std::iter::successors(tab.h.prompt_after(0), |&p| tab.h.prompt_after(p)).collect();
+        assert!(prompts.is_sorted());
+        // Cmd+F and Save History read the same rows.
+        let (mut text, stop) = (Vec::new(), std::sync::atomic::AtomicBool::new(false));
+        let written = tab.h.search_source().write_text(&mut text, &stop).unwrap();
+        assert_eq!(written.lost, 0);
+        let text: Vec<&str> = std::str::from_utf8(&text).unwrap().lines().collect();
+        assert_eq!(
+            text[..n.len() - 10],
+            rows.iter().filter(|r| r.starts_with("line")).collect::<Vec<_>>()[..n.len() - 10]
+        );
+        // The same after a quit, and in the next fermad, where the files still have the old numbers.
+        let saved = tab.state();
+        tab.idle();
+        let range = tab.h.range();
+        let other = dir.with_file_name("copy");
+        copy(&dir, &other);
+        let mut back = Tab::open(2, &other, &saved);
+        assert_eq!(back.h.range(), range);
+        assert_eq!(back.rows(), rows);
+        drop(back);
+        std::fs::remove_dir_all(other).unwrap();
+        let w = Worker::start(Box::new(|| {}));
+        let h = History::take_over(1, dir.clone(), budgets(), Some(w.clone()), &tab.h.hand_over()).unwrap();
+        let old = std::mem::replace(&mut tab.h, h);
+        tab.h.still_kept();
+        // As after an exec: nothing of the old one runs.
+        std::mem::forget(old);
+        tab.w = w;
+        assert_eq!(tab.rows(), rows);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
