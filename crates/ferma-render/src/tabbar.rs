@@ -25,6 +25,12 @@ pub const NUMBER_MIN_WIDTH: f64 = 150.0;
 const TAB_GAP: f64 = 7.0;
 const TITLE_SIZE: f64 = 12.5;
 const SMALL_SIZE: f64 = 11.0;
+/// Of a pinned tab (FR-TAB-15), everything but its title: the pads, the mark, the pin.
+pub const PIN_PARTS: f64 = TAB_PAD_LEFT + MARK + TAB_GAP + TAB_GAP + TAB_CLOSE + TAB_PAD_RIGHT;
+/// The room of a mark in a pinned tab: all of them are at most this wide.
+const MARK: f64 = 11.0;
+/// The mark of a tab without a program (FR-SES-12): a circle of dashes, drawn as a path.
+pub const ASLEEP: &str = "◌";
 
 /// A tab's name being typed (FR-TAB-6): a field in the tab.
 #[derive(Clone, Debug, PartialEq)]
@@ -41,7 +47,7 @@ pub struct EditSpec {
 /// the thread that draws it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabSpec {
-    /// The status mark (○ ● ◆ ▲ ✓) and its colour.
+    /// The status mark (○ ● ◆ ▲ ✓ ◌) and its colour.
     pub mark: &'static str,
     pub mark_color: Rgba,
     pub title: String,
@@ -54,6 +60,8 @@ pub struct TabSpec {
     /// Room is kept for the close button (the tab in front, where it always shows); on
     /// another tab it shows over the number under the pointer.
     pub close_room: bool,
+    /// FR-TAB-15: a pinned tab: its title starts right after the mark, not in the middle.
+    pub pinned: bool,
     pub edit: Option<EditSpec>,
     /// Size in points, and pixels a point.
     pub width: f64,
@@ -69,6 +77,13 @@ pub enum BarIcon {
     Plus,
     Chevron,
     Close,
+    /// The pin of a pinned tab, where others have the close button.
+    Pin,
+}
+
+/// The width of a title in points, in the font of the tab in front (the wider one).
+pub fn title_width(title: &str) -> f64 {
+    font(TITLE_SIZE, true).and_then(|f| line(title, &f)).map_or(0.0, |l| width_of(&l))
 }
 
 fn font(size: f64, strong: bool) -> Option<CFRetained<CTFont>> {
@@ -136,10 +151,13 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
     let ctx = context(w, h, s.scale)?;
     let c = &*ctx;
     let small = font(SMALL_SIZE, false)?;
-    let mark = line(s.mark, &small)?;
-    let mark_w = width_of(&mark).ceil();
+    let mark = line(if s.mark == ASLEEP { "○" } else { s.mark }, &small)?;
+    let mark_w = if s.pinned { MARK } else { width_of(&mark).ceil() };
     let mut x = TAB_PAD_LEFT;
-    if !s.mark.trim().is_empty() {
+    if s.mark == ASLEEP {
+        // A font's ◌ is a letter's base: too large and too faint here.
+        asleep(c, x + width_of(&mark) / 2.0, (h / 2.0).round(), s.mark_color);
+    } else if !s.mark.trim().is_empty() {
         draw_at(c, &mark, x, centred(h, metrics(&mark)), s.mark_color);
     }
     x += mark_w + TAB_GAP;
@@ -178,9 +196,55 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
         let room = (end - x).max(0.0);
         let title = fit(line(&s.title, &title_font)?, room, &title_font, false);
         let tw = width_of(&title).min(room);
-        draw_at(c, &title, (x + (room - tw) / 2.0).round(), centred(h, metrics(&title)), s.title_color);
+        let left = if s.pinned { x } else { (x + (room - tw) / 2.0).round() };
+        draw_at(c, &title, left, centred(h, metrics(&title)), s.title_color);
     }
     CGBitmapContextCreateImage(Some(c))
+}
+
+/// The circle of dashes of a tab asleep, its middle at (`x`, `y`).
+fn asleep(c: &CGContext, x: f64, y: f64, color: Rgba) {
+    const DASHES: usize = 8;
+    let k = rgb(color, 1.0);
+    CGContext::set_rgb_stroke_color(Some(c), k[0], k[1], k[2], k[3]);
+    CGContext::set_line_width(Some(c), 1.2);
+    let step = std::f64::consts::TAU / DASHES as f64;
+    for i in 0..DASHES {
+        let a = i as f64 * step;
+        CGContext::begin_path(Some(c));
+        CGContext::add_arc(Some(c), x, y, 3.9, a, a + step * 0.52, 0);
+        CGContext::stroke_path(Some(c));
+    }
+}
+
+/// The pin, leaning to the right: its head, its body and its needle, in a square of 24 units
+/// around (0, 0), scaled to `size` points.
+fn pin(c: &CGContext, size: f64, color: Rgba) {
+    let k = rgb(color, 1.0);
+    CGContext::save_g_state(Some(c));
+    CGContext::set_rgb_fill_color(Some(c), k[0], k[1], k[2], k[3]);
+    CGContext::scale_ctm(Some(c), size / 24.0, size / 24.0);
+    // A lean to the right, the needle down to the left.
+    CGContext::rotate_ctm(Some(c), -std::f64::consts::FRAC_PI_4);
+    fill(c, &rounded(rect(-5.05, 7.3, 10.1, 2.1), 1.05), k);
+    CGContext::begin_path(Some(c));
+    CGContext::move_to_point(Some(c), -3.3, 7.4);
+    CGContext::add_line_to_point(Some(c), -3.85, 1.4);
+    CGContext::add_curve_to_point(Some(c), -5.75, 0.55, -6.85, -0.9, -7.1, -2.8);
+    CGContext::add_line_to_point(Some(c), 7.1, -2.8);
+    CGContext::add_curve_to_point(Some(c), 6.85, -0.9, 5.75, 0.55, 3.85, 1.4);
+    CGContext::add_line_to_point(Some(c), 3.3, 7.4);
+    CGContext::close_path(Some(c));
+    CGContext::fill_path(Some(c));
+    CGContext::begin_path(Some(c));
+    CGContext::move_to_point(Some(c), -0.85, -2.7);
+    CGContext::add_line_to_point(Some(c), 0.85, -2.7);
+    CGContext::add_line_to_point(Some(c), 0.85, -8.2);
+    CGContext::add_line_to_point(Some(c), 0.0, -10.1);
+    CGContext::add_line_to_point(Some(c), -0.85, -8.2);
+    CGContext::close_path(Some(c));
+    CGContext::fill_path(Some(c));
+    CGContext::restore_g_state(Some(c));
 }
 
 /// An icon of the bar, `size` points square, on a clear ground.
@@ -207,6 +271,10 @@ pub fn icon_picture(icon: BarIcon, color: Rgba, size: f64, scale: f64) -> Option
             stroke(c, &[(m - 5.0, m), (m + 5.0, m)], k, 1.6);
         }
         BarIcon::Chevron => stroke(c, &[(m - 2.5, m + 1.2), (m, m - 1.3), (m + 2.5, m + 1.2)], k, 1.4),
+        BarIcon::Pin => {
+            CGContext::translate_ctm(Some(c), m, m);
+            pin(c, size * 0.75, color);
+        }
         BarIcon::Close => {
             let d = 3.0;
             stroke(c, &[(m - d, m - d), (m + d, m + d)], k, 1.3);
@@ -257,6 +325,7 @@ mod tests {
             number_color: Rgba::rgb(0x5c, 0x63, 0x70),
             strong: true,
             close_room: true,
+            pinned: false,
             edit: None,
             width,
             height: BAR,
@@ -281,6 +350,41 @@ mod tests {
             ..spec("x", 176.0)
         };
         assert!(tab_picture(&edit).is_some());
+    }
+
+    /// The pixels of a picture with any ink: how many, and their left and right edge.
+    fn ink(p: &CGImage) -> (usize, usize, usize) {
+        let (w, _, px) = crate::notice::rgba_over(p, [0, 0, 0]).unwrap();
+        let lit = |i: &usize| px[i * 4..i * 4 + 3].iter().any(|&v| v > 40);
+        let at: Vec<usize> = (0..px.len() / 4).filter(lit).map(|i| i % w).collect();
+        (at.len(), at.iter().copied().min().unwrap_or(0), at.iter().copied().max().unwrap_or(0))
+    }
+
+    #[test]
+    fn a_pinned_tab_starts_with_its_name_and_holds_all_of_it() {
+        // FR-TAB-15: at the width of its name nothing is cut; the mark of sleep is drawn.
+        for title in ["api", "server logs", "агент"] {
+            let width = (title_width(title) + PIN_PARTS).ceil();
+            let s = TabSpec { pinned: true, number: None, mark: ASLEEP, ..spec(title, width) };
+            let (_, left, right) = ink(&tab_picture(&s).unwrap());
+            let scale = 2.0;
+            assert!((left as f64 / scale - TAB_PAD_LEFT).abs() < 2.5, "{title}: the mark at the left, {left}");
+            let room = width - TAB_PAD_RIGHT - TAB_CLOSE;
+            assert!(right as f64 / scale <= room, "{title}: the title ends before the pin");
+            assert!(right as f64 / scale > room - TAB_GAP - 3.0, "{title}: and is not cut");
+        }
+    }
+
+    #[test]
+    fn the_pin_stands_in_the_middle_of_its_place() {
+        for scale in [1.0, 2.0] {
+            let p = icon_picture(BarIcon::Pin, Rgba::rgb(255, 255, 255), TAB_CLOSE, scale).unwrap();
+            let (n, left, right) = ink(&p);
+            let w = TAB_CLOSE * scale;
+            assert!(n as f64 > w * w * 0.1 && (n as f64) < w * w * 0.5, "{n} pixels of {w}x{w}");
+            let middle = (left + right + 1) as f64 / 2.0;
+            assert!((middle - w / 2.0).abs() <= 1.5 * scale, "{left}..{right} of {w}");
+        }
     }
 
     #[test]

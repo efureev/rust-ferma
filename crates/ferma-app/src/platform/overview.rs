@@ -32,6 +32,22 @@ pub struct Item {
     pub started_unix: u64,
     /// Its window is hidden (kept in the background).
     pub hidden: bool,
+    /// FR-TAB-15, FR-SES-12.
+    pub pinned: bool,
+    pub asleep: bool,
+}
+
+impl Item {
+    /// Its status in a word, and that it is pinned.
+    pub(crate) fn word(&self) -> &'static str {
+        if self.asleep { "asleep" } else { status_word(self.status) }
+    }
+
+    /// The folder and the status, as the menus of tabs show them.
+    fn detail(&self) -> String {
+        let pinned = if self.pinned { " · pinned" } else { "" };
+        format!("{} · {}{pinned}", folder(&self.cwd), self.word())
+    }
 }
 
 define_class!(
@@ -103,6 +119,15 @@ define_class!(
             app::open_new_window(0);
         }
 
+        /// FR-TAB-16: an item of a tab's own menu.
+        #[unsafe(method(tabItem:))]
+        fn tabItem(&self, sender: Option<&NSMenuItem>) {
+            let act = sender.and_then(|s| crate::state::TabAct::ALL.get(s.tag() as usize).copied());
+            if let Some(act) = act {
+                app::tab_act(MENU_WID.with(Cell::get), MENU_TAB.with(Cell::get), act);
+            }
+        }
+
         /// From the menu bar: Ferma in front, with a window.
         #[unsafe(method(showFerma:))]
         fn showFerma(&self, _sender: Option<&AnyObject>) {
@@ -123,6 +148,8 @@ thread_local! {
     static TARGET: RefCell<Option<Retained<Target>>> = const { RefCell::new(None) };
     /// The window whose chip opened the menu: where Open Here puts the session.
     static MENU_WID: Cell<usize> = const { Cell::new(0) };
+    /// FR-TAB-16: the tab whose menu is open.
+    static MENU_TAB: Cell<u32> = const { Cell::new(0) };
     static STATUS: RefCell<Option<Retained<NSStatusItem>>> = const { RefCell::new(None) };
     static STATUS_TITLE: RefCell<String> = const { RefCell::new(String::new()) };
     static LAST_MENU: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -198,7 +225,7 @@ fn mark(status: Status) -> (&'static str, (f64, f64, f64)) {
 
 /// "◆ title   folder · status": the mark in its colour, the rest after the title quieter.
 fn label(it: &Item, detail: &str) -> Retained<NSAttributedString> {
-    let (m, (r, g, b)) = mark(it.status);
+    let (m, (r, g, b)) = if it.asleep { (ferma_render::tabbar::ASLEEP, (0.5, 0.5, 0.5)) } else { mark(it.status) };
     let mut title: String = it.title.chars().take(60).collect();
     if it.title.chars().count() > 60 {
         title.push('…');
@@ -270,8 +297,7 @@ pub fn pop_background_menu(wid: usize) {
     menu.setAutoenablesItems(false);
     menu.addItem(&header(mtm, &format!("In Background — {}", items.len())));
     for it in &items {
-        let detail = format!("{} · {}", folder(&it.cwd), status_word(it.status));
-        menu.addItem(&session_item(mtm, it, &detail, sel!(openHere:)));
+        menu.addItem(&session_item(mtm, it, &it.detail(), sel!(openHere:)));
     }
     menu.addItem(&NSMenuItem::separatorItem(mtm));
     menu.addItem(&action(mtm, "Show Background Windows", sel!(showBackground:)));
@@ -318,7 +344,7 @@ pub fn pop_sessions_menu(wid: usize) {
             }
             menu.addItem(&header(mtm, "Other Windows"));
         }
-        let mut detail = format!("{} · {}", folder(&it.cwd), status_word(it.status));
+        let mut detail = it.detail();
         if it.hidden {
             detail.push_str(" · in background");
         }
@@ -333,10 +359,39 @@ pub fn pop_tabs_menu(wid: usize) {
     let menu = NSMenu::new(mtm);
     menu.setAutoenablesItems(false);
     for it in &app::window_tabs(wid) {
-        let detail = format!("{} · {}", folder(&it.cwd), status_word(it.status));
-        menu.addItem(&session_item(mtm, it, &detail, sel!(focusSession:)));
+        menu.addItem(&session_item(mtm, it, &it.detail(), sel!(focusSession:)));
     }
     pop_under(&menu, wid, "overflow");
+}
+
+/// FR-TAB-16: the menu of tab `session` of window `wid`, under the pointer (`at`, in points of
+/// the view). It acts on that tab, whichever is in front.
+pub fn pop_tab_menu(wid: usize, session: u32, at: objc2_foundation::NSPoint) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some((items, view)) = app::tab_menu(wid, session) else { return };
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    for it in items {
+        match it {
+            Some((act, title)) => {
+                let i = action(mtm, title, sel!(tabItem:));
+                i.setTag(crate::state::TabAct::ALL.iter().position(|a| *a == act).unwrap_or(0) as isize);
+                menu.addItem(&i);
+            }
+            None => menu.addItem(&NSMenuItem::separatorItem(mtm)),
+        }
+    }
+    MENU_WID.with(|w| w.set(wid));
+    MENU_TAB.with(|t| t.set(session));
+    if HOLD_MENUS.load(Ordering::Relaxed) {
+        hold(&menu);
+        return;
+    }
+    // The tab is lit while its menu is open. Tracks the mouse until it closes: never called
+    // inside the app's borrow.
+    app::with_window(wid, |a| a.menu_open(Some(session)));
+    let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
+    app::with_window(wid, |a| a.menu_open(None));
 }
 
 /// ADR-0020: the menu beside "+": a new tab or a new window.

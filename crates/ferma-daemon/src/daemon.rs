@@ -1216,11 +1216,17 @@ impl Daemon {
                     self.reply(slot, &Msg::ConfirmOthers { session, what: what.as_list(), asked: ids.as_list() });
                     return;
                 }
+                // FR-TAB-16: asked from the menu of a tab in the back, the one in front stays there
+                // when it stays at all (a pinned one).
+                let front = self.windows[w].active;
+                let goes = others.contains(&front);
+                self.pins.quiet = true;
                 for id in others {
                     self.remember_closed(id);
                     self.close_session(id);
                 }
-                if self.window_of(session).is_some_and(|w| self.windows[w].active != session) {
+                self.pins.quiet = false;
+                if goes && self.window_of(session).is_some() {
                     self.activate(session);
                 }
             }

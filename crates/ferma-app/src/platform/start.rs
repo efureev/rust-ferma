@@ -80,6 +80,9 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
             item(mtm, "Close Tab", Some(sel!(closeTab:)), "w", cmd),
             item(mtm, "Reopen Closed Tab", Some(sel!(reopenClosedTab:)), "t", cmd | NSEventModifierFlags::Shift),
             sep(),
+            // FR-TAB-15: "Unpin Tab" when the tab in front is pinned (the view's validateMenuItem:).
+            item(mtm, "Pin Tab", Some(sel!(pinTab:)), "p", cmd | NSEventModifierFlags::Control),
+            sep(),
             item(mtm, "Clear Screen and History", Some(sel!(clearScrollback:)), "k", cmd),
         ],
     );
@@ -485,6 +488,7 @@ fn debug_hooks(mtm: MainThreadMarker) {
                 _ => match action.as_str() {
                     "new_window" => app::open_new_window(0),
                     "merge" => app::merge_all(),
+                    "pin" => app::later(|a| a.perform(ferma_config::KeyAction::PinTab)),
                     "move_tab" => app::later(|a| a.move_tab_to_new_window()),
                     "new_tab" => app::later(|a| a.new_tab()),
                     "settings" => app::later(|a| a.show_settings(None)),

@@ -9,6 +9,30 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **Pinned tabs** (FR-TAB-15, FR-SES-12, FR-HIS-9): a tab you pin comes back after Cmd+Q, a restart of the Mac or a crash,
+  in its place, with its name, its folder and its whole history — every command and everything printed, with colours and
+  links. Pinned tabs stand at the left with a pin in place of the close button. They come back asleep: no program runs and
+  no memory is used until you open one; then its history is there and a new shell starts under it, and a tab with a command
+  of its own (`claude`, a server) waits for Enter. Pin with a right click, ⌃⌘P, Shell → Pin Tab or `fermactl pin ID`.
+  Closing a pinned tab asks first, because its history is deleted with it; Cmd+K erases it on disk too. The history stays on
+  this Mac, readable by you only, not in Time Machine and not encrypted by Ferma.
+- **A menu for tabs** (FR-TAB-16): a right click or Ctrl+click on a tab: Pin, Rename, Mute, Restart Tab Command, Save
+  History to File, Show Folder in Finder, Copy Folder Path, Move to New Window, Keep in Background, Close Other Tabs, Close.
+  It acts on the tab you clicked and does not switch to it.
+- Settings → History shows how many tabs are pinned and the room they take. A pinned tab says once when its history is
+  near the limit.
+
+### Changed
+
+- The disk limit of one tab (`history.cold_mb`) now also lifts the limit on the number of blocks: a log of short lines
+  reached that one first, and a larger setting did not help it.
+
+### Fixed
+
+- **Mute Tab stays through an update of Ferma** (FR-AG-10, FR-SES-10): an update unmuted the tabs.
+
 ## [0.1.23] — 2026-12-15
 
 ### Fixed

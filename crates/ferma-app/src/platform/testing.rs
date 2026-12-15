@@ -287,7 +287,10 @@ pub fn choose_menu(title: &str, item: &str) {
 
 fn menu(title: &str) -> Option<Retained<NSMenu>> {
     let bar = NSApplication::sharedApplication(MainThreadMarker::new()?).mainMenu()?;
-    bar.itemWithTitle(&NSString::from_str(title))?.submenu()
+    let menu = bar.itemWithTitle(&NSString::from_str(title))?.submenu()?;
+    // As AppKit does before a menu opens: its items are asked what they say now.
+    menu.update();
+    Some(menu)
 }
 
 /// A mouse event at a point of the view of window `wid` in pixels, through the window as

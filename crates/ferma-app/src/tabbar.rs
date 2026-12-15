@@ -17,18 +17,35 @@ pub const TAB_MAX: f64 = 240.0;
 pub const DRAG_MIN: f64 = 40.0;
 /// The button that lists the tabs that do not fit ("+3").
 pub const OVERFLOW: f64 = 40.0;
+/// FR-TAB-15: a pinned tab is as wide as its name between these.
+pub const PIN_MIN: f64 = 80.0;
+pub const PIN_MAX: f64 = 160.0;
+/// Where room is short every pinned tab but the one in front is no wider than this.
+pub const PIN_TIGHT: f64 = 88.0;
+/// The gap between the pinned tabs and the others.
+pub const PIN_GAP: f64 = 9.0;
 /// Room on the right of the info.
 const RIGHT: f64 = 12.0;
 const GAP: f64 = 6.0;
 
+/// The width of a pinned tab whose title takes `title` points in the heavier font (the tab in
+/// front has it: coming in front changes no width).
+pub fn pin_width(title: f64) -> f64 {
+    let parts = ferma_render::tabbar::PIN_PARTS;
+    (title + parts).ceil().clamp(PIN_MIN, PIN_MAX)
+}
+
 /// What the bar holds.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Input {
     /// Width of the window in points.
     pub width: f64,
     /// The window buttons are there (not in full screen).
     pub lights: bool,
+    /// All the tabs, the pinned ones first.
     pub tabs: usize,
+    /// The widths of the pinned ones (`pin_width`).
+    pub pinned: Vec<f64>,
     pub active: usize,
     /// Width of the chip of background sessions, when there is one.
     pub chip: Option<f64>,
@@ -51,6 +68,11 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// FR-TAB-15: the gap between the pinned tabs and the others, when both show.
+    pub fn border(&self) -> Option<Span> {
+        self.tabs.windows(2).map(|w| (w[0].1.1, w[1].1.0)).find(|s| s.1 - s.0 > 0.5)
+    }
+
     /// The empty part of the bar at `x`: it drags the window, a double click there is the
     /// system's (zoom or minimize).
     pub fn is_empty_at(&self, x: f64) -> bool {
@@ -64,21 +86,27 @@ impl Geometry {
     }
 }
 
-/// Lays the bar out: the tabs share what the buttons, the info and a place to drag the window
-/// leave; when even the narrowest do not all fit, as many as fit are shown, the active one
-/// among them, and the rest go under a button.
+/// Lays the bar out: the pinned tabs first, as wide as their names, then the others, which
+/// share what the buttons, the info and a place to drag the window leave; when even the
+/// narrowest do not all fit, as many as fit are shown, the active one among them, and the rest
+/// go under a button.
 pub fn layout(i: Input) -> Geometry {
     let mut x = if i.lights { LIGHTS } else { EDGE };
     let mut right = (i.width - RIGHT).max(x);
+    let n = i.tabs;
+    let p = i.pinned.len().min(n);
+    let others = n - p;
+    let active = i.active.min(n.saturating_sub(1));
+    // A pinned tab where room is short.
+    let tight = |k: usize| if k == active { i.pinned[k] } else { i.pinned[k].min(PIN_TIGHT) };
+    let split = if p > 0 && others > 0 { PIN_GAP } else { 0.0 };
     // The chip gives way first, then the button of all sessions, when that lets every tab show
     // at its narrowest; when not even that is enough, they stay (the tabs that do not fit go
     // under a button anyway), unless one tab with that button would not fit beside them.
     let fixed = BUTTON + MENU + GAP + DRAG_MIN;
-    let all = i.tabs.max(1) as f64 * TAB_MIN;
-    let least = match i.tabs {
-        0 | 1 => TAB_MIN,
-        n => (n as f64 * TAB_MIN).min(TAB_MIN + OVERFLOW),
-    };
+    let all = if n == 0 { TAB_MIN } else { (0..p).map(tight).sum::<f64>() + split + others as f64 * TAB_MIN };
+    let one = if active < p { tight(active) } else { TAB_MIN };
+    let least = if n < 2 { one } else { all.min(one + OVERFLOW) };
     let room = |chip: bool, sessions: bool| {
         right
             - x
@@ -110,26 +138,69 @@ pub fn layout(i: Input) -> Geometry {
         s
     });
     let avail = (right - x - fixed).max(0.0);
-    let n = i.tabs;
     let mut tabs = Vec::with_capacity(n.min(64));
     let mut overflow = None;
     if n > 0 {
-        let (first, fit, w) = if n as f64 * TAB_MIN <= avail {
-            (0, n, (avail / n as f64).min(TAB_MAX))
+        // The pinned ones take what the others do not need at their widest, and half of the room
+        // at the most when they need it all.
+        let wide: f64 = i.pinned[..p].iter().sum();
+        let spare = avail - split - others as f64 * TAB_MAX;
+        let cap = if others > 0 { (avail / 2.0).max(spare) } else { avail };
+        let roomy = wide <= cap && wide + split + others as f64 * TAB_MIN <= avail;
+        let width = |k: usize| if roomy { i.pinned[k] } else { tight(k) };
+        let taken = (0..p).map(width).sum::<f64>() + split;
+        let (pins, rest, w) = if taken + others as f64 * TAB_MIN <= avail {
+            (0..p, p..n, if others > 0 { ((avail - taken) / others as f64).min(TAB_MAX) } else { 0.0 })
         } else {
             let room = (avail - OVERFLOW).max(0.0);
-            let fit = ((room / TAB_MIN).floor() as usize).clamp(1, n);
-            let active = i.active.min(n - 1);
-            let first = if active < fit { 0 } else { active + 1 - fit };
-            (first.min(n - fit), fit, (room / fit as f64).clamp(TAB_MIN.min(room.max(1.0)), TAB_MAX))
+            let for_pins = if others > 0 { (room / 2.0).max(room - split - others as f64 * TAB_MIN) } else { room };
+            // The one in front gives way too when the window is hardly wider than it.
+            let tight = |k: usize| tight(k).min(room.max(1.0));
+            // From the first pinned one, or the last that fit up to the one in front.
+            let fit = |from: usize| {
+                let mut sum = 0.0;
+                (from..p)
+                    .take_while(|&k| {
+                        sum += tight(k);
+                        sum <= for_pins
+                    })
+                    .count()
+            };
+            let mut from = 0;
+            while active < p && active >= from + fit(from).max(1) {
+                from += 1;
+            }
+            let shown = if active < p { fit(from).max(1) } else { fit(from) };
+            let pins = from..(from + shown).min(p);
+            let taken = pins.clone().map(tight).sum::<f64>() + if pins.is_empty() { 0.0 } else { split };
+            let left = (room - taken).max(0.0);
+            // One of the others at least when the tab in front is one, or no pinned one shows.
+            let least = usize::from(others > 0 && (active >= p || pins.is_empty()));
+            let fit = ((left / TAB_MIN).floor() as usize).clamp(least, others);
+            let at = active.saturating_sub(p);
+            let first = if active < p || at < fit { 0 } else { at + 1 - fit };
+            let first = p + first.min(others - fit);
+            let w = if fit > 0 { (left / fit as f64).clamp(TAB_MIN.min(left.max(1.0)), TAB_MAX) } else { 0.0 };
+            (pins, first..first + fit, w)
         };
-        let w = w.floor();
-        for k in first..first + fit {
+        let shown = pins.len() + rest.len();
+        let gap = !pins.is_empty() && !rest.is_empty();
+        let room = (avail - OVERFLOW).max(1.0);
+        for k in pins {
+            let w = if shown == n { width(k) } else { tight(k).min(room) };
             tabs.push((k, (x, x + w)));
             x += w;
         }
-        if fit < n {
-            overflow = Some(((x, x + OVERFLOW), n - fit));
+        if gap {
+            x += PIN_GAP;
+        }
+        let w = w.floor();
+        for k in rest {
+            tabs.push((k, (x, x + w)));
+            x += w;
+        }
+        if shown < n {
+            overflow = Some(((x, x + OVERFLOW), n - shown));
             x += OVERFLOW;
         }
     }
@@ -197,6 +268,10 @@ pub fn tab_mark(
     use crate::draw::Kind;
     use ferma_proto::Status;
     let k = |kind: Kind| kinds[kind as usize];
+    // FR-SES-12: no program, so nothing of one.
+    if t.asleep {
+        return (ferma_render::tabbar::ASLEEP, k(Kind::Info));
+    }
     match t.status {
         Status::Waiting => ("◆", k(Kind::Warning)),
         Status::Exited if t.exit_code != 0 => ("▲", k(Kind::Error)),
@@ -268,7 +343,7 @@ mod tests {
     }
 
     fn input(width: f64, tabs: usize, active: usize) -> Input {
-        Input { width, lights: true, tabs, active, chip: Some(110.0) }
+        Input { width, lights: true, tabs, pinned: Vec::new(), active, chip: Some(110.0) }
     }
 
     #[test]
@@ -321,13 +396,110 @@ mod tests {
     #[test]
     fn a_narrow_window_gives_up_the_chip_before_a_tab() {
         // ADR-0020, review: with the chip three of five tabs showed, without it all five fit.
-        let g = layout(Input { width: 756.0, lights: true, tabs: 5, active: 0, chip: Some(110.0) });
+        let g = layout(Input { width: 756.0, ..input(756.0, 5, 0) });
         assert_eq!((g.tabs.len(), g.overflow, g.chip), (5, None, None), "{g:?}");
-        let g = layout(Input { width: 400.0, lights: true, tabs: 2, active: 1, chip: None });
+        let g = layout(Input { chip: None, ..input(400.0, 2, 1) });
         assert_eq!((g.tabs.len(), g.overflow), (2, None), "the sessions button gives way: {g:?}");
         // Many tabs in a wide window: hiding the chip would not show them all; it stays.
-        let g = layout(Input { width: 1400.0, lights: true, tabs: 30, active: 0, chip: Some(110.0) });
+        let g = layout(input(1400.0, 30, 0));
         assert!(g.chip.is_some() && g.sessions.is_some() && g.overflow.is_some(), "{g:?}");
+    }
+
+    fn pinned(width: f64, pinned: &[f64], others: usize, active: usize) -> Input {
+        Input { pinned: pinned.to_vec(), chip: None, ..input(width, pinned.len() + others, active) }
+    }
+
+    fn widths(g: &Geometry) -> Vec<f64> {
+        g.tabs.iter().map(|t| t.1.1 - t.1.0).collect()
+    }
+
+    /// What holds for any bar: every tab is shown or counted, in order, side by side, the one in
+    /// front among them, and nothing lies over the buttons.
+    fn sound(i: &Input) -> Geometry {
+        let g = layout(i.clone());
+        let hidden = g.overflow.map_or(0, |o| o.1);
+        assert_eq!(g.tabs.len() + hidden, i.tabs, "{i:?} {g:?}");
+        assert!(i.tabs == 0 || g.tabs.iter().any(|t| t.0 == i.active), "the one in front shows: {i:?} {g:?}");
+        for w in g.tabs.windows(2) {
+            let border = w[0].0 < i.pinned.len() && w[1].0 >= i.pinned.len();
+            assert!(w[0].0 < w[1].0, "{g:?}");
+            assert_eq!(w[1].1.0 - w[0].1.1, if border { PIN_GAP } else { 0.0 }, "{g:?}");
+        }
+        assert!(g.tabs.last().is_none_or(|t| t.1.1 <= g.plus.0), "{i:?} {g:?}");
+        let end = g.chip.map_or(i.width, |c| c.0);
+        if i.width >= 320.0 {
+            assert!(g.menu.1 <= end, "{i:?} {g:?}");
+        }
+        g
+    }
+
+    #[test]
+    fn pinned_tabs_are_as_wide_as_their_names() {
+        // FR-TAB-15.
+        assert_eq!(pin_width(0.0), PIN_MIN);
+        assert_eq!(pin_width(1000.0), PIN_MAX);
+        let mid = pin_width(50.3);
+        assert!(mid > PIN_MIN && mid < PIN_MAX && mid.fract() == 0.0, "{mid}");
+        let g = sound(&pinned(1200.0, &[84.0, 138.0, 92.0], 2, 4));
+        assert_eq!(widths(&g)[..3], [84.0, 138.0, 92.0]);
+        assert!(widths(&g)[3] > 150.0, "the others share the rest: {g:?}");
+        // Only pinned ones: no gap, and they are not stretched.
+        assert_eq!(g.border(), Some((g.tabs[2].1.1, g.tabs[3].1.0)));
+        let g = sound(&pinned(1200.0, &[84.0, 138.0], 0, 0));
+        assert_eq!(widths(&g), [84.0, 138.0]);
+        assert_eq!(g.border(), None);
+    }
+
+    #[test]
+    fn many_pinned_tabs_get_tight_but_not_the_one_in_front() {
+        let g = sound(&pinned(1000.0, &[140.0; 5], 3, 2));
+        assert_eq!(widths(&g)[..5], [88.0, 88.0, 140.0, 88.0, 88.0]);
+        // One other tab at its widest leaves them room: they stay as they are.
+        let g = sound(&pinned(1100.0, &[140.0; 4], 1, 0));
+        assert_eq!(widths(&g)[..4], [140.0; 4]);
+    }
+
+    #[test]
+    fn pinned_tabs_that_do_not_fit_go_under_the_button_too() {
+        for active in [0, 7, 11, 12, 19] {
+            let g = sound(&pinned(800.0, &[120.0; 12], 8, active));
+            assert!(g.overflow.is_some());
+            let pins = g.tabs.iter().filter(|t| t.0 < 12).count();
+            assert!(pins > 0 && pins < g.tabs.len(), "both parts are there, active {active}: {g:?}");
+        }
+    }
+
+    #[test]
+    fn any_bar_is_sound() {
+        // Every mix of widths and counts, the one in front anywhere.
+        for width in [320.0, 380.0, 520.0, 756.0, 960.0, 1400.0, 2400.0] {
+            for p in 0..9usize {
+                for others in 0..9usize {
+                    for active in 0..p + others {
+                        for lights in [true, false] {
+                            for chip in [None, Some(110.0)] {
+                                let names: Vec<f64> = (0..p).map(|k| 80.0 + (k * 37 % 81) as f64).collect();
+                                let i = Input { lights, chip, ..pinned(width, &names, others, active) };
+                                sound(&i);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_tab_asleep_says_only_that() {
+        let kinds = [ferma_render::Rgba::rgb(1, 1, 1); 7];
+        let t = crate::draw::Tab {
+            asleep: true,
+            pinned: true,
+            status: ferma_proto::Status::Exited,
+            exit_code: 3,
+            ..tab(1, None)
+        };
+        assert_eq!(tab_mark(&t, Some(News::Failed), true, &kinds).0, ferma_render::tabbar::ASLEEP);
     }
 
     #[test]

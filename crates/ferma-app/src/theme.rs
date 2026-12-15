@@ -28,6 +28,8 @@ pub struct Theme {
     pub notice_kinds: [Rgba; 7],
     /// ADR-0020: the outline of a tab being dragged (`tab_lift`).
     pub tab_lift: Rgba,
+    /// FR-TAB-15: the pin of a tab in the back: quiet, at 3:1 to the bar at least.
+    pub pin: Rgba,
     /// FR-HIS-6: matches of the find bar on the screen, the current one, and its text.
     pub found: Rgba,
     pub found_current: Rgba,
@@ -57,6 +59,19 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     };
     let (x, y) = (lum(a), lum(b));
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// A tab under the pointer: a step from the bar toward its text.
+pub fn bar_hover(t: &Theme) -> Rgba {
+    mix(t.bar_text, t.bar, 0.07)
+}
+
+/// The quietest mix of the text's colour and the bar's that still reads as a sign (WCAG
+/// 1.4.11, 3:1) on the bar and on a tab under the pointer.
+fn pin_color(t: &Theme) -> Rgba {
+    let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+    let reads = |c: &Rgba| [t.bar, bar_hover(t)].iter().all(|&g| contrast(c3(*c), c3(g)) >= 3.05);
+    (35..=100).map(|k| mix(t.foreground, t.bar, k as f32 / 100.0)).find(reads).unwrap_or(t.foreground)
 }
 
 /// `a` weighted by `t`, `b` by 1 - t.
@@ -94,6 +109,7 @@ impl Theme {
         let n = t.notice.unwrap_or_else(|| ferma_config::themes::notice_colors(&t));
         let mut theme = Theme {
             tab_lift: Rgba::default(),
+            pin: Rgba::default(),
             dark: t.dark,
             notice_card: rgb(n.card),
             notice_title: rgb(n.title),
@@ -120,6 +136,7 @@ impl Theme {
             }),
         };
         theme.tab_lift = tab_lift(&theme);
+        theme.pin = pin_color(&theme);
         theme
     }
 
@@ -190,6 +207,23 @@ mod tests {
             let (bg, bar) = (contrast(c3(l), c3(t.background)), contrast(c3(l), c3(t.bar)));
             assert!(bg.min(bar) >= 2.0, "{}: {bg:.2} {bar:.2}", e.id);
             assert!(bg.min(bar) < 2.6, "{}: not quiet: {bg:.2} {bar:.2}", e.id);
+        }
+    }
+
+    #[test]
+    fn the_pin_reads_in_every_theme_and_under_the_pointer() {
+        // FR-TAB-15: 3:1 to the bar, also on the ground of a tab under the pointer; quieter than
+        // the pin of the tab in front.
+        let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+        for e in ferma_config::themes::list() {
+            let c =
+                ferma_config::Config { theme: ferma_config::ThemeName::parse_id(&e.id).unwrap(), ..Default::default() };
+            let t = Theme::from_config(&c);
+            for ground in [t.bar, bar_hover(&t)] {
+                let read = contrast(c3(t.pin), c3(ground));
+                assert!(read >= 3.0, "{}: {read:.2}", e.id);
+            }
+            assert!(contrast(c3(t.pin), c3(t.bar)) < contrast(c3(t.bar_text), c3(t.bar)), "{}", e.id);
         }
     }
 

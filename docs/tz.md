@@ -454,7 +454,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-CLI-2 (M).** `fermactl new [--cwd DIR] [--name NAME] [-- COMMAND…]` — a new session in a tab if the window
   is open, otherwise in the background.
 - **FR-CLI-3 (M).** `fermactl status STATE [--message TEXT] [--session ID]`.
-- **FR-CLI-4 (M).** `fermactl kill ID`, `rename ID NAME`, `focus ID`.
+- **FR-CLI-4 (M).** `fermactl kill ID`, `rename ID NAME`, `focus ID`, `pin ID`, `unpin ID` (FR-TAB-15).
 - **FR-CLI-5 (M).** `fermactl stats`: memory by tier and session, throughput, frame count,
   wakeups. Needed to verify non-functional requirements.
 - **FR-CLI-6 (M).** `fermactl attach ID` — text view of a session in the current terminal; needed for debugging

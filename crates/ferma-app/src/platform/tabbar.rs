@@ -40,6 +40,9 @@ pub struct Colors {
     pub accent: Rgba,
     pub flash: Rgba,
     pub icon: Rgba,
+    /// FR-TAB-15: the pin of a tab in the back; one in front or under the pointer has `icon`'s.
+    pub pin: Rgba,
+    pub pin_front: Rgba,
     pub pill: Rgba,
     /// The outline of a tab being dragged.
     pub lift: Rgba,
@@ -54,6 +57,8 @@ pub struct TabView {
     pub active: bool,
     pub flash: bool,
     pub hover: bool,
+    /// FR-TAB-15: a pin, always shown, in place of the close button.
+    pub pinned: bool,
 }
 
 /// What the bar shows now.
@@ -83,7 +88,13 @@ pub enum Which {
     Chip,
     /// The close button of every tab.
     Close,
+    /// The pin of every pinned tab: at rest, and in front or under the pointer.
+    Pin,
+    PinFront,
 }
+
+/// The pictures of a tab's button, kept for every tab.
+const BUTTONS: [Which; 3] = [Which::Close, Which::Pin, Which::PinFront];
 
 /// A picture to draw off the main thread, for a place in the bar.
 #[derive(Clone)]
@@ -194,8 +205,18 @@ struct Slot {
     close: Retained<CALayer>,
     accent: Retained<CALayer>,
     separator: Retained<CALayer>,
+    /// Which picture its button has.
+    button: Which,
     spec: Option<TabSpec>,
     job: u64,
+}
+
+/// A picture of the tabs' buttons, one for every tab.
+#[derive(Default)]
+struct Button {
+    key: String,
+    job: u64,
+    image: Option<CFRetained<CGImage>>,
 }
 
 /// An icon or a pill whose picture is drawn off the main thread.
@@ -216,14 +237,24 @@ struct Picture {
 pub struct Bar {
     root: Retained<CALayer>,
     rule: Retained<CALayer>,
+    /// FR-TAB-15: the gap after the pinned tabs, the bar's ground, and the line that ends it.
+    gap: Retained<CALayer>,
+    gap_line: Retained<CALayer>,
     slots: Vec<Slot>,
     pictures: Vec<Picture>,
-    close_key: String,
-    close_job: u64,
-    close_image: Option<CFRetained<CGImage>>,
+    /// In the order of `BUTTONS`.
+    buttons: [Button; 3],
+    /// The pinned tabs and the width of the bar as last laid out: a pin or an unpin slides
+    /// every tab to its place, a resize sets them at once.
+    pinned: Vec<u32>,
+    width: f64,
     scale: f64,
     jobs: u64,
     flipped: bool,
+}
+
+fn button_at(w: Which) -> usize {
+    BUTTONS.iter().position(|b| *b == w).unwrap_or(0)
 }
 
 fn color(c: Rgba) -> CFRetained<CGColor> {
@@ -286,6 +317,9 @@ impl Bar {
         still(|| root.setHidden(true));
         parent.addSublayer(&root);
         let rule = sublayer(&root);
+        let gap = sublayer(&root);
+        let gap_line = sublayer(&gap);
+        still(|| gap.setHidden(true));
         let pictures = [Which::Sessions, Which::Plus, Which::Menu, Which::Overflow, Which::Chip]
             .into_iter()
             .map(|which| {
@@ -301,11 +335,13 @@ impl Bar {
         Bar {
             root,
             rule,
+            gap,
+            gap_line,
             slots: Vec::new(),
             pictures,
-            close_key: String::new(),
-            close_job: 0,
-            close_image: None,
+            buttons: Default::default(),
+            pinned: Vec::new(),
+            width: 0.0,
             scale: 1.0,
             jobs: 0,
             flipped: parent.isGeometryFlipped(),
@@ -348,15 +384,34 @@ impl Bar {
             self.root.setBackgroundColor(Some(&color(c.bar)));
             self.rule.setFrame(rect(0.0, y(BAR - hair, hair), s.width, hair));
             self.rule.setBackgroundColor(Some(&color(c.rule)));
+            // As the tabs do, over the line under the bar: no scrap of it shows between them.
+            let border = s.geo.border();
+            self.gap.setHidden(border.is_none());
+            if let Some((x0, x1)) = border {
+                self.gap.setFrame(rect(x0, 0.0, x1 - x0, BAR));
+                self.gap.setBackgroundColor(Some(&color(c.bar)));
+                self.gap_line.setFrame(rect(x1 - x0 - hair, 0.0, hair, BAR));
+                self.gap_line.setBackgroundColor(Some(&color(c.separator)));
+            }
         });
-        // The close button's picture, one for every tab.
-        let close_key = format!("{:?}{}", c.icon, s.scale);
-        if self.close_key != close_key {
-            self.jobs += 1;
-            self.close_key = close_key;
-            self.close_job = self.jobs;
-            jobs.push(Job::Icon(Which::Close, self.jobs, BarIcon::Close, c.icon, TAB_CLOSE, s.scale));
+        // The pictures of the tabs' buttons, one of each for every tab; a pin's only once there
+        // is a pinned tab.
+        let pins: Vec<u32> = s.tabs.iter().filter(|t| t.pinned).map(|t| t.id).collect();
+        for (which, icon, color) in [
+            (Which::Close, BarIcon::Close, c.icon),
+            (Which::Pin, BarIcon::Pin, c.pin),
+            (Which::PinFront, BarIcon::Pin, c.pin_front),
+        ] {
+            let key = format!("{color:?}{}", s.scale);
+            let b = &mut self.buttons[button_at(which)];
+            if b.key != key && (which == Which::Close || !pins.is_empty()) {
+                self.jobs += 1;
+                (b.key, b.job) = (key, self.jobs);
+                jobs.push(Job::Icon(which, self.jobs, icon, color, TAB_CLOSE, s.scale));
+            }
         }
+        let repinned = self.pinned != pins && self.width == s.width;
+        (self.pinned, self.width) = (pins, s.width);
         // A slot (its layers) per tab, kept by the tab's session: a tab that moves (a reorder, a
         // tab closed before it) slides there with its picture; a new tab takes a free slot.
         let mut owner: Vec<Option<usize>> = vec![None; self.slots.len()];
@@ -380,14 +435,28 @@ impl Bar {
                     let label = sublayer(&ground);
                     // SAFETY: a constant of Core Animation.
                     label.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
+                    // A picture of another width, until its own comes, stays inside the tab.
+                    label.setMasksToBounds(true);
                     let cover = sublayer(&ground);
                     let close = sublayer(&ground);
                     close.setCornerRadius(4.0);
-                    set_image(&close, self.close_image.as_deref(), s.scale);
+                    set_image(&close, self.buttons[0].image.as_deref(), s.scale);
                     let accent = sublayer(&ground);
                     let separator = sublayer(&ground);
                     still(|| ground.setHidden(true));
-                    self.slots.push(Slot { id: 0, ground, label, cover, close, accent, separator, spec: None, job: 0 });
+                    let button = Which::Close;
+                    self.slots.push(Slot {
+                        id: 0,
+                        ground,
+                        label,
+                        cover,
+                        close,
+                        accent,
+                        separator,
+                        button,
+                        spec: None,
+                        job: 0,
+                    });
                     owner.push(None);
                     self.slots.len() - 1
                 }
@@ -427,12 +496,24 @@ impl Bar {
             // over its number, a cover of the tab's ground under it.
             let close_ground = close_hover.then_some(c.separator);
             let dragged = s.drag.filter(|d| d.0 == t.id);
-            let show_close = (t.active || t.hover) && t.spec.edit.is_none() && dragged.is_none();
+            let show_close = (t.active || t.hover || t.pinned) && t.spec.edit.is_none() && dragged.is_none();
             let other = slot.id != t.id;
+            let button = match () {
+                _ if !t.pinned => Which::Close,
+                _ if t.active || close_hover => Which::PinFront,
+                _ => Which::Pin,
+            };
+            if slot.button != button {
+                slot.button = button;
+                let image = self.buttons[button_at(button)].image.as_deref();
+                // The cross fades into the pin; on a tab just come there is nothing to fade from.
+                let put = || set_image(&slot.close, image, s.scale);
+                if other || s.reduce_motion { still(put) } else { soft(put) }
+            }
             // It slides only to another place at the same width: a resize sets tabs at once (their
             // titles are drawn for the new width at once too).
-            let was_there =
-                !slot.ground.isHidden() && !other && (slot.ground.bounds().size.width - (x1 - x0)).abs() < 0.5;
+            let same_width = (slot.ground.bounds().size.width - (x1 - x0)).abs() < 0.5;
+            let was_there = !slot.ground.isHidden() && !other && (same_width || repinned);
             slot.id = t.id;
             // A dragged tab follows the pointer; the others slide to their places.
             let frame = rect(dragged.map_or(x0, |d| d.1), 0.0, w, BAR);
@@ -463,7 +544,8 @@ impl Bar {
                     cover_w,
                     TAB_CLOSE,
                 ));
-                slot.cover.setHidden(!show_close || t.active);
+                // A pinned tab has no number under its pin.
+                slot.cover.setHidden(!show_close || t.active || t.pinned);
                 slot.accent.setFrame(rect(0.0, y(0.0, 2.0), w, 2.0));
                 slot.accent.setBackgroundColor(Some(&color(c.accent)));
                 // The line of the tab in front goes while it is lifted (its corners are round).
@@ -580,12 +662,13 @@ impl Bar {
                         still(|| set_image(&slot.label, image.as_deref(), scale));
                     }
                 }
-                Drawn::Picture(Which::Close, job, image, _) => {
-                    if job == self.close_job {
-                        for slot in &self.slots {
+                Drawn::Picture(which, job, image, _) if BUTTONS.contains(&which) => {
+                    let b = &mut self.buttons[button_at(which)];
+                    if job == b.job {
+                        for slot in self.slots.iter().filter(|s| s.button == which) {
                             still(|| set_image(&slot.close, image.as_deref(), scale));
                         }
-                        self.close_image = image;
+                        b.image = image;
                     }
                 }
                 Drawn::Picture(which, job, image, width) => {
@@ -647,6 +730,15 @@ impl Bar {
         let lifted = slot.ground.zPosition() > 0.0 && slot.ground.borderWidth() > 0.0;
         // The model frame (where it goes), not a frame halfway through a slide.
         Some((self.pixels(&slot.ground, scale)?, lifted))
+    }
+
+    /// For the tests: whether tab `id` shows a pin (true) or a close button (false) now, with
+    /// its picture in place; None when neither.
+    pub fn tab_pin(&self, id: u32) -> Option<bool> {
+        let slot = self.slots.iter().find(|s| s.id == id && !s.ground.isHidden() && !s.close.isHidden())?;
+        // SAFETY: only whether there are contents is read.
+        unsafe { slot.close.contents() }?;
+        Some(slot.button != Which::Close)
     }
 
     /// For the tests: how many pictures the bar has asked for so far.

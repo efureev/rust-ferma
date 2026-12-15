@@ -254,11 +254,12 @@ pub const PANES: [(&str, &str, &str); 6] = [
 ];
 
 /// The shortcuts the menus give, before `[keys]` changes them.
-const DEFAULTS: [(&str, &str); 21] = [
+const DEFAULTS: [(&str, &str); 22] = [
     ("new_window", "cmd+n"),
     ("new_tab", "cmd+t"),
     ("close_tab", "cmd+w"),
     ("reopen_closed_tab", "cmd+shift+t"),
+    ("pin_tab", "cmd+ctrl+p"),
     ("next_tab", "cmd+}"),
     ("previous_tab", "cmd+{"),
     ("next_waiting", "cmd+j"),
@@ -341,6 +342,8 @@ pub struct TabItem {
     pub background: bool,
     /// Its folder, not shortened (New Tab in Folder…).
     pub cwd: String,
+    /// FR-TAB-15.
+    pub pinned: bool,
 }
 
 /// What a session's process tree uses (FR-SES-8), as the overview shows it.
@@ -396,7 +399,9 @@ pub struct Context<'a> {
     pub title: String,
     /// The tab in front posts no notifications (FR-AG-10).
     pub muted: bool,
-    /// The tab in front has ended: nothing to keep in the background (FR-TAB-10), its
+    /// The tab in front is pinned (FR-TAB-15).
+    pub pinned: bool,
+    /// The tab in front has ended, or sleeps: nothing to keep in the background (FR-TAB-10), its
     /// command to restart (FR-SES-5).
     pub ended: bool,
     /// The other tabs of this window (Close Other Tabs, FR-TAB-3).
@@ -470,6 +475,14 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
     } else {
         ("Mute Tab", "no notifications, not counted on the Dock")
     };
+    let pin = key("pin_tab");
+    let (pin_name, pin_what) = if ctx.pinned {
+        ("Unpin Tab", "an ordinary tab again: its history goes when it closes")
+    } else {
+        ("Pin Tab", "it comes back with its history after a quit")
+    };
+    let s = short(&pin);
+    push(Act::Key(pin), Group::Tabs, pin_name, pin_what.into(), "keep save persist restore history", s);
     push(Act::MuteTab, Group::Tabs, mute, what.into(), "silence quiet notifications do not disturb", String::new());
     push(
         Act::NewTabInFolder,
@@ -566,6 +579,9 @@ pub fn tab_commands(tabs: &[TabItem], sessions: bool) -> Vec<Command> {
             let mut detail: Vec<String> = vec![t.folder.clone()];
             if !t.status.is_empty() {
                 detail.push(t.status.clone());
+            }
+            if t.pinned {
+                detail.push("pinned".into());
             }
             if t.background {
                 detail.push("in background".into());
@@ -933,6 +949,7 @@ mod tests {
             folder: "~/ferma".into(),
             title: "ferma".into(),
             muted: false,
+            pinned: false,
             ended: false,
             others: 0,
             editor: "Zed".into(),
@@ -1246,6 +1263,20 @@ mod tests {
                 "tests",
             ]
         );
+    }
+
+    #[test]
+    fn pin_or_unpin_by_the_tab_in_front() {
+        // FR-TAB-15: found by what it is for, with its shortcut; each command keeps its own words.
+        let mut c = ctx(&[]);
+        let cs = commands(&c);
+        let pin = cs.iter().find(|x| x.name == "Pin Tab").unwrap();
+        assert_eq!((pin.shortcut.as_str(), &pin.act), ("⌃⌘P", &Act::Key(KeyAction::PinTab)));
+        assert!(cs.iter().any(|x| x.name == "Mute Tab" && x.detail.contains("notifications")));
+        assert!(names(&cs, &rows(&cs, "keep", Mode::Commands, &[])).contains(&"Pin Tab".to_string()));
+        c.pinned = true;
+        let cs = commands(&c);
+        assert!(cs.iter().any(|x| x.name == "Unpin Tab") && !cs.iter().any(|x| x.name == "Pin Tab"));
     }
 
     #[test]

@@ -785,6 +785,27 @@ fn pinned_tabs_stand_first_whatever_moves() {
 }
 
 #[test]
+fn closing_the_others_from_a_tab_in_the_back_leaves_a_pinned_front_there() {
+    // FR-TAB-16: the menu of a tab does not switch to it; the tab in front is pinned and stays.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let pinned = w.active;
+    let (keep, _gone) = (w.tab(), w.tab());
+    w.pin(pinned, true).unwrap();
+    w.show(pinned);
+    let none = ListBuf::default();
+    w.send(&Msg::CloseOthers { session: keep, force: false, asked: none.as_list() });
+    w.until("closed the third", |w| w.ids() == [pinned, keep]);
+    assert_eq!(w.active, pinned);
+    // With the one in front among the closed, the tab of the menu comes in front, as before.
+    let front = w.tab();
+    w.send(&Msg::CloseOthers { session: keep, force: false, asked: none.as_list() });
+    w.until("closed the front", |w| w.ids() == [pinned, keep] && w.active != front);
+    assert_eq!(w.active, keep);
+}
+
+#[test]
 fn the_last_window_closed_puts_its_pinned_tabs_to_sleep() {
     // FR-TAB-15, FR-WIN-3: the red button of the last window, then Ferma quits.
     let mut h = Home::new("");

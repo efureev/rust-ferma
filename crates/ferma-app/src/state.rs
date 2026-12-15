@@ -250,6 +250,78 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
     }
 }
 
+// ---- the menu of a tab (FR-TAB-16) ----
+
+/// What an item of a tab's menu does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabAct {
+    Pin,
+    Rename,
+    Mute,
+    Restart,
+    SaveHistory,
+    ShowFolder,
+    CopyFolder,
+    MoveToNewWindow,
+    KeepInBackground,
+    CloseOthers,
+    Close,
+}
+
+impl TabAct {
+    pub const ALL: [TabAct; 11] = [
+        TabAct::Pin,
+        TabAct::Rename,
+        TabAct::Mute,
+        TabAct::Restart,
+        TabAct::SaveHistory,
+        TabAct::ShowFolder,
+        TabAct::CopyFolder,
+        TabAct::MoveToNewWindow,
+        TabAct::KeepInBackground,
+        TabAct::CloseOthers,
+        TabAct::Close,
+    ];
+}
+
+/// An item of a tab's menu: what it does and its title; None is a line between groups.
+pub type TabItem = Option<(TabAct, &'static str)>;
+
+/// The items of the menu of tab `id` among the `tabs` of its window. An item that does not
+/// apply is not there.
+pub fn tab_menu(tabs: &[Tab], id: u32) -> Vec<TabItem> {
+    let Some(t) = tabs.iter().find(|t| t.id == id) else { return Vec::new() };
+    let rests = t.asleep || t.status == Status::Exited;
+    let others = tabs.iter().any(|o| o.id != id && !o.pinned);
+    let groups: [&[(bool, TabAct, &'static str)]; 4] = [
+        &[
+            (true, TabAct::Pin, if t.pinned { "Unpin Tab" } else { "Pin Tab" }),
+            (true, TabAct::Rename, "Rename…"),
+            (true, TabAct::Mute, if t.muted { "Unmute Tab" } else { "Mute Tab" }),
+        ],
+        &[
+            (rests, TabAct::Restart, "Restart Tab Command"),
+            (true, TabAct::SaveHistory, "Save History to File…"),
+            (!t.cwd.is_empty(), TabAct::ShowFolder, "Show Folder in Finder"),
+            (!t.cwd.is_empty(), TabAct::CopyFolder, "Copy Folder Path"),
+        ],
+        &[
+            (tabs.len() > 1, TabAct::MoveToNewWindow, "Move Tab to New Window"),
+            (!rests, TabAct::KeepInBackground, "Keep Tab in Background"),
+        ],
+        &[(others, TabAct::CloseOthers, "Close Other Tabs"), (true, TabAct::Close, "Close Tab")],
+    ];
+    let mut out: Vec<TabItem> = Vec::new();
+    for g in groups {
+        let items: Vec<_> = g.iter().filter(|i| i.0).map(|i| Some((i.1, i.2))).collect();
+        if !items.is_empty() && !out.is_empty() {
+            out.push(None);
+        }
+        out.extend(items);
+    }
+    out
+}
+
 // ---- tabs (FR-TAB-4, FR-AG-7) ----
 
 /// Cmd+Shift+] and Cmd+Shift+[: the tab `dir` steps from the active one, in a circle.
@@ -603,6 +675,60 @@ mod tests {
         assert_eq!(close_target(&[w(0, true, 1), w(1, true, 0)], 0), None, "nor one fermad has not named yet");
         assert_eq!(close_target(&[w(0, true, 1)], 0), None, "the last window only hides");
         assert_eq!(close_target(&[w(0, true, 1), w(1, false, 2), w(2, true, 3)], 0), Some((2, 3)));
+    }
+
+    #[test]
+    fn the_menu_of_a_tab_holds_only_what_applies() {
+        // FR-TAB-16.
+        let t = |id: u32| Tab { id, cwd: "/tmp".into(), status: Status::Idle, ..Tab::default() };
+        let names = |tabs: &[Tab], id: u32| -> Vec<&'static str> {
+            tab_menu(tabs, id).iter().map(|i| i.map_or("—", |i| i.1)).collect()
+        };
+        assert_eq!(
+            names(&[t(1), t(2)], 2),
+            [
+                "Pin Tab",
+                "Rename…",
+                "Mute Tab",
+                "—",
+                "Save History to File…",
+                "Show Folder in Finder",
+                "Copy Folder Path",
+                "—",
+                "Move Tab to New Window",
+                "Keep Tab in Background",
+                "—",
+                "Close Other Tabs",
+                "Close Tab"
+            ]
+        );
+        // Alone, pinned, muted and asleep, its folder not known: no empty group, no double line.
+        let alone = Tab { pinned: true, muted: true, asleep: true, cwd: String::new(), ..t(1) };
+        assert_eq!(
+            names(&[alone], 1),
+            [
+                "Unpin Tab",
+                "Rename…",
+                "Unmute Tab",
+                "—",
+                "Restart Tab Command",
+                "Save History to File…",
+                "—",
+                "Close Tab"
+            ]
+        );
+        // Only pinned tabs beside it: Close Other Tabs would close nothing.
+        let pinned = Tab { pinned: true, ..t(1) };
+        assert!(!names(&[pinned.clone(), t(2)], 2).contains(&"Close Other Tabs"));
+        assert!(names(&[pinned, t(2)], 1).contains(&"Close Other Tabs"));
+        let ended = Tab { status: Status::Exited, exit_code: 3, ..t(1) };
+        let menu = names(std::slice::from_ref(&ended), 1);
+        assert!(menu.contains(&"Restart Tab Command") && !menu.contains(&"Keep Tab in Background"));
+        assert!(tab_menu(&[t(1)], 9).is_empty(), "a tab that closed while the button was down");
+        // Every act has its own number in the menu.
+        for (i, a) in TabAct::ALL.iter().enumerate() {
+            assert_eq!(TabAct::ALL.iter().position(|b| b == a), Some(i));
+        }
     }
 
     #[test]

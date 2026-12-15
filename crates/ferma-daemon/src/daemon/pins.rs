@@ -237,7 +237,7 @@ pub(super) struct Pins {
     /// The user ends sessions: first the pinned ones are saved (`end`).
     ending: Option<Ending>,
     /// Tabs come in front only because others close: none wakes for it.
-    quiet: bool,
+    pub quiet: bool,
 }
 
 struct Ending {

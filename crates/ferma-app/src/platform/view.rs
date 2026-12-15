@@ -183,6 +183,22 @@ define_class!(
             app::with_window(*self.ivars(), |a| a.perform(ferma_config::KeyAction::ReopenClosedTab));
         }
 
+        /// FR-TAB-15: Shell → Pin Tab (Unpin Tab).
+        #[unsafe(method(pinTab:))]
+        fn pin_tab(&self, _sender: Option<&AnyObject>) {
+            app::with_window(*self.ivars(), |a| a.perform(ferma_config::KeyAction::PinTab));
+        }
+
+        /// The menu bar asks before it opens: the item says what it would do to the tab in front.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &objc2_app_kit::NSMenuItem) -> bool {
+            if item.action() == Some(objc2::sel!(pinTab:)) {
+                let pinned = app::with_window(*self.ivars(), |a| a.front_is_pinned()).unwrap_or(false);
+                item.setTitle(&NSString::from_str(if pinned { "Unpin Tab" } else { "Pin Tab" }));
+            }
+            true
+        }
+
         #[unsafe(method(closeTab:))]
         fn close_tab(&self, _sender: Option<&AnyObject>) {
             app::with_window(*self.ivars(), |a| a.close_tab(false));
@@ -427,6 +443,11 @@ define_class!(
 
         /// ADR-0020: in full screen the tab bar starts at the edge (AppKit keeps the window
         /// buttons in a bar of its own there); out of it, they are put back in the tab bar.
+        #[unsafe(method(windowDidMove:))]
+        fn windowDidMove(&self, _n: &NSNotification) {
+            app::with_window(*self.ivars(), |a| a.frame_changed());
+        }
+
         #[unsafe(method(windowDidEnterFullScreen:))]
         fn windowDidEnterFullScreen(&self, _n: &NSNotification) {
             app::later_window(*self.ivars(), |a| a.resized());

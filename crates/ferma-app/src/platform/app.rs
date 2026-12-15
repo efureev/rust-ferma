@@ -29,7 +29,7 @@ use crate::theme::Theme;
 use ferma_client::Writer;
 use ferma_config::{Config, OptionAsMeta};
 use ferma_core::Modes;
-use ferma_proto::{EndHow, Msg, Span, Status};
+use ferma_proto::{EndHow, Frame as Place, Msg, Span, Status};
 use ferma_render::Renderer;
 
 use super::net::{Note, SharedRef};
@@ -121,6 +121,11 @@ pub struct Seen {
     pub ghost: Option<(f64, f64, f64, f64)>,
     /// Tabs in the bar: id, left and right edge, left edge of the close button (pixels).
     pub bar: Vec<(u32, f32, f32, f32)>,
+    /// FR-TAB-15: the pinned tabs and those asleep; for each tab in the bar whether its button
+    /// is a pin (Some(true)), a close button (Some(false)) or not shown.
+    pub pinned: Vec<u32>,
+    pub asleep: Vec<u32>,
+    pub pins: Vec<(u32, Option<bool>)>,
     /// A tab is being renamed (FR-TAB-6).
     pub renaming: Option<u32>,
     /// The drawable size of the Metal layer in pixels: one pixel while the window
@@ -241,6 +246,9 @@ pub fn seen() -> Vec<Seen> {
                         let f = g.0.frame();
                         (f.origin.x, f.origin.y, f.size.width, f.size.height)
                     }),
+                    pinned: s.tabs.iter().filter(|t| t.pinned).map(|t| t.id).collect(),
+                    asleep: s.tabs.iter().filter(|t| t.asleep).map(|t| t.id).collect(),
+                    pins: a.hits.iter().map(|h| (h.id, a.bar.as_ref().and_then(|b| b.tab_pin(h.id)))).collect(),
                     renaming: a.renaming.as_ref().map(|r| r.id),
                     drawable: a.layer.as_ref().map_or((0.0, 0.0), |l| {
                         let s = l.drawableSize();
@@ -308,6 +316,11 @@ pub fn seen() -> Vec<Seen> {
             })
             .collect()
     })
+}
+
+/// For the tests: what Settings → History says of the pinned tabs, while it is open.
+pub fn pinned_room() -> Option<String> {
+    with_to(To::Settings, |a| a.settings.as_ref().map(|s| s.pinned_room())).flatten()
 }
 
 /// The number the next installed window gets.
@@ -528,7 +541,13 @@ pub fn ask_quit() -> bool {
 /// non-zero takes that tab into it, otherwise it shows a window no one shows yet
 /// or a new one with a shell.
 pub fn open_new_window(adopt: u32) {
-    open_window_with(adopt, false, String::new());
+    open_window_with(adopt, false, String::new(), None);
+}
+
+/// FR-TAB-15: a window of the last run opens again with its tabs (`window`, its number in
+/// fermad) where it was.
+fn open_window_at(window: u32, frame: Place) {
+    open_window_with(0, false, String::new(), Some((window, frame)));
 }
 
 /// The agent of New Claude Code Tab Here and Cmd+Enter in New Tab in Folder…. The window's
@@ -608,18 +627,18 @@ fn bring_forward(ns: &NSApplication) {
 
 /// FR-WIN-7: a new window whose first tab starts in `cwd` (New Tab in Folder… with Option).
 pub fn open_window_in(cwd: String) {
-    open_window_with(0, false, cwd);
+    open_window_with(0, false, cwd, None);
 }
 
 /// `hidden`: the window takes the tab `adopt` and stays in the background, never shown
 /// until asked (Keep in Background of a tab).
-fn open_window_with(adopt: u32, hidden: bool, cwd: String) {
+fn open_window_with(adopt: u32, hidden: bool, cwd: String, at: Option<(u32, Place)>) {
     timing::mark("window_request");
     dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else { return };
         // A window kept in the background hides with its tabs: Cmd+N brings it back
         // instead of starting another shell next to tabs nobody sees.
-        if adopt == 0 && !hidden && cwd.is_empty() {
+        if adopt == 0 && !hidden && cwd.is_empty() && at.is_none() {
             let shown = APPS.with(|c| {
                 let Ok(mut b) = c.try_borrow_mut() else { return false };
                 let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
@@ -656,6 +675,10 @@ fn open_window_with(adopt: u32, hidden: bool, cwd: String) {
         app.adopt = adopt;
         app.start_hidden = hidden;
         app.start_cwd = cwd;
+        if let Some((window, frame)) = at {
+            app.window_id = window;
+            app.start_frame = Some(frame).filter(Place::is_known);
+        }
         app.cascade_from = cascade;
         app.system_dark = dark;
         install(app);
@@ -1001,6 +1024,28 @@ pub fn window_tabs(wid: usize) -> Vec<super::overview::Item> {
     with_window(wid, |a| a.items()).unwrap_or_default()
 }
 
+/// FR-TAB-16: the items of the menu of tab `session` and the view it opens in; None when the
+/// tab is gone.
+pub fn tab_menu(wid: usize, session: u32) -> Option<(Vec<state::TabItem>, Retained<NSView>)> {
+    with_window(wid, |a| {
+        let items = state::tab_menu(&a.shared.lock().unwrap().tabs, session);
+        let view: Retained<NSView> = Retained::into_super(a.view.clone()?);
+        (!items.is_empty()).then_some((items, view))
+    })
+    .flatten()
+}
+
+/// FR-TAB-16: an item of the menu of tab `session` was chosen.
+pub fn tab_act(wid: usize, session: u32, act: state::TabAct) {
+    use state::TabAct as T;
+    match act {
+        // They open a window or move the tab into one: outside this window's borrow.
+        T::MoveToNewWindow => open_new_window(session),
+        T::KeepInBackground => keep_in_background(wid, session),
+        _ => later_window(wid, move |a| a.tab_act(session, act)),
+    }
+}
+
 /// A new tab in window `wid` (the menu beside "+").
 pub fn new_tab_in(wid: usize) {
     later_window(wid, |a| a.new_tab());
@@ -1134,7 +1179,7 @@ pub fn keep_in_background(wid: usize, session: u32) {
         }
         match hidden {
             Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
-            None => open_window_with(session, true, String::new()),
+            None => open_window_with(session, true, String::new(), None),
         }
     });
 }
@@ -1267,6 +1312,13 @@ pub struct App {
     marked: String,
     hits: Vec<TabHit>,
     hover_tab: Option<u32>,
+    /// FR-TAB-16: the tab whose menu is open.
+    menu_tab: Option<u32>,
+    /// FR-TAB-15: where this window opens (one of the last run), what fermad was told last, and
+    /// a count of changes since, so that only the last one is told.
+    start_frame: Option<Place>,
+    frame_told: Option<Place>,
+    frame_tick: u64,
     /// FR-TAB-13: what goes on in hidden windows, and its chip in the bar.
     bg_counts: (usize, usize, usize, usize),
     /// A connection to fermad is being sought (`reconnect`).
@@ -1451,6 +1503,10 @@ impl App {
             marked: String::new(),
             hits: Vec::new(),
             hover_tab: None,
+            menu_tab: None,
+            start_frame: None,
+            frame_told: None,
+            frame_tick: 0,
             bg_counts: (0, 0, 0, 0),
             reconnecting: false,
             chip: None,
@@ -1652,7 +1708,9 @@ impl App {
         // The first window starts where it was left (NFR-PERF-8): made at another size,
         // it is laid out twice, once more when the autosaved frame is applied below.
         let saved = if self.cascade_from.is_none() { saved_frame(MAIN_FRAME) } else { None };
-        let rect = saved.map_or(NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(960.0, 620.0)), |f| {
+        // FR-TAB-15: a window of the last run, where it was, when that is still on a screen.
+        let place = self.start_frame.take().map(frame_rect).filter(|r| on_screen(*r, mtm));
+        let rect = place.or(saved).map_or(NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(960.0, 620.0)), |f| {
             NSWindow::contentRectForFrameRect_styleMask(f, style, mtm)
         });
         // SAFETY: standard initializer; the window is kept alive by `self` (not released on close).
@@ -1704,6 +1762,11 @@ impl App {
         window.setAcceptsMouseMovedEvents(true);
         window.center();
         match self.cascade_from {
+            _ if place.is_some() => {
+                if let Some(r) = place {
+                    window.setFrame_display(r, false);
+                }
+            }
             // Another window steps down from the one in front instead of covering it.
             Some(p) => {
                 window.cascadeTopLeftFromPoint(p);
@@ -1832,6 +1895,49 @@ impl App {
             self.sent_size = Some(want);
             self.answered_size = Some(mirror);
             self.send(&Msg::Resize { session: active, cols: want.1, rows: want.2 });
+        }
+    }
+
+    // ---- the place of the window (FR-TAB-15) ----
+
+    /// The window goes where it was in the last run, when that is still on a screen.
+    fn place_at(&mut self, f: Place) {
+        let Some(w) = self.window.clone().filter(|_| f.is_known()) else { return };
+        let r = frame_rect(f);
+        if self.window_frame() != Some(f) && on_screen(r, self.mtm) {
+            w.setFrame_display(r, true);
+        }
+    }
+
+    /// Where the window is, in whole points; None in full screen, where it has no place of its
+    /// own, and in the Dock.
+    fn window_frame(&self) -> Option<Place> {
+        let w = self.window.as_ref().filter(|w| !w.isMiniaturized())?;
+        if w.styleMask().contains(NSWindowStyleMask::FullScreen) {
+            return None;
+        }
+        let f = w.frame();
+        let i = |v: f64| v.round() as i32;
+        Some(Place { x: i(f.origin.x), y: i(f.origin.y), w: i(f.size.width), h: i(f.size.height) })
+    }
+
+    /// The window moved or changed its size: fermad is told once it has come to rest, not for
+    /// every step of a drag.
+    pub fn frame_changed(&mut self) {
+        self.frame_tick += 1;
+        let (wid, tick) = (self.wid, self.frame_tick);
+        if let Ok(t) = dispatch2::DispatchTime::try_from(Duration::from_millis(400)) {
+            let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, move |a| a.tell_frame(tick)));
+        }
+    }
+
+    fn tell_frame(&mut self, tick: u64) {
+        if tick != self.frame_tick {
+            return;
+        }
+        if let Some(frame) = self.window_frame().filter(|f| self.frame_told != Some(*f)) {
+            self.frame_told = Some(frame);
+            self.send(&Msg::WindowFrame { frame });
         }
     }
 
@@ -2320,11 +2426,17 @@ impl App {
         // FR-WIN-6: the line of the tab in front, with what fermad now says of it.
         self.place_line();
         // The windows fermad keeps from the last run open again (FR-WIN-4, FR-TAB-9).
+        let places = self.shared.lock().unwrap().places.take();
         if std::mem::take(&mut self.restore) {
-            let unclaimed = self.shared.lock().unwrap().unclaimed;
-            for _ in 0..unclaimed {
-                open_new_window(0);
+            let (own, others) = places.unwrap_or_default();
+            self.place_at(own);
+            for (window, frame) in others {
+                open_window_at(window, frame);
             }
+        }
+        // fermad learns where the window is once it knows the window.
+        if self.frame_told.is_none() && self.window_id != 0 {
+            self.frame_changed();
         }
     }
 
@@ -2732,6 +2844,12 @@ impl App {
             A::ReopenClosedTab => {
                 let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
                 self.send(&Msg::TabReopen { cols, rows });
+            }
+            A::PinTab => {
+                let id = self.active();
+                if let Some(t) = self.tab(id) {
+                    self.set_pinned(id, !t.pinned);
+                }
             }
             A::Find => self.find_open(),
             A::FindNext => self.find_step(true),
@@ -3754,9 +3872,18 @@ impl App {
         self.shared.lock().unwrap().tabs.len()
     }
 
+    /// The tabs of this window in their order.
+    pub fn tab_ids(&self) -> Vec<u32> {
+        self.shared.lock().unwrap().tabs.iter().map(|t| t.id).collect()
+    }
+
     /// The tab `session` of this window as fermad last told it.
     pub fn tab(&self, session: u32) -> Option<draw::Tab> {
         self.shared.lock().unwrap().tabs.iter().find(|t| t.id == session).cloned()
+    }
+
+    pub fn front_is_pinned(&self) -> bool {
+        self.tab(self.active()).is_some_and(|t| t.pinned)
     }
 
     /// FR-TAB-15: pins a tab, or makes it an ordinary one again, and says what that means: the
@@ -3813,6 +3940,8 @@ impl App {
                 pid: t.pid,
                 started_unix: t.started_unix,
                 hidden: !self.window_shown,
+                pinned: t.pinned,
+                asleep: t.asleep,
             })
             .collect()
     }
@@ -3877,9 +4006,10 @@ impl App {
         let s = shared.lock().unwrap();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover).hash(&mut h);
-        (self.drag_tab, self.drag_at.map(|(x, out)| (x.to_bits(), out))).hash(&mut h);
+        (self.drag_tab, self.drag_at.map(|(x, out)| (x.to_bits(), out)), self.menu_tab).hash(&mut h);
         for t in &s.tabs {
             (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, t.muted, &t.last).hash(&mut h);
+            (t.pinned, t.asleep).hash(&mut h);
             t.running.as_ref().map(|r| &r.0).hash(&mut h);
         }
         self.renaming.as_ref().map(|r| (r.id, &r.text, r.selected)).hash(&mut h);
@@ -3895,6 +4025,8 @@ impl App {
             colors.accent,
             colors.flash,
             colors.icon,
+            colors.pin,
+            colors.pin_front,
             colors.pill,
             colors.lift,
         ] {
@@ -3916,8 +4048,25 @@ impl App {
         let chip = self.chip.as_ref().map(|c| chip_runs(c, t));
         let chip_w = chip.as_ref().zip(self.bar.as_ref()).map(|(r, b)| b.chip_width(r));
         let active = s.tabs.iter().position(|x| x.id == s.active).unwrap_or(0);
-        let geo =
-            crate::tabbar::layout(crate::tabbar::Input { width, lights, tabs: s.tabs.len(), active, chip: chip_w });
+        // FR-TAB-15: pinned tabs by their names; one being renamed has room to type in.
+        let pinned: Vec<f64> = s
+            .tabs
+            .iter()
+            .take_while(|t| t.pinned)
+            .map(|t| match &self.renaming {
+                Some(r) if r.id == t.id => crate::tabbar::PIN_MAX,
+                _ => crate::tabbar::pin_width(ferma_render::tabbar::title_width(&bar_title(t))),
+            })
+            .collect();
+        let pin_count = pinned.len();
+        let geo = crate::tabbar::layout(crate::tabbar::Input {
+            width,
+            lights,
+            tabs: s.tabs.len(),
+            pinned,
+            active,
+            chip: chip_w,
+        });
         let px = |v: f64| (v * scale) as f32;
         let close_w = ferma_render::tabbar::TAB_CLOSE_ROOM;
         self.hits = geo
@@ -3952,19 +4101,25 @@ impl App {
                     index: i,
                     active: is_active,
                     flash: self.bell_flash.contains(&tab.id),
-                    hover: self.hover_tab == Some(tab.id),
+                    hover: self.hover_tab == Some(tab.id) || self.menu_tab == Some(tab.id),
+                    pinned: i < pin_count,
                     spec: ferma_render::tabbar::TabSpec {
                         mark,
                         mark_color,
-                        // FR-AG-10: a muted tab says so before its title (a long title is cut at
-                        // its end, the mark stays).
-                        title: if tab.muted { format!("🔕 {}", tab.title) } else { tab.title.clone() },
+                        title: bar_title(tab),
                         title_color: if is_active || tab.activity { t.bar_text } else { t.bar_dim },
                         // Cmd+1…8 go to those tabs, Cmd+9 to the last one.
-                        number: if i < 8 { Some(i + 1) } else { (i + 1 == tab_count).then_some(9) },
+                        number: if i < pin_count {
+                            None
+                        } else if i < 8 {
+                            Some(i + 1)
+                        } else {
+                            (i + 1 == tab_count).then_some(9)
+                        },
                         number_color: dim_number,
                         strong: is_active,
-                        close_room: is_active,
+                        close_room: is_active || i < pin_count,
+                        pinned: i < pin_count,
                         edit,
                         width: 0.0,
                         height: crate::tabbar::BAR,
@@ -4061,7 +4216,12 @@ impl App {
             .iter()
             .find(|t| self.hits.iter().any(|h| h.id == id && h.index == t.0))
             .map_or(crate::tabbar::TAB_MIN, |t| t.1.1 - t.1.0);
-        let (lo, hi) = match (self.bar_geo.tabs.first(), self.bar_geo.tabs.last()) {
+        // FR-TAB-15: a pinned tab moves among the pinned ones, another among the others.
+        let pins = self.shared.lock().unwrap().tabs.iter().take_while(|t| t.pinned).count();
+        let mine = self.tab(id).is_some_and(|t| t.pinned);
+        let part: Vec<(usize, crate::tabbar::Span)> =
+            self.bar_geo.tabs.iter().copied().filter(|t| (t.0 < pins) == mine).collect();
+        let (lo, hi) = match (part.first(), part.last()) {
             (Some(a), Some(b)) => (a.1.0, (b.1.1 - width).max(a.1.0)),
             _ => (0.0, 0.0),
         };
@@ -4074,12 +4234,10 @@ impl App {
             // Its place: as many shown tabs before it as have their middle left of its middle. Held
             // at an end its middle meets that of the tab there: it goes past it (first or last).
             let mid = left + width / 2.0;
-            let first = self.bar_geo.tabs.first().map_or(0, |t| t.0);
+            let first = part.first().map_or(0, |t| t.0);
             let now = self.shared.lock().unwrap().tabs.iter().position(|t| t.id == id).map(|i| i as u32);
             let here = now.unwrap_or(0) as usize;
-            let before = self
-                .bar_geo
-                .tabs
+            let before = part
                 .iter()
                 .filter(|t| self.hits.iter().any(|h| h.index == t.0 && h.id != id))
                 .filter(|t| {
@@ -4309,11 +4467,13 @@ impl App {
         tabs.into_iter()
             .map(|t| crate::palette::TabItem {
                 session: t.session,
+                status: t.word().to_string(),
                 title: t.title,
                 folder: super::overview::folder(&t.cwd),
-                status: super::overview::status_word(t.status).to_string(),
                 waiting: t.status == Status::Waiting,
-                age: (t.started_unix > 0).then(|| now.saturating_sub(t.started_unix)),
+                // One asleep does not run: no age.
+                age: (t.started_unix > 0 && !t.asleep).then(|| now.saturating_sub(t.started_unix)),
+                pinned: t.pinned,
                 usage: None,
                 background: t.hidden,
                 cwd: t.cwd,
@@ -4628,14 +4788,15 @@ impl App {
         }
         let Some(layer) = self.layer.clone() else { return };
         let others = self.tab_count().saturating_sub(1);
-        let (folder, title, muted, ended) = {
+        let (folder, title, muted, ended, pinned) = {
             let s = self.shared.lock().unwrap();
             let t = s.tabs.iter().find(|t| t.id == s.active);
             (
                 t.map(|t| t.cwd.clone()).unwrap_or_default(),
                 t.map(|t| t.title.clone()).unwrap_or_default(),
                 t.is_some_and(|t| t.muted),
-                t.is_some_and(|t| t.status == Status::Exited),
+                t.is_some_and(|t| t.status == Status::Exited || t.asleep),
+                t.is_some_and(|t| t.pinned),
             )
         };
         let editor = crate::links::editor_name(&self.config.editor);
@@ -4644,6 +4805,7 @@ impl App {
             folder: if folder.is_empty() { String::new() } else { super::overview::folder(&folder) },
             title,
             muted,
+            pinned,
             ended,
             others,
             editor,
@@ -4953,14 +5115,7 @@ impl App {
                 argv.push_str(&agent_program());
                 self.send(&Msg::TabNewWith { cols, rows, cwd: "", argv: argv.as_list() });
             }
-            Act::RenameTab => {
-                let id = self.active();
-                let title = self.shared.lock().unwrap().tabs.iter().find(|t| t.id == id).map(|t| t.title.clone());
-                if id != 0 {
-                    self.renaming = Some(state::NameEdit::new(id, title.unwrap_or_default()));
-                    self.bar_sync();
-                }
-            }
+            Act::RenameTab => self.rename_tab(self.active()),
             Act::InstallHooks => self.hooks_install(false),
             Act::CheckUpdates => super::update::check_now(),
             Act::MuteTab => {
@@ -5492,7 +5647,12 @@ impl App {
     /// The look at the path is off the main thread: a folder on a network disk that stopped
     /// answering would otherwise stop the window.
     pub fn show_line_folder(&mut self) {
-        let Some(dir) = self.line_folder() else { return };
+        if let Some(dir) = self.line_folder() {
+            self.show_folder(dir);
+        }
+    }
+
+    fn show_folder(&mut self, dir: String) {
         let wid = self.wid;
         let _ = std::thread::Builder::new().name("ferma-folder".into()).spawn(move || {
             // A program may name the folder (OSC 7), /net/<host> too, or a path that leads
@@ -5640,6 +5800,43 @@ impl App {
         }
     }
 
+    // ---- the menu of a tab (FR-TAB-16) ----
+
+    /// The tab whose menu is open is lit.
+    pub fn menu_open(&mut self, session: Option<u32>) {
+        self.menu_tab = session;
+        self.bar_sync();
+    }
+
+    fn tab_act(&mut self, session: u32, act: state::TabAct) {
+        use state::TabAct as T;
+        let Some(tab) = self.tab(session) else { return };
+        let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+        match act {
+            T::Pin => self.set_pinned(session, !tab.pinned),
+            T::Rename => self.rename_tab(session),
+            T::Mute => self.send(&Msg::SetMuted { session, muted: !tab.muted }),
+            T::Restart => self.send(&Msg::TabRestart { session, cols, rows }),
+            T::SaveHistory => self.save_history(session),
+            T::ShowFolder => self.show_folder(tab.cwd),
+            T::CopyFolder => set_clipboard(&tab.cwd),
+            T::CloseOthers => {
+                let none = ferma_proto::ListBuf::default();
+                self.send(&Msg::CloseOthers { session, force: false, asked: none.as_list() });
+            }
+            T::Close => self.send(&Msg::TabClose { session, force: false }),
+            T::MoveToNewWindow | T::KeepInBackground => {}
+        }
+    }
+
+    /// FR-TAB-6: the name of a tab typed in its place in the bar.
+    fn rename_tab(&mut self, id: u32) {
+        if let Some(title) = self.tab(id).map(|t| t.title) {
+            self.renaming = Some(state::NameEdit::new(id, title));
+            self.bar_sync();
+        }
+    }
+
     // ---- mouse ----
 
     fn point_px(&self, e: &NSEvent) -> (f32, f32) {
@@ -5766,7 +5963,9 @@ impl App {
             if self.clear_link() {
                 self.redraw(false);
             }
-            self.tab_bar_mouse(x, kind, e.clickCount());
+            // Control+click is a right click, as everywhere in macOS (FR-TAB-16).
+            let control = kind == MouseKind::Down && flags.contains(NSEventModifierFlags::Control);
+            self.tab_bar_mouse(x, if control { MouseKind::RightDown } else { kind }, e.clickCount());
             if kind == MouseKind::Down {
                 self.first_click = false;
             }
@@ -6071,6 +6270,8 @@ impl App {
         // the next one slid under it closes with the next click, as in Safari. A window in the
         // back hears no moves: there a tab in the back shows no close button, and a click on its
         // number opens it.
+        // A pin shows always, and obeys the same: the first click into a window in the back never
+        // unpins.
         let shown = id.is_some_and(|id| {
             (id == self.active() || self.hover_tab == Some(id) || (self.focused && !self.first_click))
                 && self.renaming.as_ref().is_none_or(|r| r.id != id)
@@ -6113,17 +6314,19 @@ impl App {
                 Part::Plus => self.new_tab(),
                 Part::Close(i) => {
                     if let Some(id) = tab_id(self, i) {
-                        self.send(&Msg::TabClose { session: id, force: false });
+                        // FR-TAB-15: where others have the close button a pinned tab has its pin.
+                        if self.tab(id).is_some_and(|t| t.pinned) {
+                            self.set_pinned(id, false);
+                        } else {
+                            self.send(&Msg::TabClose { session: id, force: false });
+                        }
                     }
                 }
                 Part::Tab(i) => {
                     let Some(id) = tab_id(self, i) else { return };
                     if clicks == 2 {
                         // FR-TAB-6: rename in place; Enter keeps, Esc cancels, empty resets.
-                        let title =
-                            self.shared.lock().unwrap().tabs.iter().find(|t| t.id == id).map(|t| t.title.clone());
-                        self.renaming = Some(state::NameEdit::new(id, title.unwrap_or_default()));
-                        self.bar_sync();
+                        self.rename_tab(id);
                         return;
                     }
                     self.drag_tab = Some(id);
@@ -6142,6 +6345,17 @@ impl App {
                 }
                 Part::Empty => self.drag_window = true,
             },
+            // FR-TAB-16: after this event, as the other menus of the bar.
+            MouseKind::RightDown => {
+                if let Part::Tab(i) | Part::Close(i) = part
+                    && let Some(id) = tab_id(self, i)
+                {
+                    let s = f64::from(self.scale());
+                    let at = self.pointer.map_or((0.0, 0.0), |p| (f64::from(p.0) / s, f64::from(p.1) / s));
+                    dispatch2::DispatchQueue::main()
+                        .exec_async(move || super::overview::pop_tab_menu(wid, id, NSPoint::new(at.0, at.1)));
+                }
+            }
             MouseKind::Up => self.drag_tab = None,
             _ => {}
         }
@@ -6617,6 +6831,22 @@ fn first_time(key: &'static str, test: &str) -> bool {
     }
 }
 
+fn frame_rect(f: Place) -> NSRect {
+    let v = |x: i32| f64::from(x);
+    NSRect::new(NSPoint::new(v(f.x), v(f.y)), NSSize::new(v(f.w), v(f.h)))
+}
+
+/// Enough of `r` is on a screen to see the window and take hold of its title bar: the screen it
+/// was on may be gone.
+fn on_screen(r: NSRect, mtm: MainThreadMarker) -> bool {
+    let top = r.origin.y + r.size.height;
+    objc2_app_kit::NSScreen::screens(mtm).iter().any(|s| {
+        let v = s.visibleFrame();
+        let width = (r.origin.x + r.size.width).min(v.origin.x + v.size.width) - r.origin.x.max(v.origin.x);
+        width >= 120.0 && top <= v.origin.y + v.size.height + 1.0 && top - 40.0 >= v.origin.y
+    })
+}
+
 /// The autosave name of the first window's frame.
 const MAIN_FRAME: &str = "FermaMain";
 
@@ -6649,6 +6879,12 @@ impl Drop for App {
     }
 }
 
+/// A tab's title in the bar. FR-AG-10: a muted tab says so before it (a long title is cut at
+/// its end, the mark stays).
+fn bar_title(t: &draw::Tab) -> String {
+    if t.muted { format!("🔕 {}", t.title) } else { t.title.clone() }
+}
+
 /// ADR-0020: the bar's colours from the theme: its ground, the tab in front in the terminal's
 /// ground, a hover a step toward the text, the accent the theme's colour of progress.
 fn bar_colors(t: &Theme) -> super::tabbar::Colors {
@@ -6656,12 +6892,14 @@ fn bar_colors(t: &Theme) -> super::tabbar::Colors {
     super::tabbar::Colors {
         bar: t.bar,
         active: t.background,
-        hover: mix(t.bar_text, t.bar, 0.07),
+        hover: crate::theme::bar_hover(t),
         separator: mix(t.bar_text, t.bar, 0.10),
         rule: t.rule,
         accent: t.notice_kinds[Kind::Progress as usize],
         flash: mix(t.notice_kinds[Kind::Warning as usize], t.bar, 0.3),
         icon: t.bar_dim,
+        pin: t.pin,
+        pin_front: t.bar_text,
         pill: mix(t.bar_text, t.bar, 0.08),
         lift: t.tab_lift,
     }

@@ -65,6 +65,23 @@ struct Scenario {
 }
 
 const SCENARIOS: &[Scenario] = &[
+    Scenario { name: "the_menu_of_a_tab_acts_on_that_tab", config: "", steps: the_menu_of_a_tab_acts_on_that_tab },
+    Scenario { name: "a_pinned_tab_has_a_pin_and_asks", config: "", steps: a_pinned_tab_has_a_pin_and_asks },
+    Scenario {
+        name: "pinned_tabs_are_dragged_among_themselves",
+        config: "",
+        steps: pinned_tabs_are_dragged_among_themselves,
+    },
+    Scenario {
+        name: "pinned_tabs_come_back_asleep_after_a_quit",
+        config: "",
+        steps: pinned_tabs_come_back_asleep_after_a_quit,
+    },
+    Scenario {
+        name: "a_pinned_tab_near_its_limit_says_so",
+        config: "history.cold_mb = 1\n",
+        steps: a_pinned_tab_near_its_limit_says_so,
+    },
     Scenario {
         name: "coming_to_the_front_reads_the_file_then_checks_once",
         config: "",
@@ -571,6 +588,300 @@ fn tabs_open_switch_and_close() -> Vec<Step> {
         until("around to the last", || active() == tabs()[2]),
         act("Cmd+W on an idle shell", || press("cmd+w")),
         until("the tab is gone without a question", || tabs() == [1, 2] && !modal_open()),
+    ]
+}
+
+/// The first shown window.
+fn front() -> app::Seen {
+    shown().into_iter().next().unwrap()
+}
+
+fn pinned() -> Vec<u32> {
+    shown().first().map(|w| w.pinned.clone()).unwrap_or_default()
+}
+
+/// A press of the right button on tab number `i`, as AppKit delivers it.
+fn right_click_tab(i: usize) {
+    let (mid, _) = tab_px(i);
+    let none = objc2_app_kit::NSEventModifierFlags::empty();
+    let right = objc2_app_kit::NSEventType::RightMouseDown;
+    ferma_app::platform::testing::mouse(wid(), mid.0, mid.1, right, 1, none);
+}
+
+/// The item `title` of the menu that would have opened, chosen as a click does.
+fn choose_item(title: &str) {
+    use ferma_app::platform::overview;
+    let at = overview::last_menu().iter().position(|t| t == title).unwrap_or_else(|| {
+        panic!("no {title:?} in {:?}", overview::last_menu());
+    });
+    overview::choose(at as isize);
+}
+
+fn three_tabs() -> Vec<Step> {
+    vec![
+        until("the shell", prompt),
+        act("two more tabs, the first in front", || {
+            press("cmd+t");
+            press("cmd+t");
+            press("cmd+1");
+        }),
+        until("three, drawn, the first in front", || {
+            tabs().len() == 3 && front().bar_drawn == 3 && active() == tabs()[0]
+        }),
+    ]
+}
+
+fn the_menu_of_a_tab_acts_on_that_tab() -> Vec<Step> {
+    // FR-TAB-16: a right click and Ctrl+click; it acts on the tab clicked and leaves the one in
+    // front there. FR-TAB-15: pinned, the tab goes first, as wide as its name.
+    use ferma_app::platform::overview;
+    thread_local! {
+        static T: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+        static FRAMES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+    fn t(i: usize) -> u32 {
+        T.with(|t| t.borrow()[i])
+    }
+    let mut steps = three_tabs();
+    steps.extend(vec![
+        pause(700),
+        act("a right click on the third", || {
+            T.with(|t| *t.borrow_mut() = tabs());
+            FRAMES.set(front().frames);
+            overview::forget_menu();
+            right_click_tab(2);
+        }),
+        until("its menu", || {
+            overview::last_menu()
+                == [
+                    "Pin Tab",
+                    "Rename…",
+                    "Mute Tab",
+                    "",
+                    "Save History to File…",
+                    "Show Folder in Finder",
+                    "Copy Folder Path",
+                    "",
+                    "Move Tab to New Window",
+                    "Keep Tab in Background",
+                    "",
+                    "Close Other Tabs",
+                    "Close Tab",
+                ]
+        }),
+        check("the first is still in front", || active() == t(0)),
+        act("Pin Tab", || choose_item("Pin Tab")),
+        until("it is first, with a pin, the one in front stays in front", || {
+            tabs() == [t(2), t(0), t(1)]
+                && pinned() == [t(2)]
+                && active() == t(0)
+                && front().pins.first() == Some(&(t(2), Some(true)))
+        }),
+        check("as wide as its name, a gap after it", || {
+            let w = front();
+            let width = |i: usize| w.bar[i].2 - w.bar[i].1;
+            width(0) < width(1) && w.bar[1].1 - w.bar[0].2 > 4.0 && (w.bar[2].1 - w.bar[1].2).abs() < 0.5
+        }),
+        pause(600),
+        check("no frame of the terminal was drawn for it", || front().frames == FRAMES.get()),
+        act("Ctrl+click on the second of the others", || {
+            overview::forget_menu();
+            let (mid, _) = tab_px(2);
+            let ctrl = objc2_app_kit::NSEventModifierFlags::Control;
+            let down = objc2_app_kit::NSEventType::LeftMouseDown;
+            ferma_app::platform::testing::mouse(wid(), mid.0, mid.1, down, 1, ctrl);
+        }),
+        until("the same menu", || overview::last_menu().first().is_some_and(|t| t == "Pin Tab")),
+        check("a Ctrl+click does not switch either", || active() == t(0)),
+        act("Mute Tab", || choose_item("Mute Tab")),
+        until("that one is muted", || front().bar_titles.get(2).is_some_and(|t| t.starts_with("🔕 "))),
+        act("the menu of the pinned one", || {
+            overview::forget_menu();
+            right_click_tab(0);
+        }),
+        until("it offers to unpin", || overview::last_menu().first().is_some_and(|t| t == "Unpin Tab")),
+        act("Rename…", || choose_item("Rename…")),
+        until("its name is typed in its place, with room for it", || {
+            let w = front();
+            w.renaming == Some(t(2)) && w.bar[0].2 - w.bar[0].1 > w.bar_h * 4.0
+        }),
+        act("a name", || type_text("logs\n")),
+        until("it is named", || front().bar_titles.first().is_some_and(|t| t == "logs") && active() == t(0)),
+        act("Close Other Tabs of the last one", || {
+            overview::forget_menu();
+            right_click_tab(2);
+        }),
+        until("its menu", || !overview::last_menu().is_empty()),
+        act("chosen", || choose_item("Close Other Tabs")),
+        until("the pinned one stays, the last came in front", || tabs() == [t(2), t(1)] && active() == t(1)),
+    ]);
+    steps
+}
+
+fn a_pinned_tab_has_a_pin_and_asks() -> Vec<Step> {
+    // FR-TAB-15: ⌃⌘P and the Shell menu pin; a click on the pin unpins, with a way back; Cmd+W
+    // asks, because the history goes with the tab.
+    fn pin_px() -> (f32, f32) {
+        tab_px(0).1
+    }
+    vec![
+        until("the shell", prompt),
+        act("a second tab, then the first again", || {
+            press("cmd+t");
+            press("cmd+1");
+        }),
+        until("two tabs", || tabs().len() == 2 && active() == tabs()[0]),
+        check("the Shell menu has it", || menu_items("Shell").contains(&"Pin Tab".to_string())),
+        act("⌃⌘P", || press("cmd+ctrl+p")),
+        until("pinned", || pinned() == [tabs()[0]] && front().pins[0].1 == Some(true)),
+        until("told once what it means", || {
+            front().banner.is_some_and(|b| b.contains("is pinned") && b.contains("comes back with its history"))
+        }),
+        act("Cmd+W", || press("cmd+w")),
+        until("the question", modal_open),
+        act("Cancel", || answer_modal_button(1)),
+        until("no question", || !modal_open()),
+        pause(400),
+        check("the tab stays", || tabs().len() == 2 && pinned().len() == 1),
+        act("a click on the pin", || {
+            let p = pin_px();
+            hover(wid(), p.0, p.1);
+            click(wid(), p.0, p.1, 1);
+        }),
+        until("unpinned, nothing closed", || pinned().is_empty() && tabs().len() == 2),
+        until("told, with a way back", || {
+            front().banner.is_some_and(|b| b.contains("is unpinned")) && buttons() == ["Pin Again"]
+        }),
+        act("Pin Again", || {
+            let (_, x, y) = front().banner_buttons[0].clone();
+            click(wid(), x, y, 1);
+        }),
+        until("pinned again", || pinned().len() == 1),
+        act("Cmd+W, and yes", || press("cmd+w")),
+        until("the question", modal_open),
+        act("Close and Delete History", || answer_modal_button(0)),
+        until("the tab is gone", || tabs().len() == 1 && pinned().is_empty()),
+        act("Shell → Pin Tab", || choose_menu("Shell", "Pin Tab")),
+        until("pinned from the menu", || pinned().len() == 1),
+    ]
+}
+
+fn pinned_tabs_are_dragged_among_themselves() -> Vec<Step> {
+    // FR-TAB-15: the order inside a part changes by a drag, its border is not crossed.
+    use objc2_app_kit::{NSEventModifierFlags as F, NSEventType as T};
+    fn at(x: f32, kind: T) {
+        ferma_app::platform::testing::mouse(wid(), x, front().bar_h / 2.0, kind, 1, F::empty());
+    }
+    fn mid(i: usize) -> f32 {
+        let (_, x0, x1, _) = front().bar[i];
+        (x0 + x1) / 2.0
+    }
+    thread_local! {
+        static T0: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn t(i: usize) -> u32 {
+        T0.with(|t| t.borrow()[i])
+    }
+    let mut steps = three_tabs();
+    steps.extend(vec![
+        act("a fourth, two of them pinned", || {
+            press("cmd+t");
+            app::later(|a| {
+                let ids = a.tab_ids();
+                a.set_pinned(ids[0], true);
+                a.set_pinned(ids[1], true);
+            });
+        }),
+        until("two and two", || pinned().len() == 2 && tabs().len() == 4 && front().bar.len() == 4),
+        pause(400),
+        act("the first dragged over the last", || {
+            T0.with(|t| *t.borrow_mut() = tabs());
+            at(mid(0), T::LeftMouseDown);
+            at(mid(0) + 30.0, T::LeftMouseDragged);
+            at(mid(3), T::LeftMouseDragged);
+        }),
+        until("it stops at the end of its part", || tabs() == [t(1), t(0), t(2), t(3)]),
+        check("and is not carried over the border under the pointer", || {
+            let w = front();
+            // The gap before the first of the others ends the part.
+            w.dragged.is_some_and(|(f, lifted)| lifted && f.0 + f.2 <= w.bar[2].1)
+        }),
+        act("let go", || at(mid(3), T::LeftMouseUp)),
+        until("settled, still pinned", || front().dragged.is_none() && pinned() == [t(1), t(0)]),
+        pause(400),
+        act("the last dragged to the start of the window", || {
+            at(mid(3), T::LeftMouseDown);
+            at(mid(3) - 30.0, T::LeftMouseDragged);
+            at(mid(0), T::LeftMouseDragged);
+        }),
+        until("it stops at the start of the others", || tabs() == [t(1), t(0), t(3), t(2)]),
+        check("not carried over the border either", || {
+            let w = front();
+            w.dragged.is_some_and(|(f, lifted)| lifted && f.0 >= w.bar[1].2)
+        }),
+        act("let go", || at(mid(0), T::LeftMouseUp)),
+        until("settled, not pinned", || front().dragged.is_none() && pinned() == [t(1), t(0)]),
+    ]);
+    steps
+}
+
+fn pinned_tabs_come_back_asleep_after_a_quit() -> Vec<Step> {
+    // FR-TAB-15, FR-SES-12, the main way through: pinned, Cmd+Q, Ferma opened again.
+    thread_local! {
+        static OLD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let mut steps = three_tabs();
+    steps.extend(vec![
+        act("two pinned, text in the one in front", || {
+            app::later(|a| {
+                let ids = a.tab_ids();
+                a.set_pinned(ids[0], true);
+                a.set_pinned(ids[1], true);
+            });
+            type_text("echo kept-$((40+2))\n");
+        }),
+        until("printed", || row_of("kept-42").is_some() && pinned().len() == 2),
+        pause(500),
+        act("Cmd+Q", quit),
+        until("no question: Ferma quits", || app::quitting() && !modal_open()),
+        act("opened again", || {
+            OLD.set(shown().len());
+            app::open_new_window(0);
+        }),
+        until("the pinned tabs, the other one not", || {
+            shown().last().is_some_and(|w| shown().len() > OLD.get() && w.tabs.len() == 2 && w.pinned == w.tabs)
+        }),
+        until("what was on the screen, a new shell under it", || {
+            let w = shown().pop().unwrap();
+            let row = |t: &str| w.screen.iter().position(|r| r.contains(t));
+            matches!((row("kept-42"), row("new shell")), (Some(a), Some(b)) if a < b)
+        }),
+        until("only the one in front woke", || {
+            let w = shown().pop().unwrap();
+            w.asleep == [w.tabs[1]] && w.tab_marks.get(1) == Some(&"◌") && w.active == w.tabs[0]
+        }),
+    ]);
+    steps
+}
+
+fn a_pinned_tab_near_its_limit_says_so() -> Vec<Step> {
+    // FR-HIS-9: a card, once, with a way to the settings and to a file.
+    vec![
+        until("the shell", prompt),
+        act("pinned", || app::later(|a| a.perform(ferma_config::KeyAction::PinTab))),
+        until("it is", || pinned().len() == 1),
+        act("more than its megabyte", || type_text("head -c 1500000 /dev/urandom | base64; echo all-$((1+1))\n")),
+        until("the card", || front().banner.is_some_and(|b| b.contains("History of “") && b.contains("full"))),
+        check("its buttons", || buttons() == ["History Settings…", "Save to File…"]),
+        until("all printed", || row_of("all-2").is_some()),
+        act("History Settings…", || {
+            let (_, x, y) = front().banner_buttons[0].clone();
+            click(wid(), x, y, 1);
+        }),
+        until("the settings, with the room it takes", || {
+            front().settings_open && app::pinned_room().is_some_and(|r| r.starts_with("1 tab, "))
+        }),
+        check("the card went", || front().banner.is_none()),
     ]
 }
 
@@ -4983,6 +5294,7 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
         .env("FERMA_TEST_SAVE_DIR", &dir)
         // FR-WIN-9: the card of the first start only where a scenario is about it.
         .envs((s.name == "the_first_start_says_where_things_are").then_some(("FERMA_TEST_WELCOME", "1")))
+        .envs((s.name == "a_pinned_tab_has_a_pin_and_asks").then_some(("FERMA_TEST_FIRST_PIN", "1")))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
