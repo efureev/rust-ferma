@@ -290,7 +290,7 @@ fn a_small_cold_budget_keeps_rows_in_range_readable() {
 }
 
 /// A worker that stops after its first write until the returned guard is dropped.
-fn held_worker() -> (Worker, std::sync::MutexGuard<'static, ()>) {
+pub(super) fn held_worker() -> (Worker, std::sync::MutexGuard<'static, ()>) {
     let gate: &'static Mutex<()> = Box::leak(Box::new(Mutex::new(())));
     let guard = gate.lock().unwrap();
     let worker = Worker::start(Box::new(move || drop(gate.lock())));

@@ -68,6 +68,10 @@ impl Tab {
         Tab { t, h, w, owner }
     }
 
+    fn open(owner: u64, dir: &Path, state: &(Vec<u8>, Vec<u8>)) -> Tab {
+        Tab::load(owner, dir, state, budgets())
+    }
+
     /// Every row the history and the hot rows hold, oldest first.
     fn rows(&mut self) -> Vec<String> {
         let (first, end) = self.h.range();
@@ -322,6 +326,15 @@ fn clearing_takes_the_files_and_the_saved_state_away() {
     assert!(!dir.join(SCREEN_FILE).exists() || done.iter().any(|d| d.serial == 8), "{done:?}");
     tab.idle();
     assert!(!dir.join(SCREEN_FILE).exists());
+    // Closed: the folder too, also one cleared a moment ago.
+    tab.feed(21_000..22_000);
+    tab.h.clear();
+    tab.h.forget();
+    while !tab.w.idle() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!dir.exists());
+    assert!(std::fs::read_dir(dir.parent().unwrap()).unwrap().next().is_none(), "nor under another name");
 }
 
 #[test]
@@ -483,4 +496,179 @@ fn without_a_state_the_rows_on_disk_come_back() {
 
 fn bytes_of(dir: &Path) -> u64 {
     files(dir, "").iter().map(|f| std::fs::metadata(dir.join(f)).unwrap().len()).sum()
+}
+
+#[test]
+fn a_hand_over_gives_the_history_thread_nothing_more_to_write() {
+    // Review: the blocks that waited in memory were queued while the state was made, and the
+    // next fermad wrote them once more: rows twice in the segment.
+    let dir = temp_dir("handover").join("p");
+    let (w, guard) = super::tests::held_worker();
+    let mut h = History::new(1, temp_dir("unused"), budgets(), Some(w.clone()));
+    h.keep(dir.clone());
+    let mut tab = Tab { t: Terminal::new(40, 4, config()), h, w, owner: 1 };
+    // The thread is busy with something else: the queue fills and the rest waits in memory.
+    for i in 0..300_000 {
+        tab.t.advance(format!("line {i:06}\r\n").as_bytes(), &mut tab.h);
+    }
+    drop(guard);
+    while !tab.w.idle() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    tab.h.take_results();
+    let waiting = tab.h.warm_only_bytes();
+    assert!(waiting > 0, "blocks wait for room");
+    let state = (tab.t.snapshot(), tab.h.hand_over());
+    assert!(tab.w.idle() && tab.h.pending_writes() == 0 && tab.h.warm_only_bytes() == waiting);
+    // The same files, the next fermad.
+    let w = Worker::start(Box::new(|| {}));
+    let mut h = History::take_over(2, dir.clone(), budgets(), Some(w.clone()), &state.1).unwrap();
+    h.still_kept();
+    let t = Terminal::restore(config(), &state.0, &mut h).unwrap();
+    let mut next = Tab { t, h, w, owner: 2 };
+    next.feed(300_000..330_000);
+    let saved = next.state();
+    next.idle();
+    let mut back = Tab::open(3, &dir, &saved);
+    expect_lines(&back.rows(), 0..330_000);
+    assert!(back.rows().len() > 329_000);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_block_written_twice_costs_nothing_after_it() {
+    // An exec can cut the history thread off after a write nobody heard of: the next fermad
+    // writes that block again.
+    for index in [true, false] {
+        let dir = temp_dir("twice").join("p");
+        let mut tab = Tab::new(1, &temp_dir("unused"));
+        tab.h.keep(dir.clone());
+        tab.feed(0..20_000);
+        tab.idle();
+        let last = *tab.h.cold.back().unwrap();
+        let (fz, ix) = (dir.join(&files(&dir, ".fz")[0]), dir.join(&files(&dir, ".ix")[0]));
+        let mut bytes = std::fs::read(&fz).unwrap();
+        let at = bytes.len() as u64;
+        let copy = bytes[last.offset as usize..].to_vec();
+        bytes.extend_from_slice(&copy);
+        std::fs::write(&fz, bytes).unwrap();
+        let mut list = std::fs::read(&ix).unwrap();
+        list.extend_from_slice(&crate::keep::entry(&Cold { offset: at, ..last }));
+        std::fs::write(&ix, list).unwrap();
+        drop(tab);
+        // The tab goes on after it, in the same segment.
+        let w = Worker::start(Box::new(|| {}));
+        let mut h = History::recover(2, dir.clone(), budgets(), Some(w.clone()));
+        let mut t = Terminal::new(40, 4, config());
+        let from = h.range().1;
+        t.start_rows_at(from);
+        let mut tab =
+            Tab { t, h: std::mem::replace(&mut h, History::new(9, temp_dir("x"), budgets(), None)), w, owner: 2 };
+        tab.feed(from as usize..from as usize + 20_000);
+        let saved = tab.state();
+        tab.idle();
+        drop(tab);
+        if !index {
+            std::fs::remove_file(&ix).unwrap();
+        }
+        let mut back = Tab::open(3, &dir, &saved);
+        let rows = back.rows();
+        assert!(rows.len() > from as usize + 19_000, "index {index}: {}", rows.len());
+        expect_lines(&rows, 0..from as usize + 20_000);
+        let once = |h: &History| h.cold.iter().zip(h.cold.iter().skip(1)).all(|(a, b)| a.first < b.first);
+        assert!(once(&back.h), "index {index}: a block counts twice");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_save_has_room_in_the_queue_during_a_flood() {
+    // Review, NFR-PERF-15: blocks filled the queue, and the state was made again and again.
+    let dir = temp_dir("room").join("p");
+    let (w, guard) = super::tests::held_worker();
+    let mut h = History::new(1, temp_dir("unused"), budgets(), Some(w.clone()));
+    h.keep(dir.clone());
+    let mut tab = Tab { t: Terminal::new(40, 4, config()), h, w, owner: 1 };
+    // The disk is slow: the queue is as full as the blocks make it.
+    for i in 0..300_000 {
+        tab.t.advance(format!("line {i:06}\r\n").as_bytes(), &mut tab.h);
+    }
+    assert!(tab.h.warm_only_bytes() > 0, "blocks wait for room");
+    assert!(tab.w.has_room());
+    assert!(tab.w.save(tab.h.ticket(1), &dir, b"state".to_vec()).is_ok());
+    assert!(tab.w.put(2, &dir.join("list"), b"list".to_vec()));
+    drop(guard);
+    tab.idle();
+    expect_lines(&tab.rows(), 0..300_000);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_failed_save_gives_its_state_back() {
+    let (parent, place) = locked_place("gives-back");
+    let w = Worker::start(Box::new(|| {}));
+    let h = History::new(5, place.clone(), budgets(), Some(w.clone()));
+    assert!(w.save(h.ticket(1), &place, b"the only copy".to_vec()).is_ok());
+    while !w.idle() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let r = w.results();
+    assert!(matches!(r[0].outcome, Outcome::Failed { .. }));
+    assert_eq!(r[0].state.as_deref(), Some(&b"the only copy"[..]));
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_dir_all(parent);
+}
+
+#[test]
+fn the_disk_turned_off_and_on_leaves_no_hole() {
+    // FR-HIS-4 on a pinned tab.
+    let dir = temp_dir("off").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    tab.idle();
+    let size = bytes_of(&dir);
+    tab.h.set_disk(false);
+    tab.feed(20_000..40_000);
+    tab.idle();
+    assert_eq!(bytes_of(&dir), size, "nothing more is written");
+    expect_lines(&tab.rows(), 0..40_000);
+    // On again within the memory budget: all of it goes on.
+    tab.h.set_disk(true);
+    tab.feed(40_000..60_000);
+    tab.idle();
+    expect_lines(&tab.rows(), 0..60_000);
+    // Off for longer than memory holds: the rows before the gap go, no "unavailable" ones stay.
+    tab.h.set_disk(false);
+    tab.feed(60_000..400_000);
+    tab.h.set_disk(true);
+    tab.feed(400_000..420_000);
+    let saved = tab.state();
+    tab.idle();
+    drop(tab);
+    let mut back = Tab::open(2, &dir, &saved);
+    let rows = back.rows();
+    assert!(!rows.iter().any(|r| r.contains("unavailable")), "a hole");
+    let n: Vec<u32> = rows.iter().filter_map(|r| r.strip_prefix("line ")?.parse().ok()).collect();
+    assert!(n.windows(2).all(|p| p[1] == p[0] + 1) && *n.last().unwrap() > 419_000);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn after_a_panic_the_whole_blocks_stay() {
+    // ADR-0007: what was being filled may be half a row; the rest is whole.
+    let dir = temp_dir("panic").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    tab.idle();
+    let end = tab.h.keep_whole();
+    assert!(end > 15_000 && tab.h.range() == (0, end), "{end} {:?}", tab.h.range());
+    tab.t = Terminal::new(40, 4, config());
+    tab.t.start_rows_at(end);
+    tab.feed(50_000..70_000);
+    let rows = tab.rows();
+    assert_eq!(rows[end as usize - 1], format!("line {:06}", end - 1));
+    assert_eq!(rows[end as usize], "line 050000", "the next row follows at once");
+    std::fs::remove_dir_all(dir).unwrap();
 }

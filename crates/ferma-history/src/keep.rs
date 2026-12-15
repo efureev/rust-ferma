@@ -76,6 +76,8 @@ pub struct SaveDone {
     pub owner: u64,
     pub serial: u64,
     pub outcome: Outcome,
+    /// The state that could not be written, for another try.
+    pub state: Option<Vec<u8>>,
 }
 
 impl Worker {
@@ -97,6 +99,11 @@ impl Worker {
         if self.tx.send(job).is_ok() {
             self.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         }
+    }
+
+    /// `save` and `put` would be taken now. When not, the thread wakes the loop once they are.
+    pub fn has_room(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::Acquire) < crate::QUEUE
     }
 
     /// The state of a pinned tab into its folder: compressed and written on the history
@@ -133,14 +140,28 @@ impl History {
     pub fn keep(&mut self, dir: PathBuf) {
         self.kept = true;
         self.relocate(dir, true);
+        self.claim_folder();
         self.enforce();
     }
 
     /// Unpinned: an ordinary history again, its files in `dir` until the session goes.
     pub fn unkeep(&mut self, dir: PathBuf) {
         self.kept = false;
+        self.claim_folder();
         self.trimmed = false;
         self.relocate(dir, false);
+    }
+
+    /// The folder of a pinned tab is there as long as the tab is, cleared or not.
+    fn claim_folder(&self) {
+        if let Some(w) = &self.worker {
+            let mut s = w.lock();
+            if self.kept {
+                s.folders.insert(self.owner, self.dirs.dir.to_path_buf());
+            } else {
+                s.folders.remove(&self.owner);
+            }
+        }
     }
 
     fn relocate(&mut self, dir: PathBuf, index: bool) {
@@ -161,9 +182,10 @@ impl History {
 
     /// The tab is closed for good: its files go, and what is still queued for them is dropped.
     pub fn forget(mut self) {
+        self.kept = false;
+        self.claim_folder();
         // A new life: the blocks and states queued in the old one are skipped.
         self.clear();
-        self.kept = false;
         // The folder may hold a state this history was not told of.
         self.on_disk = true;
     }
@@ -187,6 +209,7 @@ impl History {
     pub fn still_kept(&mut self) {
         self.kept = true;
         self.on_disk = true;
+        self.claim_folder();
         self.enforce();
     }
 
@@ -203,6 +226,37 @@ impl History {
     /// A state of this history was given to `Worker::save`: clearing it deletes that file too.
     pub fn saved(&mut self) {
         self.on_disk = true;
+    }
+
+    /// `history.disk` changed (FR-HIS-4): off, nothing more is written and what is on disk
+    /// stays; on again, the history goes on there. Rows dropped meanwhile leave no hole: those
+    /// before them go too.
+    pub fn set_disk(&mut self, on: bool) {
+        self.budgets.disk = on;
+        self.disk_failed = false;
+        if on {
+            while self.cold.back().is_some_and(|c| c.first + (c.rows as u64) < self.first) {
+                if self.drop_oldest_segment() == 0 {
+                    break;
+                }
+            }
+            self.enforce();
+        }
+    }
+
+    /// After a panic while a row was taken in (ADR-0007): the block being filled may hold half
+    /// of it and goes; everything before it is whole. The number of the next row.
+    pub fn keep_whole(&mut self) -> u64 {
+        self.take_results();
+        self.building.clear();
+        self.building_offsets.clear();
+        let warm = self.warm.iter().chain(&self.moving).map(|b| b.first + b.rows as u64);
+        let cold = self.cold.back().map(|c| c.first + c.rows as u64);
+        self.end = warm.chain(cold).max().unwrap_or(self.first);
+        let end = self.end;
+        self.prompts.retain(|&p| p < end);
+        self.cache.clear();
+        end
     }
 
     /// The disk budget of this history from now on (the settings changed).
@@ -248,6 +302,7 @@ impl History {
         let mut h = History::decode_state(owner, dir, budgets, worker, state)?;
         h.kept = true;
         h.on_disk = true;
+        h.claim_folder();
         let until = h.warm.front().map_or(h.building_first_or_end(), |b| b.first);
         let (cold, segment, bytes) = read_indexes(&h.dirs.dir, until);
         let first = cold.front().map_or(until, |c: &Cold| c.first);
@@ -269,6 +324,7 @@ impl History {
         let mut h = History::new(owner, dir, budgets, worker);
         h.kept = true;
         h.on_disk = true;
+        h.claim_folder();
         let (cold, segment, bytes) = read_indexes(&h.dirs.dir, u64::MAX);
         if let (Some(a), Some(b)) = (cold.front(), cold.back()) {
             (h.first, h.end) = (a.first, b.first + b.rows as u64);
@@ -308,16 +364,19 @@ fn read_indexes(dir: &Path, until: u64) -> (std::collections::VecDeque<Cold>, u3
         }
         let len = std::fs::metadata(&fz).map_or(0, |m| m.len());
         let listed = std::fs::read(&ix).unwrap_or_default();
-        let mut blocks = parse_index(&listed, s, len, next);
+        let mut blocks = parse_index(&listed, s, len);
         let mut rewrite = false;
         if blocks.is_none() {
-            blocks = Some(scan_segment(&fz, s, next));
+            blocks = Some(scan_segment(&fz, s));
             rewrite = true;
         }
         let mut blocks = blocks.unwrap_or_default();
-        let all = blocks.len();
-        blocks.retain(|b| b.first + b.rows as u64 <= until);
-        over = blocks.len() < all;
+        // Blocks are written in the order of their rows: the first one that is newer than the
+        // state ends what is wanted.
+        if let Some(k) = blocks.iter().position(|b| b.first + b.rows as u64 > until) {
+            blocks.truncate(k);
+            over = true;
+        }
         let end = blocks.last().map_or(HEADER.len() as u64, |b| b.offset + (BLOCK_HEADER + b.len as usize) as u64);
         if end < len {
             cut(&fz, end);
@@ -327,9 +386,14 @@ fn read_indexes(dir: &Path, until: u64) -> (std::collections::VecDeque<Cold>, u3
         } else if blocks.len() * ENTRY < listed.len() {
             cut(&ix, (blocks.len() * ENTRY) as u64);
         }
-        if let Some(b) = blocks.last() {
-            next = b.first + b.rows as u64;
-        }
+        // One written twice (an exec cut the thread off before anyone heard of it) counts once.
+        blocks.retain(|b| {
+            let new = b.first >= next;
+            if new {
+                next = b.first + b.rows as u64;
+            }
+            new
+        });
         (last, size) = (s, end);
         out.extend(blocks);
     }
@@ -361,7 +425,7 @@ pub(crate) fn entry(c: &Cold) -> [u8; ENTRY] {
 
 /// The blocks an index lists; None when it does not fit its segment of `len` bytes: cut short,
 /// damaged, missing. Blocks after the last one listed are newer than the last save.
-fn parse_index(listed: &[u8], segment: u32, len: u64, mut next: u64) -> Option<Vec<Cold>> {
+fn parse_index(listed: &[u8], segment: u32, len: u64) -> Option<Vec<Cold>> {
     if listed.is_empty() && len > HEADER.len() as u64 {
         return None;
     }
@@ -380,10 +444,11 @@ fn parse_index(listed: &[u8], segment: u32, len: u64, mut next: u64) -> Option<V
             len: u32_at(28),
         };
         let end = c.offset.checked_add(BLOCK_HEADER as u64 + c.len as u64)?;
-        if c.segment != segment || c.offset < offset || end > len || c.rows == 0 || c.first < next {
+        if c.segment != segment || c.offset < offset || end > len || c.rows == 0 {
             return None;
         }
-        (offset, next) = (end, c.first.checked_add(c.rows as u64)?);
+        c.first.checked_add(c.rows as u64)?;
+        offset = end;
         out.push(c);
     }
     // Half an entry: fermad was killed while it wrote it, or the file is damaged.
@@ -392,7 +457,7 @@ fn parse_index(listed: &[u8], segment: u32, len: u64, mut next: u64) -> Option<V
 
 /// The blocks of a segment from their own headers: for a segment pinned with what it held, and
 /// for a lost index. One small read a block.
-fn scan_segment(path: &Path, segment: u32, mut next: u64) -> Vec<Cold> {
+fn scan_segment(path: &Path, segment: u32) -> Vec<Cold> {
     let mut out = Vec::new();
     let Ok(mut f) = File::open(path) else { return out };
     let len = f.metadata().map_or(0, |m| m.len());
@@ -412,10 +477,11 @@ fn scan_segment(path: &Path, segment: u32, mut next: u64) -> Vec<Cold> {
             len: u32_at(0),
         };
         let end = offset + BLOCK_HEADER as u64 + c.len as u64;
-        if c.len == 0 || end > len || c.rows == 0 || c.raw_len as usize > RAW_MAX || c.first < next {
+        let sound = c.first.checked_add(c.rows as u64).is_some();
+        if c.len == 0 || end > len || c.rows == 0 || c.raw_len as usize > RAW_MAX || !sound {
             break;
         }
-        (offset, next) = (end, c.first + c.rows as u64);
+        offset = end;
         out.push(c);
     }
     out
@@ -429,15 +495,16 @@ fn write_index(path: &Path, blocks: &[Cold]) -> io::Result<()> {
 }
 
 /// Moves a session's folder; `index`: its segments get their indexes (a tab was pinned),
-/// otherwise they and the saved state go (unpinned).
-pub(crate) fn move_dir(from: &Path, to: &Path, index: bool) -> io::Result<()> {
+/// otherwise they and the saved state go (unpinned). The segments that were indexed.
+pub(crate) fn move_dir(from: &Path, to: &Path, index: bool) -> io::Result<Vec<PathBuf>> {
+    let mut segments = Vec::new();
     if let Some(parent) = to.parent() {
         private_dir(parent)?;
     }
     match std::fs::rename(from, to) {
         Ok(()) => {}
         // Nothing was written yet, or the folder was cleared.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(segments),
         // Another disk (a home folder spread over two): copied, then removed.
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             private_dir(to)?;
@@ -452,10 +519,31 @@ pub(crate) fn move_dir(from: &Path, to: &Path, index: bool) -> io::Result<()> {
         let name = f.file_name().to_string_lossy().into_owned();
         if index {
             if let Some(s) = segment_of(&name) {
-                write_index(&to.join(index_name(s)), &scan_segment(&f.path(), s, 0))?;
+                write_index(&to.join(index_name(s)), &scan_segment(&f.path(), s))?;
+                segments.push(f.path());
             }
         } else if name.ends_with(".ix") || name == SCREEN_FILE {
             let _ = std::fs::remove_file(f.path());
+        }
+    }
+    Ok(segments)
+}
+
+/// Forces the segments in `dir` written since the last save to disk, with their indexes: a
+/// state never tells of rows the disk does not have.
+pub(crate) fn sync_segments(unsynced: &mut Vec<PathBuf>, dir: &Path) -> io::Result<()> {
+    let (mine, rest): (Vec<PathBuf>, Vec<PathBuf>) = unsynced.drain(..).partition(|p| p.starts_with(dir));
+    *unsynced = rest;
+    for (i, fz) in mine.iter().enumerate() {
+        let forced = [fz.clone(), fz.with_extension("ix")].iter().try_for_each(|p| match File::open(p) {
+            Ok(f) => f.sync_data(),
+            // Dropped for the limit since.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        });
+        if let Err(e) = forced {
+            unsynced.extend_from_slice(&mine[i..]);
+            return Err(e);
         }
     }
     Ok(())

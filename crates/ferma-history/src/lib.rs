@@ -38,6 +38,12 @@ const POOL_CLASSES: usize = 5;
 /// report at once (its queue holds 32 blocks), so a steady stream allocates no
 /// block buffers. Spare memory is not history: the warm budgets do not count it.
 const POOL_BYTES: usize = 33 * POOL_CLASSES * PAGE;
+/// Jobs the history thread has waiting at most, and how many of them the blocks of a pinned
+/// tab leave free.
+const QUEUE: usize = 32;
+const RESERVE: usize = 4;
+/// What the name of a folder being deleted starts with.
+pub const GONE: &str = "gone-";
 /// Largest segment file; smaller when the cold budget is small (a quarter of it).
 const SEGMENT_MAX: u64 = 64 * 1024 * 1024;
 const SEGMENT_MIN: u64 = 256 * 1024;
@@ -156,6 +162,9 @@ struct Shared {
     live: HashMap<u64, u32>,
     /// Deletions that did not fit in the full queue; done before the next write.
     removals: Vec<PathBuf>,
+    /// Folders of pinned tabs that are open: one cleared stays, empty. No folder at all means
+    /// the tab was closed (`ferma-daemon`, the start).
+    folders: HashMap<u64, PathBuf>,
 }
 
 /// The history thread, shared by all sessions of a daemon.
@@ -171,7 +180,7 @@ impl Worker {
     /// Starts the thread. `wake` is called after each finished write so the I/O
     /// loop can collect results (a mio Waker in fermad).
     pub fn start(wake: Box<dyn Fn() + Send>) -> Worker {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(32);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(QUEUE);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let out = Arc::clone(&shared);
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -209,6 +218,7 @@ impl Worker {
             }
             None => {
                 s.live.remove(&owner);
+                s.folders.remove(&owner);
                 s.done.retain(|w| w.owner != owner);
             }
         }
@@ -234,8 +244,18 @@ impl Worker {
     }
 }
 
+/// A folder takes another name first: one half deleted when fermad is killed is never taken
+/// for the folder of a pinned tab.
 fn remove_path(path: &Path) {
-    let _ = if path.is_dir() { std::fs::remove_dir_all(path) } else { std::fs::remove_file(path) };
+    if !path.is_dir() {
+        let _ = std::fs::remove_file(path);
+        return;
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let gone = path.with_file_name(format!("{GONE}{name}"));
+    let _ = std::fs::remove_dir_all(&gone);
+    let at = if std::fs::rename(path, &gone).is_ok() { &gone } else { path };
+    let _ = std::fs::remove_dir_all(at);
 }
 
 /// What the history thread keeps between blocks: the zstd context and the
@@ -285,12 +305,15 @@ fn disk_full(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(28 | 69))
 }
 
-/// Counts a job as done when the iteration that took it ends, `continue` included.
-struct JobDone<'a>(&'a std::sync::atomic::AtomicUsize);
+/// Counts a job as done when the iteration that took it ends, `continue` included. Whoever
+/// found no room (`Worker::has_room`) hears that there is some.
+struct JobDone<'a>(&'a std::sync::atomic::AtomicUsize, &'a (dyn Fn() + Send));
 
 impl Drop for JobDone<'_> {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        if self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) >= QUEUE {
+            (self.1)();
+        }
     }
 }
 
@@ -301,8 +324,15 @@ fn run_worker(
     pending: Arc<std::sync::atomic::AtomicUsize>,
 ) {
     let mut open: Option<Open> = None;
+    // Segments of pinned tabs written since their last save: forced to disk before the next.
+    let mut unsynced: Vec<PathBuf> = Vec::new();
     let mut work = Recompress::new();
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
+    let stays = |path: &Path| {
+        if lock().folders.values().any(|f| f == path) {
+            let _ = private_dir(path);
+        }
+    };
     // Deletions queued while the channel was full; they go before any later write.
     let removals = |open: &mut Option<Open>| {
         let paths = std::mem::take(&mut lock().removals);
@@ -311,10 +341,11 @@ fn run_worker(
                 *open = None;
             }
             remove_path(&p);
+            stays(&p);
         }
     };
     while let Ok(job) = rx.recv() {
-        let _done = JobDone(&pending);
+        let _done = JobDone(&pending, &*wake);
         removals(&mut open);
         match job {
             Job::Write { owner, generation, dir, segment, first, rows, raw_len, lz4, index } => {
@@ -329,6 +360,9 @@ fn run_worker(
                         let c = Cold { first, rows, raw_len, segment, offset, len };
                         if index {
                             append_index(open.as_mut(), &dir, &c)?;
+                            if !unsynced.contains(&path) {
+                                unsynced.push(path.clone());
+                            }
                         }
                         Ok(c)
                     });
@@ -359,7 +393,9 @@ fn run_worker(
                 if open.as_ref().is_some_and(|o| o.path.starts_with(&path)) {
                     open = None;
                 }
+                unsynced.retain(|p| !p.starts_with(&path));
                 remove_path(&path);
+                stays(&path);
             }
             Job::Move { owner, generation, from, to, index } => {
                 if open.as_ref().is_some_and(|o| o.path.starts_with(&from)) {
@@ -370,9 +406,13 @@ fn run_worker(
                     remove_path(&from);
                     continue;
                 }
-                if let Err(e) = keep::move_dir(&from, &to, index) {
-                    let error = Some((e.to_string(), disk_full(&e)));
-                    lock().done.push(Written { owner, generation, entry: None, first: 0, rows: 0, error });
+                unsynced.retain(|p| !p.starts_with(&from));
+                match keep::move_dir(&from, &to, index) {
+                    Ok(segments) => unsynced.extend(segments),
+                    Err(e) => {
+                        let error = Some((e.to_string(), disk_full(&e)));
+                        lock().done.push(Written { owner, generation, entry: None, first: 0, rows: 0, error });
+                    }
                 }
                 wake();
             }
@@ -380,11 +420,8 @@ fn run_worker(
                 let current = |s: &Shared| s.live.get(&ticket.owner) == Some(&ticket.generation);
                 let outcome = if current(&lock()) {
                     // The blocks first: a state never tells of rows the disk does not have.
-                    let synced = match open.as_ref().filter(|o| o.path.starts_with(&dir)) {
-                        Some(o) => o.file.sync_data().and_then(|()| o.index.as_ref().map_or(Ok(()), File::sync_data)),
-                        None => Ok(()),
-                    };
-                    match synced
+                    // All of this tab's: another one may have written since, or a new segment begun.
+                    match keep::sync_segments(&mut unsynced, &dir)
                         .and_then(|()| keep::pack(&state))
                         .and_then(|b| keep::replace_file(&dir.join(SCREEN_FILE), &b))
                     {
@@ -394,7 +431,8 @@ fn run_worker(
                 } else {
                     Outcome::Skipped
                 };
-                lock().saves.push(SaveDone { owner: ticket.owner, serial: ticket.serial, outcome });
+                let state = matches!(outcome, Outcome::Failed { .. }).then_some(state);
+                lock().saves.push(SaveDone { owner: ticket.owner, serial: ticket.serial, outcome, state });
                 // Cleared while it was written: the deletion queued meanwhile takes it away.
                 removals(&mut open);
                 wake();
@@ -404,7 +442,7 @@ fn run_worker(
                     Ok(()) => Outcome::Done,
                     Err(e) => Outcome::Failed { full: disk_full(&e), error: e.to_string() },
                 };
-                lock().saves.push(SaveDone { owner: 0, serial, outcome });
+                lock().saves.push(SaveDone { owner: 0, serial, outcome, state: None });
                 wake();
             }
         }
@@ -645,7 +683,7 @@ impl History {
     /// index, the warm blocks (with those on their way to disk: the history thread does
     /// not survive the exec) and the block being built. The files stay where they are.
     pub fn hand_over(&mut self) -> Vec<u8> {
-        self.collect();
+        self.take_results();
         self.encode_state(true)
     }
 
@@ -857,7 +895,11 @@ impl History {
     /// A history whose disk is off by choice (FR-HIS-4) stays off.
     pub fn retry_disk(&mut self) {
         if self.worker.is_some() && std::mem::take(&mut self.disk_failed) {
-            self.budgets.disk = true;
+            if self.kept {
+                self.set_disk(true);
+            } else {
+                self.budgets.disk = true;
+            }
         }
     }
 
@@ -987,7 +1029,15 @@ impl History {
             lz4: Arc::clone(&b.lz4),
             index: self.kept,
         };
-        match worker.tx.try_send(job) {
+        // A pinned tab gives its blocks away as fast as the thread takes them: room is left for
+        // its state, which a flood would never let in.
+        let waiting = worker.pending.load(std::sync::atomic::Ordering::Acquire);
+        let sent = if self.kept && waiting >= QUEUE - RESERVE {
+            Err(TrySendError::Full(job))
+        } else {
+            worker.tx.try_send(job)
+        };
+        match sent {
             Ok(()) => {
                 worker.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 self.on_disk = true;
@@ -1011,6 +1061,16 @@ impl History {
 
     /// Collects finished writes from the worker. Call when the worker woke the loop.
     pub fn collect(&mut self) {
+        self.take_results();
+        if self.kept {
+            // The thread took some: those that waited go now.
+            self.enforce();
+        }
+    }
+
+    /// The same without giving the thread anything new to write: before a hand-over, which
+    /// tells of the blocks still in memory and must not have them written meanwhile.
+    pub fn take_results(&mut self) {
         let Some(worker) = &self.worker else { return };
         for w in worker.take(self.owner) {
             if w.generation != self.generation {
@@ -1050,10 +1110,6 @@ impl History {
             }
         }
         self.trim_cold();
-        if self.kept {
-            // The thread took some: those that waited go now.
-            self.enforce();
-        }
     }
 
     /// Deletes whole segments, oldest first, while over the cold budget (FR-HIS-3)
