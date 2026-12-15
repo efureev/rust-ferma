@@ -240,7 +240,9 @@ The loop of `fermad` takes the picture; compressing and the disk are the history
   reserve for a slow disk, so no rows are lost in a flood either.
 - **Quit, SIGTERM, `exit`, a restart of the command:** at once, before programs end.
 - **Cmd+K, `clear`:** the files are deleted at once: what was erased does not come back after a crash either. The new state is
-  written right after, but at most once a minute for a program that erases the history with every frame (agents draw so).
+  written right after. With a program that erases the history with every frame (agents draw so) the old one waits for the new
+  one, a minute at the most: else the tab would come back empty after a crash. So does a second `clear` within a minute, until
+  5 s of silence; Cmd+K never waits.
 - Nothing changed, nothing is written.
 
 The disk budget of all tabs counts the pinned ones too, those asleep included (the size of their history is in `tabs.state`); what is

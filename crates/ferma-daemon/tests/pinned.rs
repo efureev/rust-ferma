@@ -1910,3 +1910,86 @@ fn windows_closed_together_ask_about_the_work_in_their_pinned_tabs() {
     let tabs = list(&mut h.conn(ClientKind::Ctl));
     assert!(tabs.len() == 2 && tabs.iter().all(|t| t.pinned && t.pid == 0), "{tabs:?}");
 }
+
+// ---- found by the third review ----
+
+#[test]
+fn killed_while_an_agent_redraws_the_tab_comes_back_with_its_text() {
+    // NFR-REL-8: a program that erases the history with every frame (ED 3) left nothing on disk
+    // nearly all the time.
+    for gap in ["600", "60000"] {
+        let mut h = Home::new("");
+        h.shut_down();
+        h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), gap.into())];
+        h.start();
+        let mut w = Window::open(&h);
+        w.prompt();
+        w.pin(w.active, true).unwrap();
+        let script = h.dir.join("agent.sh");
+        std::fs::write(
+            &script,
+            "while :; do printf '\\033[2J\\033[3J\\033[H'; i=0; while [ $i -lt 60 ]; do echo \"answer $i\"; i=$((i+1)); \
+             done; sleep 0.05; done",
+        )
+        .unwrap();
+        w.type_in(&format!("sh {}\r", script.display()));
+        w.shows("answer 59");
+        std::thread::sleep(Duration::from_millis(1500));
+        let file = h.folders()[0].join("screen.state");
+        for _ in 0..200 {
+            assert!(file.exists(), "a state is there all the time");
+            std::thread::sleep(Duration::from_millis(3));
+        }
+        drop(w);
+        h.kill9();
+        h.start();
+        let mut w = Window::open(&h);
+        // A whole frame: its end is right above the line of the new shell.
+        let text = w.shows("new shell");
+        assert!(text.contains("answer 58\nanswer 59\n── saved "), "gap {gap}: {text}");
+    }
+}
+
+#[test]
+fn what_is_drawn_after_an_erasing_is_saved_at_the_next_silence() {
+    // A long answer drawn anew once: the state made at once holds its beginning, and the next
+    // one does not wait for the minute between two saves.
+    let mut h = Home::new("");
+    h.shut_down();
+    h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into())];
+    h.start();
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    w.type_in("printf '\\033[2J\\033[3J\\033[H'; echo begins; sleep 0.3; echo the end of it all\r");
+    w.shows("\nthe end of it all");
+    let holds = || {
+        let state = h.folders().first().and_then(|f| ferma_history::read_state(f)).unwrap_or_default();
+        state.windows(17).filter(|w| *w == b"the end of it all").count() > 0
+    };
+    wait_for("the whole of it on disk", holds);
+}
+
+#[test]
+fn a_tab_whose_folder_was_being_emptied_stays() {
+    // Cmd+K, and fermad is killed in the middle of it; a full disk takes this way too.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.type_in("echo to be erased\r");
+    w.shows("\nto be erased");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    let folder = h.folders()[0].clone();
+    let name = folder.file_name().unwrap().to_str().unwrap().to_string();
+    std::fs::rename(&folder, folder.with_file_name(format!("wiped-{name}"))).unwrap();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("its tab", |w| w.tabs.len() == 1 && w.tabs[0].pinned);
+    let text = w.shows("new shell");
+    assert!(!text.contains("to be erased") && !text.contains("could not be read"), "{text}");
+    assert_eq!(h.folders(), [folder]);
+}

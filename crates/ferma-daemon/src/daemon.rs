@@ -2222,6 +2222,9 @@ impl Daemon {
             if s.pty.is_closed() || s.eof {
                 continue;
             }
+            if let Some(p) = s.pin.as_ref() {
+                s.history.set_redraws(p.redraws(Instant::now()));
+            }
             let mut budget = READ_BUDGET;
             let mut again = false;
             while budget > 0 {
@@ -2515,7 +2518,7 @@ impl Daemon {
             // FR-HIS-9: a pinned tab is saved after the silence that follows, erased at once.
             if let Some(p) = s.pin.as_mut() {
                 if cleared {
-                    p.erased(now);
+                    p.erase(now);
                 } else {
                     p.touch(now);
                 }

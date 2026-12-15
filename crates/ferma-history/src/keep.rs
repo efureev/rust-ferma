@@ -56,6 +56,8 @@ pub struct Ticket {
     pub(crate) owner: u64,
     pub(crate) generation: u32,
     pub serial: u64,
+    /// Segments before this one hold nothing of it: erased, they go once the state is there.
+    pub(crate) before: u32,
 }
 
 /// How a saved file went.
@@ -140,6 +142,7 @@ impl History {
     /// full block goes to disk at once (the warm tier is only room for a slow disk).
     pub fn keep(&mut self, dir: PathBuf) {
         self.kept = true;
+        self.reach_back();
         self.relocate(dir, true);
         self.claim_folder();
         self.enforce();
@@ -177,6 +180,7 @@ impl History {
                 from: from.to_path_buf(),
                 to: self.dirs.dir.to_path_buf(),
                 index,
+                known: if index { self.cold.iter().copied().collect() } else { Vec::new() },
             });
         }
     }
@@ -221,7 +225,7 @@ impl History {
 
     /// The life of this history now, for `Worker::save`.
     pub fn ticket(&self, serial: u64) -> Ticket {
-        Ticket { owner: self.owner, generation: self.generation, serial }
+        Ticket { owner: self.owner, generation: self.generation, serial, before: self.first_segment }
     }
 
     /// Nothing was cleared since `ticket` was taken: what it goes with may still be written.
@@ -234,20 +238,37 @@ impl History {
         self.on_disk = true;
     }
 
-    /// `history.disk` changed (FR-HIS-4): off, nothing more is written and what is on disk
-    /// stays; on again, the history goes on there. Rows dropped meanwhile leave no hole: those
-    /// before them go too.
+    /// While `on`, ED 3 leaves the files until the next saved state (`clear_later`).
+    pub fn set_redraws(&mut self, on: bool) {
+        self.redraws = on;
+    }
+
+    /// `history.disk` changed (FR-HIS-4), or the disk is tried again after a failure: off,
+    /// nothing more is written and what is on disk stays; on again, the history goes on there,
+    /// with what it had.
     pub fn set_disk(&mut self, on: bool) {
         self.budgets.disk = on;
         self.disk_failed = false;
         if on {
-            while self.cold.back().is_some_and(|c| c.first + (c.rows as u64) < self.first) {
-                if self.drop_oldest_segment() == 0 {
-                    break;
-                }
-            }
+            self.reach_back();
             self.enforce();
         }
+    }
+
+    /// Rows dropped from memory (the disk was full, or off) put everything before them out of
+    /// reach, on disk as it is: back it comes, up to one row in their place.
+    fn reach_back(&mut self) {
+        self.take_results();
+        let here = self.moving.iter().chain(&self.warm).map(|b| b.first).min();
+        let here = here.unwrap_or_else(|| self.building_first_or_end());
+        // The prompts before the dropped rows have other numbers from now on.
+        let first = self.first;
+        self.prompts.retain(|&p| p >= first);
+        close_gaps(&mut self.cold, here);
+        if let Some(c) = self.cold.front() {
+            self.first = c.first;
+        }
+        self.cache.clear();
     }
 
     /// After a panic while a row was taken in (ADR-0007): the block being filled may hold half
@@ -310,7 +331,11 @@ impl History {
         h.on_disk = true;
         h.claim_folder();
         let until = h.warm.front().map_or(h.building_first_or_end(), |b| b.first);
-        let (cold, segment, bytes) = read_indexes(&h.dirs.dir, until);
+        let (mut cold, segment, bytes) = read_indexes(&h.dirs.dir, h.first_segment, until);
+        // Rows that never reached the disk. What the state says of prompts is of its own rows.
+        let saved = h.first;
+        h.prompts.retain(|&p| p >= saved);
+        close_gaps(&mut cold, until);
         let first = cold.front().map_or(until, |c: &Cold| c.first);
         h.trimmed = first > h.first;
         h.first = first;
@@ -331,7 +356,8 @@ impl History {
         h.kept = true;
         h.on_disk = true;
         h.claim_folder();
-        let (cold, segment, bytes) = read_indexes(&h.dirs.dir, u64::MAX);
+        let (mut cold, segment, bytes) = read_indexes(&h.dirs.dir, 0, u64::MAX);
+        close_gaps(&mut cold, u64::MAX);
         if let (Some(a), Some(b)) = (cold.front(), cold.back()) {
             (h.first, h.end) = (a.first, b.first + b.rows as u64);
             h.first_segment = a.segment;
@@ -348,15 +374,78 @@ impl History {
     }
 }
 
-/// The blocks of the segments in `dir`, oldest first, up to row `until`; the segment to go on
-/// with and its size. Whatever is newer, or does not follow, is cut from the files.
-fn read_indexes(dir: &Path, until: u64) -> (std::collections::VecDeque<Cold>, u32, u64) {
+/// Rows that never reached the disk (it was full, or off) leave one row that says so, not one
+/// each: the blocks before them move up to it. `next`: the first row after all of these blocks.
+/// The files keep the old numbers, and the same is found at every opening.
+fn close_gaps(cold: &mut std::collections::VecDeque<Cold>, mut next: u64) {
+    let mut shift = 0;
+    for c in cold.iter_mut().rev() {
+        let end = c.first + c.rows as u64 + shift;
+        if next != u64::MAX && end + 1 < next {
+            shift += next - 1 - end;
+        }
+        c.first += shift;
+        next = c.first;
+    }
+}
+
+/// Empties the folder of a pinned tab that was cleared. Nothing is made anew: a full disk has
+/// no room for it. Under another name meanwhile: what is left by a crash is no tab's history.
+pub(crate) fn wipe(dir: &Path) {
+    let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let aside = dir.with_file_name(format!("{}{name}", crate::WIPED));
+    crate::remove_path(&aside);
+    if std::fs::rename(dir, &aside).is_ok() {
+        finish_wipe(&aside, dir);
+    } else if dir.is_dir() {
+        empty(dir);
+    } else {
+        // Nothing was written there yet.
+        let _ = private_dir(dir);
+    }
+}
+
+fn empty(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        crate::remove_path(&e.path());
+    }
+}
+
+fn finish_wipe(aside: &Path, dir: &Path) {
+    empty(aside);
+    let _ = std::fs::rename(aside, dir);
+}
+
+/// At the start: folders of pinned tabs fermad was killed while it emptied them.
+pub fn finish_wipes(root: &Path) {
+    for e in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        if let Some(name) = e.file_name().to_str().and_then(|n| n.strip_prefix(crate::WIPED)) {
+            finish_wipe(&e.path(), &root.join(name));
+        }
+    }
+}
+
+/// Deletes the segments before `before`, with their indexes.
+pub(crate) fn remove_segments(dir: &Path, before: u32) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if let Some(s) = segment_of(&e.file_name().to_string_lossy()).filter(|&s| s < before) {
+            let _ = std::fs::remove_file(e.path());
+            let _ = std::fs::remove_file(dir.join(index_name(s)));
+        }
+    }
+}
+
+/// The blocks of the segments in `dir` from segment `from` on, oldest first, up to row `until`;
+/// the segment to go on with and its size. Whatever is newer, or does not follow, is cut from
+/// the files; segments before `from` were erased.
+fn read_indexes(dir: &Path, from: u32, until: u64) -> (std::collections::VecDeque<Cold>, u32, u64) {
+    remove_segments(dir, from);
     let mut segments: Vec<u32> = std::fs::read_dir(dir)
         .map(|d| d.flatten().filter_map(|e| segment_of(&e.file_name().to_string_lossy())).collect())
         .unwrap_or_default();
     segments.sort_unstable();
     let mut out = std::collections::VecDeque::new();
-    let (mut last, mut size) = (0, 0);
+    let (mut last, mut size) = (from, 0);
     // The first row a block may start with, once one is there.
     let mut next = 0;
     let mut over = false;
@@ -373,7 +462,7 @@ fn read_indexes(dir: &Path, until: u64) -> (std::collections::VecDeque<Cold>, u3
         let mut blocks = parse_index(&listed, s, len);
         let mut rewrite = false;
         if blocks.is_none() {
-            blocks = Some(scan_segment(&fz, s));
+            blocks = Some(scan_segment(&fz, s, HEADER.len() as u64));
             rewrite = true;
         }
         let mut blocks = blocks.unwrap_or_default();
@@ -461,13 +550,12 @@ fn parse_index(listed: &[u8], segment: u32, len: u64) -> Option<Vec<Cold>> {
     if rest.is_empty() { Some(out) } else { None }
 }
 
-/// The blocks of a segment from their own headers: for a segment pinned with what it held, and
-/// for a lost index. One small read a block.
-fn scan_segment(path: &Path, segment: u32) -> Vec<Cold> {
+/// The blocks of a segment from their own headers, from `offset` on: for what a tab wrote last
+/// before it was pinned, and for a lost index. One small read a block.
+fn scan_segment(path: &Path, segment: u32, mut offset: u64) -> Vec<Cold> {
     let mut out = Vec::new();
     let Ok(mut f) = File::open(path) else { return out };
     let len = f.metadata().map_or(0, |m| m.len());
-    let mut offset = HEADER.len() as u64;
     let mut head = [0u8; BLOCK_HEADER];
     while offset + BLOCK_HEADER as u64 <= len {
         if f.seek(SeekFrom::Start(offset)).is_err() || f.read_exact(&mut head).is_err() {
@@ -501,8 +589,9 @@ fn write_index(path: &Path, blocks: &[Cold]) -> io::Result<()> {
 }
 
 /// Moves a session's folder; `index`: its segments get their indexes (a tab was pinned),
-/// otherwise they and the saved state go (unpinned). The segments that were indexed.
-pub(crate) fn move_dir(from: &Path, to: &Path, index: bool) -> io::Result<Vec<PathBuf>> {
+/// otherwise they and the saved state go (unpinned). `known`: the blocks the session knows of;
+/// those written since are found after them. The segments that were indexed.
+pub(crate) fn move_dir(from: &Path, to: &Path, index: bool, known: &[Cold]) -> io::Result<Vec<PathBuf>> {
     let mut segments = Vec::new();
     if let Some(parent) = to.parent() {
         private_dir(parent)?;
@@ -525,7 +614,11 @@ pub(crate) fn move_dir(from: &Path, to: &Path, index: bool) -> io::Result<Vec<Pa
         let name = f.file_name().to_string_lossy().into_owned();
         if index {
             if let Some(s) = segment_of(&name) {
-                write_index(&to.join(index_name(s)), &scan_segment(&f.path(), s))?;
+                let mut blocks: Vec<Cold> = known.iter().copied().filter(|c| c.segment == s).collect();
+                let end =
+                    blocks.last().map_or(HEADER.len() as u64, |c| c.offset + (BLOCK_HEADER + c.len as usize) as u64);
+                blocks.extend(scan_segment(&f.path(), s, end));
+                write_index(&to.join(index_name(s)), &blocks)?;
                 segments.push(f.path());
             }
         } else if name.ends_with(".ix") || name == SCREEN_FILE {

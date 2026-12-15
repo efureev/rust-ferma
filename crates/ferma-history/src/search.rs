@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ferma_core::find::{Needle, fold_bytes, row_chars};
 use memchr::memmem::Finder;
 
-use crate::{BLOCK_HEADER, Cold, RAW_MAX};
+use crate::{BLOCK_HEADER, Cold};
 
 /// Row flag of the encoded form: the row's line goes on in the next row.
 const WRAPPED: u8 = crate::row::WRAPPED;
@@ -335,13 +335,7 @@ fn read_cold(
     f.seek(SeekFrom::Start(c.offset))?;
     let mut head = [0u8; BLOCK_HEADER];
     f.read_exact(&mut head)?;
-    let len = u32::from_le_bytes(head[0..4].try_into().unwrap());
-    let crc = u32::from_le_bytes(head[4..8].try_into().unwrap());
-    let first = u64::from_le_bytes(head[8..16].try_into().unwrap());
-    let raw_len = u32::from_le_bytes(head[20..24].try_into().unwrap());
-    if len != c.len || first != c.first || raw_len != c.raw_len || raw_len as usize > RAW_MAX {
-        return Err(io::Error::other("block header does not match the index"));
-    }
+    let (len, crc, raw_len) = crate::check_head(&head, c)?;
     z.resize(len as usize, 0);
     f.read_exact(z)?;
     if crc32fast::hash(z) != crc {

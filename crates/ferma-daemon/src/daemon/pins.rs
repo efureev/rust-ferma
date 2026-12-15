@@ -27,6 +27,10 @@ const LIST_MAGIC: &[u8; 4] = b"FRMP";
 const LIST_AFTER: Duration = Duration::from_secs(1);
 /// A pinned tab that keeps printing is saved this often; a quiet one not more often.
 const SAVE_GAP: Duration = Duration::from_secs(60);
+/// A program that erases its screen draws it again at once: the state is taken once it paused
+/// this long, between two frames, or after the second time at the latest.
+const FRAME_PAUSE: Duration = Duration::from_millis(20);
+const FRAME_MAX: Duration = Duration::from_millis(500);
 /// A pinned tab says it is near its limit from here on.
 const NEAR: f64 = 0.9;
 /// The line that says what Enter does starts with this: it is found by it and taken away.
@@ -54,6 +58,10 @@ pub struct Pin {
     dirty: Option<Instant>,
     /// It is saved without waiting for silence: erased, ending, just pinned.
     urgent: bool,
+    /// When its program erased the history last (ED 3).
+    erased: Option<Instant>,
+    /// What it draws after that is saved at the next silence, however soon after the last save.
+    settling: bool,
     /// The save on its way: its number and the moment it tells of.
     saving: Option<(u64, u64)>,
     /// A state that is still to be saved and may not be made again: its program is gone, and
@@ -89,6 +97,8 @@ impl Pin {
             hinted: false,
             dirty: None,
             urgent: false,
+            erased: None,
+            settling: false,
             saving: None,
             unsent: None,
             last_save: None,
@@ -110,13 +120,20 @@ impl Pin {
         self.urgent = self.dirty.is_some();
     }
 
-    /// The program erased what is saved; the files are gone already. The new state is saved at
-    /// once, but not at every frame of one that erases again and again (agents draw so).
-    pub fn erased(&mut self, now: Instant) {
+    /// Its program erases the history again and again: agents draw all anew with every frame.
+    /// The first time the files go at once; from then on they stay until a new state takes
+    /// their place, or a crash would find nothing on disk (NFR-REL-8).
+    pub fn redraws(&self, now: Instant) -> bool {
+        self.erased.is_some_and(|t| now < t + save_gap())
+    }
+
+    /// The program erased what is saved.
+    pub fn erase(&mut self, now: Instant) {
         self.warned = false;
         self.touch(now);
-        let first = self.last_save.is_none_or(|t| now >= t + save_gap());
-        self.urgent |= first && self.dirty.is_some();
+        self.urgent |= !self.redraws(now) && self.dirty.is_some();
+        self.settling = true;
+        self.erased = Some(now);
     }
 
     /// Something of it is not on disk yet.
@@ -172,11 +189,15 @@ impl Pin {
             return Some(u.due);
         }
         let since = self.dirty.filter(|_| self.saves && !self.fresh)?;
+        let gap = save_gap();
+        let quiet = (last_output + idle_after).min(since + gap);
+        if self.settling {
+            let at = if self.urgent { since } else { quiet };
+            return Some(at.max((last_output + FRAME_PAUSE).min(at + FRAME_MAX)));
+        }
         if self.urgent {
             return Some(since);
         }
-        let gap = save_gap();
-        let quiet = (last_output + idle_after).min(since + gap);
         Some(self.last_save.map_or(quiet, |t| quiet.max(t + gap)))
     }
 }
@@ -1094,6 +1115,8 @@ impl Daemon {
             waiting
         };
         if let Some((at, state)) = state {
+            // One made at once may hold half of what is drawn after the erasing.
+            pin.settling &= pin.urgent;
             (pin.dirty, pin.urgent, pin.last_save) = (None, false, Some(now));
             let life = s.history.ticket(serial);
             match self.worker.save(life, &dir, state) {
@@ -1578,6 +1601,7 @@ impl Daemon {
     /// used last.
     pub fn load_pins(&mut self) {
         let Some(root) = self.pins.root.clone() else { return };
+        ferma_history::finish_wipes(&root);
         let mut known: Vec<String> = self.pins.asleep.iter().map(|a| a.meta.key.clone()).collect();
         known.extend(self.sessions.iter().flatten().filter_map(|s| s.pin.as_ref()).map(|p| p.key.clone()));
         let folders: Vec<String> = std::fs::read_dir(&root)
@@ -1917,6 +1941,32 @@ mod tests {
         assert!(p.unsent.is_none(), "erased: not kept for another try");
         p.give_back(state(&h, 3), &h);
         assert_eq!(p.unsent.map(|u| u.at), Some(3));
+    }
+
+    #[test]
+    fn a_screen_drawn_again_is_saved_between_two_frames() {
+        // NFR-REL-8: half a frame is what a crash would bring back.
+        let t0 = Instant::now();
+        let (ms, idle) = (Duration::from_millis, Duration::from_secs(5));
+        let mut p = Pin::new("p".into(), true);
+        assert!(!p.redraws(t0), "the first time its files go at once");
+        p.erase(t0);
+        assert_eq!(p.due(t0, idle), Some(t0 + FRAME_PAUSE), "saved at once, with what is drawn after");
+        assert_eq!(p.due(t0 + ms(490), idle), Some(t0 + FRAME_MAX), "one that never pauses");
+        // Saved; what comes next waits for the silence, not for the gap.
+        (p.dirty, p.urgent, p.last_save) = (None, false, Some(t0 + ms(20)));
+        assert!(p.redraws(t0 + ms(50)));
+        p.touch(t0 + ms(50));
+        assert_eq!(p.due(t0 + ms(60), idle), Some(t0 + ms(60) + idle));
+        // Frame after frame: once in the gap, in a pause.
+        p.erase(t0 + ms(100));
+        let last = t0 + SAVE_GAP + ms(49);
+        assert_eq!(p.due(last, idle), Some(last + FRAME_PAUSE));
+        assert!(!p.urgent && !p.redraws(t0 + ms(100) + SAVE_GAP), "a minute later it is the first time again");
+        // Cmd+K and the end of a program wait for nothing.
+        let mut p = Pin::new("p".into(), true);
+        p.hurry(t0);
+        assert_eq!(p.due(t0 + ms(5), idle), Some(t0));
     }
 
     #[test]

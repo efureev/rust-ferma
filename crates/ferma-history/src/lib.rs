@@ -13,7 +13,8 @@ pub mod row;
 pub mod search;
 
 pub use keep::{
-    Outcome, SAVED_FORMAT, SCREEN_FILE, SaveDone, Ticket, checksum, drop_oldest_segment, read_state, unpack,
+    Outcome, SAVED_FORMAT, SCREEN_FILE, SaveDone, Ticket, checksum, drop_oldest_segment, finish_wipes, read_state,
+    unpack,
 };
 
 use std::collections::{HashMap, VecDeque};
@@ -44,6 +45,8 @@ const QUEUE: usize = 32;
 const RESERVE: usize = 4;
 /// What the name of a folder being deleted starts with.
 pub const GONE: &str = "gone-";
+/// And of one being emptied: its pinned tab was cleared and stays.
+pub const WIPED: &str = "wiped-";
 /// Largest segment file; smaller when the cold budget is small (a quarter of it).
 const SEGMENT_MAX: u64 = 64 * 1024 * 1024;
 const SEGMENT_MIN: u64 = 256 * 1024;
@@ -122,7 +125,7 @@ enum Job {
     /// Delete a session's files (FR-HIS-5) or one segment.
     Remove(PathBuf),
     /// A session's folder goes to another place (`History::keep`, `unkeep`).
-    Move { owner: u64, generation: u32, from: PathBuf, to: PathBuf, index: bool },
+    Move { owner: u64, generation: u32, from: PathBuf, to: PathBuf, index: bool, known: Vec<Cold> },
     /// The state of a pinned tab (`Worker::save`).
     Save { ticket: Ticket, dir: PathBuf, state: Vec<u8> },
     /// A file of fermad's own (`Worker::put`).
@@ -326,11 +329,15 @@ fn run_worker(
     let mut open: Option<Open> = None;
     // Segments of pinned tabs written since their last save: forced to disk before the next.
     let mut unsynced: Vec<PathBuf> = Vec::new();
+    // Files a failed write left longer than what is whole in them.
+    let mut cuts: Vec<(PathBuf, u64)> = Vec::new();
     let mut work = Recompress::new();
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
-    let stays = |path: &Path| {
+    let delete = |path: &Path| {
         if lock().folders.values().any(|f| f == path) {
-            let _ = private_dir(path);
+            keep::wipe(path);
+        } else {
+            remove_path(path);
         }
     };
     // Deletions queued while the channel was full; they go before any later write.
@@ -340,8 +347,7 @@ fn run_worker(
             if open.as_ref().is_some_and(|o| o.path.starts_with(&p)) {
                 *open = None;
             }
-            remove_path(&p);
-            stays(&p);
+            delete(&p);
         }
     };
     while let Ok(job) = rx.recv() {
@@ -355,17 +361,22 @@ fn run_worker(
                     continue;
                 }
                 let path = dir.join(keep::segment_name(segment));
-                let result =
-                    append_block(&mut open, &mut work, &path, first, rows, raw_len, &lz4).and_then(|(offset, len)| {
+                let result = cut_back(&mut cuts, |p| p.with_extension("fz") == path)
+                    .and_then(|()| append_block(&mut open, &mut work, &path, first, rows, raw_len, &lz4, &mut cuts))
+                    .and_then(|(offset, len)| {
                         let c = Cold { first, rows, raw_len, segment, offset, len };
                         if index {
-                            append_index(open.as_mut(), &dir, &c)?;
+                            append_index(open.as_mut(), &dir, &c, &mut cuts)?;
                             if !unsynced.contains(&path) {
                                 unsynced.push(path.clone());
                             }
                         }
                         Ok(c)
                     });
+                if result.is_err() {
+                    // The next write looks at the file afresh.
+                    open = None;
+                }
                 // Before the result goes out: the session takes the buffer back for reuse.
                 drop(lz4);
                 if work.z.capacity() > BLOCK_BYTES * 4 {
@@ -394,10 +405,10 @@ fn run_worker(
                     open = None;
                 }
                 unsynced.retain(|p| !p.starts_with(&path));
-                remove_path(&path);
-                stays(&path);
+                cuts.retain(|c| !c.0.starts_with(&path));
+                delete(&path);
             }
-            Job::Move { owner, generation, from, to, index } => {
+            Job::Move { owner, generation, from, to, index, known } => {
                 if open.as_ref().is_some_and(|o| o.path.starts_with(&from)) {
                     open = None;
                 }
@@ -407,7 +418,9 @@ fn run_worker(
                     continue;
                 }
                 unsynced.retain(|p| !p.starts_with(&from));
-                match keep::move_dir(&from, &to, index) {
+                match cut_back(&mut cuts, |p| p.starts_with(&from))
+                    .and_then(|()| keep::move_dir(&from, &to, index, &known))
+                {
                     Ok(segments) => unsynced.extend(segments),
                     Err(e) => {
                         let error = Some((e.to_string(), disk_full(&e)));
@@ -425,7 +438,11 @@ fn run_worker(
                         .and_then(|()| keep::pack(&state))
                         .and_then(|b| keep::replace_file(&dir.join(SCREEN_FILE), &b))
                     {
-                        Ok(()) => Outcome::Done,
+                        Ok(()) => {
+                            // What was erased before this state stayed only until now.
+                            keep::remove_segments(&dir, ticket.before);
+                            Outcome::Done
+                        }
                         Err(e) => Outcome::Failed { full: disk_full(&e), error: e.to_string() },
                     }
                 } else {
@@ -449,8 +466,25 @@ fn run_worker(
     }
 }
 
+/// Takes off what failed writes left at the end of the files `which` names: blocks after it
+/// would be out of reach of whoever goes through the segment block by block. Not at the moment
+/// of the failure: a full APFS refuses to shorten a file as well.
+fn cut_back(cuts: &mut Vec<(PathBuf, u64)>, which: impl Fn(&Path) -> bool) -> io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    while let Some(i) = cuts.iter().position(|c| which(&c.0)) {
+        let (path, len) = &cuts[i];
+        match OpenOptions::new().write(true).custom_flags(O_NOFOLLOW).open(path) {
+            Ok(f) => f.set_len(*len)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        cuts.swap_remove(i);
+    }
+    Ok(())
+}
+
 /// Lists a block in the index of the segment just written.
-fn append_index(open: Option<&mut Open>, dir: &Path, c: &Cold) -> io::Result<()> {
+fn append_index(open: Option<&mut Open>, dir: &Path, c: &Cold, cuts: &mut Vec<(PathBuf, u64)>) -> io::Result<()> {
     let Some(open) = open else { return Ok(()) };
     if open.index.is_none() {
         use std::os::unix::fs::OpenOptionsExt;
@@ -462,9 +496,16 @@ fn append_index(open: Option<&mut Open>, dir: &Path, c: &Cold) -> io::Result<()>
             .open(dir.join(keep::index_name(c.segment)))?;
         open.index = Some(f);
     }
-    open.index.as_mut().map_or(Ok(()), |f| f.write_all(&keep::entry(c)))
+    let Some(f) = open.index.as_mut() else { return Ok(()) };
+    let whole = f.metadata()?.len();
+    f.write_all(&keep::entry(c)).inspect_err(|_| {
+        // The block is written again: neither half of it stays.
+        cuts.push((dir.join(keep::index_name(c.segment)), whole));
+        cuts.push((open.path.clone(), c.offset));
+    })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn append_block(
     open: &mut Option<Open>,
     work: &mut Recompress,
@@ -473,6 +514,7 @@ fn append_block(
     rows: u32,
     raw_len: u32,
     lz4: &[u8],
+    cuts: &mut Vec<(PathBuf, u64)>,
 ) -> io::Result<(u64, u32)> {
     let z = work.run(lz4, raw_len)?;
     if open.as_ref().is_none_or(|o| o.path != path) {
@@ -484,7 +526,7 @@ fn append_block(
         let mut f =
             OpenOptions::new().create(true).append(true).read(true).mode(0o600).custom_flags(O_NOFOLLOW).open(path)?;
         if f.metadata()?.len() == 0 {
-            f.write_all(HEADER)?;
+            f.write_all(HEADER).inspect_err(|_| cuts.push((path.to_path_buf(), 0)))?;
         }
         *open = Some(Open { path: path.to_path_buf(), file: f, index: None });
     }
@@ -496,8 +538,12 @@ fn append_block(
     head[8..16].copy_from_slice(&first.to_le_bytes());
     head[16..20].copy_from_slice(&rows.to_le_bytes());
     head[20..24].copy_from_slice(&raw_len.to_le_bytes());
-    f.write_all(&head)?;
-    f.write_all(z)?;
+    let written = f.write_all(&head).and_then(|()| {
+        #[cfg(test)]
+        keep_tests::fail_here(path)?;
+        f.write_all(z)
+    });
+    written.inspect_err(|_| cuts.push((path.to_path_buf(), offset)))?;
     Ok((offset, z.len() as u32))
 }
 
@@ -517,18 +563,23 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The length, checksum and raw length of block `c` from its header, when it is the one the
+/// index means. Not its first row: that moves up when rows after it are lost (`close_gaps`).
+fn check_head(head: &[u8; BLOCK_HEADER], c: &Cold) -> io::Result<(u32, u32, u32)> {
+    let u32_at = |i: usize| u32::from_le_bytes(head[i..i + 4].try_into().unwrap());
+    let (len, crc, rows, raw_len) = (u32_at(0), u32_at(4), u32_at(16), u32_at(20));
+    if len != c.len || rows != c.rows || raw_len != c.raw_len || raw_len as usize > RAW_MAX {
+        return Err(io::Error::other("block header does not match the index"));
+    }
+    Ok((len, crc, raw_len))
+}
+
 fn read_block(dirs: &keep::Dirs, c: &Cold) -> io::Result<Vec<u8>> {
     let mut f = dirs.open(c.segment)?;
     f.seek(SeekFrom::Start(c.offset))?;
     let mut head = [0u8; BLOCK_HEADER];
     f.read_exact(&mut head)?;
-    let len = u32::from_le_bytes(head[0..4].try_into().unwrap());
-    let crc = u32::from_le_bytes(head[4..8].try_into().unwrap());
-    let first = u64::from_le_bytes(head[8..16].try_into().unwrap());
-    let raw_len = u32::from_le_bytes(head[20..24].try_into().unwrap());
-    if len != c.len || first != c.first || raw_len != c.raw_len || raw_len as usize > RAW_MAX {
-        return Err(io::Error::other("block header does not match the index"));
-    }
+    let (len, crc, raw_len) = check_head(&head, c)?;
     let mut z = vec![0u8; len as usize];
     f.read_exact(&mut z)?;
     if crc32fast::hash(&z) != crc {
@@ -598,6 +649,8 @@ pub struct History {
     dirs: keep::Dirs,
     /// The tab is pinned (FR-HIS-9): the files outlive the session (`keep`).
     kept: bool,
+    /// Its program erases the history with every frame (`redraws`).
+    redraws: bool,
     /// The oldest lines of a kept history were removed for the limit.
     trimmed: bool,
     worker: Option<Worker>,
@@ -674,6 +727,7 @@ impl History {
             prompts: VecDeque::new(),
             cache: VecDeque::new(),
             on_disk: false,
+            redraws: false,
             warning: None,
             disk_failed: false,
         }
@@ -1151,17 +1205,33 @@ impl History {
 
     /// Drops everything (Cmd+K, FR-IN-9, ED 3) and deletes the files.
     pub fn clear(&mut self) {
-        let empty = self.building_offsets.is_empty() && self.warm.is_empty() && self.moving.is_empty();
-        if empty && !self.on_disk {
+        if self.building_offsets.is_empty() && self.warm.is_empty() && self.moving.is_empty() && !self.on_disk {
             // Nothing to drop: a flood of ED 3 costs nothing here.
             self.first = self.end;
             self.trim();
             return;
         }
+        // Nothing queued for the files is written any more.
         self.generation = self.generation.wrapping_add(1);
         if let Some(w) = &self.worker {
             w.set_live(self.owner, Some(self.generation));
         }
+        self.drop_rows();
+        if self.on_disk {
+            self.remove_files();
+        }
+        self.on_disk = false;
+    }
+
+    /// The same, and the files stay until the next saved state takes their place: a crash
+    /// before it brings the tab back as it was at the last one. For a program that erases and
+    /// draws all again with every frame, whose files would be gone nearly all the time. What is
+    /// queued for them is written as well: that state and its blocks belong together.
+    pub(crate) fn clear_later(&mut self) {
+        self.drop_rows();
+    }
+
+    fn drop_rows(&mut self) {
         // Freed, not kept: a cleared history holds no memory at all.
         self.building = Vec::new();
         self.building_offsets = Vec::new();
@@ -1175,10 +1245,6 @@ impl History {
         self.prompts = VecDeque::new();
         self.first = self.end;
         self.trimmed = false;
-        if self.on_disk {
-            self.remove_files();
-        }
-        self.on_disk = false;
         self.segment += 1;
         self.first_segment = self.segment;
         self.segment_bytes = 0;
@@ -1257,7 +1323,11 @@ impl History {
 impl Scrollback for History {
     /// ED 3 (`clear` in a shell) clears all of the history, as in other terminals.
     fn clear_history(&mut self) {
-        self.clear();
+        if self.redraws && self.kept {
+            self.clear_later();
+        } else {
+            self.clear();
+        }
     }
 
     fn evict(&mut self, r: EvictedRow<'_>) {

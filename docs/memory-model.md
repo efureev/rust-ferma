@@ -220,7 +220,16 @@ move, and until it is done reading looks for a file in the old place too. From t
   (`keep_whole`).
 - **The life of a history.** A write, a save and a move carry the owner and the generation; a history cleared or closed since
   does not carry them out. `clear` and `forget` delete the old folder as well as the new one (the move may have failed); after
-  `clear` the folder stays, empty, after `forget` there is none.
+  `clear` the folder stays, empty, after `forget` there is none. It is the same folder emptied (`wiped-…` meanwhile): a full
+  disk has no room for a new one.
+- **A program that erases the history with every frame** (ED 3, as agents draw). The first time the files go at once; while it
+  erases more often than once a minute only memory is cleared (`clear_later`) and the files wait for a new state: once that is
+  written, `Job::Save` deletes the segments before `first_segment`, and opening does not read them. Else a crash would find an
+  empty folder nearly always. The state is taken in the pause between two frames.
+- **Half a block** (the disk filled up) is cut off before the next write to that file (`cut_back`): blocks after it would not
+  be found. Pinning takes the index from memory, and from the file only the blocks after it.
+- **A gap.** Rows that found room neither in memory nor on a full disk take one “unavailable” row: the blocks before the gap
+  move up to it (`close_gaps`). The files keep the old numbers, and opening comes to the same.
 - **The limit.** `fullness` is the larger of the share of bytes and the share of blocks. Once an old segment was deleted the
   history starts with a line “older lines removed”: one more row before the first, not in the files.
 

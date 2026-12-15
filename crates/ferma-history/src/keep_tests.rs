@@ -21,6 +21,16 @@ struct Tab {
     owner: u64,
 }
 
+/// Folders whose blocks fail to be written after their headers, as on a full disk.
+static FULL: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn fail_here(path: &Path) -> std::io::Result<()> {
+    if FULL.lock().unwrap().iter().any(|d| path.starts_with(d)) {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    Ok(())
+}
+
 fn budgets() -> Budgets {
     Budgets { warm: 1 << 20, cold: 1 << 30, disk: true }
 }
@@ -621,6 +631,12 @@ fn a_failed_save_gives_its_state_back() {
     let _ = std::fs::remove_dir_all(parent);
 }
 
+/// The numbers of the lines in `rows`, and how many rows say that some are missing.
+fn lines_and_holes(rows: &[String]) -> (Vec<usize>, usize) {
+    let n = rows.iter().filter_map(|r| r.strip_prefix("line ")?.parse().ok()).collect();
+    (n, rows.iter().filter(|r| r.contains("unavailable")).count())
+}
+
 #[test]
 fn the_disk_turned_off_and_on_leaves_no_hole() {
     // FR-HIS-4 on a pinned tab.
@@ -656,6 +672,13 @@ fn the_disk_turned_off_and_on_leaves_no_hole() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for f in std::fs::read_dir(from).unwrap().flatten() {
+        std::fs::copy(f.path(), to.join(f.file_name())).unwrap();
+    }
+}
+
 #[test]
 fn after_a_panic_the_whole_blocks_stay() {
     // ADR-0007: what was being filled may be half a row; the rest is whole.
@@ -673,4 +696,136 @@ fn after_a_panic_the_whole_blocks_stay() {
     assert_eq!(rows[end as usize - 1], format!("line {:06}", end - 1));
     assert_eq!(rows[end as usize], "line 050000", "the next row follows at once");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn half_a_block_left_by_a_full_disk_hides_nothing_after_it() {
+    // Review, round 3: its header was written and its body was not; the index made when the tab
+    // is pinned ended there.
+    for pinned_first in [false, true] {
+        let dir = temp_dir("half");
+        let w = Worker::start(Box::new(|| {}));
+        let h = History::new(1, dir.join("cache"), Budgets { warm: 256 << 10, ..budgets() }, Some(w.clone()));
+        let mut tab = Tab { t: Terminal::new(40, 4, config()), h, w, owner: 1 };
+        if pinned_first {
+            tab.h.keep(dir.join("p0"));
+        }
+        tab.feed(0..80_000);
+        tab.idle();
+        assert!(tab.h.cold_bytes() > 0);
+        FULL.lock().unwrap().push(dir.clone());
+        tab.feed(80_000..90_000);
+        tab.idle();
+        assert!(!tab.h.disk_enabled(), "told: {} B in memory", tab.h.warm_only_bytes());
+        FULL.lock().unwrap().retain(|d| *d != dir);
+        tab.h.retry_disk();
+        tab.feed(90_000..150_000);
+        if pinned_first {
+            tab.h.unkeep(dir.join("cache2"));
+        }
+        // Some of it on its way while the folder moves.
+        tab.h.keep(dir.join("p"));
+        tab.feed(150_000..200_000);
+        let saved = tab.state();
+        tab.idle();
+        let rows = tab.rows();
+        drop(tab);
+        let mut back = Tab::open(2, &dir.join("p"), &saved);
+        assert_eq!(back.rows(), rows);
+        // What the memory of an ordinary tab had no room for while the disk was full is one gap.
+        let (n, holes) = lines_and_holes(&rows);
+        // The last three lines are on the screen.
+        assert_eq!((holes, n[0], n[n.len() - 1]), (usize::from(!pinned_first), 0, 199_996));
+        assert_eq!(n.windows(2).filter(|p| p[1] != p[0] + 1).count(), holes);
+        assert!(n.len() > 180_000, "{}", n.len());
+        // The index can be made again from the segments alone.
+        drop(back);
+        for f in files(&dir.join("p"), ".ix") {
+            std::fs::remove_file(dir.join("p").join(f)).unwrap();
+        }
+        assert_eq!(Tab::open(3, &dir.join("p"), &saved).rows(), rows);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn erased_again_and_again_the_last_state_stays_until_the_next() {
+    // Review, round 3, NFR-REL-8: an agent erases the history with every frame.
+    let dir = temp_dir("redraws").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    let save = |tab: &mut Tab, serial: u64| {
+        let (t, h) = tab.state();
+        let mut both = (t.len() as u32).to_le_bytes().to_vec();
+        both.extend([t, h].concat());
+        assert!(tab.w.save(tab.h.ticket(serial), &dir, both).is_ok());
+        tab.h.saved();
+    };
+    let read = |dir: &Path| {
+        let both = read_state(dir).unwrap();
+        let n = u32::from_le_bytes(both[..4].try_into().unwrap()) as usize;
+        (both[4..4 + n].to_vec(), both[4 + n..].to_vec())
+    };
+    tab.feed(0..30_000);
+    tab.h.set_redraws(true);
+    save(&mut tab, 1);
+    // Erased while blocks and the state are still on their way, and drawn again, twice.
+    for k in [40_000, 80_000] {
+        tab.t.advance(b"\x1b[2J\x1b[3J\x1b[H", &mut tab.h);
+        assert_eq!(tab.rows().iter().filter(|r| r.starts_with("line")).count(), 0);
+        tab.feed(k..k + 30_000);
+    }
+    tab.idle();
+    // Killed now: the state saved last, whole.
+    let killed = dir.with_file_name("killed");
+    copy(&dir, &killed);
+    let mut back = Tab::open(2, &killed, &read(&killed));
+    expect_lines(&back.rows(), 0..30_000);
+    drop(back);
+    // The next state takes its place: nothing of the erased is left.
+    let erased = files(&dir, ".fz");
+    save(&mut tab, 2);
+    tab.idle();
+    assert!(files(&dir, ".fz").iter().all(|f| !erased[..1].contains(f)), "{erased:?}");
+    // Killed between the two: what the new state does not know of is not brought back.
+    let between = dir.with_file_name("between");
+    copy(&killed, &between);
+    copy(&dir, &between);
+    let mut back = Tab::open(3, &between, &read(&between));
+    expect_lines(&back.rows(), 80_000..110_000);
+    assert_eq!(files(&between, ".fz"), files(&dir, ".fz"));
+    drop(back);
+    // Cmd+K deletes at once, also what only waited.
+    tab.t.advance(b"\x1b[2J\x1b[3J\x1b[H", &mut tab.h);
+    save(&mut tab, 3);
+    tab.h.clear();
+    while !tab.w.idle() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(files(&dir, "").is_empty(), "{:?}", files(&dir, ""));
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_cleared_folder_is_emptied_and_not_made_anew() {
+    // Review, round 3: a full disk had no room for a new one, and the tab counted as closed.
+    use std::os::unix::fs::MetadataExt;
+    let root = temp_dir("wipe");
+    let dir = root.join("p1");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    tab.idle();
+    let before = std::fs::metadata(&dir).unwrap().ino();
+    tab.h.clear();
+    tab.idle();
+    assert_eq!(std::fs::metadata(&dir).unwrap().ino(), before);
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "and nothing beside it");
+    // fermad killed in the middle of it: finished at the start.
+    let aside = root.join(format!("{WIPED}p2"));
+    std::fs::create_dir(&aside).unwrap();
+    std::fs::write(aside.join(SCREEN_FILE), b"erased").unwrap();
+    finish_wipes(&root);
+    assert!(files(&root.join("p2"), "").is_empty() && root.join("p2").is_dir() && !aside.exists());
+    std::fs::remove_dir_all(root).unwrap();
 }
