@@ -86,9 +86,12 @@ a PTY, left with Ctrl+].
   chosen on the Mac (with a Russian layout the key of "d" types something else). Special keys and shortcuts go
   through the key press path. A scenario has its own `HOME` (shell history, the `fermad` log), the runner builds
   `fermad` anew, puts the whole pasteboard back after each scenario, and ends what a run stopped with Ctrl+C left.
-  With another app in front (macOS 14 and later do not let an app take the focus) the window is not key: presses and
-  clicks then go where AppKit takes them in a key window, past the window's own check for being key. Typing letters
-  through `keyDown` and input methods stay manual checks.
+  Before the first step the runner brings the app to the front (a plain `activate()` waits for the app in front to yield
+  on macOS 14 and later) and waits for its window to be seen: a window behind another one, or in Stage Manager's strip,
+  draws nothing (NFR-IDLE-3). The keyboard goes to the windows of the run, so nothing is typed on the Mac meanwhile. Should
+  another app come to the front midway, the window is not key: presses and clicks still go where AppKit takes them in a
+  key window, past the window's own check for being key. Typing letters through `keyDown` and input methods stay manual
+  checks.
 - The renderer draws frames into memory, and `crates/ferma-render/tests/render.rs` checks their pixels: filled
   cells, a glyph in its cell, box lines that join, the cursor picture, a full glyph atlas. Places, not whole
   reference images: font smoothing differs a little between Macs.

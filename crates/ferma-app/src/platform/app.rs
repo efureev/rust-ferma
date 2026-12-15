@@ -82,6 +82,8 @@ pub struct Seen {
     pub window_id: u32,
     pub shown: bool,
     pub tabs: Vec<u32>,
+    /// macOS shows some of the window: not hidden, not all covered (it draws only then).
+    pub on_screen: bool,
     pub titles: Vec<String>,
     pub active: u32,
     pub font_size: f32,
@@ -204,6 +206,10 @@ pub fn seen() -> Vec<Seen> {
                     wid: a.wid,
                     window_id: a.window_id,
                     shown: a.window_shown,
+                    on_screen: a
+                        .window
+                        .as_ref()
+                        .is_some_and(|w| w.occlusionState().contains(NSWindowOcclusionState::Visible)),
                     tabs: s.tabs.iter().map(|t| t.id).collect(),
                     titles: s.tabs.iter().map(|t| t.title.clone()).collect(),
                     active: s.active,

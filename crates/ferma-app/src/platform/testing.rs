@@ -57,14 +57,34 @@ fn finish(code: i32) -> ! {
     std::process::exit(code);
 }
 
-/// Runs the steps after the app starts its run loop; the process exits with 0 when all
-/// of them pass and with 1 at the first that does not.
+/// The app in front of the others, as when the user starts it. `activate()` alone is
+/// cooperative on macOS 14 and later: the terminal the tests run in does not yield, the window
+/// opens behind it (with Stage Manager, in the strip), and a window no one sees draws nothing
+/// (NFR-IDLE-3): no chip, no flash.
+fn come_forward() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    #[allow(deprecated)]
+    NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
+}
+
+fn in_front() -> bool {
+    MainThreadMarker::new().is_some_and(|m| NSApplication::sharedApplication(m).isActive())
+        && app::seen().first().is_some_and(|w| w.on_screen)
+}
+
+/// Runs the steps after the app starts its run loop and its window is on the screen; the
+/// process exits with 0 when all of them pass and with 1 at the first that does not.
 pub fn drive(steps: Vec<Step>) {
     // A quit is what some scenarios wait for; it must not end the test process.
     app::hold_quit();
     // A menu that opens tracks the mouse until it closes: the scenarios look at it instead.
     super::overview::hold_menus();
-    DRIVER.with(|d| *d.borrow_mut() = Some(Driver { steps: steps.into(), since: Instant::now() }));
+    let mut all = VecDeque::from([
+        act("the app in front", come_forward),
+        until("the app in front, its window on the screen (no other window over it)", in_front),
+    ]);
+    all.extend(steps);
+    DRIVER.with(|d| *d.borrow_mut() = Some(Driver { steps: all, since: Instant::now() }));
     // The run that started this scenario went (cut short, killed): this window goes too,
     // rather than staying on screen with its fermad stopped.
     let parent = std::os::unix::process::parent_id();
@@ -460,6 +480,32 @@ pub fn other_window_key() {
         w
     };
     w.makeKeyAndOrderFront(None);
+    OTHER.with(|o| *o.borrow_mut() = Some(w));
+}
+
+/// A window over all of window `wid`: macOS says it is not seen any more, while it keeps the
+/// keyboard (a borderless window never takes it); `close_other_window` takes it away.
+pub fn cover(wid: usize) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some((window, _)) = app::window_point(wid, 0.0, 0.0) else { return };
+    let mut rect = window.frame();
+    rect.origin.x -= 20.0;
+    rect.origin.y -= 20.0;
+    rect.size.width += 40.0;
+    rect.size.height += 40.0;
+    // SAFETY: the standard initializer; the window is kept in OTHER, not released on close.
+    let w = unsafe {
+        let w = objc2_app_kit::NSWindow::initWithContentRect_styleMask_backing_defer(
+            mtm.alloc::<objc2_app_kit::NSWindow>(),
+            rect,
+            objc2_app_kit::NSWindowStyleMask::Borderless,
+            objc2_app_kit::NSBackingStoreType::Buffered,
+            false,
+        );
+        w.setReleasedWhenClosed(false);
+        w
+    };
+    w.orderFront(None);
     OTHER.with(|o| *o.borrow_mut() = Some(w));
 }
 

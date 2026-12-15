@@ -4068,7 +4068,7 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
     let count = std::rc::Rc::new(std::cell::Cell::new(0u64));
     let (c1, c2, c3, c4) = (count.clone(), count.clone(), count.clone(), count.clone());
     let (c5, c6, c7) = (count.clone(), count.clone(), count.clone());
-    let (c8, c9) = (count.clone(), count.clone());
+    let (c8, c9, c10, c11) = (count.clone(), count.clone(), count.clone(), count.clone());
     // A hidden window too.
     let all_samples = || app::seen().first().map_or(0, |w| w.overview_samples);
     vec![
@@ -4103,16 +4103,16 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
         check("no sample once it went to the session", move || samples() == c4.get()),
         act("Session Overview again", open),
         until("open", move || overview().is_some()),
-        // A hidden window samples nothing; shown again, it samples again.
-        act("the window hidden", move || {
-            app::later(|a| a.hide_window());
-        }),
+        // A covered window samples nothing, its overview still open (it keeps the keyboard);
+        // seen again, it samples again.
+        act("the window covered", || ferma_app::platform::testing::cover(wid())),
+        until("not seen", || !shown()[0].on_screen),
         pause(300),
-        act("count the samples", move || c5.set(all_samples())),
+        act("count the samples", move || c5.set(samples())),
         pause(4500),
-        check("no sample while hidden", move || all_samples() == c6.get()),
-        act("the window shown", || app::later(|a| a.show_window())),
-        until("samples again", move || all_samples() > c7.get()),
+        check("no sample while covered", move || overview().is_some() && samples() == c6.get()),
+        act("the cover gone", ferma_app::platform::testing::close_other_window),
+        until("samples again", move || samples() > c7.get()),
         act("⌫ in the empty field", || app::later(|a| a.command("deleteBackward:"))),
         until("the commands again", move || {
             overview().is_none() && palette().is_some_and(|(_, _, rows)| rows.contains(&"Session Overview".to_string()))
@@ -4124,6 +4124,18 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
         act("count the samples", move || c1.set(samples())),
         pause(4500),
         check("no sample once closed", move || samples() == c2.get()),
+        // Hidden, the window loses the keyboard, and the overview closes with it (FR-WIN-7).
+        act("Session Overview once more", open),
+        until("open once more", move || overview().is_some()),
+        act("the window hidden", || app::later(|a| a.hide_window())),
+        until("the overview gone", move || shown().is_empty() && app::seen()[0].overview.is_none()),
+        pause(300),
+        act("count the samples", move || c10.set(all_samples())),
+        pause(4500),
+        check("no sample while hidden", move || all_samples() == c11.get()),
+        act("the window shown", || app::later(|a| a.show_window())),
+        until("on the screen", || shown().first().is_some_and(|w| w.on_screen)),
+        check("and the overview does not come back", move || overview().is_none()),
         // Review: Cmd+P from the overview listed the tabs with the overview's numbers, frozen.
         act("Session Overview, then Cmd+P", open),
         until("the overview", move || {
