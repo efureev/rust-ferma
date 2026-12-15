@@ -204,17 +204,23 @@ style tables.
 `History::keep` moves the folder of the session into the one of pinned tabs; blocks already queued are written before the
 move, and until it is done reading looks for a file in the old place too. From then on:
 
-- **A full block goes to disk at once**; the warm budget is the room blocks wait in while the history thread is behind.
+- **A full block goes to disk at once**; the warm budget is the room blocks wait in while the history thread is behind. Of the
+  32 places in its queue the blocks of pinned tabs leave 4 free: a state gets in during a flood too. The picture of the screen
+  is taken only when there is room (`Worker::has_room`); the history thread wakes the loop when there is some again.
 - **The index of a segment** (`seg000000.ix`): 32 bytes a block — first row, rows, raw length, segment, offset, length.
   Written after the block, deleted with the segment. One that does not fit its segment, or is gone, is made again from the
   headers of the blocks.
 - **The state** (`screen.state`): `FRMT`, format 1, length, crc32, zstd; inside are the description of the tab,
   `Terminal::snapshot` and `History::save_state` (as `hand_over`, without the index and the blocks already given away for
-  writing). `Job::Save` forces the open segment and its index to disk, writes the file beside and renames it.
+  writing). `Job::Save` forces all segments of the tab written since its last save, with their indexes, to disk, writes the file
+  beside and renames it. A save that failed gives the state back: there may be nothing to make it from again.
 - **Opening** (`History::open`): blocks with rows newer than the state are cut off the files; segments missing at the front
-  were deleted for the limit. Without a state (`History::recover`) the rows of the segments remain.
+  were deleted for the limit. A block written twice (a hand-over cut the history thread off) counts once. Without a state
+  (`History::recover`) the rows of the segments remain. A panic while parsing loses only the block being filled
+  (`keep_whole`).
 - **The life of a history.** A write, a save and a move carry the owner and the generation; a history cleared or closed since
-  does not carry them out. `clear` and `forget` delete the old folder as well as the new one (the move may have failed).
+  does not carry them out. `clear` and `forget` delete the old folder as well as the new one (the move may have failed); after
+  `clear` the folder stays, empty, after `forget` there is none.
 - **The limit.** `fullness` is the larger of the share of bytes and the share of blocks. Once an old segment was deleted the
   history starts with a line “older lines removed”: one more row before the first, not in the files.
 

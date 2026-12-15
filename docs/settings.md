@@ -267,7 +267,8 @@ of `[history]` hold.
   encrypted by Ferma.
 - **How to delete it.** Close the tab (Cmd+W asks), or erase the history and keep the tab: Cmd+K or `clear`. Unpin Tab keeps the
   history until the tab closes. With Ferma removed from the Mac, delete the folder yourself.
-- **`disk = false`** is stronger than a pin: the tab comes back without its history.
+- **`disk = false`** is stronger than a pin: from then on no history of a tab goes to disk. What was saved before stays until
+  the tab is closed or cleared; a tab pinned while it is `false` comes back without its history.
 - **Programs do not come back.** An ordinary tab gets a new shell, a tab with a command of its own waits for Enter. A
   full-screen program (vim, an agent) leaves its last frame.
 

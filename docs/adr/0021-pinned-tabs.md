@@ -35,6 +35,12 @@ leaves with the last one itself. Speed and looks come first.
   same for windows and `fermactl`.
 - **Deleting is a promise.** Closing the tab asks and deletes its folder; Cmd+K and `clear` erase on disk too. What is queued
   for writing then belongs to a history that is over and is not written.
+- **The folder counts for more than the list.** A tab that `tabs.state` does not name comes back from its folder: the list
+  may not have been written (a full disk, `kill -9`), or a version that knew nothing of the tab kept it. A closed one is
+  known by having no folder: that is renamed to `gone-…` first and deleted then; a cleared tab keeps an empty one.
+- **The last word of a program is kept until the disk takes it.** After `exit` the screen has lines of Ferma's own, and the
+  state before them cannot be taken again: a save that failed keeps it in memory and is tried once a minute, and quitting
+  asks.
 - **The folder of the tab is a checked one** (FR-TAB-14): the one a new tab would take is kept, not the one a program named.
   The folder of all of them is 0700, this user's own and out of Time Machine; if that fails, the tab is not pinned.
 

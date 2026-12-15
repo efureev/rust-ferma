@@ -149,7 +149,8 @@ on threads of their own and block by block.
   this Mac.” It goes by itself.
 - Unpinning: ““api” is unpinned. Its history goes when the tab closes.” with a button **Pin Again**; it goes by itself.
 - Keeping history on disk is off (`history.disk = false`): the tab is pinned without its history, the message says so and leads to
-  Settings → History. The setting is stronger than a pin: it was chosen for privacy.
+  Settings → History. The setting is stronger than a pin: it was chosen for privacy. Turned off with tabs already pinned,
+  nothing new is written; what was saved before stays until the tab is closed or cleared.
 - The tab could not be saved on quitting (the disk is full): Ferma does not quit in silence but asks: Quit Anyway / Cancel.
 
 ### 5.5 How much is kept and when it is deleted
@@ -226,7 +227,8 @@ folder is kept out of Time Machine.
 - Pin moves the folder with the history already written by a rename: at once, whatever its size. Unpin moves it back.
 - Every state file carries its format and a checksum and is replaced whole (`rename`). A damaged `tabs.state` is made again from
   the folders of the tabs; a damaged `screen.state` gives a tab with the history of its segments and a message. An older Ferma
-  leaves a format it does not know alone.
+  leaves a format it does not know alone. A tab that `tabs.state` does not name comes back from its folder; a closed one does
+  not: its folder is gone.
 
 ### 6.3 When it is written
 
