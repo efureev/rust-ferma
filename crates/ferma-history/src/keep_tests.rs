@@ -315,7 +315,8 @@ fn clearing_takes_the_files_and_the_saved_state_away() {
     assert_eq!(std::fs::read(dir.join(SCREEN_FILE)).map(|b| !b.is_empty()).ok(), Some(true));
     tab.h.clear();
     tab.idle();
-    assert!(!dir.exists(), "nothing of it is left: {:?}", files(&dir, ""));
+    // The folder itself stays: without one the tab counts as closed at the next start.
+    assert!(dir.is_dir() && files(&dir, "").is_empty(), "nothing of it is left: {:?}", files(&dir, ""));
     // A state saved before the clear and written after it would bring the erased back.
     let stale = tab.h.ticket(8);
     tab.feed(20_000..21_000);
