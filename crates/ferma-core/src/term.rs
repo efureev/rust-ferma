@@ -13,6 +13,7 @@ use crate::tables::{
     GraphemeTable, Link, LinkTable, MAX_CLUSTER_BYTES, MAX_LINK_ID_BYTES, MAX_URI_BYTES, cells_to_text,
 };
 
+mod rest;
 mod snapshot;
 
 pub use snapshot::SNAPSHOT_FORMAT;
@@ -699,6 +700,8 @@ struct State {
     compaction_cooldown: u32,
     /// Compactions run so far (tests and stats).
     compactions: u64,
+    /// The text of the screen and the history cannot be erased whole (`hold_scrollback`).
+    held: bool,
     scratch: String,
 }
 
@@ -747,6 +750,7 @@ impl State {
             join_next: false,
             compaction_cooldown: 0,
             compactions: 0,
+            held: false,
             scratch: String::new(),
         }
     }
@@ -1291,6 +1295,15 @@ impl State {
 
     fn erase_display(&mut self, mode: u16, sink: &mut dyn Scrollback) {
         let (x, y, cols, rows, fill) = (self.cur.x, self.cur.y, self.cols, self.rows, self.cur.pen.erase);
+        if self.held {
+            // FR-SES-12: the saved rows of a tab that just woke.
+            match mode {
+                2 => self.lift_screen(sink),
+                0 if (x, y) == (0, 0) => self.lift_screen(sink),
+                3 => return,
+                _ => {}
+            }
+        }
         match mode {
             // A row erased whole loses its command marks (FR-HIS-8): what is printed there
             // next is another command. The cursor's row keeps them unless all is erased: a
@@ -1880,7 +1893,10 @@ impl State {
             }
             ([], b'H') => self.tabs[self.cur.x] = true,
             ([], b'M') => self.reverse_index(),
-            ([], b'c') => self.full_reset(),
+            ([], b'c') => {
+                self.lift_screen(sink);
+                self.full_reset();
+            }
             ([], b'=') => self.modes.set(Modes::APP_KEYPAD, true),
             ([], b'>') => self.modes.set(Modes::APP_KEYPAD, false),
             ([b'('], b) => {

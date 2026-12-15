@@ -308,6 +308,15 @@ impl Grid {
         Some((0..self.rows).find(|&y| self.slot(top + y) == s))
     }
 
+    /// The command of the current prompt was cut off with its program (FR-SES-12): it runs no
+    /// more, and no mark of another shell is about it.
+    pub(crate) fn stop_current(&mut self) {
+        if let Some(s) = self.current_slot() {
+            self.flags[s].set(RowFlags::RUNNING, false);
+        }
+        self.clear_current();
+    }
+
     /// Lines of hot history and screen.
     pub(crate) fn lines(&self) -> usize {
         self.len
