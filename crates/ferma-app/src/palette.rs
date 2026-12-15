@@ -1240,6 +1240,7 @@ mod tests {
                 "Open Folder in Editor",
                 "# Ferma",
                 "Settings: …",
+                "Check for Updates…",
                 "# Open tabs",
                 "api agent",
                 "tests",
