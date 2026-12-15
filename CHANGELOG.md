@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.23] — 2026-12-15
+
 ### Fixed
 
 - **Agent hooks are silent in other terminals** (FR-AG-3, FR-AG-4): Claude Code outside Ferma said "fermactl: command not
@@ -380,7 +382,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.22...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.23...HEAD
+[0.1.23]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.23
 [0.1.22]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.22
 [0.1.21]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.21
 [0.1.20]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.20
