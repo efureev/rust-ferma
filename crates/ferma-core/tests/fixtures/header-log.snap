@@ -1,0 +1,44 @@
+size 100x30
+cursor 0,29 visible=true shape=Block
+modes autowrap
+kitty-keyboard 0
+history 0 rows
+--- screen
+   0|build: 36 steps
+   1|step 16 ok
+   2|step 17 ok
+   3+step 18 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+   4|漢字 ends step 18
+   5|step 19 ok
+   6|step 20 ok
+   7+step 21 obj021.o obj022.o obj023.o obj024.o obj025.o obj026.o obj027.o obj028.o obj029.o obj030.o ob
+   8|j031.o obj032.o obj033.o ends step 21
+   9|step 22 ok
+  10|step 23 ok
+  11|step 24 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  12|漢字 ends step 24
+  13|step 25 ok
+  14|step 26 ok
+  15|step 27 obj027.o obj028.o obj029.o obj030.o obj031.o obj032.o obj033.o obj034.o obj035.o obj036.o ob
+  16|j037.o obj038.o obj039.o ends step 27
+  17|step 28 ok
+  18|step 29 ok
+  19|step 30 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  20|漢字 ends step 30
+  21|step 31 ok
+  22|step 32 ok
+  23|step 33 obj033.o obj034.o obj035.o obj036.o obj037.o obj038.o obj039.o obj040.o obj041.o obj042.o ob
+  24|j043.o obj044.o obj045.o ends step 33
+  25|step 34 ok
+  26|step 35 ok
+  27|step 36 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  28|漢字 ends step 36
+  29|
+--- styles
+   0 0..100 inverse
+--- links
+--- wide
+   4 0 2
+  12 0 2
+  20 0 2
+  28 0 2

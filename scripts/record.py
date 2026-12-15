@@ -54,6 +54,27 @@ out.flush()
 time.sleep(1)
 """ % ROWS
 
+# A log under a header pinned to the first row: the region is rows 2 to the last, and the lines
+# longer than the screen wrap at its bottom (every third one; every sixth one with a wide
+# character that does not fit the last column).
+HEADER_LOG = r"""
+import sys, time
+rows, cols, out = %d, %d, sys.stdout
+out.write(f"\033[H\033[2J\033[7m{'build: 36 steps':<{cols}}\033[0m\033[2;{rows}r\033[2;1H")
+for i in range(1, 37):
+    line = f"step {i:2} "
+    if i %% 6 == 0:
+        line += "a" * (cols - 1 - len(line)) + "\u6f22\u5b57 ends step " + str(i)
+    elif i %% 3 == 0:
+        line += " ".join(f"obj{n:03}.o" for n in range(i, i + 13)) + f" ends step {i}"
+    else:
+        line += "ok"
+    out.write(line + "\n")
+    out.flush()
+    time.sleep(0.01)
+time.sleep(1)
+""" % (ROWS, COLS)
+
 # name -> (command, steps); a step is a pause in seconds or bytes to type.
 SCENARIOS = {
     "ls-colors": (["ls", "-laG", "/usr/bin"], [1.0]),
@@ -72,6 +93,7 @@ SCENARIOS = {
                  "printf '\\033]8;;https://example.com\\033\\\\link\\033]8;;\\033\\\\\\n'; sleep 2"], [1.0]),
     "claude-start": (["claude"], [6.0, b"/", 1.5]),
     "apt-progress": (["python3", "-c", APT_PROGRESS], [2.0]),
+    "header-log": (["python3", "-c", HEADER_LOG], [1.0]),
     # FR-IN-11: places in files as tools print them, in the project of make_project().
     "cargo-error": (["sh", "-c", "CARGO_TERM_COLOR=always exec cargo build"], [20.0]),
     "tsc-error": (["sh", "-c", "npx -y -p typescript@5 tsc --noEmit --pretty app.ts; "
