@@ -110,6 +110,15 @@ impl Pin {
         self.urgent = self.dirty.is_some();
     }
 
+    /// The program erased what is saved; the files are gone already. The new state is saved at
+    /// once, but not at every frame of one that erases again and again (agents draw so).
+    pub fn erased(&mut self, now: Instant) {
+        self.warned = false;
+        self.touch(now);
+        let first = self.last_save.is_none_or(|t| now >= t + save_gap());
+        self.urgent |= first && self.dirty.is_some();
+    }
+
     /// Something of it is not on disk yet.
     fn unsaved(&self) -> bool {
         self.saving.is_some() || self.unsent.is_some() || self.dirty.is_some()
@@ -400,8 +409,6 @@ fn unpack_tab(state: &[u8]) -> Option<(Meta, &[u8], &[u8])> {
 impl Session {
     /// The tab as it is now.
     pub fn meta(&self, pin: &Pin) -> Meta {
-        let waits = |c: &crate::session::CommandRec| c.started.is_none();
-        let alt = self.term.modes().contains(Modes::ALT_SCREEN);
         Meta {
             key: pin.key.clone(),
             name: self.name.clone(),
@@ -414,11 +421,8 @@ impl Session {
             default_shell: self.default_shell,
             muted: self.muted,
             warned: pin.warned,
-            idle_prompt: !alt
-                && !self.typed
-                && self.exit_code.is_none()
-                && self.line.running.is_none()
-                && self.commands.back().is_some_and(waits),
+            // Looked at only for the tab's own file (`save`): it goes through the processes.
+            idle_prompt: false,
             trimmed: self.history.trimmed(),
             cols: self.term.cols() as u16,
             rows: self.term.rows() as u16,
@@ -427,6 +431,30 @@ impl Session {
             lines: self.lines(),
             bytes: self.history.cold_bytes(),
         }
+    }
+
+    /// The last thing on the screen is a prompt nothing was typed after: the next shell draws
+    /// its own in its place. Only when it is sure. A job in the background may have printed
+    /// under the prompt, or still may; zsh tells its end there and draws the prompt again.
+    fn idle_prompt(&self) -> bool {
+        let t = &self.term;
+        let waits = |c: &crate::session::CommandRec| c.started.is_none();
+        if t.modes().contains(Modes::ALT_SCREEN)
+            || self.typed
+            || self.exit_code.is_some()
+            || self.line.running.is_some()
+            || !self.commands.back().is_some_and(waits)
+        {
+            return false;
+        }
+        let (x, y) = (t.cursor().x, t.cursor().y);
+        let Some(marked) = (0..t.rows()).rev().find(|&y| t.row_flags(y).contains(RowFlags::PROMPT)) else {
+            return false;
+        };
+        // One row, or two, under empty ones; the cursor after its text and nothing below.
+        let text = |&y: &usize| t.row(y).iter().any(|c| *c != ferma_core::Cell::EMPTY);
+        let shape = (marked..=y).find(text).is_some_and(|first| y - first <= 1);
+        shape && x > 0 && y + 1 == t.text_rows() && self.background_job().is_none()
     }
 
     /// Lines with anything on them, in every tier and on the screen.
@@ -690,11 +718,14 @@ impl Daemon {
         false
     }
 
-    /// Where the pinned tabs of the closing window `w` go: another window the user sees.
+    /// Where the pinned tabs of the closing window `w` go: another window the user sees, and
+    /// not one that closes as well (Close All).
     fn pins_go_to(&self, w: usize) -> Option<usize> {
         let shown = |i: usize| {
-            let c = self.windows[i].client.and_then(|c| self.clients.get(c)).and_then(Option::as_ref);
-            i != w && c.is_some_and(|c| !c.hidden)
+            let Some(slot) = self.windows[i].client else { return false };
+            let closing = self.pins.ending.iter().any(|e| e.client == slot);
+            let c = self.clients.get(slot).and_then(Option::as_ref);
+            i != w && !closing && c.is_some_and(|c| !c.hidden && !c.leaving)
         };
         self.win(self.last_window).filter(|&i| shown(i)).or_else(|| (0..self.windows.len()).find(|&i| shown(i)))
     }
@@ -1057,7 +1088,7 @@ impl Daemon {
         let waiting = pin.unsent.take().filter(|u| s.history.is_current(&u.life)).map(|u| (u.at, u.state));
         let state = if pin.saves && !pin.fresh && pin.dirty.is_some() {
             let at = unix_now();
-            let meta = Meta { saved: at, ..s.meta(&pin) };
+            let meta = Meta { saved: at, idle_prompt: s.idle_prompt(), ..s.meta(&pin) };
             Some((at, pack_tab(&meta, &s.term.snapshot(), &s.history.save_state())))
         } else {
             waiting
@@ -1153,7 +1184,7 @@ impl Daemon {
                     self.list_soon();
                 }
                 // Erased meanwhile: the state after that is due already.
-                Outcome::Skipped => p.hurry(now),
+                Outcome::Skipped => p.touch(now),
                 Outcome::Failed { error, full } => {
                     if !p.fresh {
                         p.dirty.get_or_insert(now);
@@ -1171,6 +1202,11 @@ impl Daemon {
                 }
             }
         }
+    }
+
+    /// A state that cannot be made again is on its way to the disk.
+    pub(super) fn saves_last_state(&self) -> bool {
+        self.sessions.iter().flatten().filter_map(|s| s.pin.as_ref()).any(|p| p.fresh && p.saving.is_some())
     }
 
     /// Try Again (NFR-REL-5): what could not be saved is saved now, or its failure told again.
@@ -1320,8 +1356,12 @@ impl Daemon {
 
     /// The pinned tabs are saved, or the user lets their newest output go: the sessions end.
     fn finish_ending(&mut self) {
-        for e in std::mem::take(&mut self.pins.ending) {
-            self.finish_one(e);
+        // One after another: each sees which others are closing too.
+        for _ in 0..self.pins.ending.len() {
+            if !self.pins.ending.is_empty() {
+                let e = self.pins.ending.remove(0);
+                self.finish_one(e);
+            }
         }
     }
 
@@ -1375,6 +1415,9 @@ impl Daemon {
         let seen = e.all || target.is_none();
         let live = self.sessions.iter().flatten().any(|s| s.kill.is_none() && !s.rests());
         self.reply(e.client, &Msg::Ended { all: e.all, kept: e.kept });
+        if let Some(c) = self.client(e.client) {
+            c.leaving = true;
+        }
         if seen && !live && !e.kept {
             // Ferma quits: the next one finds these windows free, also before this one is gone.
             for c in self.clients.iter_mut().flatten().filter(|c| c.is_window()) {
@@ -1695,6 +1738,7 @@ impl Daemon {
 
     pub(super) fn decode_pins(&mut self, r: &mut In<'_>) -> Option<()> {
         let now = Instant::now();
+        let root = self.pins.root.clone();
         for _ in 0..r.u32()? {
             let id = r.u32()?;
             let (muted, asleep, trimmed, pinned) = (r.u8()? != 0, r.u8()? != 0, r.u8()? != 0, r.u8()? != 0);
@@ -1720,7 +1764,8 @@ impl Daemon {
                     let life = s.history.ticket(0);
                     p.unsent = Some(Unsent { due: now, at, life, state: state.to_vec() });
                 }
-                if p.saves {
+                // With `history.disk` off since as well: its files are those of a pinned tab.
+                if p.saves || root.as_ref().is_some_and(|r| s.history.dir().starts_with(r)) {
                     s.history.still_kept();
                     s.history.set_trimmed(trimmed);
                 }

@@ -358,7 +358,7 @@ impl Session {
 
     /// Name of a process of the session besides the shell: a job in the background or
     /// stopped (`npm run dev &`, Ctrl+Z), which ends with the session (FR-TAB-3).
-    fn background_job(&self) -> Option<String> {
+    pub fn background_job(&self) -> Option<String> {
         let shell = self.pty.pid();
         ferma_pty::session_members(shell)
             .into_iter()

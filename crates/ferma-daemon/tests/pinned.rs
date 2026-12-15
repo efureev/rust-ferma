@@ -1751,3 +1751,162 @@ fn a_tab_at_rest_that_is_cleared_still_says_what_enter_does() {
     let text = w.shows("new shell");
     assert!(!text.contains("erased") && !text.contains("Press"), "{text}");
 }
+
+// ---- found by the second review ----
+
+#[test]
+fn an_update_with_the_disk_turned_off_keeps_what_was_saved() {
+    // FR-HIS-4, FR-SES-10: the next fermad took the history for an ordinary one and deleted it.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.type_in("echo public words\r");
+    w.shows("\npublic words");
+    std::thread::sleep(Duration::from_millis(600));
+    let folder = h.folders()[0].clone();
+    std::fs::write(h.dir.join("config.toml"), "[history]\ndisk = false\n").unwrap();
+    w.send(&Msg::ReloadSettings);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = stamps(&folder);
+    ferma_client::upgrade(&h.socket(), Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut w = Window::open(&h);
+    w.shows("public words");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    assert_eq!(stamps(&folder), before, "neither written nor deleted");
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("public words");
+    // Closing the tab still deletes it.
+    w.send(&Msg::TabClose { session: w.active, force: true });
+    wait_for("the folder to go", || h.folders().is_empty());
+}
+
+/// A home whose shell is zsh with Ferma's marks and this prompt.
+fn zsh_home(prompt: &str) -> Home {
+    let mut h = Home::new("");
+    h.shut_down();
+    h.env.push(("SHELL".into(), "/bin/zsh".into()));
+    std::fs::write(h.dir.join(".zshrc"), format!("PS1={prompt}\nunsetopt BG_NICE\n")).unwrap();
+    h.start();
+    h
+}
+
+#[test]
+fn what_a_job_printed_under_an_empty_prompt_comes_back() {
+    // FR-SES-12: only a prompt nothing followed goes; `npm run dev &` prints under it.
+    for (script, ends) in [
+        // Goes on; ended, zsh tells it and draws the prompt again; ended in the middle of a line.
+        ("sleep 1; for i in 1 2 3 4 5; do echo \"GET /page/$i 200\"; done; sleep 1000", false),
+        ("sleep 0.7; for i in 1 2 3 4 5; do echo \"GET /page/$i 200\"; done", true),
+        ("sleep 1; printf 'GET /page/3 200, GET /page/5 200'; sleep 1000", false),
+    ] {
+        let mut h = zsh_home("'%% '");
+        std::fs::write(h.dir.join("server.sh"), script).unwrap();
+        let mut w = Window::open(&h);
+        w.until("prompt", |w| w.text().trim_end().ends_with('%'));
+        w.pin(w.active, true).unwrap();
+        w.type_in("sh ~/server.sh &\r");
+        w.shows("GET /page/5 200");
+        if ends {
+            w.shows("done");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        w.quit();
+        drop(w);
+        h.shut_down();
+        h.start();
+        let mut w = Window::open(&h);
+        w.shows("new shell");
+        assert!(w.text().contains("GET /page/3 200"), "{script}: {}", w.text());
+    }
+}
+
+#[test]
+fn an_empty_prompt_goes_whatever_its_shape() {
+    // FR-SES-12: one line, two, two under an empty one (starship).
+    for (prompt, shape) in [("'%% '", "%"), ("$'~/dir\\n> '", ">"), ("$'\\n~/dir\\n> '", ">")] {
+        let mut h = zsh_home(prompt);
+        let mut w = Window::open(&h);
+        w.until("prompt", |w| w.text().trim_end().ends_with(shape));
+        w.pin(w.active, true).unwrap();
+        w.type_in("echo the last command\r");
+        w.until("ran it", |w| w.text().contains("\nthe last command") && w.text().trim_end().ends_with(shape));
+        std::thread::sleep(Duration::from_millis(300));
+        w.quit();
+        drop(w);
+        h.shut_down();
+        h.start();
+        let mut w = Window::open(&h);
+        let text = w.shows("new shell");
+        let rows: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+        let at = rows.iter().position(|r| r.contains("new shell")).unwrap();
+        assert_eq!(rows[at - 1], "the last command", "{prompt}: {text}");
+    }
+}
+
+#[test]
+fn a_screen_redrawn_with_its_history_erased_is_not_saved_every_time() {
+    // NFR-PERF-14, FR-HIS-9: how agents draw (ED 3 with every frame). Erased at once; the new
+    // state waits for the pause between saves.
+    let mut h = Home::new("");
+    h.shut_down();
+    h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "700".into())];
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    let id = new_session(
+        &mut c,
+        &["sh", "-c", "echo SECRET; sleep 1; while :; do printf '\\033[2J\\033[3J\\033[Hframe'; sleep 0.05; done"],
+    );
+    pin(&mut c, id, true).unwrap();
+    let holds = |h: &Home| {
+        let state = h.folders().first().and_then(|f| ferma_history::read_state(f));
+        state.map(|s| s.windows(6).any(|w| w == b"SECRET"))
+    };
+    wait_for("a saved state", || holds(&h) == Some(true));
+    wait_for("the erased to go", || holds(&h) != Some(true));
+    let file = h.folders()[0].join("screen.state");
+    let (mut seen, mut last) = (0, None);
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        use std::os::unix::fs::MetadataExt;
+        let now = std::fs::metadata(&file).ok().map(|m| (m.ino(), m.mtime_nsec()));
+        if now.is_some() && now != last {
+            (seen, last) = (seen + 1, now);
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!((1..=7).contains(&seen), "{seen} saves in 3 s");
+}
+
+#[test]
+fn windows_closed_together_ask_about_the_work_in_their_pinned_tabs() {
+    // FR-WIN-3: each took the other for the window its pinned tabs go on in.
+    let h = Home::new("");
+    let (mut a, mut b) = (Window::open(&h), Window::open(&h));
+    for w in [&mut a, &mut b] {
+        w.prompt();
+        w.pin(w.active, true).unwrap();
+        w.type_in("sleep 1000\r");
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    a.send(&Msg::End { all: false, how: EndHow::Ask });
+    b.send(&Msg::End { all: false, how: EndHow::Ask });
+    while !matches!(a.next(), Got::Ended { .. }) {}
+    loop {
+        match b.next() {
+            Got::ConfirmEnd { what, pinned } => {
+                assert_eq!((what.len(), pinned), (2, 2), "the tabs of both: {what:?}");
+                break;
+            }
+            Got::Ended { .. } => panic!("the programs go on with no window"),
+            _ => {}
+        }
+    }
+    b.send(&Msg::End { all: false, how: EndHow::Force });
+    while !matches!(b.next(), Got::NoSessions) {}
+    let tabs = list(&mut h.conn(ClientKind::Ctl));
+    assert!(tabs.len() == 2 && tabs.iter().all(|t| t.pinned && t.pid == 0), "{tabs:?}");
+}

@@ -170,6 +170,8 @@ struct Client {
     /// The window is hidden (Detach, WindowBind): a tab activated in its group is not
     /// shown to it nor marked seen (FR-TAB-13, NFR-IDLE-3).
     hidden: bool,
+    /// It was told that its tabs ended: it closes (FR-WIN-3).
+    leaving: bool,
     /// The window's search through the history of the session it shows (FR-HIS-6).
     search: Option<crate::search::Search>,
     /// FR-HIS-7: the window's save of a history into a file, while it runs.
@@ -211,6 +213,7 @@ impl Client {
             window: None,
             notices_pending: false,
             hidden: false,
+            leaving: false,
             search: None,
             save: None,
         }
@@ -1890,6 +1893,7 @@ impl Daemon {
             c.show((active != 0).then_some(active));
             c.notices_pending = true;
             c.hidden = false;
+            c.leaving = false;
         }
         self.window_state_dirty = true;
     }
@@ -2511,8 +2515,7 @@ impl Daemon {
             // FR-HIS-9: a pinned tab is saved after the silence that follows, erased at once.
             if let Some(p) = s.pin.as_mut() {
                 if cleared {
-                    p.warned = false;
-                    p.hurry(now);
+                    p.erased(now);
                 } else {
                     p.touch(now);
                 }

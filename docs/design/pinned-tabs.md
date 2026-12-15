@@ -239,7 +239,8 @@ The loop of `fermad` takes the picture; compressing and the disk are the history
 - **A block of history is full:** into a segment at once, without waiting for the warm tier to overflow. The warm budget stays as a
   reserve for a slow disk, so no rows are lost in a flood either.
 - **Quit, SIGTERM, `exit`, a restart of the command:** at once, before programs end.
-- **Cmd+K, `clear`:** at once: what was erased does not come back after a crash either.
+- **Cmd+K, `clear`:** the files are deleted at once: what was erased does not come back after a crash either. The new state is
+  written right after, but at most once a minute for a program that erases the history with every frame (agents draw so).
 - Nothing changed, nothing is written.
 
 The disk budget of all tabs counts the pinned ones too, those asleep included (the size of their history is in `tabs.state`); what is
