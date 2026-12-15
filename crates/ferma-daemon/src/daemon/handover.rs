@@ -17,70 +17,18 @@ use ferma_proto::Status;
 use mio::Interest;
 use mio::unix::SourceFd;
 
+use super::bytes::{In, Out};
 use super::{Daemon, TabWindow, insert, log, session_token};
 use crate::session::{Kill, KillStage, Session, Source};
 
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 3;
+const FORMAT: u8 = 4;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
     socket.with_extension("handover")
-}
-
-struct Out(Vec<u8>);
-
-impl Out {
-    fn u8(&mut self, v: u8) {
-        self.0.push(v);
-    }
-    fn u32(&mut self, v: u32) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    fn i32(&mut self, v: i32) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    fn u64(&mut self, v: u64) {
-        self.0.extend_from_slice(&v.to_le_bytes());
-    }
-    fn bytes(&mut self, b: &[u8]) {
-        self.u32(b.len() as u32);
-        self.0.extend_from_slice(b);
-    }
-    fn str(&mut self, s: &str) {
-        self.bytes(s.as_bytes());
-    }
-}
-
-struct In<'a>(&'a [u8]);
-
-impl<'a> In<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (a, b) = self.0.split_at_checked(n)?;
-        self.0 = b;
-        Some(a)
-    }
-    fn u8(&mut self) -> Option<u8> {
-        Some(self.take(1)?[0])
-    }
-    fn u32(&mut self) -> Option<u32> {
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn i32(&mut self) -> Option<i32> {
-        Some(i32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-    fn u64(&mut self) -> Option<u64> {
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-    fn bytes(&mut self) -> Option<&'a [u8]> {
-        let n = self.u32()? as usize;
-        self.take(n)
-    }
-    fn str(&mut self) -> Option<String> {
-        Some(String::from_utf8_lossy(self.bytes()?).into_owned())
-    }
 }
 
 fn source_byte(s: Source) -> u8 {
@@ -288,6 +236,8 @@ impl Daemon {
                 None => o.u8(0),
             }
         }
+        // Format 4: pinned tabs, Mute Tab and the places of windows (FR-TAB-15), after the rest.
+        self.encode_pins(&mut o);
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -334,7 +284,10 @@ impl Daemon {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
             } else if format >= 3 {
                 // Only after whole records: past a cut one the bytes are not where they belong.
-                self.decode_argv(&mut r);
+                let whole = self.decode_argv(&mut r).is_some();
+                if format >= 4 && !(whole && self.decode_pins(&mut r).is_some()) {
+                    log!("the hand-over state of the pinned tabs is cut short");
+                }
             }
         } else {
             log!("hand-over state format {format} is not known here; the sessions go on blank");
@@ -346,7 +299,9 @@ impl Daemon {
         // Every session in some window: the first, or a new one when none was read. A
         // window reconnecting with a number that is gone gets one no client shows yet.
         let shown: Vec<u32> = self.windows.iter().flat_map(|w| w.tabs.iter().copied()).collect();
-        let orphans: Vec<u32> = self.sessions.iter().flatten().map(|s| s.id).filter(|id| !shown.contains(id)).collect();
+        // The program of a pinned tab that ends (`rest`) has no tab.
+        let sessions = self.sessions.iter().flatten().filter(|s| s.kill.is_none());
+        let orphans: Vec<u32> = sessions.map(|s| s.id).filter(|id| !shown.contains(id)).collect();
         if !orphans.is_empty() {
             let w = if self.windows.is_empty() { self.add_window() } else { 0 };
             self.windows[w].tabs.extend(orphans);
@@ -386,7 +341,8 @@ impl Daemon {
         for _ in 0..r.u32()? {
             let (id, active) = (r.u32()?, r.u32()?);
             let tabs = (0..r.u32()?).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
-            self.windows.push(TabWindow { id, tabs, active, client: None });
+            // Format 4 tells its place at the end (`decode_pins`).
+            self.windows.push(TabWindow { id, tabs, active, client: None, frame: Default::default() });
         }
         let now = Instant::now();
         for _ in 0..r.u32()? {
@@ -435,19 +391,12 @@ impl Daemon {
                 }),
             };
             let s = Session {
-                id,
-                pty,
-                term,
-                history,
                 name,
                 title,
                 cwd,
-                cwd_foreign: false,
                 start_cwd,
                 command,
-                // Format 3 tells them after the records (`decode_argv`).
-                argv: None,
-                last_turn: None,
+                // Format 3 tells its arguments after the records (`decode_argv`).
                 default_shell,
                 status,
                 source,
@@ -455,27 +404,14 @@ impl Daemon {
                 exit_code,
                 kill,
                 started,
-                last_output: now,
-                last_input: now - Duration::from_secs(60),
-                idle_armed: false,
-                trim_armed: false,
                 activity,
                 attention,
-                muted: false,
-                sync_since: None,
                 eof,
                 writeq,
-                write_registered: false,
                 changed: true,
                 bytes_read,
                 panics,
-                config,
-                paste_waiters: Vec::new(),
-                last_shown: now,
-                dropped_noticed: None,
-                disk_notice: None,
-                commands: std::collections::VecDeque::new(),
-                line: crate::session::LineState::default(),
+                ..Session::bare(id, pty, term, history, config)
             };
             self.install_taken(s, fd);
             taken.push((id, fd));
@@ -496,48 +432,12 @@ impl Daemon {
             .map(|r| r.join(format!("{}-{id}", std::process::id())))
             .unwrap_or_default();
         let budgets = self.session_budgets();
-        let now = Instant::now();
+        let term = Terminal::new(80, 24, config.clone());
+        let history = History::new(id as u64, history_dir, budgets, Some(self.worker.clone()));
         let s = Session {
-            id,
-            pty,
-            term: Terminal::new(80, 24, config.clone()),
-            history: History::new(id as u64, history_dir, budgets, Some(self.worker.clone())),
-            name: String::new(),
-            title: String::new(),
-            cwd: String::new(),
-            cwd_foreign: false,
-            start_cwd: ferma_pty::home_dir(),
             command: String::from("(continued after an update)"),
-            argv: None,
-            last_turn: None,
-            default_shell: false,
-            status: Status::Unknown,
-            source: Source::Heuristic,
-            status_message: String::new(),
-            exit_code: None,
-            kill: None,
-            started: SystemTime::now(),
-            last_output: now,
-            last_input: now - Duration::from_secs(60),
-            idle_armed: false,
-            trim_armed: false,
-            activity: false,
-            attention: false,
-            muted: false,
-            sync_since: None,
-            eof: false,
-            writeq: Default::default(),
-            write_registered: false,
             changed: true,
-            bytes_read: 0,
-            panics: 0,
-            config,
-            paste_waiters: Vec::new(),
-            last_shown: now,
-            dropped_noticed: None,
-            disk_notice: None,
-            commands: std::collections::VecDeque::new(),
-            line: crate::session::LineState::default(),
+            ..Session::bare(id, pty, term, history, config)
         };
         self.install_taken(s, fd);
         log!("session {id} taken over without its state");

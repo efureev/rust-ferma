@@ -3,7 +3,7 @@
 use std::io::{self, Write};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use mio::net::{UnixListener, UnixStream};
 use mio::unix::SourceFd;
@@ -14,7 +14,7 @@ use signal_hook_mio::v1_0::Signals;
 use ferma_core::{Event as CoreEvent, Modes, NoScrollback, Terminal};
 use ferma_history::{Budgets, Worker};
 use ferma_proto::{
-    ClientKind, EndHow, Event, FrameReader, ListBuf, Msg, Span, Status, TableMark, VERSION, ViewInfo, encode_screen,
+    ClientKind, Event, FrameReader, ListBuf, Msg, Span, Status, TableMark, VERSION, ViewInfo, encode_screen,
 };
 
 use crate::session::{NewSession, Session, Source};
@@ -65,6 +65,8 @@ pub struct Settings {
     pub cold_total: u64,
     /// Where cold history goes (docs/architecture.md, section 8); None keeps it in memory.
     pub history_root: Option<PathBuf>,
+    /// Where pinned tabs are kept between runs (FR-HIS-9); None: no tab can be pinned.
+    pub pinned_root: Option<PathBuf>,
     /// Exit when nothing is connected and no session runs (FR-SES-7).
     pub exit_when_unused: bool,
     pub default_command: Vec<String>,
@@ -117,6 +119,7 @@ impl Default for Settings {
             warm_total: 64 << 20,
             cold_total: 10 << 30,
             history_root: ferma_history::default_root(),
+            pinned_root: None,
             exit_when_unused: true,
             default_command: Vec::new(),
             shell_integration: true,
@@ -180,6 +183,8 @@ struct TabWindow {
     active: u32,
     /// The window client showing it; None until the app opens a window for it.
     client: Option<usize>,
+    /// Where it is on the screen, as the window last said.
+    frame: ferma_proto::Frame,
 }
 
 impl Client {
@@ -313,6 +318,8 @@ pub struct Daemon {
     folder_told: [Option<String>; 2],
     /// FR-TAB-3, Reopen Closed Tab: tabs the user closed, newest last, within their budget.
     closed: std::collections::VecDeque<Closed>,
+    /// FR-TAB-15: the pinned tabs.
+    pins: pins::Pins,
 }
 
 fn session_token(slot: usize) -> Token {
@@ -332,8 +339,11 @@ macro_rules! log {
     ($($a:tt)*) => { log(format_args!($($a)*)) };
 }
 
+mod bytes;
 mod handover;
+mod pins;
 pub use handover::state_formats;
+pub use pins::Pin;
 
 fn insert<T>(v: &mut Vec<Option<T>>, item: T) -> usize {
     match v.iter().position(Option::is_none) {
@@ -366,7 +376,8 @@ impl Daemon {
             MEMORY_PRESSURE.store(true, std::sync::atomic::Ordering::Release);
             let _ = w.wake();
         }));
-        Ok(Daemon {
+        let pinned_root = settings.pinned_root.clone();
+        let mut d = Daemon {
             poll,
             listener,
             signals,
@@ -397,7 +408,10 @@ impl Daemon {
             folders: crate::folder::Folders::default(),
             folder_told: [None, None],
             closed: std::collections::VecDeque::new(),
-        })
+            pins: Default::default(),
+        };
+        d.pins_at(pinned_root);
+        Ok(d)
     }
 
     pub fn run(&mut self) -> io::Result<()> {
@@ -408,7 +422,7 @@ impl Daemon {
                 self.begin_stop();
             }
             if let Some(deadline) = self.stopping
-                && (self.sessions.iter().all(Option::is_none) || Instant::now() >= deadline)
+                && (self.sessions.iter().flatten().all(Session::rests) || Instant::now() >= deadline)
             {
                 break;
             }
@@ -431,10 +445,12 @@ impl Daemon {
                         for s in self.sessions.iter_mut().flatten() {
                             s.history.collect();
                         }
+                        self.saves_done(Instant::now());
                         self.search_news(Instant::now());
                         self.save_news();
                         self.relieve_pressure();
                         self.enforce_cold_total();
+                        self.pins.check_limits = true;
                     }
                     Token(t) if t >= CLIENT_BASE => {
                         let slot = t - CLIENT_BASE;
@@ -460,6 +476,9 @@ impl Daemon {
             self.read_sessions();
             self.after_output(Instant::now());
             self.maintenance(Instant::now());
+            self.save_due(Instant::now());
+            self.unload();
+            self.limits();
             self.send_frames(Instant::now());
             // FR-HIS-6: counts held back fall due by the loop's deadline, not only by a batch.
             self.search_news(Instant::now());
@@ -476,6 +495,8 @@ impl Daemon {
                 break;
             }
         }
+        // FR-HIS-9: what is pinned is on disk before anything else ends.
+        self.flush_pins();
         for s in self.sessions.iter_mut().flatten() {
             s.begin_kill(Instant::now(), self.settings.kill_grace);
             for g in ferma_pty::session_groups(s.pty.pid()) {
@@ -494,10 +515,9 @@ impl Daemon {
     fn begin_stop(&mut self) {
         let grace = self.settings.kill_grace;
         let now = Instant::now();
-        let ids: Vec<u32> = self.sessions.iter().flatten().map(|s| s.id).collect();
-        for id in ids {
-            self.close_session(id);
-        }
+        let ids: Vec<u32> = self.sessions.iter().flatten().filter(|s| s.kill.is_none()).map(|s| s.id).collect();
+        self.stop_pins();
+        self.end_all(&ids);
         self.stopping = Some(now + grace * 2 + Duration::from_secs(1));
         let _ = now;
     }
@@ -506,7 +526,8 @@ impl Daemon {
         if !self.settings.exit_when_unused {
             return false;
         }
-        let idle = self.sessions.iter().all(Option::is_none) && self.clients.iter().all(Option::is_none);
+        // Pinned tabs without a program wait on disk as well (FR-SES-12).
+        let idle = self.sessions.iter().flatten().all(Session::rests) && self.clients.iter().all(Option::is_none);
         idle && (self.ever_connected || self.started.elapsed() > Duration::from_secs(10))
     }
 
@@ -536,6 +557,10 @@ impl Daemon {
             {
                 at(t + SYNC_LIMIT);
             }
+        }
+        // FR-HIS-9: a pinned tab to save.
+        if let Some(t) = self.next_save() {
+            at(t);
         }
         if let Some(d) = self.stopping {
             at(d);
@@ -844,6 +869,17 @@ impl Daemon {
                     Err(e) => self.reply_error(slot, &format!("cannot start the session: {e}")),
                 }
             }
+            // FR-TAB-15: the program of a pinned tab ends, the tab stays.
+            Msg::Kill { session } if self.pinned(session) == Some(true) => {
+                if self.session(session).is_some_and(|s| !s.rests()) {
+                    self.save_now(session);
+                    self.end_all(&[session]);
+                    self.reply(slot, &Msg::Done);
+                } else {
+                    let why = format!("nothing runs in {session}: it is pinned; `fermactl unpin {session}` first");
+                    self.reply_error(slot, &why);
+                }
+            }
             Msg::Kill { session } => {
                 if self.close_session(session) {
                     self.reply(slot, &Msg::Done);
@@ -855,10 +891,31 @@ impl Daemon {
                 Some(s) => {
                     s.name = printable(name, 256);
                     self.window_state_dirty = true;
+                    self.list_soon();
                     self.reply(slot, &Msg::Done);
                 }
-                None => self.reply_error(slot, &format!("no session {session}")),
+                None => match self.asleep(session) {
+                    Some(a) => {
+                        a.meta.name = printable(name, 256);
+                        self.window_state_dirty = true;
+                        self.list_soon();
+                        self.reply(slot, &Msg::Done);
+                    }
+                    None => self.reply_error(slot, &format!("no session {session}")),
+                },
             },
+            Msg::SetPinned { session, pinned } => match self.set_pinned(session, pinned) {
+                Ok(()) => self.reply(slot, &Msg::Done),
+                Err(e) => self.reply_error(slot, &e),
+            },
+            Msg::WindowFrame { frame } => {
+                if let Some(w) = self.client_window(slot)
+                    && self.windows[w].frame != frame
+                {
+                    self.windows[w].frame = frame;
+                    self.list_soon();
+                }
+            }
             Msg::SetStatus { status: Status::Exited, .. } => {
                 self.reply_error(slot, "the exited status is set by fermad");
             }
@@ -896,7 +953,7 @@ impl Daemon {
                 None => self.reply_error(slot, &format!("no session {session}")),
             },
             Msg::Focus { session } => {
-                if self.slot_of(session).is_some()
+                if (self.slot_of(session).is_some() || self.asleep(session).is_some())
                     && let Some(mut w) = self.window_of(session)
                 {
                     // A tab in a group no window shows moves into a shown window first.
@@ -910,6 +967,7 @@ impl Daemon {
                         self.take_tab(session);
                         let Some(to) = self.win(id) else { return };
                         self.windows[to].tabs.push(session);
+                        self.settle_tabs(to);
                         self.windows.retain(|x| x.client.is_some() || !x.tabs.is_empty());
                         w = self.win(id).unwrap_or(0);
                     }
@@ -929,6 +987,7 @@ impl Daemon {
                 c.send(&Msg::Counters(self.list.as_list()));
             }
             Msg::Attach { session, cols, rows } => {
+                self.wake(session, Some((cols, rows)));
                 if self.slot_of(session).is_none() {
                     self.reply_error(slot, &format!("no session {session}"));
                     return;
@@ -977,8 +1036,21 @@ impl Daemon {
                     self.reply_error(slot, &format!("no session {session}"));
                     return;
                 };
+                // FR-SES-12: a pinned tab without a program: Enter starts it.
+                if self.sessions[sl].as_ref().is_some_and(Session::rests) {
+                    if paste {
+                        self.reply(slot, &Msg::PasteTaken { session });
+                    } else {
+                        self.input_at_rest(slot, session, bytes);
+                    }
+                    return;
+                }
+                if !told_focus(bytes) {
+                    self.touched(session);
+                }
                 {
                     let s = self.sessions[sl].as_mut().unwrap();
+                    s.typed |= paste || !bytes.starts_with(b"\x1b") && bytes.iter().any(|&b| b >= b' ' && b != 0x7f);
                     if s.writeq.len() + bytes.len() > MAX_WRITE_QUEUE {
                         self.reply_error(slot, "the program does not read its input");
                         if paste {
@@ -1035,6 +1107,8 @@ impl Daemon {
             }
             Msg::ClearHistory { session } => {
                 if let Some(sl) = self.slot_of(session) {
+                    // FR-HIS-9: of a pinned tab on the disk too, and at once.
+                    self.touched(session);
                     let s = self.sessions[sl].as_mut().unwrap();
                     guarded(s, |s| {
                         s.term.advance(b"\x1b[H\x1b[2J\x1b[3J", &mut NoScrollback);
@@ -1046,6 +1120,10 @@ impl Daemon {
                     s.last_turn = None;
                     // FR-IN-9: warm and cold tiers too, files included.
                     s.history.clear();
+                    if let Some(p) = s.pin.as_mut() {
+                        p.warned = false;
+                        p.hurry(Instant::now());
+                    }
                     s.changed = true;
                     // Ask the program to redraw its screen (Ctrl+L).
                     s.writeq.push_back(0x0c);
@@ -1101,11 +1179,24 @@ impl Daemon {
                 }
             }
             Msg::SearchStep { session, id, up } => self.search_step(slot, session, id, up),
+            // FR-SES-5: a pinned tab keeps its history, its number and its place.
+            Msg::TabRestart { session, cols, rows } if self.pinned(session) == Some(true) => {
+                if self.load(session).is_some() {
+                    self.resize_session(session, cols, rows);
+                }
+                match self.start_program(session) {
+                    Ok(()) => self.touched(session),
+                    Err(e) => self.reply_error(slot, &e),
+                }
+            }
             Msg::TabRestart { session, cols, rows } => self.restart(slot, session, cols, rows),
             // FR-TAB-3, Close Other Tabs: the window's tabs but this one; work asks first.
             Msg::CloseOthers { session, force, asked } => {
                 let Some(w) = self.window_of(session) else { return };
-                let mut others: Vec<u32> = self.windows[w].tabs.iter().copied().filter(|&t| t != session).collect();
+                // FR-TAB-15: pinned tabs are not among them.
+                let tabs = self.windows[w].tabs.clone();
+                let mut others: Vec<u32> =
+                    tabs.into_iter().filter(|&t| t != session && self.pinned(t) != Some(true)).collect();
                 if force {
                     // Only those the question named: one that came meanwhile was not seen.
                     let asked: Vec<u32> = asked.strs().filter_map(|s| s.ok()?.parse().ok()).collect();
@@ -1136,6 +1227,8 @@ impl Daemon {
             // FR-HIS-7: one save at a time per window; the history as it is now.
             Msg::SaveHistory { session, path } => {
                 let busy = self.client(slot).is_some_and(|c| c.save.is_some());
+                // One asleep is read from the disk for it, and sleeps on.
+                let _ = self.load(session);
                 let source = self.session(session).map(|s| s.search_source());
                 let error = match (&source, busy) {
                     (_, true) => Some("another save of this window is still going"),
@@ -1245,6 +1338,11 @@ impl Daemon {
                 {
                     s.muted = muted;
                     self.window_state_dirty = true;
+                    self.list_soon();
+                } else if let Some(a) = self.asleep(session) {
+                    a.meta.muted = muted;
+                    self.window_state_dirty = true;
+                    self.list_soon();
                 }
             }
             Msg::TabActivate { session } => {
@@ -1258,10 +1356,16 @@ impl Daemon {
             }
             Msg::TabClose { session, force } => {
                 let busy = self.session(session).and_then(|s| s.busy_with());
-                match busy {
-                    Some(what) if !force => self.reply(slot, &Msg::ConfirmClose { session, what: &what }),
-                    _ => {
-                        self.remember_closed(session);
+                // FR-TAB-15: its history goes with a pinned tab: asked about always.
+                let pinned = self.pinned(session) == Some(true);
+                if !force && (busy.is_some() || pinned) {
+                    let lines = self.session(session).map(|s| s.lines());
+                    let lines = lines.or_else(|| self.asleep(session).map(|a| a.meta.lines)).unwrap_or(0);
+                    let what = busy.unwrap_or_default();
+                    self.reply(slot, &Msg::ConfirmClose { session, what: &what, pinned, lines });
+                } else {
+                    self.remember_closed(session);
+                    if !(pinned && self.forget_pin(session)) {
                         self.close_session(session);
                     }
                 }
@@ -1275,7 +1379,7 @@ impl Daemon {
                     tabs.remove(from);
                     let to = (index as usize).min(tabs.len());
                     tabs.insert(to, session);
-                    self.window_state_dirty = true;
+                    self.settle_tabs(w);
                 }
             }
             Msg::TabToWindow { session, window, index } => {
@@ -1286,6 +1390,7 @@ impl Daemon {
                     let tabs = &mut self.windows[to].tabs;
                     let at = (index as usize).min(tabs.len());
                     tabs.insert(at, session);
+                    self.settle_tabs(to);
                     // A hidden window takes a tab (Keep in Background of a tab) but is no place
                     // for new sessions (FR-TAB-13): those stay with the window used before.
                     let hidden = self.windows[to]
@@ -1369,6 +1474,10 @@ impl Daemon {
     fn fill_ids(&mut self, ids: &[u32]) {
         self.list.clear();
         for &id in ids {
+            if let Some(a) = self.pins.asleep.iter().find(|a| a.id == id) {
+                self.list.push_session(&Daemon::asleep_info(a));
+                continue;
+            }
             let Some(slot) = self.slot_of(id) else { continue };
             let s = self.sessions[slot].as_mut().unwrap();
             let fg = s.foreground_name().unwrap_or_default();
@@ -1383,6 +1492,7 @@ impl Daemon {
     }
 
     fn fill_stats(&mut self) {
+        let (pinned, pinned_bytes) = self.pinned_bytes();
         let l = &mut self.list;
         l.clear();
         let live: Vec<&Session> = self.sessions.iter().flatten().collect();
@@ -1411,6 +1521,9 @@ impl Daemon {
         let spare: usize = live.iter().map(|s| s.history.spare_bytes()).sum();
         l.push_counter("memory.history_spare_bytes", spare as u64);
         l.push_counter("disk.cold_bytes", cold);
+        // FR-HIS-9: what Settings → History shows.
+        l.push_counter("pinned.tabs", pinned);
+        l.push_counter("pinned.bytes", pinned_bytes);
         for s in &live {
             l.push_counter(&format!("session.{}.warm_bytes", s.id), s.history.warm_bytes() as u64);
             l.push_counter(&format!("session.{}.cold_bytes", s.id), s.history.cold_bytes());
@@ -1484,13 +1597,18 @@ impl Daemon {
         if client.as_ref().is_some_and(|c| c.hidden) {
             return;
         }
+        let size = client.as_ref().map(|c| c.size).filter(|s| s.0 > 0);
         if let Some(c) = client {
             c.show(Some(id));
+            self.wake(id, size.map(|(c, r)| (c as u16, r as u16)));
         }
         if let Some(s) = self.session(id) {
             s.activity = false;
             s.attention = false;
             s.last_shown = Instant::now();
+            if let Some(p) = s.pin.as_mut() {
+                p.shown = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            }
         }
     }
 
@@ -1509,7 +1627,8 @@ impl Daemon {
     }
 
     fn add_window(&mut self) -> usize {
-        self.windows.push(TabWindow { id: self.next_window, tabs: Vec::new(), active: 0, client: None });
+        let frame = Default::default();
+        self.windows.push(TabWindow { id: self.next_window, tabs: Vec::new(), active: 0, client: None, frame });
         self.next_window += 1;
         self.windows.len() - 1
     }
@@ -1589,6 +1708,7 @@ impl Daemon {
         let tabs = std::mem::take(&mut self.windows[me].tabs);
         let target_id = self.windows[target].id;
         self.windows[target].tabs.extend(tabs);
+        self.settle_tabs(target);
         self.tell_window_again(target_id);
         self.windows.retain(|w| w.id != my_id);
         if self.last_window == my_id {
@@ -1730,6 +1850,17 @@ impl Daemon {
         }
         let active = win.active;
         self.last_window = id;
+        // FR-TAB-15: where the windows of the last run were, before the tabs of this one.
+        let own = self.windows[w].frame;
+        let mut others = ListBuf::default();
+        for x in self.windows.iter().filter(|x| x.client.is_none() && !x.tabs.is_empty()) {
+            others.push_frame(x.id, &x.frame);
+        }
+        if own.is_known() || others.count > 0 {
+            self.reply(slot, &Msg::WindowPlaces { own, others: others.as_list() });
+        }
+        self.wake(active, Some((cols, rows)));
+        self.pins.check_limits = true;
         self.resize_session(active, cols, rows);
         if let Some(s) = self.session(active) {
             s.activity = false;
@@ -1852,9 +1983,15 @@ impl Daemon {
     fn remember_closed(&mut self, id: u32) {
         let Some(w) = self.window_of(id) else { return };
         let (window, index) = (self.windows[w].id, self.windows[w].tabs.iter().position(|&t| t == id).unwrap_or(0));
-        let Some(s) = self.session(id) else { return };
-        let Some(argv) = s.argv.clone() else { return };
-        let closed = Closed { window, index, cwd: s.new_tab_dir(), argv, name: s.name.clone(), muted: s.muted };
+        let closed = if let Some(a) = self.asleep(id) {
+            let m = &a.meta;
+            let Some(argv) = m.argv.clone() else { return };
+            Closed { window, index, cwd: PathBuf::from(&m.cwd), argv, name: m.name.clone(), muted: m.muted }
+        } else {
+            let Some(s) = self.session(id) else { return };
+            let Some(argv) = s.argv.clone() else { return };
+            Closed { window, index, cwd: s.new_tab_dir(), argv, name: s.name.clone(), muted: s.muted }
+        };
         // One bigger than the whole budget is not kept: it would push the others out for nothing.
         if closed.bytes() > CLOSED_BYTES {
             return;
@@ -1905,6 +2042,7 @@ impl Daemon {
             tabs.retain(|&t| t != new);
             let at = c.index.min(tabs.len());
             tabs.insert(at, new);
+            self.settle_tabs(w);
         }
         self.activate(new);
     }
@@ -1929,6 +2067,8 @@ impl Daemon {
         };
         let (cwd, name, muted) = (s.new_tab_dir(), s.name.clone(), s.muted);
         let Some(window) = self.window_of(id).map(|w| self.windows[w].id) else { return };
+        // FR-TAB-16: restarted from its menu, a tab in the back stays there.
+        let front = self.win(window).map_or(0, |w| self.windows[w].active);
         // In its folder or not at all: not quietly in the home folder (FR-TAB-14 looks at it).
         if !self.folders.usable(&cwd) {
             let shown = cwd.display().to_string();
@@ -1953,7 +2093,7 @@ impl Daemon {
             tabs.insert(at, new);
         }
         self.close_session(id);
-        self.activate(new);
+        self.activate(if front == id { new } else { front });
     }
 
     /// Removes the tab and starts killing the session (FR-SES-4). False when unknown.
@@ -1976,44 +2116,15 @@ impl Daemon {
         self.more.retain(|&m| m != slot);
         // The user closed the last session (a tab, a window, exit, Cmd+Q): the window app
         // quits, and fermad follows once the sessions are gone and no client is left
-        // (FR-WIN-3, FR-SES-7). Not when fermad itself stops (a shutdown sets `quit` first).
-        if !self.quit && self.sessions.iter().flatten().all(|s| s.kill.is_some()) {
+        // (FR-WIN-3, FR-SES-7). Not when fermad itself stops (a shutdown sets `quit` first), nor
+        // while a pinned tab is left to look at (FR-TAB-15).
+        let tabs = self.windows.iter().any(|w| !w.tabs.is_empty());
+        if !self.quit && !tabs && self.sessions.iter().flatten().all(|s| s.kill.is_some()) {
             for c in self.clients.iter_mut().flatten().filter(|c| c.is_window()) {
                 c.send(&Msg::NoSessions);
             }
         }
         true
-    }
-
-    /// `End` (FR-WIN-3): the sessions of this window, or all of them, end; with
-    /// `EndHow::Ask` and work in one of them nothing ends and the window asks.
-    fn end(&mut self, slot: usize, all: bool, how: EndHow) {
-        let ids: Vec<u32> = if all {
-            self.sessions.iter().flatten().filter(|s| s.kill.is_none()).map(|s| s.id).collect()
-        } else {
-            self.client_window(slot).map(|w| self.windows[w].tabs.clone()).unwrap_or_default()
-        };
-        let mut busy = Vec::new();
-        for &id in &ids {
-            if let Some(what) = self.session(id).and_then(|s| s.busy_with()) {
-                busy.push((id, what));
-            }
-        }
-        if how == EndHow::Ask && !busy.is_empty() {
-            let mut what = ListBuf::default();
-            for (_, w) in &busy {
-                what.push_str(w);
-            }
-            self.reply(slot, &Msg::ConfirmEnd { all, what: what.as_list() });
-            return;
-        }
-        let keep = how == EndHow::KeepBusy;
-        for id in ids {
-            if !(keep && busy.iter().any(|b| b.0 == id)) {
-                self.close_session(id);
-            }
-        }
-        self.reply(slot, &Msg::Ended { all, kept: keep && !busy.is_empty() });
     }
 
     fn remove_tab(&mut self, id: u32) {
@@ -2163,11 +2274,14 @@ impl Daemon {
     fn enforce_cold_total(&mut self) {
         loop {
             let total: u64 = self.sessions.iter().flatten().map(|s| s.history.cold_bytes()).sum();
+            let total = total + self.pins.asleep.iter().map(|a| a.meta.bytes).sum::<u64>();
             if total <= self.settings.cold_total {
                 return;
             }
-            let Some(s) = self.sessions.iter_mut().flatten().max_by_key(|s| s.history.cold_bytes()) else { return };
-            if s.history.drop_oldest_segment() == 0 {
+            // FR-HIS-9: the ordinary tabs first; the pinned ones promised to keep theirs.
+            let plain = self.sessions.iter_mut().flatten().filter(|s| s.pin.is_none());
+            let dropped = plain.max_by_key(|s| s.history.cold_bytes()).map_or(0, |s| s.history.drop_oldest_segment());
+            if dropped == 0 && !self.trim_largest_pin() {
                 return;
             }
         }
@@ -2185,6 +2299,7 @@ impl Daemon {
             self.disk_notices_answered();
         }
         self.push_colors();
+        self.pin_budgets();
         self.enforce_warm_total();
         self.enforce_cold_total();
         log!("settings reloaded");
@@ -2309,7 +2424,7 @@ impl Daemon {
             // Events of one pass are merged: a flood of BEL or titles costs one
             // event per read, not one per byte.
             let (mut title, mut cwd, mut bell, mut note, mut clip) = (None, None, false, None, None);
-            let (mut prompted, mut line_changed) = (false, false);
+            let (mut prompted, mut line_changed, mut cleared) = (false, false, false);
             for e in s.term.drain_events() {
                 match e {
                     CoreEvent::Title(t) => title = Some(t),
@@ -2319,7 +2434,7 @@ impl Daemon {
                     CoreEvent::ClipboardWrite(data) => clip = Some(data),
                     // ED 3 already cleared the history while it was parsed
                     // (Scrollback::clear_history), before the rows that followed it.
-                    CoreEvent::ScrollbackCleared => {}
+                    CoreEvent::ScrollbackCleared => cleared = true,
                     // FR-HIS-8: prompts erased with the screen take their records with them.
                     CoreEvent::PromptsErased { count, newest } => {
                         let len = s.commands.len();
@@ -2333,6 +2448,7 @@ impl Daemon {
                     // FR-HIS-8: what the command after each prompt did, for its mark.
                     CoreEvent::Prompt => {
                         s.commands.push_back(crate::session::CommandRec::default());
+                        s.typed = false;
                         prompted = true;
                         // FR-WIN-6: a prompt with no end before it (exec zsh, a lost D): what ran
                         // is over, its end unknown; the line shows none running.
@@ -2366,6 +2482,15 @@ impl Daemon {
                             line_changed = true;
                         }
                     }
+                }
+            }
+            // FR-HIS-9: a pinned tab is saved after the silence that follows, erased at once.
+            if let Some(p) = s.pin.as_mut() {
+                if cleared {
+                    p.warned = false;
+                    p.hurry(now);
+                } else {
+                    p.touch(now);
                 }
             }
             if prompted {
@@ -2537,7 +2662,11 @@ impl Daemon {
             s.idle_armed = false;
             self.broadcast_event(id, Event::Exited(code));
             let s = self.sessions[slot].as_mut().unwrap();
-            if s.default_shell && code == 0 {
+            if s.pin.is_some() {
+                // FR-TAB-15: the tab stays, with what it printed saved before its last lines.
+                self.save_now(id);
+                self.rest(slot);
+            } else if s.default_shell && code == 0 {
                 // FR-SES-5: the user typed exit in the default shell.
                 self.close_session(id);
             } else {
@@ -2569,11 +2698,13 @@ impl Daemon {
                 }
                 if s.kill_finished(now) {
                     log!("session {} removed", s.id);
-                    let id = s.id;
+                    let (id, husk) = (s.id, s.husk);
                     s.pty.reap();
                     self.sessions[slot] = None;
                     self.more.retain(|&m| m != slot);
-                    self.session_gone(id);
+                    if !husk {
+                        self.session_gone(id);
+                    }
                     continue;
                 }
                 s.escalate(now, grace);
@@ -2734,6 +2865,11 @@ fn test_panic(data: &[u8]) -> bool {
 #[cfg(not(debug_assertions))]
 fn test_panic(_: &[u8]) -> bool {
     false
+}
+
+/// The window tells the program that it got or lost the focus: nobody typed.
+fn told_focus(bytes: &[u8]) -> bool {
+    matches!(bytes, b"\x1b[I" | b"\x1b[O")
 }
 
 fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {

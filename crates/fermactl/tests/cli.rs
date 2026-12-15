@@ -144,6 +144,34 @@ fn sessions_from_start_to_kill() {
 }
 
 #[test]
+fn a_pinned_session_is_there_after_a_shutdown() {
+    // FR-TAB-15, FR-SES-12: pin, unpin, and how list tells them.
+    let c = Ctl::new();
+    c.ok(&["new", "--name", "api", "--", "sh", "-c", "echo from-the-first-run; sleep 30"]);
+    c.ok(&["pin", "1"]);
+    assert!(c.ok(&["list"]).contains(", pinned"));
+    let bad = c.run(&["pin", "77"]);
+    assert!(!bad.status.success() && String::from_utf8_lossy(&bad.stderr).contains("no session 77"));
+    c.ok(&["shutdown"]);
+    let end = Instant::now() + Duration::from_secs(10);
+    while c.socket.exists() {
+        assert!(Instant::now() < end, "fermad did not leave");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // The next fermad (started by `new`) has the tab, asleep: no program runs in it.
+    c.ok(&["new", "--name", "other", "--", "sleep", "30"]);
+    let list = c.ok(&["list"]);
+    let api = list.lines().find(|l| l.contains("api")).unwrap_or_else(|| panic!("{list}"));
+    assert!(api.contains("asleep, pinned"), "{list}");
+    let json = c.ok(&["list", "--json"]);
+    assert!(json.contains("\"pinned\":true,\"asleep\":true") && json.contains("\"pinned\":false"), "{json}");
+    let id = api.split_whitespace().next().unwrap().to_string();
+    c.ok(&["unpin", &id]);
+    let list = c.ok(&["list"]);
+    assert!(list.contains("api") && !list.contains("pinned"), "an ordinary tab again: {list}");
+}
+
+#[test]
 fn attach_shows_a_session_and_ctrl_bracket_leaves() {
     // FR-CLI-6: attach draws the screen of the session in this terminal.
     let c = Ctl::new();

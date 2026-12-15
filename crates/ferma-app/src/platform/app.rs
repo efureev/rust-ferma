@@ -390,6 +390,22 @@ pub fn wake(wid: usize) {
     let asks = with_window(wid, |a| a.on_network()).unwrap_or_default();
     for ask in asks {
         match ask {
+            Ask::Pinned { session, title, what, lines } => match confirm_close_pinned(&title, &what, lines) {
+                EndChoice::End => {
+                    with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
+                }
+                EndChoice::Keep => keep_in_background(wid, session),
+                EndChoice::Cancel => {}
+            },
+            Ask::Unsaved { all, tabs, error } => {
+                let yes = confirm_unsaved(all, tabs, &error);
+                with_window(wid, |a| {
+                    a.end_pending = yes;
+                    if yes {
+                        a.send(&Msg::End { all, how: EndHow::Unsaved });
+                    }
+                });
+            }
             Ask::Tab { session, what } => match confirm_close(&what) {
                 EndChoice::End => {
                     with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
@@ -406,8 +422,8 @@ pub fn wake(wid: usize) {
                     with_window(wid, |a| a.send(&Msg::CloseOthers { session, force: true, asked: ids.as_list() }));
                 }
             }
-            Ask::End { all, what } => {
-                let how = match confirm_end(all, &what) {
+            Ask::End { all, what, pinned } => {
+                let how = match confirm_end(all, &what, pinned) {
                     EndChoice::End => EndHow::Force,
                     EndChoice::Keep => EndHow::KeepBusy,
                     EndChoice::Cancel => {
@@ -424,9 +440,33 @@ pub fn wake(wid: usize) {
 /// A question the window asks once the borrow of the window list is over: the modal
 /// dialog runs the run loop, and other windows may need the list meanwhile.
 pub enum Ask {
-    Tab { session: u32, what: String },
-    End { all: bool, what: Vec<String> },
-    Others { session: u32, what: Vec<String>, asked: Vec<String> },
+    Tab {
+        session: u32,
+        what: String,
+    },
+    /// FR-TAB-15: a pinned tab closes, and its history goes with it.
+    Pinned {
+        session: u32,
+        title: String,
+        what: String,
+        lines: u64,
+    },
+    End {
+        all: bool,
+        what: Vec<String>,
+        pinned: u32,
+    },
+    /// FR-HIS-9: the pinned tabs could not be saved.
+    Unsaved {
+        all: bool,
+        tabs: u32,
+        error: String,
+    },
+    Others {
+        session: u32,
+        what: Vec<String>,
+        asked: Vec<String>,
+    },
 }
 
 /// The user asked to quit, or fermad has no session left: the next `terminate:` goes through.
@@ -974,7 +1014,7 @@ enum EndChoice {
 
 /// The window's close button (`all` false) or Cmd+Q found work: end it, leave it running
 /// in the background, or do nothing (FR-WIN-3). Esc is Cancel.
-fn confirm_end(all: bool, what: &[String]) -> EndChoice {
+fn confirm_end(all: bool, what: &[String], pinned: u32) -> EndChoice {
     let Some(mtm) = MainThreadMarker::new() else { return EndChoice::Cancel };
     // Asked from the Dock's Quit, Ferma may be behind other apps.
     NSApplication::sharedApplication(mtm).activate();
@@ -985,9 +1025,11 @@ fn confirm_end(all: bool, what: &[String]) -> EndChoice {
         ("Close this window?", "End and Close", "the window hides")
     };
     alert.setMessageText(&NSString::from_str(title));
+    // FR-TAB-15: the tab stays, its program does not.
+    let stays = if pinned > 0 { " Pinned tabs stay, with their history." } else { "" };
     alert.setInformativeText(&NSString::from_str(&format!(
         "Still running: {}.\n\n“{end}” stops them. “Keep in Background”: {whose}, they go on, and Ferma stays in \
-         the Dock. Both close the tabs with nothing running.",
+         the Dock. Both close the tabs with nothing running.{stays}",
         what.join(", ")
     )));
     alert.addButtonWithTitle(&NSString::from_str(end));
@@ -1014,6 +1056,44 @@ fn confirm_others(what: &[String]) -> bool {
     alert.addButtonWithTitle(&NSString::from_str("Close Tabs"));
     alert.addButtonWithTitle(&NSString::from_str("Cancel"));
     alert.runModal() == NSAlertFirstButtonReturn
+}
+
+/// FR-TAB-15: Close Tab on a pinned tab: its saved history goes for good, so the button that
+/// deletes is never the one Enter presses.
+fn confirm_close_pinned(title: &str, what: &str, lines: u64) -> EndChoice {
+    let Some(mtm) = MainThreadMarker::new() else { return EndChoice::Cancel };
+    let (title, text) = state::close_pinned_text(title, what, lines);
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(&title));
+    alert.setInformativeText(&NSString::from_str(&text));
+    let delete = alert.addButtonWithTitle(&NSString::from_str("Close and Delete History"));
+    delete.setHasDestructiveAction(true);
+    delete.setKeyEquivalent(&NSString::from_str(""));
+    let mut choices = vec![EndChoice::End];
+    if !what.is_empty() {
+        alert.addButtonWithTitle(&NSString::from_str("Keep in Background"));
+        choices.push(EndChoice::Keep);
+    }
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let at = alert.runModal() - NSAlertFirstButtonReturn;
+    usize::try_from(at).ok().filter(|&i| i < choices.len()).map_or(EndChoice::Cancel, |i| choices.swap_remove(i))
+}
+
+/// FR-HIS-9: the disk did not take the pinned tabs: end all the same and lose their newest
+/// output (true), or stay. Enter and Esc stay.
+fn confirm_unsaved(all: bool, tabs: u32, error: &str) -> bool {
+    let Some(mtm) = MainThreadMarker::new() else { return false };
+    NSApplication::sharedApplication(mtm).activate();
+    let alert = NSAlert::new(mtm);
+    let n = if tabs == 1 { "a pinned tab".to_string() } else { format!("{tabs} pinned tabs") };
+    alert.setMessageText(&NSString::from_str(&format!("Ferma can’t save {n}")));
+    let (now, button) = if all { ("quit", "Quit Anyway") } else { ("close the window", "Close Anyway") };
+    alert.setInformativeText(&NSString::from_str(&format!(
+        "{error}.\n\nIf you {now} now, the newest output is lost; what was saved before stays."
+    )));
+    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+    alert.addButtonWithTitle(&NSString::from_str(button));
+    alert.runModal() == NSAlertFirstButtonReturn + 1
 }
 
 /// A tab with work is closed (Cmd+W, its ×): stop it, keep it going in the background (as
@@ -1270,6 +1350,8 @@ pub struct App {
     answered_size: Option<(u32, usize, usize)>,
     /// FR-CFG-6: built when opened, dropped when closed.
     settings: Option<SettingsWindow>,
+    /// FR-HIS-9: pinned tabs of all windows, as fermad counted when the settings opened.
+    pinned_tabs: u64,
     /// Modification time and length of the settings file we last read (FR-CFG-3).
     config_stamp: Option<(SystemTime, u64)>,
     /// The `themes` folder as last read: a theme file added, edited or removed applies too.
@@ -1424,6 +1506,7 @@ impl App {
             paste: keys::PasteQueue::default(),
             answered_size: None,
             settings: None,
+            pinned_tabs: 0,
             config_stamp: settings_stamp(),
             themes_stamp: ferma_config::themes::folder_stamp(),
             system_dark: system_is_dark(mtm),
@@ -2024,7 +2107,11 @@ impl App {
                 *kind != ferma_proto::Notice::HistoryDiskRetried && !self.has_tab(*session)
             }
             // A question is a sheet of its own; a clipboard write tells only from the tab in front.
-            Note::Confirm { .. } | Note::ConfirmEnd { .. } | Note::ConfirmOthers { .. } => true,
+            Note::Confirm { .. }
+            | Note::ConfirmEnd { .. }
+            | Note::ConfirmOthers { .. }
+            | Note::ConfirmUnsaved { .. }
+            | Note::PinnedRoom { .. } => true,
             Note::Clipboard { session, .. } => !(*session == self.active() && self.window_shown),
             _ => false,
         };
@@ -2088,8 +2175,19 @@ impl App {
                         visual = true;
                     }
                 }
-                Note::Confirm { session, what } => confirms.push(Ask::Tab { session, what }),
-                Note::ConfirmEnd { all, what } => confirms.push(Ask::End { all, what }),
+                Note::Confirm { session, what, pinned: true, lines } => {
+                    let title = self.tab(session).map(|t| t.title).unwrap_or_default();
+                    confirms.push(Ask::Pinned { session, title, what, lines });
+                }
+                Note::Confirm { session, what, .. } => confirms.push(Ask::Tab { session, what }),
+                Note::ConfirmEnd { all, what, pinned } => confirms.push(Ask::End { all, what, pinned }),
+                Note::ConfirmUnsaved { all, tabs, error } => confirms.push(Ask::Unsaved { all, tabs, error }),
+                Note::PinnedRoom { tabs, bytes } => {
+                    self.pinned_tabs = tabs;
+                    if let Some(w) = &self.settings {
+                        w.show_pinned_room(tabs, bytes);
+                    }
+                }
                 Note::ConfirmOthers { session, what, asked } => confirms.push(Ask::Others { session, what, asked }),
                 Note::NoSessions => quit_app(),
                 Note::Ended { all, kept } => {
@@ -2106,8 +2204,10 @@ impl App {
                         (false, true) => self.hide_window(),
                         // The tabs are gone: the next tab list closes the window (`tabs_changed`);
                         // a window that had none closes now.
+                        // So does one whose pinned tabs stay, asleep (FR-TAB-15).
                         (false, false) => {
-                            if self.tab_count() == 0 {
+                            let pinned = self.shared.lock().unwrap().tabs.iter().any(|t| t.pinned);
+                            if self.tab_count() == 0 || pinned {
                                 let wid = self.wid;
                                 later_global(move |apps| close_now(apps, wid));
                             }
@@ -2237,6 +2337,18 @@ impl App {
             self.banners.clear(draw::Topic::History);
             return;
         }
+        // FR-HIS-9: of all pinned tabs together, so of no tab of this window.
+        if kind == ferma_proto::Notice::PinnedNearLimit {
+            let mut n = detail.split(' ').filter_map(|s| s.parse::<u64>().ok());
+            let (used, limit) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
+            self.banners.say(Banner::titled(
+                draw::Topic::Limit,
+                format!("Pinned tabs use {} of {}", state::room_text(used), state::room_text(limit)),
+                "When the limit is reached, the tab with the longest history starts to lose its oldest lines.".into(),
+                &[BannerAction::HistorySettings],
+            ));
+            return;
+        }
         // FR-TAB-14: told to the window of the new tab, maybe before its tab list has it.
         if kind == ferma_proto::Notice::FolderGone {
             // The path is in the text, not in the title: a long one, or one with ": ", keeps the
@@ -2261,7 +2373,34 @@ impl App {
             if short.len() < title.len() { format!("Tab {n} ({short}…)") } else { format!("Tab {n} ({title})") };
         let mb = (self.config.warm_bytes >> 20).max(1);
         use ferma_proto::Notice;
+        // FR-HIS-9: what a pinned tab loses by it is another thing.
+        let pinned = self.tab(session).filter(|t| t.pinned);
         self.banners.say(match kind {
+            Notice::HistoryDiskFull if pinned.is_some() => Banner::titled(
+                draw::Topic::History,
+                "The disk is full".into(),
+                format!("New output of “{short}” can't be saved and won't come back after you quit. Free some space, then try again."),
+                &[BannerAction::RetryDisk, BannerAction::StorageSettings],
+            ),
+            Notice::HistoryDiskFailed if pinned.is_some() => Banner::titled(
+                draw::Topic::History,
+                format!("“{short}” can't be saved"),
+                format!("{detail}. Its new output won't come back after you quit."),
+                &[BannerAction::RetryDisk],
+            ),
+            Notice::HistoryNearLimit => {
+                let (state, text) = if detail == "full" {
+                    ("full", "Its oldest lines go to make room for new ones. The tab stays pinned.")
+                } else {
+                    ("90% full", "When it is full, the oldest lines go to make room for new ones. The tab stays pinned.")
+                };
+                Banner::titled(
+                    draw::Topic::Limit,
+                    format!("History of “{short}” is {state}"),
+                    text.into(),
+                    &[BannerAction::HistorySettings, BannerAction::SaveHistory(session)],
+                )
+            }
             Notice::HistoryDiskFull => Banner::with(
                 draw::Topic::History,
                 format!(
@@ -2280,7 +2419,7 @@ impl App {
                 Banner::text(format!("The disk is too slow for this output: {who} lost its oldest history."))
             }
             // Answered above.
-            Notice::HistoryDiskRetried | Notice::FolderGone => return,
+            Notice::HistoryDiskRetried | Notice::FolderGone | Notice::PinnedNearLimit => return,
         });
     }
 
@@ -2324,6 +2463,21 @@ impl App {
                 self.banners.close();
                 let shell = super::settings::PANES.iter().position(|p| *p == "Shell");
                 self.show_settings(shell);
+            }
+            BannerAction::HistorySettings => {
+                self.banners.close();
+                let pane = super::settings::PANES.iter().position(|p| *p == "History");
+                self.show_settings(pane);
+            }
+            BannerAction::SaveHistory(session) => {
+                self.banners.close();
+                self.notices_sync();
+                self.save_history(session);
+            }
+            BannerAction::PinAgain(session) => {
+                self.banners.close();
+                self.notices_sync();
+                self.send(&Msg::SetPinned { session, pinned: true });
             }
             BannerAction::Update => super::update::install(),
             BannerAction::SkipUpdate => super::update::skip(),
@@ -3125,6 +3279,8 @@ impl App {
         let (mtm, dark) = (self.mtm, self.system_dark);
         let w = self.settings.get_or_insert_with(|| SettingsWindow::new(mtm, &self.config, dark));
         w.show(pane);
+        // FR-HIS-9: the room pinned tabs take, shown when the answer comes.
+        self.send(&Msg::Stats);
         NSApplication::sharedApplication(self.mtm).activate();
         if timing::on() {
             timing::mark("settings_built");
@@ -3196,7 +3352,7 @@ impl App {
     pub fn settings_edited(&mut self) {
         let Some(w) = &self.settings else { return };
         match w.read(&self.config) {
-            Ok(c) if state::smaller_history(&self.config, &c) => self.ask_smaller_history(c),
+            Ok(c) if state::smaller_history(&self.config, &c, self.pinned_tabs > 0) => self.ask_smaller_history(c),
             Ok(c) => self.save_settings(c),
             Err(_) => {
                 // The text the file would not take goes back to the value in force.
@@ -3596,6 +3752,48 @@ impl App {
 
     pub fn tab_count(&self) -> usize {
         self.shared.lock().unwrap().tabs.len()
+    }
+
+    /// The tab `session` of this window as fermad last told it.
+    pub fn tab(&self, session: u32) -> Option<draw::Tab> {
+        self.shared.lock().unwrap().tabs.iter().find(|t| t.id == session).cloned()
+    }
+
+    /// FR-TAB-15: pins a tab, or makes it an ordinary one again, and says what that means: the
+    /// first pin of this user, and every unpin (with a way back).
+    pub fn set_pinned(&mut self, session: u32, pinned: bool) {
+        let Some(tab) = self.tab(session).filter(|t| t.pinned != pinned) else { return };
+        self.send(&Msg::SetPinned { session, pinned });
+        let name: String = tab.title.chars().take(30).collect();
+        let name = if name.len() < tab.title.len() { format!("{name}…") } else { name };
+        let card = if !pinned {
+            Some(Banner::titled(
+                draw::Topic::Info,
+                format!("“{name}” is unpinned"),
+                "Its history goes when the tab closes.".into(),
+                &[BannerAction::PinAgain(session)],
+            ))
+        } else if !self.config.history_disk {
+            Some(Banner::titled(
+                draw::Topic::Info,
+                format!("“{name}” is pinned without its history"),
+                "Keeping history on disk is turned off: the tab comes back empty.".into(),
+                &[BannerAction::HistorySettings],
+            ))
+        } else if first_time("FermaPinned", "FERMA_TEST_FIRST_PIN") {
+            Some(Banner::titled(
+                draw::Topic::Info,
+                format!("“{name}” is pinned"),
+                "It comes back with its history when you open Ferma again; the history stays on this Mac.".into(),
+                &[],
+            ))
+        } else {
+            None
+        };
+        if let Some(b) = card {
+            self.banners.say(b.kind(Kind::Info));
+            self.notices_sync();
+        }
     }
 
     pub fn has_tab(&self, session: u32) -> bool {
@@ -4202,21 +4400,14 @@ impl App {
     }
 
     /// FR-HIS-7: Save History to File…: a file picked on a save sheet of the window; fermad
-    /// writes the history of the tab in front then (as it was when the sheet opened).
-    fn save_history(&mut self) {
+    /// writes the history of the tab then (the one in front as the sheet opened, or the one
+    /// whose menu asked, FR-TAB-16).
+    fn save_history(&mut self, session: u32) {
         let Some(window) = self.window.clone() else { return };
-        let session = self.active();
-        if session == 0 {
-            return;
-        }
-        let title = self.shared.lock().unwrap().tabs.iter().find(|t| t.id == session).map(|t| t.title.clone());
+        let Some(title) = self.tab(session).map(|t| t.title) else { return };
         // A name a file can have: no "/" or ":", not too long.
-        let name: String = title
-            .unwrap_or_default()
-            .chars()
-            .map(|c| if matches!(c, '/' | ':') || c.is_control() { '-' } else { c })
-            .take(80)
-            .collect();
+        let name: String =
+            title.chars().map(|c| if matches!(c, '/' | ':') || c.is_control() { '-' } else { c }).take(80).collect();
         let name = format!("{} history.txt", if name.trim().is_empty() { "Ferma" } else { name.trim() });
         let panel = objc2_app_kit::NSSavePanel::savePanel(self.mtm);
         panel.setNameFieldStringValue(&NSString::from_str(&name));
@@ -4794,7 +4985,7 @@ impl App {
             }
             Act::Folder(path) => self.open_in_folder(path, how),
             Act::ChooseFolder => self.choose_folder(how),
-            Act::SaveHistory => self.save_history(),
+            Act::SaveHistory => self.save_history(self.active()),
             Act::CloseOthers => {
                 let session = self.active();
                 if session != 0 {
@@ -6395,17 +6586,29 @@ fn settings_stamp() -> Option<(SystemTime, u64)> {
 /// FR-WIN-9: true the first time on this Mac (and marks it); a flag in the app's defaults.
 /// The window's scenarios see it only when they ask (FERMA_TEST_WELCOME) and mark nothing.
 fn first_start() -> bool {
+    first_time("FermaWelcomed", "FERMA_TEST_WELCOME")
+}
+
+/// True the first time on this Mac for `key`, a flag in the app's defaults; the window's
+/// scenarios see it once a run and only when they ask (the variable `test`).
+fn first_time(key: &'static str, test: &str) -> bool {
     #[cfg(feature = "appkit-tests")]
     {
         thread_local! {
-            static SHOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+            static SHOWN: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        std::env::var_os("FERMA_TEST_WELCOME").is_some() && !SHOWN.with(|s| s.replace(true))
+        std::env::var_os(test).is_some()
+            && SHOWN.with(|s| {
+                let first = !s.borrow().contains(&key);
+                s.borrow_mut().push(key);
+                first
+            })
     }
     #[cfg(not(feature = "appkit-tests"))]
     {
+        let _ = test;
         let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
-        let key = NSString::from_str("FermaWelcomed");
+        let key = NSString::from_str(key);
         if defaults.boolForKey(&key) {
             return false;
         }

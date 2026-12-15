@@ -12,7 +12,9 @@ mod keep;
 pub mod row;
 pub mod search;
 
-pub use keep::{Outcome, SAVED_FORMAT, SCREEN_FILE, SaveDone, Ticket, checksum, read_state, unpack};
+pub use keep::{
+    Outcome, SAVED_FORMAT, SCREEN_FILE, SaveDone, Ticket, checksum, drop_oldest_segment, read_state, unpack,
+};
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};

@@ -1,0 +1,1200 @@
+//! Pinned tabs (FR-TAB-15, FR-SES-12, FR-HIS-9): a real fermad that quits, is killed and
+//! starts again on the same folders.
+
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
+
+use ferma_client::Conn;
+use ferma_proto::{ClientKind, EndHow, Event, Frame, ListBuf, Mirror, Msg, Notice, Status};
+
+/// A home of its own, where fermad runs one time after another.
+struct Home {
+    dir: PathBuf,
+    env: Vec<(String, String)>,
+    args: Vec<String>,
+    child: Option<Child>,
+}
+
+impl Home {
+    fn new(config: &str) -> Home {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("fermad-pin-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("config.toml"), config).unwrap();
+        let mut h = Home {
+            dir,
+            // Saves as soon as the output is silent; the pause between two saves has its own test.
+            env: vec![("FERMA_TEST_SAVE_GAP_MS".into(), "50".into())],
+            args: vec!["--idle-after".into(), "0.1".into(), "--kill-grace".into(), "0.3".into()],
+            child: None,
+        };
+        h.start();
+        h
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.dir.join("fermad.sock")
+    }
+
+    fn start(&mut self) {
+        assert!(self.child.is_none());
+        let child = Command::new(env!("CARGO_BIN_EXE_fermad"))
+            .args(["--foreground", "--stay", "--socket"])
+            .arg(self.socket())
+            .args(&self.args)
+            .env("SHELL", "/bin/sh")
+            .env("HOME", &self.dir)
+            .env("FERMA_CONFIG", self.dir.join("config.toml"))
+            .envs(self.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .stderr(if std::env::var_os("FERMA_TEST_LOG").is_some() { Stdio::inherit() } else { Stdio::null() })
+            .spawn()
+            .unwrap();
+        self.child = Some(child);
+        wait_for("fermad", || Conn::connect(&self.socket()).is_ok());
+    }
+
+    fn conn(&self, kind: ClientKind) -> Conn {
+        let mut c = Conn::connect(&self.socket()).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        c.hello(kind).unwrap();
+        c
+    }
+
+    fn pid(&self) -> i32 {
+        self.child.as_ref().unwrap().id() as i32
+    }
+
+    fn gone(&mut self) {
+        let mut child = self.child.take().unwrap();
+        wait_for("fermad to leave", || child.try_wait().unwrap().is_some());
+    }
+
+    /// `fermactl shutdown`, as a quit that ends everything.
+    fn shut_down(&mut self) {
+        let mut c = self.conn(ClientKind::Ctl);
+        c.send(&Msg::Shutdown).unwrap();
+        self.gone();
+    }
+
+    fn kill9(&mut self) {
+        Command::new("kill").args(["-9", &self.pid().to_string()]).status().unwrap();
+        self.gone();
+    }
+
+    /// The folders of the pinned tabs on disk.
+    fn folders(&self) -> Vec<PathBuf> {
+        let root = self.dir.join("Library/Application Support/Ferma/pinned");
+        let mut out = Vec::new();
+        for hash in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            for e in std::fs::read_dir(hash.path()).into_iter().flatten().flatten() {
+                if e.path().is_dir() {
+                    out.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    fn list_file(&self) -> PathBuf {
+        let root = self.dir.join("Library/Application Support/Ferma/pinned");
+        let hash = std::fs::read_dir(root).unwrap().flatten().next().unwrap().path();
+        hash.join("tabs.state")
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        if self.child.is_some() {
+            if let Ok(mut c) = Conn::connect(&self.socket()) {
+                let _ = c.hello(ClientKind::Ctl);
+                let _ = c.send(&Msg::Shutdown);
+            }
+            let mut child = self.child.take().unwrap();
+            let end = Instant::now() + Duration::from_secs(10);
+            while child.try_wait().is_ok_and(|s| s.is_none()) && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn alive(pid: i32) -> bool {
+    pid > 0 && Command::new("kill").args(["-0", &pid.to_string()]).stderr(Stdio::null()).status().unwrap().success()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    id: u32,
+    pid: i32,
+    name: String,
+    cwd: String,
+    status: Status,
+    pinned: bool,
+    asleep: bool,
+    muted: bool,
+}
+
+fn row(s: ferma_proto::SessionInfo<'_>) -> Row {
+    Row {
+        id: s.id,
+        pid: s.pid,
+        name: s.name.into(),
+        cwd: s.cwd.into(),
+        status: s.status,
+        pinned: s.pinned,
+        asleep: s.asleep,
+        muted: s.muted,
+    }
+}
+
+fn list(c: &mut Conn) -> Vec<Row> {
+    c.send(&Msg::List).unwrap();
+    loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            return l.sessions().map(|s| row(s.unwrap())).collect();
+        }
+    }
+}
+
+fn new_session(c: &mut Conn, argv: &[&str]) -> u32 {
+    let mut l = ListBuf::default();
+    argv.iter().for_each(|a| l.push_str(a));
+    c.send(&Msg::New { cwd: "/private/tmp", name: "", argv: l.as_list(), cols: 60, rows: 10 }).unwrap();
+    loop {
+        match c.recv().unwrap() {
+            Msg::Created { session } => return session,
+            Msg::Error { text } => panic!("{text}"),
+            _ => {}
+        }
+    }
+}
+
+fn pin(c: &mut Conn, session: u32, pinned: bool) -> Result<(), String> {
+    c.send(&Msg::SetPinned { session, pinned }).unwrap();
+    loop {
+        match c.recv().unwrap() {
+            Msg::Done => return Ok(()),
+            Msg::Error { text } => return Err(text.into()),
+            _ => {}
+        }
+    }
+}
+
+/// A window with its last tab list and screen.
+struct Window {
+    c: Conn,
+    m: Mirror,
+    id: u32,
+    active: u32,
+    tabs: Vec<Row>,
+    closed: Vec<u32>,
+    notices: Vec<(u32, Notice, String)>,
+    others: Vec<(u32, Frame)>,
+    own: Frame,
+}
+
+enum Got {
+    Screen,
+    Tabs,
+    Ended { kept: bool },
+    ConfirmClose { what: String, pinned: bool, lines: u64 },
+    ConfirmEnd { what: Vec<String>, pinned: u32 },
+    ConfirmUnsaved { tabs: u32, error: String },
+    NoSessions,
+    Done,
+    Error(String),
+    Other,
+}
+
+impl Window {
+    fn open(h: &Home) -> Window {
+        let mut w = Window {
+            c: h.conn(ClientKind::Window),
+            m: Mirror::default(),
+            id: 0,
+            active: 0,
+            tabs: Vec::new(),
+            closed: Vec::new(),
+            notices: Vec::new(),
+            others: Vec::new(),
+            own: Frame::default(),
+        };
+        w.attach(0);
+        w
+    }
+
+    fn attach(&mut self, window: u32) {
+        self.c.send(&Msg::WindowAttach { window, adopt: 0, cols: 60, rows: 10 }).unwrap();
+        while !matches!(self.next(), Got::Tabs) {}
+    }
+
+    fn next(&mut self) -> Got {
+        let (shown, tabs) = (self.text(), self.tabs.clone());
+        let got = match self.c.recv().unwrap_or_else(|e| panic!("{e}; the screen:\n{shown}\n{tabs:?}")) {
+            Msg::Screen(u) => {
+                self.m.apply(&u).unwrap();
+                Got::Screen
+            }
+            Msg::WindowState { window, active, tabs, .. } => {
+                self.id = window;
+                self.active = active;
+                self.tabs = tabs.sessions().map(|s| row(s.unwrap())).collect();
+                Got::Tabs
+            }
+            Msg::WindowPlaces { own, others } => {
+                self.own = own;
+                self.others = others.frames().map(|f| f.unwrap()).collect();
+                Got::Other
+            }
+            Msg::SessionEvent { session, event: Event::Closed } => {
+                self.closed.push(session);
+                Got::Other
+            }
+            Msg::SessionEvent { session, event: Event::Notice { kind, detail } } => {
+                let n = (session, kind, detail.to_string());
+                self.notices.push(n);
+                Got::Other
+            }
+            Msg::Ended { kept, .. } => Got::Ended { kept },
+            Msg::ConfirmClose { what, pinned, lines, .. } => Got::ConfirmClose { what: what.into(), pinned, lines },
+            Msg::ConfirmEnd { what, pinned, .. } => {
+                Got::ConfirmEnd { what: what.strs().map(|s| s.unwrap().to_string()).collect(), pinned }
+            }
+            Msg::ConfirmUnsaved { tabs, error, .. } => Got::ConfirmUnsaved { tabs, error: error.into() },
+            Msg::NoSessions => Got::NoSessions,
+            Msg::Done => Got::Done,
+            Msg::Error { text } => Got::Error(text.into()),
+            _ => Got::Other,
+        };
+        if matches!(got, Got::Screen) {
+            self.c.send(&Msg::FrameReady).unwrap();
+        }
+        got
+    }
+
+    /// Pins through the window's own connection: its frames go on meanwhile.
+    fn pin(&mut self, session: u32, pinned: bool) -> Result<(), String> {
+        self.send(&Msg::SetPinned { session, pinned });
+        loop {
+            match self.next() {
+                Got::Done => return Ok(()),
+                Got::Error(e) => return Err(e),
+                _ => {}
+            }
+        }
+    }
+
+    fn text(&self) -> String {
+        (0..self.m.rows).map(|y| self.m.row_text(y)).collect::<Vec<_>>().join("\n")
+    }
+
+    fn until(&mut self, what: &str, ok: impl Fn(&Window) -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok(self) {
+            assert!(Instant::now() < end, "never {what}:\n{}\n{:?}", self.text(), self.tabs);
+            self.next();
+        }
+    }
+
+    fn shows(&mut self, needle: &str) -> String {
+        self.until(&format!("showed {needle:?}"), |w| w.text().contains(needle));
+        self.text()
+    }
+
+    fn send(&mut self, m: &Msg<'_>) {
+        self.c.send(m).unwrap();
+    }
+
+    fn type_in(&mut self, s: &str) {
+        let session = self.active;
+        self.send(&Msg::Input { session, bytes: s.as_bytes() });
+    }
+
+    fn show(&mut self, id: u32) {
+        self.send(&Msg::TabActivate { session: id });
+        self.until("changed the tab", |w| w.active == id && w.m.session == id);
+    }
+
+    /// The shell in front is at its prompt: before that its start-up files are work like any
+    /// other, and closing the tab would ask about them.
+    fn prompt(&mut self) {
+        self.until("had a prompt", |w| w.m.session == w.active && w.text().trim_end().ends_with('$'));
+    }
+
+    /// One more tab with a shell at its prompt.
+    fn tab(&mut self) -> u32 {
+        let n = self.tabs.len() + 1;
+        self.send(&Msg::TabNew { cols: 60, rows: 10 });
+        self.until("had one more tab", |w| w.tabs.len() == n);
+        self.prompt();
+        self.active
+    }
+
+    fn ids(&self) -> Vec<u32> {
+        self.tabs.iter().map(|t| t.id).collect()
+    }
+
+    /// The text of absolute rows `from..=to` of the tab in front.
+    fn rows(&mut self, from: u64, to: u64) -> String {
+        let session = self.active;
+        let span = ferma_proto::Span { from_row: from, from_col: 0, to_row: to, to_col: 500, rect: false };
+        self.send(&Msg::Copy { request: 1, session, span });
+        loop {
+            match self.c.recv().unwrap() {
+                Msg::Text { utf8, .. } => return utf8.to_string(),
+                Msg::Screen(u) => {
+                    self.m.apply(&u).unwrap();
+                    self.c.send(&Msg::FrameReady).unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The same, once everything the tab printed has reached the disk.
+    fn quit(&mut self) {
+        self.send(&Msg::End { all: true, how: EndHow::Force });
+        loop {
+            match self.next() {
+                Got::Ended { kept: false } => return,
+                Got::ConfirmUnsaved { error, .. } => panic!("not saved: {error}"),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn bytes_in(dir: &Path) -> u64 {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.metadata().map_or(0, |m| m.len())).sum()
+}
+
+/// When each file of a folder was last written.
+fn stamps(dir: &Path) -> Vec<(String, std::time::SystemTime, u64)> {
+    let mut v: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some((e.file_name().to_string_lossy().into_owned(), m.modified().ok()?, m.len()))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+const COUNT: &str = "i=0; while [ $i -lt 4000 ]; do echo row $i of the output; i=$((i+1)); done; echo all d''one";
+
+#[test]
+fn a_pinned_shell_comes_back_with_its_history_and_a_new_shell() {
+    // FR-TAB-15, FR-SES-12, FR-HIS-9, scenario П-1.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.type_in(&format!("cd /private/tmp; {COUNT}\r"));
+    w.shows("all done");
+    let mut c = h.conn(ClientKind::Ctl);
+    c.send(&Msg::Rename { session: id, name: "api" }).unwrap();
+    pin(&mut c, id, true).unwrap();
+    w.until("showed the pin", |w| w.tabs.iter().any(|t| t.pinned && t.name == "api"));
+    let old = w.tabs[0].clone();
+    let first = w.rows(0, 60);
+    assert!(first.contains("row 3 of the output"), "{first}");
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    assert!(!alive(old.pid), "its shell is gone");
+    assert_eq!(h.folders().len(), 1);
+
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    let tabs = list(&mut c);
+    assert_eq!(tabs.len(), 1);
+    assert!(tabs[0].pinned && tabs[0].asleep && tabs[0].pid == 0, "asleep until it is shown: {tabs:?}");
+    assert_eq!((tabs[0].name.as_str(), tabs[0].cwd.as_str()), ("api", "/private/tmp"));
+
+    let mut w = Window::open(&h);
+    assert_eq!(w.tabs.len(), 1, "no shell beside it");
+    let text = w.shows("new shell");
+    assert!(text.contains("all done") && text.contains("saved "), "{text}");
+    w.until("had a shell", |w| w.tabs[0].pid > 0 && !w.tabs[0].asleep);
+    assert_eq!(w.rows(0, 60), first, "the oldest rows are as they were");
+    w.type_in("echo $((40+2)) $PWD\r");
+    let text = w.shows("42 /private/tmp");
+    assert!(text.contains("all done"), "the new shell goes on under the old rows: {text}");
+    assert_eq!(w.tabs[0].id, w.active);
+}
+
+#[test]
+fn kill_dash_nine_loses_nothing_that_was_saved() {
+    // NFR-REL-8, scenario П-3.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in(&format!("{COUNT}\r"));
+    w.shows("all done");
+    // Silence: it is saved. Then more output right before the kill.
+    let folder = h.folders()[0].clone();
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(folder.join("screen.state").exists());
+    let first = w.rows(0, 30);
+    w.type_in("i=0; while :; do echo late $i; i=$((i+1)); done\r");
+    w.shows("late ");
+    h.kill9();
+    drop(w);
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("new shell");
+    assert_eq!(w.rows(0, 30), first);
+    // Every row once and in order, whatever the kill cut off.
+    let all = w.rows(0, 5000);
+    let numbers: Vec<u32> =
+        all.lines().filter_map(|l| l.strip_prefix("row ")?.split(' ').next()?.parse().ok()).collect();
+    assert!(numbers.len() >= 4000 && numbers.windows(2).all(|p| p[1] == p[0] + 1), "{} rows", numbers.len());
+    assert!(!all.contains("unavailable"));
+}
+
+#[test]
+fn looked_at_and_closed_it_stays_as_it_was() {
+    // FR-SES-12: no line and no prompt more, nothing written.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.pin(w.active, true).unwrap();
+    w.type_in("echo the only output\r");
+    w.shows("\nthe only output");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    let folder = h.folders()[0].clone();
+    let before = stamps(&folder);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        h.start();
+        let mut w = Window::open(&h);
+        w.shows("new shell");
+        w.until("had a prompt", |w| w.text().lines().last().is_some() && w.text().matches("$").count() >= 2);
+        std::thread::sleep(Duration::from_millis(400));
+        seen.push(w.text());
+        w.quit();
+        drop(w);
+        h.shut_down();
+        assert_eq!(stamps(&folder), before);
+    }
+    assert_eq!(seen[0], seen[2]);
+    assert_eq!(seen[2].matches("new shell").count(), 1, "{}", seen[2]);
+}
+
+#[test]
+fn many_pinned_tabs_start_one_shell() {
+    // Scenario П-2, Р-1.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    let mut ids = vec![w.active];
+    for _ in 0..5 {
+        ids.push(w.tab());
+    }
+    let order = w.ids();
+    for &id in &order {
+        w.pin(id, true).unwrap();
+    }
+    w.show(order[2]);
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had six tabs", |w| w.tabs.len() == 6);
+    w.shows("new shell");
+    w.until("had one shell", |w| w.tabs.iter().filter(|t| t.pid > 0).count() == 1);
+    assert_eq!(w.tabs.iter().position(|t| t.id == w.active), Some(2), "the tab in front is the one that was");
+    assert_eq!(w.tabs.iter().filter(|t| t.asleep).count(), 5);
+    // Another one wakes when it is shown, with its number kept.
+    let last = w.tabs[5].id;
+    w.show(last);
+    w.shows("new shell");
+    w.until("had two shells", |w| w.tabs.iter().filter(|t| t.pid > 0).count() == 2);
+    assert_eq!(w.tabs[5].id, last);
+}
+
+#[test]
+fn a_tab_with_a_command_of_its_own_waits_for_enter() {
+    // FR-SES-12, Р-3, scenario П-5.
+    let mut h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let marker = h.dir.join("runs");
+    let id = new_session(&mut c, &["sh", "-c", &format!("echo x >> {}; echo serving; sleep 100", marker.display())]);
+    pin(&mut c, id, true).unwrap();
+    let mut w = Window::open(&h);
+    w.shows("serving");
+    let pid = w.tabs[0].pid;
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    assert!(!alive(pid));
+    h.start();
+    let mut w = Window::open(&h);
+    let text = w.shows("Enter");
+    assert!(text.contains("serving") && text.contains("again in /private/tmp"), "{text}");
+    assert!(w.tabs[0].asleep);
+    w.type_in("abc");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 1, "nothing ran by itself");
+    w.type_in("\r");
+    w.until("ran", |w| w.tabs[0].pid > 0 && !w.tabs[0].asleep);
+    w.until("said it again", |w| w.text().matches("serving").count() == 2);
+    assert!(!w.text().contains("Enter"), "the hint went: {}", w.text());
+    assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 2);
+    assert_eq!(w.tabs.len(), 1);
+}
+
+#[test]
+fn exit_leaves_the_tab_and_enter_starts_a_new_shell() {
+    // FR-TAB-15, scenario П-4: no NoSessions, no Closed.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in("echo before the end; exit\r");
+    let text = w.shows("Enter");
+    assert!(text.contains("before the end"), "{text}");
+    w.until("slept", |w| w.tabs.len() == 1 && w.tabs[0].asleep);
+    assert!(w.closed.is_empty());
+    w.type_in("\r");
+    w.until("had a shell", |w| w.tabs[0].pid > 0 && !w.tabs[0].asleep);
+    w.type_in("echo $((6*7))\r");
+    let text = w.shows("42");
+    assert!(text.contains("before the end") && !text.contains("Enter"), "{text}");
+    assert_eq!(w.active, id);
+}
+
+#[test]
+fn a_command_that_failed_keeps_its_mark_and_runs_again_in_place() {
+    // FR-SES-5 for a pinned tab: Restart Tab Command keeps the history.
+    let h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "echo tried; exit 3"]);
+    pin(&mut c, id, true).unwrap();
+    let mut w = Window::open(&h);
+    let text = w.shows("code 3");
+    assert!(text.contains("Enter"), "{text}");
+    assert!(w.tabs[0].status == Status::Exited && !w.tabs[0].asleep);
+    w.send(&Msg::TabRestart { session: id, cols: 60, rows: 10 });
+    w.until("ran twice", |w| w.text().matches("tried").count() == 2);
+    assert_eq!(w.ids(), [id]);
+}
+
+#[test]
+fn the_shells_start_up_files_do_not_erase_what_was_saved() {
+    // FR-SES-12: `clear` in them; after the first key it erases, on disk too.
+    let mut h = Home::new("");
+    h.shut_down();
+    let rc = h.dir.join("rc");
+    std::fs::write(&rc, "").unwrap();
+    h.env.push(("ENV".into(), rc.display().to_string()));
+    h.env.push(("LC_FERMA_TEST_ENV".into(), "1".into()));
+    h.start();
+    let mut w = Window::open(&h);
+    w.pin(w.active, true).unwrap();
+    w.type_in(&format!("{COUNT}\r"));
+    w.shows("all done");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    // A shell whose start clears everything: a command of one's own as the default shell.
+    std::fs::write(
+        h.dir.join("config.toml"),
+        "command = [\"/bin/sh\", \"-c\", \"printf '\\\\033[H\\\\033[2J\\\\033[3J'; echo cleared; exec /bin/sh\"]\n",
+    )
+    .unwrap();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("cleared");
+    assert!(w.rows(0, 4100).contains("row 3999 of the output"), "the saved rows are above");
+    assert!(w.rows(0, 20).contains("row 3 of the output"));
+    let folder = h.folders()[0].clone();
+    w.type_in("printf '\\033[H\\033[2J\\033[3J'; echo gone $((1+1))\r");
+    w.shows("gone 2");
+    wait_for("the files to go", || !folder.join("seg000000.fz").exists());
+    wait_for("the new state", || folder.join("screen.state").exists());
+    h.kill9();
+    drop(w);
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("cleared");
+    assert!(!w.rows(0, 9000).contains("of the output"), "what was erased does not come back");
+}
+
+#[test]
+fn clear_history_goes_to_the_disk_at_once() {
+    // FR-IN-9, FR-HIS-9, scenario П-9: Cmd+K.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in(&format!("echo secret-token; {COUNT}\r"));
+    w.shows("all done");
+    let folder = h.folders()[0].clone();
+    wait_for("a saved state", || folder.join("screen.state").exists());
+    w.send(&Msg::ClearHistory { session: id });
+    w.until("was empty", |w| !w.text().contains("all done"));
+    wait_for("the files to go", || !folder.join("seg000000.fz").exists());
+    std::thread::sleep(Duration::from_millis(200));
+    h.kill9();
+    drop(w);
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("new shell");
+    let all = w.rows(0, 9000);
+    assert!(!all.contains("secret-token") && !all.contains("of the output"), "{all}");
+    assert!(w.tabs[0].pinned, "the tab stays pinned");
+}
+
+#[test]
+fn closing_a_pinned_tab_asks_and_deletes_its_history() {
+    // FR-TAB-15, Р-2, scenario П-7.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.tab();
+    w.show(id);
+    w.type_in(&format!("{COUNT}\r"));
+    w.shows("all done");
+    w.pin(id, true).unwrap();
+    wait_for("a folder", || h.folders().len() == 1);
+    w.send(&Msg::TabClose { session: id, force: false });
+    let (what, lines) = loop {
+        if let Got::ConfirmClose { what, pinned, lines } = w.next() {
+            assert!(pinned);
+            break (what, lines);
+        }
+    };
+    assert!(what.is_empty() && (4000..4020).contains(&lines), "{what:?} {lines}");
+    assert_eq!(h.folders().len(), 1, "nothing is deleted before the answer");
+    w.send(&Msg::TabClose { session: id, force: true });
+    w.until("closed it", |w| w.tabs.len() == 1 && !w.ids().contains(&id));
+    wait_for("the folder to go", || h.folders().is_empty());
+    // Reopen Closed Tab: an ordinary tab, without the history.
+    w.send(&Msg::TabReopen { cols: 60, rows: 10 });
+    w.until("had it back", |w| w.tabs.len() == 2);
+    assert!(w.tabs.iter().all(|t| !t.pinned));
+}
+
+#[test]
+fn a_tab_asleep_is_closed_renamed_muted_and_unpinned_like_any_other() {
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    for _ in 2..=4 {
+        w.tab();
+    }
+    let ids = w.ids();
+    for &id in &ids {
+        w.pin(id, true).unwrap();
+    }
+    w.show(ids[1]);
+    w.type_in("echo unpin me later\r");
+    w.shows("\nunpin me later");
+    w.show(ids[0]);
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had four tabs", |w| w.tabs.len() == 4);
+    let ids = w.ids();
+    let mut c = h.conn(ClientKind::Ctl);
+    c.send(&Msg::Rename { session: ids[2], name: "renamed" }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    w.send(&Msg::SetMuted { session: ids[2], muted: true });
+    w.until("told both", |w| w.tabs[2].name == "renamed" && w.tabs[2].muted && w.tabs[2].asleep);
+    // Closing one asleep asks too.
+    w.send(&Msg::TabClose { session: ids[3], force: false });
+    loop {
+        if let Got::ConfirmClose { pinned, .. } = w.next() {
+            assert!(pinned);
+            break;
+        }
+    }
+    w.send(&Msg::TabClose { session: ids[3], force: true });
+    w.until("closed it", |w| w.tabs.len() == 3);
+    wait_for("its folder to go", || h.folders().len() == 3);
+    // Unpinned asleep: an ordinary tab that ended, with its history, after the pinned ones.
+    w.pin(ids[1], false).unwrap();
+    w.until("unpinned it", |w| w.tabs.iter().filter(|t| t.pinned).count() == 2);
+    assert_eq!(w.ids(), [ids[0], ids[2], ids[1]]);
+    wait_for("its folder to go", || h.folders().len() == 2);
+    w.show(ids[1]);
+    w.shows("unpin me later");
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    let tabs = list(&mut c);
+    assert_eq!(tabs.len(), 2, "{tabs:?}");
+    assert!(tabs[1].name == "renamed" && tabs[1].muted, "kept through a run: {tabs:?}");
+}
+
+#[test]
+fn pinned_tabs_stand_first_whatever_moves() {
+    // FR-TAB-15: the border of the two parts.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    for _ in 2..=5 {
+        w.tab();
+    }
+    let t = w.ids();
+    w.pin(t[3], true).unwrap();
+    w.pin(t[1], true).unwrap();
+    w.until("put them first", |w| w.ids() == [t[3], t[1], t[0], t[2], t[4]]);
+    // Within its part a tab goes where it is told, over the border to the border.
+    w.send(&Msg::TabMove { session: t[3], index: 4 });
+    w.until("kept it pinned", |w| w.ids() == [t[1], t[3], t[0], t[2], t[4]]);
+    w.send(&Msg::TabMove { session: t[4], index: 0 });
+    w.until("kept it out", |w| w.ids() == [t[1], t[3], t[4], t[0], t[2]]);
+    w.send(&Msg::TabMove { session: t[2], index: 3 });
+    w.until("moved it", |w| w.ids() == [t[1], t[3], t[4], t[2], t[0]]);
+    w.pin(t[1], false).unwrap();
+    w.until("put it first of the others", |w| w.ids() == [t[3], t[1], t[4], t[2], t[0]]);
+    // Close Other Tabs leaves the pinned one.
+    let none = ListBuf::default();
+    w.send(&Msg::CloseOthers { session: t[0], force: false, asked: none.as_list() });
+    w.until("kept the pinned one", |w| w.ids() == [t[3], t[0]]);
+}
+
+#[test]
+fn the_last_window_closed_puts_its_pinned_tabs_to_sleep() {
+    // FR-TAB-15, FR-WIN-3: the red button of the last window, then Ferma quits.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in("echo kept for later\r");
+    w.shows("\nkept for later");
+    w.tab();
+    let pids: Vec<i32> = w.tabs.iter().map(|t| t.pid).collect();
+    w.send(&Msg::End { all: false, how: EndHow::Ask });
+    let (mut ended, mut none) = (false, false);
+    while !(ended && none) {
+        match w.next() {
+            Got::Ended { kept } => ended = !kept,
+            Got::NoSessions => none = true,
+            _ => {}
+        }
+    }
+    wait_for("their shells to end", || pids.iter().all(|&p| !alive(p)));
+    // Ferma opened again at once: the same fermad gives the tab back.
+    drop(w);
+    let mut w = Window::open(&h);
+    assert_eq!(w.ids(), [id]);
+    w.shows("kept for later");
+    w.shows("new shell");
+    h.shut_down();
+}
+
+#[test]
+fn one_of_two_windows_closed_gives_its_pinned_tabs_to_the_other() {
+    // FR-TAB-15, Р-4: with their programs.
+    let h = Home::new("");
+    let mut a = Window::open(&h);
+    let mut b = Window::open(&h);
+    let (pinned, plain) = (b.active, a.active);
+    b.pin(pinned, true).unwrap();
+    b.type_in("sleep 100\r");
+    b.until("ran", |b| !b.tabs.is_empty());
+    std::thread::sleep(Duration::from_millis(300));
+    b.tab();
+    b.send(&Msg::End { all: false, how: EndHow::Ask });
+    loop {
+        match b.next() {
+            Got::Ended { kept } => {
+                assert!(!kept);
+                break;
+            }
+            Got::ConfirmEnd { what, .. } => panic!("asked about {what:?}: nothing pinned ends here"),
+            _ => {}
+        }
+    }
+    a.until("had it first", |a| a.ids() == [pinned, plain]);
+    assert!(a.tabs[0].pid > 0 && !a.tabs[0].asleep);
+}
+
+#[test]
+fn work_in_a_pinned_tab_is_asked_about_and_can_go_on() {
+    // FR-WIN-3 with FR-TAB-15.
+    let h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let busy = new_session(&mut c, &["sleep", "100"]);
+    pin(&mut c, busy, true).unwrap();
+    let mut w = Window::open(&h);
+    w.tab();
+    let shell = w.active;
+    w.pin(shell, true).unwrap();
+    w.send(&Msg::End { all: true, how: EndHow::Ask });
+    loop {
+        if let Got::ConfirmEnd { what, pinned } = w.next() {
+            assert_eq!((what, pinned), (vec!["sleep".to_string()], 1));
+            break;
+        }
+    }
+    w.send(&Msg::End { all: true, how: EndHow::KeepBusy });
+    loop {
+        if let Got::Ended { kept } = w.next() {
+            assert!(kept);
+            break;
+        }
+    }
+    let tabs = list(&mut c);
+    let of = |id: u32| tabs.iter().find(|t| t.id == id).unwrap().clone();
+    assert!(of(busy).pid > 0 && !of(busy).asleep, "work goes on: {tabs:?}");
+    assert!(of(shell).asleep && of(shell).pid == 0, "no work: asleep: {tabs:?}");
+}
+
+#[test]
+fn fermactl_kill_ends_the_program_and_leaves_the_tab() {
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    let pid = w.tabs[0].pid;
+    let mut c = h.conn(ClientKind::Ctl);
+    c.send(&Msg::Kill { session: id }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    wait_for("the shell to end", || !alive(pid));
+    let tabs = list(&mut c);
+    assert!(tabs.len() == 1 && tabs[0].id == id && tabs[0].asleep, "{tabs:?}");
+    // Nothing runs in it any more: said, not done in silence.
+    c.send(&Msg::Kill { session: id }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Error { .. }));
+}
+
+#[test]
+fn a_full_screen_program_leaves_its_last_frame_and_no_modes() {
+    // Review focus 2, AT-5.
+    let mut h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let script = "echo before the editor; printf '\\033[?1049h\\033[?1000h\\033[?2004h\\033[Hthe last frame\\r\\nof the editor'; sleep 100";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    pin(&mut c, id, true).unwrap();
+    let mut w = Window::open(&h);
+    w.shows("of the editor");
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    let text = w.shows("Enter");
+    let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("no {s:?} in {text}"));
+    assert!(at("before the editor") < at("the last frame"));
+    assert!(at("of the editor") < at("saved "));
+    let plain = ferma_core::Terminal::new(60, 10, Default::default()).modes().raw();
+    assert_eq!(w.m.modes.raw(), plain, "no mouse, no bracketed paste, no alternate screen");
+}
+
+#[test]
+fn a_flood_right_before_the_end_is_kept_whole() {
+    // Review focus 3, NFR-PERF-15: pinned in the middle of it.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.type_in("i=0; while [ $i -lt 60000 ]; do echo row $i of the output padded to be longer; i=$((i+1)); done; echo all d''one\r");
+    w.shows("row 1");
+    w.pin(w.active, true).unwrap();
+    let end = Instant::now() + Duration::from_secs(60);
+    while !w.text().contains("all done") {
+        assert!(Instant::now() < end);
+        w.next();
+    }
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("new shell");
+    let all = w.rows(0, 70_000);
+    let numbers: Vec<u32> =
+        all.lines().filter_map(|l| l.strip_prefix("row ")?.split(' ').next()?.parse().ok()).collect();
+    assert_eq!(numbers.len(), 60_000);
+    assert!(numbers.windows(2).all(|p| p[1] == p[0] + 1) && !all.contains("unavailable"));
+}
+
+#[test]
+fn windows_come_back_where_they_were() {
+    // FR-TAB-15: places; a window without pinned tabs does not come back.
+    let mut h = Home::new("");
+    let mut a = Window::open(&h);
+    let mut b = Window::open(&h);
+    let mut c = Window::open(&h);
+    let place = |x: i32| Frame { x, y: 50, w: 900, h: 600 };
+    for (w, x) in [(&mut a, 10), (&mut b, 20), (&mut c, 30)] {
+        w.send(&Msg::WindowFrame { frame: place(x) });
+    }
+    a.pin(a.active, true).unwrap();
+    c.pin(c.active, true).unwrap();
+    a.quit();
+    drop((a, b, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had its tab", |w| w.tabs.len() == 1);
+    assert_eq!(w.own, place(10));
+    assert_eq!(w.others.iter().map(|o| o.1).collect::<Vec<_>>(), [place(30)]);
+    let other = w.others[0].0;
+    let mut v = h.conn(ClientKind::Window);
+    v.send(&Msg::WindowAttach { window: other, adopt: 0, cols: 60, rows: 10 }).unwrap();
+    loop {
+        if let Msg::WindowState { window, tabs, .. } = v.recv().unwrap() {
+            assert_eq!((window, tabs.count), (other, 1));
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_damaged_file_takes_one_tab_not_all() {
+    // Review focus 5, NFR-REL-6.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.tab();
+    let ids = w.ids();
+    for (i, &id) in ids.iter().enumerate() {
+        w.show(id);
+        // Enough for a block of history on disk, outside the saved state.
+        w.type_in(&format!("{} number {i}\r", COUNT.replace("4000", "9000")));
+        w.shows(&format!("all done number {i}"));
+        w.pin(id, true).unwrap();
+    }
+    w.quit();
+    drop(w);
+    h.shut_down();
+    let folders = h.folders();
+    // The screen of the first is damaged: its rows on disk are still there.
+    let state = folders[0].join("screen.state");
+    let mut bytes = std::fs::read(&state).unwrap();
+    let mid = bytes.len() / 2;
+    bytes[mid] ^= 0xff;
+    std::fs::write(&state, bytes).unwrap();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had both tabs", |w| w.tabs.len() == 2);
+    let ids = w.ids();
+    w.show(ids[0]);
+    w.shows("could not be read");
+    w.show(ids[1]);
+    w.shows("all done number 1");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    // The list is damaged: it is made again from the folders.
+    std::fs::write(h.list_file(), b"FRMP\x01 not a list").unwrap();
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    let tabs = list(&mut c);
+    assert_eq!(tabs.iter().filter(|t| t.pinned).count(), 2);
+    // The one whose both files are damaged still has the rows that are in its segments.
+    let mut w = Window::open(&h);
+    w.show(tabs[0].id);
+    w.shows("could not be read");
+    assert!(w.rows(0, 30).contains("row 3 of the output"));
+}
+
+#[test]
+fn files_of_a_newer_ferma_are_left_alone() {
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.pin(w.active, true).unwrap();
+    w.quit();
+    drop(w);
+    h.shut_down();
+    let file = h.list_file();
+    let mut newer = std::fs::read(&file).unwrap();
+    newer[4] = 200;
+    std::fs::write(&file, &newer).unwrap();
+    let folder = h.folders()[0].clone();
+    let before = stamps(&folder);
+    h.start();
+    let mut w = Window::open(&h);
+    assert!(!w.tabs[0].pinned, "an ordinary new tab");
+    let e = w.pin(w.active, true).unwrap_err();
+    assert!(e.contains("newer"), "{e}");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    assert_eq!(std::fs::read(&file).unwrap(), newer);
+    assert_eq!(stamps(&folder), before);
+}
+
+#[test]
+fn without_disk_history_a_tab_is_pinned_without_its_history() {
+    // FR-HIS-9: `history.disk = false` is stronger than a pin.
+    let mut h = Home::new("[history]\ndisk = false\n");
+    let mut w = Window::open(&h);
+    w.pin(w.active, true).unwrap();
+    w.type_in(&format!("{COUNT}\r"));
+    w.shows("all done");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    assert_eq!(h.folders().iter().map(|f| bytes_in(f)).sum::<u64>(), 0, "nothing of the output is on disk");
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had its tab", |w| w.tabs.len() == 1 && w.tabs[0].pinned);
+    w.until("had a shell", |w| w.tabs[0].pid > 0);
+    assert!(!w.text().contains("all done"));
+}
+
+#[test]
+fn a_state_that_cannot_be_saved_is_asked_about_before_the_end() {
+    // FR-HIS-9, 5.4 of the design: Quit Anyway or Cancel.
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    wait_for("a folder", || h.folders().len() == 1 && h.folders()[0].join("screen.state").exists());
+    let folder = h.folders()[0].clone();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    w.type_in("echo not on disk yet\r");
+    w.shows("\nnot on disk yet");
+    w.send(&Msg::End { all: true, how: EndHow::Force });
+    loop {
+        match w.next() {
+            Got::ConfirmUnsaved { tabs, error } => {
+                assert!(tabs == 1 && !error.is_empty(), "{error}");
+                break;
+            }
+            Got::Ended { .. } => panic!("ended without a word"),
+            _ => {}
+        }
+    }
+    let mut c = h.conn(ClientKind::Ctl);
+    assert!(list(&mut c)[0].pid > 0, "nothing ended: {:?}", list(&mut c));
+    w.send(&Msg::End { all: true, how: EndHow::Unsaved });
+    loop {
+        if let Got::Ended { kept } = w.next() {
+            assert!(!kept);
+            break;
+        }
+    }
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn near_its_limit_a_pinned_tab_says_so_once() {
+    // FR-HIS-9, Р-8.
+    let mut h = Home::new("[history]\ncold_mb = 2\n");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    let noise = "head -c 2600000 /dev/urandom | base64; echo all d''one\r";
+    w.type_in(noise);
+    w.until("told of the limit", |w| w.notices.iter().any(|n| n.1 == Notice::HistoryNearLimit));
+    w.shows("all done");
+    w.type_in(noise);
+    w.until("printed it twice", |w| w.m.offset == 0 && !w.text().is_empty());
+    std::thread::sleep(Duration::from_millis(500));
+    w.type_in("echo e$((1+1))nd\r");
+    w.shows("e2nd");
+    let told = |w: &Window| w.notices.iter().filter(|n| n.0 == id && n.1 == Notice::HistoryNearLimit).count();
+    assert_eq!(told(&w), 1, "{:?}", w.notices);
+    let info: Vec<u64> = vec![w.m.first_abs];
+    let top = w.rows(info[0], info[0] + 1);
+    assert!(top.contains("older lines removed"), "{top}");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    assert!(bytes_in(&h.folders()[0]) < 3 << 20, "{}", bytes_in(&h.folders()[0]));
+    // Not again after a start.
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("new shell");
+    w.type_in("head -c 300000 /dev/urandom | base64; echo all d''one\r");
+    w.shows("all done");
+    assert_eq!(told(&w), 0);
+}
+
+#[test]
+fn an_update_keeps_the_pin_the_mute_and_the_tabs_asleep() {
+    // FR-SES-10 with FR-TAB-15: format 4 of the hand-over.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.tab();
+    let ids = w.ids();
+    for &id in &ids {
+        w.pin(id, true).unwrap();
+    }
+    w.show(ids[0]);
+    w.type_in("echo first tab\r");
+    w.shows("\nfirst tab");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had both tabs", |w| w.tabs.len() == 2);
+    let ids = w.ids();
+    w.shows("new shell");
+    w.send(&Msg::SetMuted { session: ids[0], muted: true });
+    w.type_in("echo second life\r");
+    w.shows("\nsecond life");
+    w.until("had its shell", |w| w.tabs[0].pid > 0 && w.tabs[0].muted);
+    let before = w.tabs.clone();
+    drop(w);
+    ferma_client::upgrade(&h.socket(), Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut w = Window::open(&h);
+    w.until("had both tabs", |w| w.tabs.len() == 2);
+    let same = |t: &Row| (t.id, t.pid, t.pinned, t.asleep, t.muted);
+    assert_eq!(w.tabs.iter().map(same).collect::<Vec<_>>(), before.iter().map(same).collect::<Vec<_>>());
+    w.shows("second life");
+    w.type_in("echo third life\r");
+    w.shows("\nthird life");
+    w.quit();
+    drop(w);
+    h.child.as_mut().unwrap();
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("third life");
+    assert!(w.text().contains("second life"), "{}", w.text());
+}
+
+#[test]
+fn pinned_tabs_at_rest_wake_no_one_and_write_nothing() {
+    // NFR-IDLE-5.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    w.pin(w.active, true).unwrap();
+    w.type_in("echo quiet now\r");
+    w.shows("\nquiet now");
+    std::thread::sleep(Duration::from_millis(1500));
+    let wakeups = |c: &mut Conn| {
+        c.send(&Msg::Stats).unwrap();
+        loop {
+            if let Msg::Counters(l) = c.recv().unwrap() {
+                return l.counters().map(|x| x.unwrap()).find(|x| x.0 == "daemon.wakeups").unwrap().1;
+            }
+        }
+    };
+    let mut c = h.conn(ClientKind::Ctl);
+    let before = (wakeups(&mut c), stamps(&h.folders()[0]));
+    std::thread::sleep(Duration::from_secs(2));
+    // One wakeup is the question itself.
+    assert!(wakeups(&mut c) - before.0 <= 1);
+    assert_eq!(stamps(&h.folders()[0]), before.1);
+}

@@ -215,7 +215,8 @@ impl Pty {
     }
 
     pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        if self.status.is_some() {
+        // No program (`closed(0)`): waitpid(0) would take any child of this process group.
+        if self.status.is_some() || self.pid <= 0 {
             return Ok(self.status);
         }
         let mut raw = 0;
@@ -235,6 +236,9 @@ impl Pty {
     /// reaping it: the zombie keeps its pid, and so its session and group ids,
     /// from being reused until [`Pty::reap`].
     pub fn exit_code(&self) -> Option<i32> {
+        if self.pid <= 0 {
+            return None;
+        }
         // SAFETY: siginfo_t is plain data filled by waitid; WNOWAIT leaves the child waitable.
         unsafe {
             let mut info: libc::siginfo_t = std::mem::zeroed();
@@ -262,7 +266,7 @@ impl Pty {
 
 impl Pty {
     /// A session handed over while it was being closed: no master any more, only the
-    /// child to wait for.
+    /// child to wait for. With pid 0: no program at all (a pinned tab asleep, FR-SES-12).
     pub fn closed(pid: i32) -> Pty {
         Pty { master: None, pid, status: None }
     }
@@ -580,6 +584,52 @@ pub fn host_name() -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
+/// A moment as the clock on the wall shows it here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i32,
+    /// 1 to 12.
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+}
+
+/// `unix` seconds in the time zone of this Mac.
+pub fn local_time(unix: u64) -> Option<LocalTime> {
+    let t = libc::time_t::try_from(unix).ok()?;
+    // SAFETY: tm is plain data; localtime_r writes it and keeps no pointer.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return None;
+        }
+        Some(LocalTime {
+            year: tm.tm_year + 1900,
+            month: tm.tm_mon as u32 + 1,
+            day: tm.tm_mday as u32,
+            hour: tm.tm_hour as u32,
+            minute: tm.tm_min as u32,
+        })
+    }
+}
+
+/// Keeps `path` (a folder with all in it) out of Time Machine: the mark
+/// `CSBackupSetItemExcluded` leaves, a property list holding "com.apple.backupd".
+pub fn exclude_from_backup(path: &Path) -> io::Result<()> {
+    const NAME: &CStr = c"com.apple.metadata:com_apple_backup_excludeItem";
+    // A binary property list of one string: its header, the string (17 characters), the offset
+    // of the one object, the trailer (sizes of 1, one object, the table at byte 28).
+    let mut plist = b"bplist00\x5f\x10\x11com.apple.backupd\x08".to_vec();
+    plist.extend([0, 0, 0, 0, 0, 0, 1, 1]);
+    for v in [1u64, 0, 28] {
+        plist.extend(v.to_be_bytes());
+    }
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other)?;
+    // SAFETY: both strings end in NUL and the value is `plist.len()` bytes; nothing is kept.
+    cvt(unsafe { libc::setxattr(path.as_ptr(), NAME.as_ptr(), plist.as_ptr().cast(), plist.len(), 0, 0) }).map(drop)
+}
+
 /// Home directory of the user.
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
@@ -842,6 +892,48 @@ pub fn self_footprint() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_program_is_waited_for_without_taking_another_child() {
+        // FR-SES-12: a tab asleep has pid 0, which waitpid reads as "any child of the group".
+        let mut child = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let mut none = super::Pty::closed(0);
+        assert!(none.exit_code().is_none() && none.try_wait().unwrap().is_none());
+        none.reap();
+        assert!(child.wait().unwrap().success(), "its status is still there for its owner");
+        assert!(super::session_members(0).is_empty());
+        assert_eq!(super::process_cwd(0), None);
+    }
+
+    #[test]
+    fn a_folder_is_kept_out_of_time_machine() {
+        // Р-5 of docs/design/pinned-tabs.md; tmutil is macOS's own reader of the mark.
+        let dir = std::env::temp_dir().join(format!("ferma-tm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let excluded = || {
+            let o = std::process::Command::new("/usr/bin/tmutil").arg("isexcluded").arg(&dir).output().unwrap();
+            String::from_utf8_lossy(&o.stdout).into_owned()
+        };
+        let before = excluded();
+        super::exclude_from_backup(&dir).unwrap();
+        let after = excluded();
+        // The temporary folder may be excluded as a whole: the mark itself is looked at too.
+        let mark = std::process::Command::new("/usr/bin/xattr").arg(&dir).output().unwrap();
+        assert!(String::from_utf8_lossy(&mark.stdout).contains("com_apple_backup_excludeItem"));
+        assert!(after.contains("[Excluded]"), "before: {before} after: {after}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_moment_is_told_in_local_time() {
+        let t = super::local_time(1_797_364_440).unwrap();
+        let d = std::process::Command::new("/bin/date").args(["-r", "1797364440", "+%Y %m %d %H %M"]).output().unwrap();
+        let want: Vec<i64> =
+            String::from_utf8_lossy(&d.stdout).split_whitespace().map(|s| s.parse().unwrap()).collect();
+        let got = [t.year as i64, t.month as i64, t.day as i64, t.hour as i64, t.minute as i64];
+        assert_eq!(got.to_vec(), want);
+    }
+
     #[test]
     fn a_tree_is_counted_with_its_children() {
         // FR-SES-8: the shell and what it started; CPU time grows while a child works.

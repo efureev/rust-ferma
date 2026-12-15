@@ -179,6 +179,8 @@ pub struct SettingsWindow {
     disk: Retained<NSButton>,
     cold_mb: Retained<NSTextField>,
     cold_total_mb: Retained<NSTextField>,
+    /// FR-HIS-9: how many tabs are pinned and what they take on disk.
+    pinned_room: Retained<NSTextField>,
     notifications: Retained<NSButton>,
     notify_interval: Retained<NSTextField>,
     bell_sound: Retained<NSButton>,
@@ -204,6 +206,16 @@ impl Rows<'_> {
     }
 
     /// A grey line under the last control, for what the setting does.
+    /// A value that is only shown, in the place of a control.
+    fn value(&mut self, label: &str) -> Retained<NSTextField> {
+        self.label(label);
+        let v = NSTextField::labelWithString(&NSString::from_str("…"), self.mtm);
+        v.setFrame(NSRect::new(NSPoint::new(CONTROL_X, self.y + 2.0), NSSize::new(WIDTH - CONTROL_X - 60.0, 18.0)));
+        self.pane.addSubview(&v);
+        self.y += ROW;
+        v
+    }
+
     fn note(&mut self, text: &str) {
         let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), self.mtm);
         l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
@@ -474,7 +486,8 @@ impl SettingsWindow {
         let disk = r.checkbox("Disk:", "Keep older history on disk");
         let cold_mb = r.field("On disk, per tab:", 80.0, "MB");
         let cold_total_mb = r.field("On disk, all tabs:", 80.0, "MB");
-        r.note("Rows, limits per tab and the disk choice apply to new tabs; limits for all tabs apply at once.");
+        let pinned_room = r.value("Pinned tabs:");
+        r.note("Rows, limits per tab and the disk choice apply to new tabs, the disk limit per tab also to pinned ones at once; limits for all tabs apply at once.");
         let history = r;
 
         let mut r = panes.next().unwrap();
@@ -544,6 +557,7 @@ impl SettingsWindow {
             disk,
             cold_mb,
             cold_total_mb,
+            pinned_room,
             notifications,
             notify_interval,
             bell_sound,
@@ -606,6 +620,21 @@ impl SettingsWindow {
             }
             _ => eprintln!("ferma: FERMA_DEBUG_SETTINGS_SET: no control {name}"),
         }
+    }
+
+    /// FR-HIS-9: "3 tabs, 412 MB"; fermad counts when the window opens.
+    pub fn show_pinned_room(&self, tabs: u64, bytes: u64) {
+        let text = match tabs {
+            0 => "None".to_string(),
+            1 => format!("1 tab, {}", crate::state::room_text(bytes)),
+            n => format!("{n} tabs, {}", crate::state::room_text(bytes)),
+        };
+        self.pinned_room.setStringValue(&NSString::from_str(&text));
+    }
+
+    /// For the tests: what that line says.
+    pub fn pinned_room(&self) -> String {
+        self.pinned_room.stringValue().to_string()
     }
 
     /// The switcher picked a pane.

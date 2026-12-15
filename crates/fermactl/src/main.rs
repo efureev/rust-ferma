@@ -18,6 +18,7 @@ const USAGE: &str = "usage: fermactl <command>
                                         start a session (a tab when the window is open)
   kill ID                               end a session (SIGHUP, SIGTERM, SIGKILL)
   rename ID NAME                        name a tab
+  pin ID, unpin ID                      keep a tab and its history after a quit
   focus ID                              show a session in the window
   status STATE [--message TEXT] [--session ID] [--hook]
                                         set the agent status: working, waiting,
@@ -113,7 +114,13 @@ fn json_field(json: &str, field: &str) -> Option<String> {
 }
 
 fn status_label(s: &SessionInfo<'_>) -> String {
-    if s.status == Status::Exited { format!("exited ({})", s.exit_code) } else { s.status.name().to_string() }
+    let status = match s.status {
+        // FR-SES-12: no program until it is shown.
+        _ if s.asleep => "asleep".to_string(),
+        Status::Exited => format!("exited ({})", s.exit_code),
+        other => other.name().to_string(),
+    };
+    if s.pinned { format!("{status}, pinned") } else { status }
 }
 
 fn list(json: bool) -> io::Result<()> {
@@ -132,7 +139,7 @@ fn list(json: bool) -> io::Result<()> {
             .iter()
             .map(|s| {
                 format!(
-                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{}}}",
                     s.id,
                     json_str(s.name),
                     json_str(&s.display_title()),
@@ -144,7 +151,9 @@ fn list(json: bool) -> io::Result<()> {
                     s.cols,
                     s.rows,
                     s.started_unix,
-                    s.heap_bytes
+                    s.heap_bytes,
+                    s.pinned,
+                    s.asleep
                 )
             })
             .collect();
@@ -341,6 +350,7 @@ fn run(args: &[String]) -> io::Result<()> {
             let name = rest.get(1..).unwrap_or_default().join(" ");
             simple(Msg::Rename { session: parse_id(rest.first())?, name: &name })
         }
+        "pin" | "unpin" => simple(Msg::SetPinned { session: parse_id(rest.first())?, pinned: cmd == "pin" }),
         "focus" => simple(Msg::Focus { session: parse_id(rest.first())? }),
         "status" => status(rest),
         "send" => {

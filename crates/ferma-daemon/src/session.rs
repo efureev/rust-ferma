@@ -120,6 +120,15 @@ pub struct Session {
     /// The history did not go to disk and the user has not asked to try again (NFR-REL-5):
     /// told again to every window that attaches, since none may have been there to hear it.
     pub disk_notice: Option<(ferma_proto::Notice, String)>,
+    /// FR-TAB-15: the tab is pinned.
+    pub pin: Option<crate::daemon::Pin>,
+    /// FR-SES-12: no program, and none that ended badly: it has not started since the tab woke,
+    /// or the shell was left with `exit`.
+    pub asleep: bool,
+    /// Keys were typed since the last prompt: it is not an empty one.
+    pub typed: bool,
+    /// Only the program of a pinned tab that ends (`Daemon::rest`): it never had a tab.
+    pub husk: bool,
 }
 
 #[derive(Clone)]
@@ -198,10 +207,10 @@ fn path_with(path: &OsStr, dir: Option<&Path>) -> OsString {
 const PROMPT_HELPERS: &[&str] = &["gitstatusd"];
 
 impl Session {
-    pub fn spawn(n: NewSession) -> std::io::Result<Session> {
+    /// Starts the program of a session: its terminal and the command as it is shown.
+    pub fn launch(n: &NewSession) -> std::io::Result<(Pty, String)> {
         let shell = ferma_pty::user_shell();
         let shell_name = shell.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "sh".into());
-        let default_shell = n.argv.is_empty();
         let mut spec = SpawnSpec {
             program: shell.clone(),
             env: environment(n.id, &n.socket),
@@ -210,7 +219,7 @@ impl Session {
             rows: n.rows,
             ..SpawnSpec::default()
         };
-        let command = if default_shell {
+        let command = if n.argv.is_empty() {
             spec.arg0 = Some(format!("-{shell_name}").into());
             // FR-HIS-8: zsh loads the marks by itself, then the user's files.
             if let Some(dir) = &n.integration {
@@ -228,22 +237,40 @@ impl Session {
             spec.args.extend(n.argv.iter().map(OsString::from));
             crate::daemon::printable(&n.argv.join(" "), 4096)
         };
-        let pty = Pty::spawn(&spec)?;
-        let now = Instant::now();
+        Ok((Pty::spawn(&spec)?, command))
+    }
+
+    pub fn spawn(n: NewSession) -> std::io::Result<Session> {
+        let (pty, command) = Session::launch(&n)?;
+        let term = Terminal::new(n.cols as usize, n.rows as usize, n.config.clone());
+        let history = History::new(n.id as u64, n.history_dir, n.budgets, n.worker);
         Ok(Session {
-            id: n.id,
-            pty,
-            term: Terminal::new(n.cols as usize, n.rows as usize, n.config.clone()),
-            history: History::new(n.id as u64, n.history_dir, n.budgets, n.worker),
             name: n.name,
+            start_cwd: n.cwd,
+            command,
+            default_shell: n.argv.is_empty(),
+            argv: Some(n.argv),
+            ..Session::bare(n.id, pty, term, history, n.config)
+        })
+    }
+
+    /// A session around a terminal and a history, with nothing else known of it.
+    pub fn bare(id: u32, pty: Pty, term: Terminal, history: History, config: Config) -> Session {
+        let now = Instant::now();
+        Session {
+            id,
+            pty,
+            term,
+            history,
+            name: String::new(),
             title: String::new(),
             cwd: String::new(),
             cwd_foreign: false,
-            start_cwd: n.cwd,
-            command,
-            argv: Some(n.argv.clone()),
+            start_cwd: ferma_pty::home_dir(),
+            command: String::new(),
+            argv: None,
             last_turn: None,
-            default_shell,
+            default_shell: false,
             status: Status::Unknown,
             source: Source::Heuristic,
             status_message: String::new(),
@@ -264,14 +291,23 @@ impl Session {
             changed: false,
             bytes_read: 0,
             panics: 0,
-            config: n.config,
+            config,
             paste_waiters: Vec::new(),
             last_shown: now,
             dropped_noticed: None,
             disk_notice: None,
             commands: VecDeque::new(),
             line: LineState::default(),
-        })
+            pin: None,
+            asleep: false,
+            typed: false,
+            husk: false,
+        }
+    }
+
+    /// FR-SES-12: a pinned tab whose program is gone; Enter starts it again.
+    pub fn rests(&self) -> bool {
+        self.pin.is_some() && self.exit_code.is_some() && self.kill.is_none()
     }
 
     /// Current directory: OSC 7 of this computer, else the foreground process, else where it
@@ -353,8 +389,9 @@ impl Session {
         SessionInfo {
             id: self.id,
             pid: self.pty.pid(),
-            status: self.status,
-            exit_code: self.exit_code.unwrap_or(0),
+            // Asleep is not ended: nothing to look at, nothing failed.
+            status: if self.asleep { Status::Idle } else { self.status },
+            exit_code: if self.asleep { 0 } else { self.exit_code.unwrap_or(0) },
             name: &self.name,
             title: &self.title,
             cwd,
@@ -367,6 +404,8 @@ impl Session {
             activity: self.activity,
             attention: self.attention,
             muted: self.muted,
+            pinned: self.pin.is_some(),
+            asleep: self.asleep,
             status_message: &self.status_message,
             branch: &self.line.place.branch,
             running: self.line.running.as_ref().map_or("", |r| r.1.as_str()),
@@ -468,7 +507,7 @@ impl Session {
         (row_marks, self.encoded_row_plain(abs, scratch))
     }
 
-    fn encoded_row_plain(&mut self, abs: u64, scratch: &mut Vec<u8>) -> Vec<u8> {
+    pub fn encoded_row_plain(&mut self, abs: u64, scratch: &mut Vec<u8>) -> Vec<u8> {
         let first_hot = self.term.first_abs_row();
         if abs < first_hot {
             return self.history.row(abs).map(|(_, b)| b).unwrap_or_default();

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ferma_config::Config;
-use ferma_proto::{Event, Mirror, Msg, Status};
+use ferma_proto::{Event, Frame, Mirror, Msg, Status};
 
 use crate::draw::Tab;
 
@@ -47,11 +47,27 @@ pub enum Note {
     Confirm {
         session: u32,
         what: String,
+        /// FR-TAB-15: its history of so many lines goes with it.
+        pinned: bool,
+        lines: u64,
     },
     /// The window's close button or Cmd+Q found work (FR-WIN-3): ask what to do.
     ConfirmEnd {
         all: bool,
         what: Vec<String>,
+        /// How many of them are pinned: their history stays.
+        pinned: u32,
+    },
+    /// FR-HIS-9: pinned tabs could not be saved, so nothing ended yet.
+    ConfirmUnsaved {
+        all: bool,
+        tabs: u32,
+        error: String,
+    },
+    /// FR-HIS-9: how many tabs are pinned and the bytes they take (Settings → History).
+    PinnedRoom {
+        tabs: u64,
+        bytes: u64,
     },
     /// FR-TAB-3, Close Other Tabs found work in the other tabs of the window.
     ConfirmOthers {
@@ -117,7 +133,13 @@ pub struct Shared {
     /// The tab group of this window in fermad and windows no one shows (FR-WIN-4).
     pub window: u32,
     pub unclaimed: u16,
+    /// FR-TAB-15: where this window was and where the ones no one shows were, as fermad told
+    /// when it attached; taken by the main thread.
+    pub places: Option<Places>,
 }
+
+/// The place of a window and, by number, those of the windows to open.
+pub type Places = (Frame, Vec<(u32, Frame)>);
 
 pub type SharedRef = Arc<Mutex<Shared>>;
 
@@ -153,6 +175,8 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     activity: t.activity,
                     attention: t.attention,
                     muted: t.muted,
+                    pinned: t.pinned,
+                    asleep: t.asleep,
                     pid: t.pid,
                     cwd: t.cwd.to_string(),
                     started_unix: t.started_unix,
@@ -193,10 +217,22 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         Msg::SearchHit { session, id, row, col, len, index, total } => {
             s.notes.push(Note::SearchHit { session, id, row, col, len, index, total })
         }
-        Msg::ConfirmClose { session, what } => s.notes.push(Note::Confirm { session, what: what.into() }),
-        Msg::ConfirmEnd { all, what } => {
+        Msg::WindowPlaces { own, others } => {
+            s.places = Some((own, others.frames().filter_map(Result::ok).collect()));
+        }
+        Msg::ConfirmClose { session, what, pinned, lines } => {
+            s.notes.push(Note::Confirm { session, what: what.into(), pinned, lines })
+        }
+        Msg::ConfirmEnd { all, what, pinned } => {
             let what = what.strs().filter_map(Result::ok).map(str::to_string).collect();
-            s.notes.push(Note::ConfirmEnd { all, what });
+            s.notes.push(Note::ConfirmEnd { all, what, pinned });
+        }
+        Msg::ConfirmUnsaved { all, tabs, error } => {
+            s.notes.push(Note::ConfirmUnsaved { all, tabs, error: error.into() })
+        }
+        Msg::Counters(l) => {
+            let of = |name: &str| l.counters().filter_map(Result::ok).find(|c| c.0 == name).map_or(0, |c| c.1);
+            s.notes.push(Note::PinnedRoom { tabs: of("pinned.tabs"), bytes: of("pinned.bytes") });
         }
         Msg::ConfirmOthers { session, what, asked } => {
             let what = what.strs().filter_map(Result::ok).map(str::to_string).collect();
@@ -320,8 +356,48 @@ pub fn close_target(windows: &[WindowInfo], wid: usize) -> Option<(usize, u32)> 
 }
 
 /// Smaller limits for all tabs delete history of open tabs at once (FR-HIS-3): ask first.
-pub fn smaller_history(old: &Config, new: &Config) -> bool {
-    new.warm_total_bytes < old.warm_total_bytes || new.cold_total_bytes < old.cold_total_bytes
+/// So does a smaller limit of one tab for the pinned ones (`pinned`: there are some, FR-HIS-9).
+pub fn smaller_history(old: &Config, new: &Config, pinned: bool) -> bool {
+    new.warm_total_bytes < old.warm_total_bytes
+        || new.cold_total_bytes < old.cold_total_bytes
+        || pinned && new.cold_bytes < old.cold_bytes
+}
+
+/// "1 line", "14,032 lines".
+pub fn lines_text(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    if n == 1 { "1 line".into() } else { format!("{out} lines") }
+}
+
+/// "412 MB", "9 GB", "1.5 GB": room on disk, as the settings count it.
+pub fn room_text(bytes: u64) -> String {
+    let mb = bytes as f64 / 1048576.0;
+    if mb >= 1023.5 {
+        let gb = format!("{:.1}", mb / 1024.0);
+        format!("{} GB", gb.strip_suffix(".0").unwrap_or(&gb))
+    } else if mb >= 1.0 {
+        format!("{mb:.0} MB")
+    } else if bytes == 0 {
+        "0 MB".into()
+    } else {
+        "under 1 MB".into()
+    }
+}
+
+/// FR-TAB-15, the question before a pinned tab closes: its title and its text.
+pub fn close_pinned_text(title: &str, what: &str, lines: u64) -> (String, String) {
+    let short: String = title.chars().take(60).collect();
+    let name = if short.len() < title.len() { format!("{short}…") } else { short };
+    let runs =
+        if what.is_empty() { String::new() } else { format!("“{what}” is still running in it and stops.\n\n") };
+    (format!("Close pinned tab “{name}”?"), format!("{runs}Its saved history ({}) will be deleted.", lines_text(lines)))
 }
 
 /// The tooltip of a command's mark (FR-HIS-8): how it ended and how long it ran. `done`
@@ -408,7 +484,7 @@ mod tests {
             Msg::SessionEvent { session: 4, event: Event::Focus },
             Msg::SessionEvent { session: 4, event: Event::Closed },
             Msg::Text { request: 7, utf8: "sel" },
-            Msg::ConfirmClose { session: 4, what: "vim" },
+            Msg::ConfirmClose { session: 4, what: "vim", pinned: true, lines: 14_032 },
             Msg::Error { text: "no session 9" },
             Msg::PasteTaken { session: 4 },
             Msg::List,
@@ -425,7 +501,7 @@ mod tests {
             "Focus(4)",
             "Closed(4)",
             "Text { request: 7, text: \"sel\" }",
-            "Confirm { session: 4, what: \"vim\" }",
+            "Confirm { session: 4, what: \"vim\", pinned: true, lines: 14032 }",
             "Error(\"no session 9\")",
             "PasteTaken(4)",
         ];
@@ -530,13 +606,63 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_tab_tells_what_closing_it_deletes() {
+        // FR-TAB-15, Р-2.
+        let (title, text) = close_pinned_text("api", "", 14_032);
+        assert_eq!(title, "Close pinned tab “api”?");
+        assert_eq!(text, "Its saved history (14,032 lines) will be deleted.");
+        let (title, text) = close_pinned_text(&"я".repeat(80), "vim", 1);
+        assert_eq!(title, format!("Close pinned tab “{}…”?", "я".repeat(60)));
+        assert!(text.starts_with("“vim” is still running in it and stops.") && text.contains("(1 line)"), "{text}");
+        for (n, want) in [(0, "0 lines"), (999, "999 lines"), (1000, "1,000 lines"), (43_944_093, "43,944,093 lines")] {
+            assert_eq!(lines_text(n), want);
+        }
+    }
+
+    #[test]
+    fn room_on_disk_is_told_in_round_numbers() {
+        // FR-HIS-9: Settings → History and the card of the limit.
+        let mb = 1u64 << 20;
+        for (bytes, want) in [
+            (0, "0 MB"),
+            (3000, "under 1 MB"),
+            (412 * mb, "412 MB"),
+            (1023 * mb, "1023 MB"),
+            (1024 * mb, "1 GB"),
+            (9 * 1024 * mb, "9 GB"),
+            (1536 * mb, "1.5 GB"),
+        ] {
+            assert_eq!(room_text(bytes), want, "{bytes}");
+        }
+    }
+
+    #[test]
+    fn the_places_of_windows_and_the_marks_of_pinned_tabs_arrive() {
+        // FR-TAB-15.
+        let mut s = Shared::default();
+        let mut l = ferma_proto::ListBuf::default();
+        let place = Frame { x: 1, y: 2, w: 3, h: 4 };
+        l.push_frame(7, &place);
+        apply(&mut s, Msg::WindowPlaces { own: place, others: l.as_list() });
+        assert_eq!(s.places, Some((place, vec![(7, place)])));
+        let mut tabs = ferma_proto::ListBuf::default();
+        tabs.push_session(&ferma_proto::SessionInfo { id: 1, pinned: true, asleep: true, ..Default::default() });
+        apply(&mut s, Msg::WindowState { window: 1, active: 1, unclaimed: 0, tabs: tabs.as_list() });
+        assert!(s.tabs[0].pinned && s.tabs[0].asleep);
+    }
+
+    #[test]
     fn only_smaller_total_limits_ask_before_saving() {
         // FR-HIS-3.
         let old = Config::default();
-        assert!(!smaller_history(&old, &old));
+        assert!(!smaller_history(&old, &old, false));
         let bigger = Config { warm_total_bytes: old.warm_total_bytes * 2, ..old.clone() };
-        assert!(!smaller_history(&old, &bigger));
-        assert!(smaller_history(&old, &Config { warm_total_bytes: old.warm_total_bytes / 2, ..old.clone() }));
-        assert!(smaller_history(&old, &Config { cold_total_bytes: old.cold_total_bytes / 2, ..old.clone() }));
+        assert!(!smaller_history(&old, &bigger, false));
+        assert!(smaller_history(&old, &Config { warm_total_bytes: old.warm_total_bytes / 2, ..old.clone() }, false));
+        assert!(smaller_history(&old, &Config { cold_total_bytes: old.cold_total_bytes / 2, ..old.clone() }, false));
+        // FR-HIS-9: the limit of one tab holds for the pinned ones at once; without any, for
+        // new tabs only.
+        let one = Config { cold_bytes: old.cold_bytes / 2, ..old.clone() };
+        assert!(smaller_history(&old, &one, true) && !smaller_history(&old, &one, false));
     }
 }

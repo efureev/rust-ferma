@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 25;
+pub const VERSION: u16 = 26;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -23,6 +23,8 @@ pub enum EndHow {
     Force = 1,
     /// Ends the sessions without work; those with work go on in the background.
     KeepBusy = 2,
+    /// As `Force`, also when pinned tabs could not be saved (the answer to `ConfirmUnsaved`).
+    Unsaved = 3,
 }
 
 impl EndHow {
@@ -31,6 +33,7 @@ impl EndHow {
             0 => EndHow::Ask,
             1 => EndHow::Force,
             2 => EndHow::KeepBusy,
+            3 => EndHow::Unsaved,
             _ => return Err(ProtoError::BadValue),
         })
     }
@@ -110,6 +113,10 @@ pub struct SessionInfo<'a> {
     pub attention: bool,
     /// FR-AG-10: the tab posts no notifications and is not counted on the Dock.
     pub muted: bool,
+    /// FR-TAB-15: the tab is pinned: it comes back with its history after a quit.
+    pub pinned: bool,
+    /// FR-SES-12: a pinned tab without a program; shown, it wakes.
+    pub asleep: bool,
     pub status_message: &'a str,
     /// FR-WIN-6: the git branch of `cwd` (a short commit when detached); empty outside a
     /// repository.
@@ -140,7 +147,8 @@ impl<'a> SessionInfo<'a> {
         put_u16(out, self.rows);
         put_u64(out, self.started_unix);
         put_u64(out, self.heap_bytes);
-        put_u8(out, self.activity as u8 | (self.attention as u8) << 1 | (self.muted as u8) << 2);
+        let flags = [self.activity, self.attention, self.muted, self.pinned, self.asleep];
+        put_u8(out, flags.iter().enumerate().fold(0, |v, (i, &on)| v | (on as u8) << i));
         put_str(out, self.status_message);
         put_str(out, self.branch);
         put_str(out, self.running);
@@ -180,6 +188,8 @@ impl<'a> SessionInfo<'a> {
             activity: flags & 1 != 0,
             attention: flags & 2 != 0,
             muted: flags & 4 != 0,
+            pinned: flags & 8 != 0,
+            asleep: flags & 16 != 0,
             status_message,
             branch,
             running,
@@ -235,6 +245,12 @@ impl<'a> List<'a> {
         (0..self.count).map(move |_| d.str())
     }
 
+    /// Windows with their places (`WindowPlaces`).
+    pub fn frames(&self) -> impl Iterator<Item = Result<(u32, Frame)>> + 'a {
+        let mut d = Dec::new(self.data);
+        (0..self.count).map(move |_| Ok((d.u32()?, Frame::decode(&mut d)?)))
+    }
+
     /// Pairs of a name and a number (`Stats`).
     pub fn counters(&self) -> impl Iterator<Item = Result<(&'a str, u64)>> + 'a {
         let mut d = Dec::new(self.data);
@@ -265,6 +281,12 @@ impl ListBuf {
         self.count += 1;
     }
 
+    pub fn push_frame(&mut self, window: u32, f: &Frame) {
+        put_u32(&mut self.data, window);
+        f.encode(&mut self.data);
+        self.count += 1;
+    }
+
     pub fn push_counter(&mut self, name: &str, v: u64) {
         put_str(&mut self.data, name);
         put_u64(&mut self.data, v);
@@ -273,6 +295,32 @@ impl ListBuf {
 
     pub fn as_list(&self) -> List<'_> {
         List { count: self.count, data: &self.data }
+    }
+}
+
+/// Where a window is on the screen, in points as AppKit counts them (from the bottom left of
+/// the main screen). Nothing known: all zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Frame {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Frame {
+    pub fn is_known(&self) -> bool {
+        self.w > 0 && self.h > 0
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) {
+        for v in [self.x, self.y, self.w, self.h] {
+            put_i32(out, v);
+        }
+    }
+
+    fn decode(d: &mut Dec<'_>) -> Result<Frame> {
+        Ok(Frame { x: d.i32()?, y: d.i32()?, w: d.i32()?, h: d.i32()? })
     }
 }
 
@@ -321,6 +369,12 @@ pub enum Notice {
     /// A new tab or window could not open in the folder of one's own the settings name (the
     /// detail, as written there): it opened in the home folder (FR-TAB-14).
     FolderGone = 5,
+    /// The history of a pinned tab is near its limit (FR-HIS-9); the detail is "full" when its
+    /// oldest lines go already.
+    HistoryNearLimit = 6,
+    /// The histories of all pinned tabs are near the limit of all tabs; the detail is the
+    /// bytes they take and the limit: "9663676416 10737418240".
+    PinnedNearLimit = 7,
 }
 
 impl Notice {
@@ -331,6 +385,8 @@ impl Notice {
             3 => Notice::HistoryDropped,
             4 => Notice::HistoryDiskRetried,
             5 => Notice::FolderGone,
+            6 => Notice::HistoryNearLimit,
+            7 => Notice::PinnedNearLimit,
             _ => return Err(ProtoError::BadValue),
         })
     }
@@ -579,6 +635,16 @@ pub enum Msg<'a> {
         session: u32,
         muted: bool,
     },
+    /// FR-TAB-15: the tab is pinned (true) or an ordinary one again; answered by `Done`, or by
+    /// `Error` saying why not.
+    SetPinned {
+        session: u32,
+        pinned: bool,
+    },
+    /// Where this window is now: one with pinned tabs opens there again.
+    WindowFrame {
+        frame: Frame,
+    },
     TabActivate {
         session: u32,
     },
@@ -684,19 +750,37 @@ pub enum Msg<'a> {
         unclaimed: u16,
         tabs: List<'a>,
     },
-    /// `TabClose` needs a confirmation: something runs in the session.
+    /// After `WindowAttach`, when a place is known: where this window was, and the windows no
+    /// client shows with theirs (`List::frames`), for the app to open them there.
+    WindowPlaces {
+        own: Frame,
+        others: List<'a>,
+    },
+    /// `TabClose` needs a confirmation: something runs in the session (`what`, else empty), or
+    /// the tab is pinned and its history of `lines` lines would be deleted (FR-TAB-15).
     ConfirmClose {
         session: u32,
         what: &'a str,
+        pinned: bool,
+        lines: u64,
     },
     /// The last `Paste` piece of this client went to the program (or the session is gone).
     PasteTaken {
         session: u32,
     },
-    /// `End` with `EndHow::Ask` found work and ended nothing: what runs, one string a session.
+    /// `End` with `EndHow::Ask` found work and ended nothing: what runs, one string a session;
+    /// `pinned` of them are pinned tabs, whose history stays.
     ConfirmEnd {
         all: bool,
         what: List<'a>,
+        pinned: u32,
+    },
+    /// `End` ended nothing: `tabs` pinned tabs could not be saved, and `error` says why. The
+    /// answer is another `End`, with `EndHow::Unsaved` to lose their newest output.
+    ConfirmUnsaved {
+        all: bool,
+        tabs: u32,
+        error: &'a str,
     },
     /// `End` is done; `kept`: sessions with work went on in the background.
     Ended {
@@ -772,6 +856,8 @@ mod ty {
     pub const TAB_REOPEN: u16 = 45;
     pub const COPY_LAST_OUTPUT: u16 = 46;
     pub const TURN_TEXT: u16 = 47;
+    pub const SET_PINNED: u16 = 48;
+    pub const WINDOW_FRAME: u16 = 49;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -790,6 +876,8 @@ mod ty {
     pub const COMMAND_IS: u16 = 115;
     pub const SEARCH_FOUND: u16 = 116;
     pub const SEARCH_HIT: u16 = 117;
+    pub const WINDOW_PLACES: u16 = 118;
+    pub const CONFIRM_UNSAVED: u16 = 119;
 }
 
 pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
@@ -825,6 +913,10 @@ impl<'a> Msg<'a> {
             Msg::TabNew { .. } => TAB_NEW,
             Msg::TabNewWith { .. } => TAB_NEW_WITH,
             Msg::SetMuted { .. } => SET_MUTED,
+            Msg::SetPinned { .. } => SET_PINNED,
+            Msg::WindowFrame { .. } => WINDOW_FRAME,
+            Msg::WindowPlaces { .. } => WINDOW_PLACES,
+            Msg::ConfirmUnsaved { .. } => CONFIRM_UNSAVED,
             Msg::WindowAttachIn { .. } => WINDOW_ATTACH_IN,
             Msg::SaveHistory { .. } => SAVE_HISTORY,
             Msg::HistorySaved { .. } => HISTORY_SAVED,
@@ -1001,6 +1093,20 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 put_u8(out, u8::from(muted));
             }
+            Msg::SetPinned { session, pinned } => {
+                put_u32(out, session);
+                put_u8(out, u8::from(pinned));
+            }
+            Msg::WindowFrame { frame } => frame.encode(out),
+            Msg::WindowPlaces { own, others } => {
+                own.encode(out);
+                others.encode(out);
+            }
+            Msg::ConfirmUnsaved { all, tabs, error } => {
+                put_u8(out, all as u8);
+                put_u32(out, tabs);
+                put_str(out, error);
+            }
             Msg::TabToWindow { session, window, index } => {
                 put_u32(out, session);
                 put_u32(out, window);
@@ -1011,9 +1117,10 @@ impl<'a> Msg<'a> {
                 put_u8(out, all as u8);
                 put_u8(out, how as u8);
             }
-            Msg::ConfirmEnd { all, what } => {
+            Msg::ConfirmEnd { all, what, pinned } => {
                 put_u8(out, all as u8);
                 what.encode(out);
+                put_u32(out, pinned);
             }
             Msg::Ended { all, kept } => {
                 put_u8(out, all as u8);
@@ -1080,9 +1187,11 @@ impl<'a> Msg<'a> {
                 put_u16(out, unclaimed);
                 tabs.encode(out);
             }
-            Msg::ConfirmClose { session, what } => {
+            Msg::ConfirmClose { session, what, pinned, lines } => {
                 put_u32(out, session);
                 put_str(out, what);
+                put_u8(out, pinned as u8);
+                put_u64(out, lines);
             }
         }
         end_frame(out, start);
@@ -1120,7 +1229,8 @@ impl<'a> Msg<'a> {
             WINDOW_FRONT => Msg::WindowFront,
             NO_SESSIONS => Msg::NoSessions,
             END => Msg::End { all: d.bool()?, how: EndHow::from_u8(d.u8()?)? },
-            CONFIRM_END => Msg::ConfirmEnd { all: d.bool()?, what: List::decode(d)? },
+            CONFIRM_END => Msg::ConfirmEnd { all: d.bool()?, what: List::decode(d)?, pinned: d.u32()? },
+            CONFIRM_UNSAVED => Msg::ConfirmUnsaved { all: d.bool()?, tabs: d.u32()?, error: d.str()? },
             ENDED => Msg::Ended { all: d.bool()?, kept: d.bool()? },
             APPEARANCE => Msg::Appearance { dark: d.u8()? != 0 },
             NEW => Msg::New { cwd: d.str()?, name: d.str()?, argv: List::decode(d)?, cols: d.u16()?, rows: d.u16()? },
@@ -1173,6 +1283,8 @@ impl<'a> Msg<'a> {
                 Msg::WindowAttachIn { window: d.u32()?, adopt: d.u32()?, cols: d.u16()?, rows: d.u16()?, cwd: d.str()? }
             }
             SET_MUTED => Msg::SetMuted { session: d.u32()?, muted: d.u8()? != 0 },
+            SET_PINNED => Msg::SetPinned { session: d.u32()?, pinned: d.bool()? },
+            WINDOW_FRAME => Msg::WindowFrame { frame: Frame::decode(d)? },
             TAB_CLOSE => Msg::TabClose { session: d.u32()?, force: d.bool()? },
             TAB_MOVE => Msg::TabMove { session: d.u32()?, index: d.u32()? },
             WELCOME => Msg::Welcome { version: d.u16()?, daemon: d.str()?, build: d.str()? },
@@ -1199,7 +1311,10 @@ impl<'a> Msg<'a> {
             WINDOW_STATE => {
                 Msg::WindowState { window: d.u32()?, active: d.u32()?, unclaimed: d.u16()?, tabs: List::decode(d)? }
             }
-            CONFIRM_CLOSE => Msg::ConfirmClose { session: d.u32()?, what: d.str()? },
+            WINDOW_PLACES => Msg::WindowPlaces { own: Frame::decode(d)?, others: List::decode(d)? },
+            CONFIRM_CLOSE => {
+                Msg::ConfirmClose { session: d.u32()?, what: d.str()?, pinned: d.bool()?, lines: d.u64()? }
+            }
             PASTE_TAKEN => Msg::PasteTaken { session: d.u32()? },
             other => return Err(ProtoError::UnknownType(other)),
         })

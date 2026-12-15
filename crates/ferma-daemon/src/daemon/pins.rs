@@ -1,0 +1,1612 @@
+//! Pinned tabs (FR-TAB-15, FR-SES-12, FR-HIS-9, ADR-0021): which tabs are pinned, what of
+//! them is on disk and when it is written, and how one sleeps and wakes.
+//!
+//! A pinned tab is in one of three states: a session with its program; a session without one
+//! (the program ended, or nobody has pressed Enter yet); or only an entry here (`Asleep`),
+//! with everything else on disk. Showing a tab takes it from the last to the others.
+//!
+//! The history thread does all the writing, in the order it was asked.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use ferma_core::{Modes, RowFlags, Terminal};
+use ferma_history::{Budgets, History, Outcome};
+use ferma_proto::{EndHow, Event, Frame, ListBuf, Msg, Notice, SessionInfo, Status};
+use mio::Interest;
+use mio::unix::SourceFd;
+
+use super::bytes::{In, Out};
+use super::{Daemon, TabWindow, guarded, insert, log, printable, session_token};
+use crate::session::{NewSession, Session, Source};
+
+/// The list of pinned tabs, beside their folders.
+const LIST_FILE: &str = "tabs.state";
+const LIST_MAGIC: &[u8; 4] = b"FRMP";
+/// Changes of the list that can wait are written together after this long.
+const LIST_AFTER: Duration = Duration::from_secs(1);
+/// A pinned tab that keeps printing is saved this often; a quiet one not more often.
+const SAVE_GAP: Duration = Duration::from_secs(60);
+/// A pinned tab says it is near its limit from here on.
+const NEAR: f64 = 0.9;
+/// The line that says what Enter does starts with this: it is found by it and taken away.
+const HINT: &str = "Press Enter ";
+
+/// What a session knows of its pin.
+pub struct Pin {
+    /// The name of its folder; the number of the tab is only this fermad's.
+    pub key: String,
+    /// Told that its history is near the limit.
+    pub warned: bool,
+    /// Its history goes to disk (`history.disk`).
+    pub saves: bool,
+    /// It woke and nobody has typed yet: nothing is saved, the files are as they were.
+    pub fresh: bool,
+    /// When what is on disk was saved (Unix seconds); 0: never.
+    pub saved: u64,
+    /// When it was last in front.
+    pub shown: u64,
+    /// Its last lines say what it is and what Enter does (`wake`, `rest`).
+    told: bool,
+    /// There is something to save since then.
+    dirty: Option<Instant>,
+    /// It is saved without waiting for silence: erased, ending, just pinned.
+    urgent: bool,
+    /// The save on its way: its number and the moment it tells of.
+    saving: Option<(u64, u64)>,
+    /// A state the history thread had no room for yet.
+    unsent: Option<Vec<u8>>,
+    last_save: Option<Instant>,
+    /// Why the last save did not happen.
+    failed: Option<String>,
+}
+
+impl Pin {
+    pub fn new(key: String, saves: bool) -> Pin {
+        Pin {
+            key,
+            warned: false,
+            saves,
+            fresh: false,
+            saved: 0,
+            shown: 0,
+            told: false,
+            dirty: None,
+            urgent: false,
+            saving: None,
+            unsent: None,
+            last_save: None,
+            failed: None,
+        }
+    }
+
+    /// There is something to save, now or after the next silence.
+    pub fn touch(&mut self, now: Instant) {
+        if self.saves && !self.fresh {
+            self.dirty.get_or_insert(now);
+        }
+    }
+
+    /// The same, without waiting.
+    pub fn hurry(&mut self, now: Instant) {
+        self.touch(now);
+        self.urgent = self.dirty.is_some();
+    }
+
+    fn busy(&self) -> bool {
+        self.saving.is_some() || self.unsent.is_some()
+    }
+
+    /// When it is to be saved: once the output is silent, at most once in `SAVE_GAP`.
+    fn due(&self, last_output: Instant, idle_after: Duration) -> Option<Instant> {
+        let since = self.dirty.filter(|_| !self.busy())?;
+        if self.urgent {
+            return Some(since);
+        }
+        let gap = save_gap();
+        let quiet = (last_output + idle_after).min(since + gap);
+        Some(self.last_save.map_or(quiet, |t| quiet.max(t + gap)))
+    }
+}
+
+/// Debug builds only: tests do not wait a minute between two saves.
+fn save_gap() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("FERMA_TEST_SAVE_GAP_MS").ok().and_then(|v| v.parse().ok()) {
+        return Duration::from_millis(ms);
+    }
+    SAVE_GAP
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// A pinned tab as the list and its own folder describe it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Meta {
+    pub key: String,
+    pub name: String,
+    pub title: String,
+    pub cwd: String,
+    pub command: String,
+    pub argv: Option<Vec<String>>,
+    pub default_shell: bool,
+    pub muted: bool,
+    pub warned: bool,
+    /// The last line is a prompt nothing was typed after.
+    pub idle_prompt: bool,
+    /// Its oldest lines were removed for the limit.
+    pub trimmed: bool,
+    pub cols: u16,
+    pub rows: u16,
+    pub saved: u64,
+    pub shown: u64,
+    /// Rows with text and the bytes they take on disk.
+    pub lines: u64,
+    pub bytes: u64,
+}
+
+impl Meta {
+    pub fn encode(&self, o: &mut Out) {
+        for v in [&self.key, &self.name, &self.title, &self.cwd, &self.command] {
+            o.str(v);
+        }
+        match &self.argv {
+            Some(argv) => {
+                o.u8(1);
+                o.u32(argv.len() as u32);
+                argv.iter().for_each(|a| o.str(a));
+            }
+            None => o.u8(0),
+        }
+        for v in [self.default_shell, self.muted, self.warned, self.idle_prompt, self.trimmed] {
+            o.u8(u8::from(v));
+        }
+        o.u32(self.cols as u32);
+        o.u32(self.rows as u32);
+        for v in [self.saved, self.shown, self.lines, self.bytes] {
+            o.u64(v);
+        }
+    }
+
+    pub fn decode(r: &mut In<'_>) -> Option<Meta> {
+        let (key, name, title, cwd, command) = (r.str()?, r.str()?, r.str()?, r.str()?, r.str()?);
+        // The key is the name of a folder under ours, never a way out of it.
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return None;
+        }
+        let argv = if r.u8()? == 0 {
+            None
+        } else {
+            let mut argv = Vec::new();
+            for _ in 0..r.u32()? {
+                argv.push(r.str()?);
+            }
+            Some(argv)
+        };
+        let mut flag = || r.u8().map(|b| b != 0);
+        let (default_shell, muted, warned, idle_prompt, trimmed) = (flag()?, flag()?, flag()?, flag()?, flag()?);
+        let (cols, rows) = (r.u32()?.clamp(1, 1000) as u16, r.u32()?.clamp(1, 500) as u16);
+        let (saved, shown, lines, bytes) = (r.u64()?, r.u64()?, r.u64()?, r.u64()?);
+        Some(Meta {
+            key,
+            name,
+            title,
+            cwd,
+            command,
+            argv,
+            default_shell,
+            muted,
+            warned,
+            idle_prompt,
+            trimmed,
+            cols,
+            rows,
+            saved,
+            shown,
+            lines,
+            bytes,
+        })
+    }
+}
+
+/// A pinned tab of which only this is in memory (NFR-MEM-10).
+pub struct Asleep {
+    pub id: u32,
+    pub meta: Meta,
+}
+
+/// What fermad keeps of all pinned tabs.
+#[derive(Default)]
+pub(super) struct Pins {
+    /// Where they are; None without a home folder.
+    root: Option<PathBuf>,
+    pub asleep: Vec<Asleep>,
+    /// The files are of a newer Ferma: nothing is read, written or deleted.
+    foreign: bool,
+    /// When the list is to be written, and the number of the write on its way.
+    list_due: Option<Instant>,
+    list_sent: Option<u64>,
+    serial: u64,
+    keys: u64,
+    /// Told that all of them together are near the limit of all tabs.
+    pub total_warned: bool,
+    /// Something changed that may bring a history near its limit, or a window that may be told.
+    pub check_limits: bool,
+    /// The user ends sessions: first the pinned ones are saved (`end`).
+    ending: Option<Ending>,
+    /// Tabs come in front only because others close: none wakes for it.
+    quiet: bool,
+}
+
+struct Ending {
+    client: usize,
+    all: bool,
+    how: EndHow,
+    ids: Vec<u32>,
+    kept: bool,
+}
+
+struct SavedWindow {
+    frame: Frame,
+    front: String,
+    tabs: Vec<Meta>,
+}
+
+enum List {
+    Good(Vec<SavedWindow>, bool),
+    Newer,
+    Bad,
+}
+
+/// `magic, format, checksum of the rest, the rest`.
+fn pack_list(windows: &[SavedWindow], total_warned: bool) -> Vec<u8> {
+    let mut o = Out(Vec::new());
+    o.u8(u8::from(total_warned));
+    o.u32(windows.len() as u32);
+    for w in windows {
+        for v in [w.frame.x, w.frame.y, w.frame.w, w.frame.h] {
+            o.i32(v);
+        }
+        o.str(&w.front);
+        o.u32(w.tabs.len() as u32);
+        w.tabs.iter().for_each(|t| t.encode(&mut o));
+    }
+    let mut out = LIST_MAGIC.to_vec();
+    out.push(ferma_history::SAVED_FORMAT);
+    out.extend_from_slice(&ferma_history::checksum(&o.0).to_le_bytes());
+    out.extend_from_slice(&o.0);
+    out
+}
+
+fn unpack_list(file: &[u8]) -> List {
+    let Some(rest) = file.strip_prefix(LIST_MAGIC.as_slice()) else { return List::Bad };
+    let Some((head, body)) = rest.split_at_checked(5) else { return List::Bad };
+    if head[0] > ferma_history::SAVED_FORMAT {
+        return List::Newer;
+    }
+    if head[1..5] != ferma_history::checksum(body).to_le_bytes() {
+        return List::Bad;
+    }
+    let mut r = In(body);
+    let mut read = || -> Option<(Vec<SavedWindow>, bool)> {
+        let warned = r.u8()? != 0;
+        let mut windows = Vec::new();
+        for _ in 0..r.u32()? {
+            let frame = Frame { x: r.i32()?, y: r.i32()?, w: r.i32()?, h: r.i32()? };
+            let front = r.str()?;
+            let mut tabs = Vec::new();
+            for _ in 0..r.u32()? {
+                tabs.push(Meta::decode(&mut r)?);
+            }
+            windows.push(SavedWindow { frame, front, tabs });
+        }
+        Some((windows, warned))
+    };
+    read().map_or(List::Bad, |(w, t)| List::Good(w, t))
+}
+
+/// What is in the folder of a tab: the tab, its screen, its history outside the segments.
+fn pack_tab(meta: &Meta, term: &[u8], history: &[u8]) -> Vec<u8> {
+    let mut o = Out(Vec::with_capacity(term.len() + history.len() + 512));
+    meta.encode(&mut o);
+    o.bytes(term);
+    o.bytes(history);
+    o.0
+}
+
+/// The same read back: the tab, and the places of the other two.
+fn unpack_tab(state: &[u8]) -> Option<(Meta, &[u8], &[u8])> {
+    let mut r = In(state);
+    Some((Meta::decode(&mut r)?, r.bytes()?, r.bytes()?))
+}
+
+impl Session {
+    /// The tab as it is now.
+    pub fn meta(&self, pin: &Pin) -> Meta {
+        let waits = |c: &crate::session::CommandRec| c.started.is_none();
+        let alt = self.term.modes().contains(Modes::ALT_SCREEN);
+        Meta {
+            key: pin.key.clone(),
+            name: self.name.clone(),
+            title: self.title.clone(),
+            cwd: self.current_dir().to_string_lossy().into_owned(),
+            command: self.command.clone(),
+            argv: self.argv.clone(),
+            default_shell: self.default_shell,
+            muted: self.muted,
+            warned: pin.warned,
+            idle_prompt: !alt
+                && !self.typed
+                && self.exit_code.is_none()
+                && self.line.running.is_none()
+                && self.commands.back().is_some_and(waits),
+            trimmed: self.history.trimmed(),
+            cols: self.term.cols() as u16,
+            rows: self.term.rows() as u16,
+            saved: pin.saved,
+            shown: pin.shown,
+            lines: self.lines(),
+            bytes: self.history.cold_bytes(),
+        }
+    }
+
+    /// Lines with anything on them, in every tier and on the screen.
+    pub fn lines(&self) -> u64 {
+        (self.rows_above() + self.term.text_rows()) as u64
+    }
+
+    /// Text of fermad's own after the last line of the main screen.
+    fn say(&mut self, text: &str) {
+        let at = self.term.text_rows();
+        let go = if at >= self.term.rows() {
+            format!("\x1b[0m\x1b[{};1H\r\n", self.term.rows())
+        } else {
+            format!("\x1b[0m\x1b[{};1H", at + 1)
+        };
+        self.term.advance(go.as_bytes(), &mut self.history);
+        self.term.advance(text.as_bytes(), &mut self.history);
+        self.term.drain_events().for_each(drop);
+        self.changed = true;
+    }
+
+    /// What Enter does, as the last line.
+    fn hint(&mut self) {
+        let what = if self.default_shell {
+            "\x1b[0;2mPress \x1b[0;1mEnter\x1b[0;2m for a new shell\x1b[0m".to_string()
+        } else {
+            let argv = self.argv.as_ref().map_or(self.command.clone(), |a| a.join(" "));
+            let mut command = printable(&argv, 60);
+            if argv.chars().count() > 60 {
+                command.push('…');
+            }
+            let dir = home_short(&self.new_tab_dir());
+            format!("\x1b[0;2mPress \x1b[0;1mEnter\x1b[0;2m to run \x1b[0;1m{command}\x1b[0;2m again in {dir}\x1b[0m")
+        };
+        self.say(&what);
+    }
+
+    /// The hint is taken away: what comes next starts in its place.
+    fn unhint(&mut self) {
+        let row = (0..self.term.rows()).rev().find(|&y| {
+            let mut s = String::new();
+            ferma_core::cells_to_text(self.term.row(y), self.term.graphemes(), &mut s);
+            s.starts_with(HINT)
+        });
+        if let Some(y) = row {
+            self.term.advance(format!("\x1b[{};1H\x1b[0m\x1b[J", y + 1).as_bytes(), &mut self.history);
+        } else {
+            self.say("");
+        }
+        self.term.drain_events().for_each(drop);
+        self.changed = true;
+    }
+
+    /// A screen saved while its program ran becomes one another program can go on under: a
+    /// full-screen program leaves its last frame at the end (AT-5), an empty prompt goes.
+    fn settle(&mut self, idle_prompt: bool) {
+        let mut frame: Vec<Vec<u8>> = Vec::new();
+        if self.term.modes().contains(Modes::ALT_SCREEN) {
+            let base = self.term.first_abs_row() + self.term.history_len() as u64;
+            let mut scratch = Vec::new();
+            for y in 0..self.term.text_rows() as u64 {
+                frame.push(self.encoded_row_plain(base + y, &mut scratch));
+            }
+        }
+        self.term.program_gone();
+        if idle_prompt {
+            let prompt = |y: &usize| self.term.row_flags(*y).contains(RowFlags::PROMPT);
+            if let Some(y) = (0..self.term.rows()).rev().find(prompt) {
+                self.term.advance(format!("\x1b[{};1H\x1b[J", y + 1).as_bytes(), &mut self.history);
+                self.term.set_row_marks(y, RowFlags::default());
+            }
+        }
+        if !frame.is_empty() {
+            let mut text = Vec::new();
+            for row in frame {
+                text.extend_from_slice(&row);
+                text.extend_from_slice(b"\x1b[0m\x1b]8;;\x1b\\\r\n");
+            }
+            self.say(&String::from_utf8_lossy(&text));
+        }
+        self.term.drain_events().for_each(drop);
+        self.term.clear_responses();
+        self.changed = true;
+    }
+}
+
+/// `dir` with the home folder as "~".
+fn home_short(dir: &Path) -> String {
+    let home = ferma_pty::home_dir();
+    let s = match dir.strip_prefix(&home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => dir.display().to_string(),
+    };
+    printable(&s, 200)
+}
+
+/// "Dec 15, 20:14"; with the year when it is not this one.
+fn moment(unix: u64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let Some(t) = ferma_pty::local_time(unix) else { return String::new() };
+    let this_year = ferma_pty::local_time(unix_now()).is_none_or(|n| n.year == t.year);
+    let year = if this_year { String::new() } else { format!(" {}", t.year) };
+    format!("{} {}{year}, {:02}:{:02}", MONTHS[(t.month as usize - 1) % 12], t.day, t.hour, t.minute)
+}
+
+impl Daemon {
+    // ---- which tabs ----
+
+    /// Whether tab `id` is pinned; None when there is no such tab.
+    pub(super) fn pinned(&self, id: u32) -> Option<bool> {
+        if self.pins.asleep.iter().any(|a| a.id == id) {
+            return Some(true);
+        }
+        self.slot_of(id).map(|s| self.sessions[s].as_ref().is_some_and(|s| s.pin.is_some()))
+    }
+
+    pub(super) fn asleep(&mut self, id: u32) -> Option<&mut Asleep> {
+        self.pins.asleep.iter_mut().find(|a| a.id == id)
+    }
+
+    /// A row of a tab list for a tab that is only an entry here.
+    pub(super) fn asleep_info(a: &Asleep) -> SessionInfo<'_> {
+        let m = &a.meta;
+        SessionInfo {
+            id: a.id,
+            status: Status::Idle,
+            name: &m.name,
+            title: &m.title,
+            cwd: &m.cwd,
+            command: &m.command,
+            cols: m.cols,
+            rows: m.rows,
+            started_unix: m.saved,
+            muted: m.muted,
+            pinned: true,
+            asleep: true,
+            ..SessionInfo::default()
+        }
+    }
+
+    /// The pinned tabs of window `w` before the others, each part in its order: called after
+    /// every change of a window's tabs, so no move or insert crosses the border (FR-TAB-15).
+    pub(super) fn settle_tabs(&mut self, w: usize) {
+        let mut tabs = std::mem::take(&mut self.windows[w].tabs);
+        tabs.sort_by_key(|&id| self.pinned(id) != Some(true));
+        self.windows[w].tabs = tabs;
+        self.window_state_dirty = true;
+        self.list_soon();
+    }
+
+    fn folder(&self, key: &str) -> Option<PathBuf> {
+        self.pins.root.as_ref().map(|r| r.join(key))
+    }
+
+    /// The folder of an ordinary session's history.
+    fn cache_folder(&self, id: u32) -> PathBuf {
+        let name = format!("{}-{id}", std::process::id());
+        self.settings.history_root.as_ref().map(|r| r.join(name)).unwrap_or_default()
+    }
+
+    /// FR-TAB-15: pins tab `id` or makes it an ordinary one again.
+    pub(super) fn set_pinned(&mut self, id: u32, on: bool) -> Result<(), String> {
+        let live = |s: &Session| s.kill.is_none();
+        let known = self.asleep(id).is_some() || self.session(id).is_some_and(|s| live(s));
+        if !known {
+            return Err(format!("no session {id}"));
+        }
+        if self.pinned(id) == Some(on) {
+            return Ok(());
+        }
+        let now = Instant::now();
+        if on {
+            if self.pins.foreign {
+                return Err("Can't pin: the pinned tabs here were saved by a newer Ferma; update Ferma first".into());
+            }
+            let Some(root) = self.pins.root.clone() else { return Err("Can't pin: there is no home folder".into()) };
+            prepare_root(&root).map_err(|e| format!("Can't pin: {}: {e}", root.display()))?;
+            self.pins.keys += 1;
+            let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+            let key = format!("p{ms}-{}", self.pins.keys);
+            let saves = self.session_budgets().disk;
+            let cold = self.settings.budgets.cold;
+            let Some(s) = self.session(id) else { return Err(format!("no session {id}")) };
+            let mut pin = Pin::new(key.clone(), saves);
+            pin.shown = unix_now();
+            pin.hurry(now);
+            s.pin = Some(pin);
+            if saves {
+                s.history.set_cold_budget(cold);
+                s.history.keep(root.join(&key));
+            }
+        } else {
+            // Asleep, it comes into memory first: an ordinary tab that ended, with its history.
+            let Some(slot) = self.load(id) else { return Err(format!("no session {id}")) };
+            let dir = self.cache_folder(id);
+            let Some(s) = self.sessions[slot].as_mut() else { return Err(format!("no session {id}")) };
+            if s.rests() {
+                if s.pin.as_ref().is_some_and(|p| p.told) {
+                    s.unhint();
+                }
+                s.asleep = false;
+            }
+            s.term.hold_scrollback(false);
+            s.history.unkeep(dir);
+            s.pin = None;
+        }
+        if let Some(w) = self.window_of(id) {
+            self.settle_tabs(w);
+        }
+        self.pins.check_limits = true;
+        self.list_now();
+        self.window_state_dirty = true;
+        Ok(())
+    }
+
+    /// The tab is closed for good: its history goes from the disk at once. True when it was
+    /// only an entry here and nothing else is left to end.
+    pub(super) fn forget_pin(&mut self, id: u32) -> bool {
+        if let Some(i) = self.pins.asleep.iter().position(|a| a.id == id) {
+            let a = self.pins.asleep.remove(i);
+            if let Some(dir) = self.folder(&a.meta.key) {
+                self.worker.discard(&dir);
+            }
+            self.remove_tab(id);
+            self.list_now();
+            return true;
+        }
+        let Some(slot) = self.slot_of(id) else { return false };
+        let Some(s) = self.sessions[slot].as_mut() else { return false };
+        if s.pin.take().is_some() {
+            let dir = PathBuf::new();
+            let none = Budgets { disk: false, ..Budgets::default() };
+            let empty = History::new(s.id as u64, dir, none, None);
+            std::mem::replace(&mut s.history, empty).forget();
+            self.list_now();
+        }
+        false
+    }
+
+    /// Where the pinned tabs of the closing window `w` go: another window the user sees.
+    fn pins_go_to(&self, w: usize) -> Option<usize> {
+        let shown = |i: usize| {
+            let c = self.windows[i].client.and_then(|c| self.clients.get(c)).and_then(Option::as_ref);
+            i != w && c.is_some_and(|c| !c.hidden)
+        };
+        self.win(self.last_window).filter(|&i| shown(i)).or_else(|| (0..self.windows.len()).find(|&i| shown(i)))
+    }
+
+    // ---- sleeping and waking ----
+
+    /// The tab as a session, read from the disk when it was only an entry here. Its program is
+    /// not started (`wake`).
+    pub(super) fn load(&mut self, id: u32) -> Option<usize> {
+        if let Some(slot) = self.slot_of(id) {
+            return Some(slot);
+        }
+        let i = self.pins.asleep.iter().position(|a| a.id == id)?;
+        let meta = self.pins.asleep[i].meta.clone();
+        let dir = self.folder(&meta.key)?;
+        let config = self.term_config();
+        let budgets = self.session_budgets();
+        let owner = self.next_owner();
+        let worker = self.worker.clone();
+        let read = || {
+            let state = ferma_history::read_state(&dir)?;
+            let (saved, term, history) = unpack_tab(&state)?;
+            let mut h = History::open(owner, dir.clone(), budgets, Some(worker.clone()), history)?;
+            let t = Terminal::restore(config.clone(), term, &mut h)?;
+            Some((saved, t, h))
+        };
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok().flatten();
+        let lost = read.is_none() && meta.saved > 0;
+        let (mut saved, term, history) = read.unwrap_or_else(|| {
+            // NFR-REL-6: the rows on disk are still there.
+            let h = History::recover(owner, dir, budgets, Some(worker));
+            let mut t = Terminal::new(meta.cols as usize, meta.rows as usize, config.clone());
+            t.start_rows_at(h.range().1);
+            (meta.clone(), t, h)
+        });
+        self.pins.asleep.remove(i);
+        // The list is written after the state (fermad may have been killed in between): where
+        // the tab was and when is the state's word; its name and Mute Tab the list's.
+        if saved.saved < meta.saved {
+            (saved.saved, saved.cwd) = (meta.saved, meta.cwd.clone());
+        }
+        let mut s = Session {
+            name: meta.name,
+            title: meta.title,
+            start_cwd: PathBuf::from(&saved.cwd),
+            cwd: saved.cwd,
+            command: meta.command,
+            argv: meta.argv,
+            default_shell: meta.default_shell,
+            muted: meta.muted,
+            status: Status::Exited,
+            source: Source::Explicit,
+            exit_code: Some(0),
+            eof: true,
+            asleep: true,
+            typed: !saved.idle_prompt,
+            changed: true,
+            ..Session::bare(id, ferma_pty::Pty::closed(0), term, history, config)
+        };
+        s.history.set_trimmed(s.history.trimmed() || saved.trimmed);
+        let mut pin = Pin::new(meta.key, budgets.disk);
+        pin.fresh = true;
+        pin.warned = meta.warned;
+        pin.saved = saved.saved;
+        pin.shown = meta.shown;
+        s.pin = Some(pin);
+        guarded(&mut s, |s| {
+            s.settle(saved.idle_prompt);
+            if lost {
+                s.say("\x1b[0;2m[the last screen could not be read; the history above it is whole]\x1b[0m\r\n");
+            }
+        });
+        if lost {
+            log!("session {id}: its saved screen cannot be read");
+        }
+        Some(insert(&mut self.sessions, s))
+    }
+
+    /// FR-SES-12: the tab is shown: its history is there, then its shell starts; one with a
+    /// command of its own waits for Enter. `size`: the window's, when it is known.
+    pub(super) fn wake(&mut self, id: u32, size: Option<(u16, u16)>) {
+        // A session already, or loaded only to be read (Save History of a tab in the back).
+        let asleep = |s: &Session| s.rests() && s.asleep && s.pin.as_ref().is_some_and(|p| !p.told);
+        if self.pins.quiet || self.session(id).is_some_and(|s| !asleep(s)) {
+            return;
+        }
+        let Some(slot) = self.load(id) else { return };
+        if let Some((cols, rows)) = size {
+            self.resize_session(id, cols, rows);
+        }
+        let Some(s) = self.sessions[slot].as_mut() else { return };
+        let saved = s.pin.as_ref().map_or(0, |p| p.saved);
+        if let Some(p) = s.pin.as_mut() {
+            p.told = true;
+        }
+        let when = if saved > 0 { format!("saved {} ", moment(saved)) } else { String::new() };
+        if !s.default_shell {
+            guarded(s, |s| {
+                if saved > 0 {
+                    s.say(&format!("\x1b[0;2m── {when}──\x1b[0m\r\n"));
+                }
+                s.hint();
+            });
+            return;
+        }
+        let dir = s.new_tab_dir();
+        let there = self.folders.usable(&dir);
+        if there {
+            self.folders.vouch(&dir);
+        }
+        let Some(s) = self.sessions[slot].as_mut() else { return };
+        guarded(s, |s| {
+            if saved > 0 {
+                let gone = if there { String::new() } else { format!(" in ~, {} is gone", home_short(&dir)) };
+                s.say(&format!("\x1b[0;2m── {when}· new shell{gone} ──\x1b[0m\r\n"));
+            }
+            // Its start-up files erase nothing of what was saved.
+            s.term.hold_scrollback(true);
+        });
+        if let Err(e) = self.start_program(id) {
+            log!("session {id}: {e}");
+            if let Some(s) = self.session(id) {
+                guarded(s, |s| {
+                    s.say(&format!("\x1b[0;2m[{}]\x1b[0m\r\n", printable(&e, 300)));
+                    s.hint();
+                });
+            }
+        }
+    }
+
+    /// A pinned tab without a program gets it, under what is on its screen: the same tab, the
+    /// same number. The error is for the user.
+    pub(super) fn start_program(&mut self, id: u32) -> Result<(), String> {
+        let Some(slot) = self.slot_of(id) else { return Err("Can't restart: no such tab".into()) };
+        let Some(s) = self.sessions[slot].as_ref() else { return Err("Can't restart: no such tab".into()) };
+        if !s.rests() {
+            return Err("Can't restart: its command is still running".into());
+        }
+        let Some(argv) = s.argv.clone().or_else(|| s.default_shell.then(Vec::new)) else {
+            return Err(
+                "Can't restart: this tab started before Ferma kept its command (an update came in between)".into()
+            );
+        };
+        let (shell, mut cwd) = (s.default_shell, s.new_tab_dir());
+        let (cols, rows) = (s.term.cols() as u16, s.term.rows() as u16);
+        let home = ferma_pty::home_dir();
+        if !self.folders.usable(&cwd) {
+            if !shell {
+                let shown = cwd.display();
+                return Err(format!("Can't restart: its folder {shown} is gone or its disk does not answer"));
+            }
+            cwd = home.clone();
+        }
+        let new = NewSession {
+            id,
+            argv: if shell { self.settings.default_command.clone() } else { argv },
+            cwd,
+            name: String::new(),
+            cols,
+            rows,
+            socket: self.settings.socket.clone(),
+            history_dir: PathBuf::new(),
+            budgets: self.session_budgets(),
+            worker: None,
+            config: self.term_config(),
+            integration: if self.settings.shell_integration { crate::shell::dir() } else { None },
+        };
+        let started = match Session::launch(&new) {
+            Err(_) if shell && new.cwd != home => Session::launch(&NewSession { cwd: home, ..new.clone() }),
+            r => r,
+        };
+        let (pty, command) = started.map_err(|e| format!("Can't restart: {e}"))?;
+        let Some(s) = self.sessions[slot].as_mut() else { return Err("Can't restart: no such tab".into()) };
+        guarded(s, |s| s.unhint());
+        let now = Instant::now();
+        s.pty = pty;
+        s.command = command;
+        s.start_cwd = new.cwd;
+        s.cwd.clear();
+        s.cwd_foreign = false;
+        s.exit_code = None;
+        s.eof = false;
+        s.asleep = false;
+        s.typed = false;
+        s.status = Status::Unknown;
+        s.source = Source::Heuristic;
+        s.status_message.clear();
+        s.commands.clear();
+        s.line = Default::default();
+        s.started = SystemTime::now();
+        s.last_output = now;
+        s.changed = true;
+        let fd = s.pty.fd();
+        if let Err(e) = self.poll.registry().register(&mut SourceFd(&fd), session_token(slot), Interest::READABLE) {
+            log!("session {id}: its terminal cannot be watched: {e}");
+        }
+        self.counters.sessions_started += 1;
+        self.window_state_dirty = true;
+        log!("session {id} started again");
+        Ok(())
+    }
+
+    /// Keys for a tab without a program: Enter starts it.
+    pub(super) fn input_at_rest(&mut self, slot: usize, id: u32, bytes: &[u8]) {
+        if !bytes.contains(&b'\r') {
+            return;
+        }
+        match self.start_program(id) {
+            Ok(()) => self.touched(id),
+            Err(e) => self.reply_error(slot, &e),
+        }
+    }
+
+    /// The user typed into a pinned tab, or cleared it: from now on it is saved again, and what
+    /// its program erases is erased.
+    pub(super) fn touched(&mut self, id: u32) {
+        let now = Instant::now();
+        let Some(s) = self.session(id) else { return };
+        if let Some(p) = s.pin.as_mut().filter(|p| p.fresh) {
+            p.fresh = false;
+            p.touch(now);
+            s.term.hold_scrollback(false);
+        }
+    }
+
+    /// The program of a pinned tab ends and the tab stays (FR-TAB-15): the program goes into a
+    /// session of its own without a tab, ended as any other (FR-SES-4). What the tab printed is
+    /// saved before.
+    pub(super) fn rest(&mut self, slot: usize) {
+        let grace = self.settings.kill_grace;
+        let now = Instant::now();
+        let (none, owner, id) = (Budgets { disk: false, ..Budgets::default() }, self.next_owner(), self.next_id);
+        let Some(s) = self.sessions[slot].as_mut().filter(|s| s.pin.is_some()) else { return };
+        let fd = s.pty.fd();
+        if fd >= 0 {
+            let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
+        }
+        // Where it was: the process tells it while it runs; one that ended, the last look at it.
+        let dir = s.current_dir();
+        let last = s.line.place.dir.clone();
+        s.start_cwd = if dir == s.start_cwd && last.is_absolute() { last } else { dir };
+        let code = s.exit_code;
+        let waiters = std::mem::take(&mut s.paste_waiters);
+        let session = s.id;
+        let pty = std::mem::replace(&mut s.pty, ferma_pty::Pty::closed(0));
+        let mut husk = Session {
+            husk: true,
+            exit_code: code,
+            ..Session::bare(
+                id,
+                pty,
+                Terminal::new(1, 1, ferma_core::Config { max_history: 0, ..Default::default() }),
+                History::new(owner, PathBuf::new(), none, None),
+                s.config.clone(),
+            )
+        };
+        self.next_id += 1;
+        s.exit_code = Some(code.unwrap_or(0));
+        s.asleep = code.is_none() || (s.default_shell && code == Some(0));
+        s.status = Status::Exited;
+        s.source = Source::Explicit;
+        s.eof = true;
+        (s.idle_armed, s.trim_armed, s.sync_since) = (false, false, None);
+        s.writeq.clear();
+        s.write_registered = false;
+        s.line.running = None;
+        s.line.name_due = None;
+        let note = match code {
+            Some(c) if !s.asleep => format!("\x1b[0;2m[process exited with code {c}]\x1b[0m\r\n"),
+            _ => String::new(),
+        };
+        guarded(s, |s| {
+            s.settle(false);
+            if !note.is_empty() {
+                s.say(&note);
+            }
+            s.hint();
+        });
+        if let Some(p) = s.pin.as_mut() {
+            // What follows on the screen is only for who looks at it now.
+            p.fresh = true;
+            p.told = true;
+            p.dirty = None;
+            p.urgent = false;
+        }
+        // The husk's own end is nobody's news.
+        husk.begin_kill(now, grace);
+        self.more.retain(|&m| m != slot);
+        insert(&mut self.sessions, husk);
+        for w in waiters {
+            self.reply(w, &Msg::PasteTaken { session });
+        }
+        self.screen_reset(session);
+        self.window_state_dirty = true;
+    }
+
+    /// Tabs without a program that nobody looks at and that are on disk as they are go out of
+    /// memory (NFR-MEM-10).
+    pub(super) fn unload(&mut self) {
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_ref().filter(|s| s.rests()) else { continue };
+            let id = s.id;
+            let Some(p) = s.pin.as_ref() else { continue };
+            // One that ended badly says so until Ferma quits.
+            let keep = !s.asleep || p.busy() || p.dirty.is_some() || s.history.pending_writes() > 0;
+            let seen = self
+                .clients
+                .iter()
+                .flatten()
+                .any(|c| c.view == Some(id) || c.save.as_ref().is_some_and(|x| x.session == id));
+            if keep || seen {
+                continue;
+            }
+            let meta = s.meta(p);
+            self.sessions[slot] = None;
+            self.more.retain(|&m| m != slot);
+            self.pins.asleep.push(Asleep { id, meta });
+        }
+    }
+
+    /// A number no other history of this fermad has: what is still on its way to disk for a tab
+    /// that slept never meets its next life.
+    fn next_owner(&mut self) -> u64 {
+        self.pins.serial += 1;
+        (1 << 32) + self.pins.serial
+    }
+
+    // ---- saving ----
+
+    /// The state of the session in `slot` goes to the history thread.
+    fn save(&mut self, slot: usize, now: Instant) {
+        self.pins.serial += 1;
+        let serial = self.pins.serial;
+        let Some(dir) = self.sessions[slot].as_ref().and_then(|s| s.pin.as_ref()).and_then(|p| self.folder(&p.key))
+        else {
+            return;
+        };
+        let Some(s) = self.sessions[slot].as_mut() else { return };
+        let Some(mut pin) = s.pin.take() else { return };
+        // A state that waits for room is of a moment before anything new: only when nothing is
+        // new is it the one to send.
+        let waiting = pin.unsent.take().filter(|_| pin.fresh || pin.dirty.is_none());
+        if waiting.is_some() || (pin.saves && !pin.fresh) {
+            let at = unix_now();
+            let state = waiting.unwrap_or_else(|| {
+                let meta = Meta { saved: at, ..s.meta(&pin) };
+                pack_tab(&meta, &s.term.snapshot(), &s.history.save_state())
+            });
+            (pin.dirty, pin.urgent, pin.last_save) = (None, false, Some(now));
+            match self.worker.save(s.history.ticket(serial), &dir, state) {
+                Ok(()) => {
+                    s.history.saved();
+                    pin.saving = Some((serial, at));
+                }
+                Err(state) => pin.unsent = Some(state),
+            }
+        }
+        s.pin = Some(pin);
+    }
+
+    /// What the tab holds is saved now: its program has ended or is about to.
+    pub(super) fn save_now(&mut self, id: u32) {
+        let now = Instant::now();
+        if let Some(slot) = self.slot_of(id)
+            && let Some(p) = self.sessions[slot].as_mut().and_then(|s| s.pin.as_mut())
+        {
+            p.hurry(now);
+            self.save(slot, now);
+        }
+    }
+
+    /// Saves that are due, and the list of tabs.
+    pub(super) fn save_due(&mut self, now: Instant) {
+        let idle_after = self.settings.idle_after;
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_ref() else { continue };
+            let Some(p) = s.pin.as_ref() else { continue };
+            let due = p.due(s.last_output, idle_after).is_some_and(|t| now >= t);
+            if due || (p.unsent.is_some() && p.saving.is_none()) {
+                self.save(slot, now);
+            }
+        }
+        if self.pins.list_sent.is_none() && self.pins.list_due.is_some_and(|t| now >= t) {
+            self.write_list();
+        }
+    }
+
+    /// The nearest deadline of `save_due`.
+    pub(super) fn next_save(&self) -> Option<Instant> {
+        let idle_after = self.settings.idle_after;
+        let tabs = self.sessions.iter().flatten();
+        let tab = tabs.filter_map(|s| s.pin.as_ref()?.due(s.last_output, idle_after)).min();
+        let list = self.pins.list_due.filter(|_| self.pins.list_sent.is_none());
+        tab.into_iter().chain(list).min()
+    }
+
+    /// What the history thread has done of it.
+    pub(super) fn saves_done(&mut self, now: Instant) {
+        for d in self.worker.results() {
+            if d.owner == 0 {
+                if self.pins.list_sent == Some(d.serial) {
+                    self.pins.list_sent = None;
+                    if let Outcome::Failed { error, .. } = d.outcome {
+                        log!("the list of pinned tabs was not saved: {error}");
+                        self.pins.list_due = Some(now + save_gap());
+                    }
+                }
+                continue;
+            }
+            let mine = |s: &&mut Session| s.history.owner() == d.owner;
+            let Some(s) = self.sessions.iter_mut().flatten().find(mine) else { continue };
+            let id = s.id;
+            let Some(p) = s.pin.as_mut() else { continue };
+            let Some((_, at)) = p.saving.filter(|x| x.0 == d.serial) else { continue };
+            p.saving = None;
+            match d.outcome {
+                Outcome::Done => {
+                    p.saved = at;
+                    let failed = p.failed.take().is_some();
+                    if failed && s.disk_notice.take().is_some() {
+                        let retried = Event::Notice { kind: Notice::HistoryDiskRetried, detail: "" };
+                        self.broadcast_event(id, retried);
+                    }
+                    self.list_soon();
+                }
+                // Erased meanwhile: the state after that is due already.
+                Outcome::Skipped => p.hurry(now),
+                Outcome::Failed { error, full } => {
+                    p.dirty.get_or_insert(now);
+                    let first = p.failed.replace(error.clone()).is_none();
+                    if first && s.disk_notice.is_none() {
+                        log!("session {id}: not saved: {error}");
+                        let kind = if full { Notice::HistoryDiskFull } else { Notice::HistoryDiskFailed };
+                        s.disk_notice = Some((kind, printable(&error, 512)));
+                        self.broadcast_event(id, Event::Notice { kind, detail: &printable(&error, 512) });
+                    }
+                }
+            }
+        }
+        self.finish_ending();
+    }
+
+    /// The list is written in a moment, with whatever else changes until then.
+    pub(super) fn list_soon(&mut self) {
+        if self.pins.list_due.is_none() {
+            self.pins.list_due = Some(Instant::now() + LIST_AFTER);
+        }
+    }
+
+    fn list_now(&mut self) {
+        self.pins.list_due = Some(Instant::now());
+    }
+
+    fn write_list(&mut self) {
+        let Some(root) = self.pins.root.clone().filter(|_| !self.pins.foreign) else {
+            self.pins.list_due = None;
+            return;
+        };
+        let file = root.join(LIST_FILE);
+        let windows = self.saved_windows();
+        if windows.is_empty() && !file.exists() {
+            self.pins.list_due = None;
+            return;
+        }
+        self.pins.serial += 1;
+        let serial = self.pins.serial;
+        if self.worker.put(serial, &file, pack_list(&windows, self.pins.total_warned)) {
+            self.pins.list_due = None;
+            self.pins.list_sent = Some(serial);
+        }
+    }
+
+    /// The windows with their pinned tabs, as the list tells them.
+    fn saved_windows(&self) -> Vec<SavedWindow> {
+        let meta = |id: u32| -> Option<Meta> {
+            if let Some(a) = self.pins.asleep.iter().find(|a| a.id == id) {
+                return Some(a.meta.clone());
+            }
+            let s = self.sessions.iter().flatten().find(|s| s.id == id)?;
+            Some(s.meta(s.pin.as_ref()?))
+        };
+        let saved = |w: &TabWindow| {
+            let tabs: Vec<(u32, Meta)> = w.tabs.iter().filter_map(|&id| Some((id, meta(id)?))).collect();
+            // In front as it was, else the pinned one that was in front last.
+            let front = tabs.iter().find(|t| t.0 == w.active).or_else(|| tabs.iter().max_by_key(|t| t.1.shown));
+            let front = front.map(|t| t.1.key.clone())?;
+            Some(SavedWindow { frame: w.frame, front, tabs: tabs.into_iter().map(|t| t.1).collect() })
+        };
+        self.windows.iter().filter_map(saved).collect()
+    }
+
+    /// Everything on disk before fermad leaves: waits for the history thread, not for ever.
+    pub(super) fn flush_pins(&mut self) {
+        let end = Instant::now() + Duration::from_secs(5);
+        self.pins.list_due = Some(Instant::now());
+        loop {
+            let now = Instant::now();
+            for p in self.sessions.iter_mut().flatten().filter_map(|s| s.pin.as_mut()) {
+                p.urgent = p.dirty.is_some() && p.failed.is_none();
+                if p.failed.is_some() {
+                    p.dirty = None;
+                }
+            }
+            self.save_due(now);
+            let waits = self.pins.list_due.is_some_and(|t| now >= t)
+                || self.sessions.iter().flatten().any(|s| s.pin.as_ref().is_some_and(|p| p.unsent.is_some()));
+            if (!waits && self.worker.idle()) || now >= end {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            for s in self.sessions.iter_mut().flatten() {
+                s.history.collect();
+            }
+            self.saves_done(now);
+        }
+    }
+
+    // ---- ending (FR-WIN-3) ----
+
+    /// `End`: the sessions of this window, or all of them, end. With `EndHow::Ask` and work in
+    /// one of them nothing ends and the window asks. Pinned tabs are saved first and stay;
+    /// those of a window closed beside another go there, programs and all.
+    pub(super) fn end(&mut self, client: usize, all: bool, how: EndHow) {
+        let me = self.client_window(client);
+        let target = me.filter(|_| !all).and_then(|w| self.pins_go_to(w));
+        let mut ids: Vec<u32> = if all {
+            self.sessions.iter().flatten().filter(|s| s.kill.is_none()).map(|s| s.id).collect()
+        } else {
+            me.map(|w| self.windows[w].tabs.clone()).unwrap_or_default()
+        };
+        if target.is_some() {
+            ids.retain(|&id| self.pinned(id) != Some(true));
+        }
+        let mut busy = Vec::new();
+        for &id in &ids {
+            if let Some(what) = self.session(id).and_then(|s| s.busy_with()) {
+                busy.push((id, what));
+            }
+        }
+        if how == EndHow::Ask && !busy.is_empty() {
+            let mut what = ListBuf::default();
+            busy.iter().for_each(|b| what.push_str(&b.1));
+            let pinned = busy.iter().filter(|b| self.pinned(b.0) == Some(true)).count() as u32;
+            self.reply(client, &Msg::ConfirmEnd { all, what: what.as_list(), pinned });
+            return;
+        }
+        let keep = how == EndHow::KeepBusy;
+        ids.retain(|id| !(keep && busy.iter().any(|b| b.0 == *id)));
+        let now = Instant::now();
+        for &id in &ids {
+            if let Some(slot) = self.slot_of(id)
+                && let Some(p) = self.sessions[slot].as_mut().and_then(|s| s.pin.as_mut())
+                && how != EndHow::Unsaved
+                && p.dirty.is_some()
+            {
+                // Tried afresh, whatever an earlier try said; a save on its way is of a moment
+                // ago, and the one after it counts.
+                p.failed = None;
+                self.save(slot, now);
+            }
+        }
+        self.pins.ending = Some(Ending { client, all, how, ids, kept: keep && !busy.is_empty() });
+        self.finish_ending();
+    }
+
+    /// The pinned tabs are saved, or the user lets their newest output go: the sessions end.
+    fn finish_ending(&mut self) {
+        let Some(e) = self.pins.ending.take() else { return };
+        let pin = |d: &Daemon, id: u32| -> Option<(bool, Option<String>)> {
+            let s = d.sessions.iter().flatten().find(|s| s.id == id)?;
+            s.pin.as_ref().map(|p| (p.busy(), p.failed.clone()))
+        };
+        if e.how != EndHow::Unsaved {
+            let states: Vec<_> = e.ids.iter().filter_map(|&id| pin(self, id)).collect();
+            if states.iter().any(|s| s.0) {
+                self.pins.ending = Some(e);
+                return;
+            }
+            let failed: Vec<&String> = states.iter().filter_map(|s| s.1.as_ref()).collect();
+            if let Some(error) = failed.first() {
+                let tabs = failed.len() as u32;
+                self.reply(e.client, &Msg::ConfirmUnsaved { all: e.all, tabs, error });
+                return;
+            }
+        }
+        let me = self.client_window(e.client);
+        let target = me.filter(|_| !e.all).and_then(|w| self.pins_go_to(w));
+        // Fronts as they are: the tabs that end first put others in front.
+        let fronts: Vec<(u32, u32)> = self.windows.iter().map(|w| (w.id, w.active)).collect();
+        self.pins.quiet = true;
+        if let (Some(me), Some(to)) = (me, target) {
+            let to = self.windows[to].id;
+            let pinned: Vec<u32> =
+                self.windows[me].tabs.iter().copied().filter(|&id| self.pinned(id) == Some(true)).collect();
+            for id in pinned {
+                self.take_tab(id);
+                if let Some(w) = self.win(to) {
+                    self.windows[w].tabs.push(id);
+                }
+            }
+            if let Some(w) = self.win(to) {
+                self.settle_tabs(w);
+            }
+            self.tell_window_again(to);
+        }
+        self.end_all(&e.ids);
+        self.pins.quiet = false;
+        for (window, front) in fronts {
+            if let Some(w) = self.win(window)
+                && self.windows[w].tabs.contains(&front)
+            {
+                self.windows[w].active = front;
+            }
+        }
+        let seen = e.all || target.is_none();
+        let live = self.sessions.iter().flatten().any(|s| s.kill.is_none() && !s.rests());
+        self.reply(e.client, &Msg::Ended { all: e.all, kept: e.kept });
+        if seen && !live && !e.kept {
+            // Ferma quits: the next one finds these windows free, also before this one is gone.
+            for c in self.clients.iter_mut().flatten().filter(|c| c.is_window()) {
+                c.send(&Msg::NoSessions);
+                c.view = None;
+            }
+            for w in &mut self.windows {
+                w.client = None;
+            }
+            self.windows.retain(|w| !w.tabs.is_empty());
+        }
+        self.list_now();
+        self.unload();
+    }
+
+    /// Ends sessions: a pinned tab stays without its program.
+    pub(super) fn end_all(&mut self, ids: &[u32]) {
+        for &id in ids {
+            match self.slot_of(id) {
+                Some(slot) if self.pinned(id) == Some(true) => {
+                    if self.sessions[slot].as_ref().is_some_and(|s| !s.rests()) {
+                        self.rest(slot);
+                    }
+                }
+                Some(_) => {
+                    self.close_session(id);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// fermad stops (a signal, `fermactl shutdown`): what is pinned is saved, then all ends.
+    pub(super) fn stop_pins(&mut self) {
+        let now = Instant::now();
+        for slot in 0..self.sessions.len() {
+            let pin = self.sessions[slot].as_ref().and_then(|s| s.pin.as_ref());
+            if pin.is_some_and(|p| p.dirty.is_some()) {
+                self.save(slot, now);
+            }
+        }
+        self.pins.quiet = true;
+    }
+
+    // ---- limits (FR-HIS-9) ----
+
+    /// Bytes on disk of every pinned tab.
+    pub(super) fn pinned_bytes(&self) -> (u64, u64) {
+        let open = self.sessions.iter().flatten().filter(|s| s.pin.is_some()).map(|s| s.history.cold_bytes());
+        let asleep = self.pins.asleep.iter().map(|a| a.meta.bytes);
+        open.chain(asleep).fold((0, 0), |(n, b), x| (n + 1, b + x))
+    }
+
+    /// Tells, once each, the windows of tabs whose history is near its limit.
+    pub(super) fn limits(&mut self) {
+        if !std::mem::take(&mut self.pins.check_limits) {
+            return;
+        }
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_ref() else { continue };
+            let Some(p) = s.pin.as_ref() else { continue };
+            let (id, full, trimmed) = (s.id, s.history.fullness(), s.history.trimmed());
+            if p.warned || full < NEAR && !trimmed {
+                continue;
+            }
+            let client = self.window_of(id).and_then(|w| self.windows[w].client);
+            let Some(c) = client.and_then(|c| self.clients[c].as_mut()).filter(|c| !c.hidden) else { continue };
+            let detail = if trimmed { "full" } else { "" };
+            c.send(&Msg::SessionEvent { session: id, event: Event::Notice { kind: Notice::HistoryNearLimit, detail } });
+            if let Some(p) = self.sessions[slot].as_mut().and_then(|s| s.pin.as_mut()) {
+                p.warned = true;
+            }
+            self.list_soon();
+        }
+        let (_, used) = self.pinned_bytes();
+        let limit = self.settings.cold_total;
+        let near = limit > 0 && used as f64 >= limit as f64 * NEAR;
+        if near && !self.pins.total_warned {
+            let shown = |c: &&mut super::Client| c.is_window() && !c.hidden;
+            if let Some(c) = self.clients.iter_mut().flatten().find(shown) {
+                let detail = format!("{used} {limit}");
+                let event = Event::Notice { kind: Notice::PinnedNearLimit, detail: &detail };
+                c.send(&Msg::SessionEvent { session: 0, event });
+                self.pins.total_warned = true;
+                self.list_soon();
+            }
+        } else if !near && self.pins.total_warned {
+            self.pins.total_warned = false;
+            self.list_soon();
+        }
+    }
+
+    /// The pinned tab with the most on disk gives its oldest segment up for the limit of all
+    /// tabs. False when there is nothing to give.
+    pub(super) fn trim_largest_pin(&mut self) -> bool {
+        let open = self.sessions.iter().enumerate().filter_map(|(i, s)| {
+            let s = s.as_ref().filter(|s| s.pin.is_some())?;
+            Some((s.history.cold_bytes(), true, i))
+        });
+        let asleep = self.pins.asleep.iter().enumerate().map(|(i, a)| (a.meta.bytes, false, i));
+        let Some((bytes, open, i)) = open.chain(asleep).max_by_key(|x| x.0).filter(|x| x.0 > 0) else { return false };
+        self.pins.check_limits = true;
+        if open {
+            return self.sessions[i].as_mut().is_some_and(|s| s.history.drop_oldest_segment() > 0);
+        }
+        let Some(dir) = self.folder(&self.pins.asleep[i].meta.key) else { return false };
+        let freed = ferma_history::drop_oldest_segment(&dir).unwrap_or(bytes);
+        let m = &mut self.pins.asleep[i].meta;
+        m.bytes = bytes.saturating_sub(freed.max(1));
+        m.trimmed = true;
+        self.list_soon();
+        true
+    }
+
+    /// The settings changed: the limit of one tab holds for the pinned ones at once.
+    pub(super) fn pin_budgets(&mut self) {
+        let cold = self.settings.budgets.cold;
+        for s in self.sessions.iter_mut().flatten() {
+            if let Some(p) = s.pin.as_mut() {
+                s.history.set_cold_budget(cold);
+                p.warned &= s.history.fullness() >= NEAR;
+            }
+        }
+        self.pins.check_limits = true;
+    }
+
+    // ---- the start ----
+
+    /// Where pinned tabs are kept (`~/Library/Application Support/Ferma/pinned/<socket>`).
+    pub(super) fn pins_at(&mut self, root: Option<PathBuf>) {
+        self.pins.root = root;
+    }
+
+    /// The pinned tabs of the last run: their windows with their tabs, all asleep.
+    pub fn load_pins(&mut self) {
+        let Some(root) = self.pins.root.clone() else { return };
+        let folders: Vec<String> = std::fs::read_dir(&root)
+            .map(|d| {
+                let dirs = d.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir()));
+                dirs.map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+            })
+            .unwrap_or_default();
+        let list = match std::fs::read(root.join(LIST_FILE)) {
+            Ok(bytes) => unpack_list(&bytes),
+            Err(_) if folders.is_empty() => return,
+            Err(_) => List::Bad,
+        };
+        let windows = match list {
+            List::Newer => {
+                log!("the pinned tabs in {} are of a newer Ferma; left alone", root.display());
+                self.pins.foreign = true;
+                return;
+            }
+            List::Good(windows, warned) => {
+                self.pins.total_warned = warned;
+                // Folders of tabs that were closed while fermad was killed.
+                for f in folders.iter().filter(|f| !windows.iter().any(|w| w.tabs.iter().any(|t| t.key == **f))) {
+                    self.worker.discard(&root.join(f));
+                }
+                windows
+            }
+            List::Bad => {
+                // NFR-REL-6: each folder tells its own tab.
+                log!("the list of pinned tabs cannot be read; made again from their folders");
+                let mut tabs: Vec<Meta> = folders
+                    .iter()
+                    .filter_map(|f| {
+                        let state = ferma_history::read_state(&root.join(f)).unwrap_or_default();
+                        let told = unpack_tab(&state).map(|t| t.0).filter(|m| m.key == *f);
+                        told.or_else(|| nameless(&root, f))
+                    })
+                    .collect();
+                tabs.sort_by(|a, b| a.key.cmp(&b.key));
+                self.list_now();
+                let front = tabs.iter().max_by_key(|t| t.shown).map(|t| t.key.clone()).unwrap_or_default();
+                vec![SavedWindow { frame: Frame::default(), front, tabs }]
+            }
+        };
+        for saved in windows.into_iter().filter(|w| !w.tabs.is_empty()) {
+            let w = self.add_window();
+            self.windows[w].frame = saved.frame;
+            for meta in saved.tabs {
+                let id = self.next_id;
+                self.next_id += 1;
+                if meta.key == saved.front || self.windows[w].tabs.is_empty() {
+                    self.windows[w].active = id;
+                }
+                self.windows[w].tabs.push(id);
+                self.pins.asleep.push(Asleep { id, meta });
+            }
+        }
+        if let Some(w) = self.windows.first() {
+            self.last_window = w.id;
+            log!("{} pinned tabs", self.pins.asleep.len());
+        }
+    }
+
+    // ---- the hand-over (FR-SES-10) ----
+
+    /// Format 4: Mute Tab and the pin of every session, the tabs asleep, the places of windows.
+    pub(super) fn encode_pins(&self, o: &mut Out) {
+        let sessions: Vec<&Session> = self.sessions.iter().flatten().collect();
+        o.u32(sessions.len() as u32);
+        for s in sessions {
+            o.u32(s.id);
+            for v in [s.muted, s.asleep, s.history.trimmed(), s.pin.is_some()] {
+                o.u8(u8::from(v));
+            }
+            if let Some(p) = &s.pin {
+                o.str(&p.key);
+                for v in [p.warned, p.saves, p.fresh, p.dirty.is_some() || p.busy()] {
+                    o.u8(u8::from(v));
+                }
+                o.u64(p.saved);
+                o.u64(p.shown);
+            }
+        }
+        o.u32(self.pins.asleep.len() as u32);
+        for a in &self.pins.asleep {
+            o.u32(a.id);
+            a.meta.encode(o);
+        }
+        o.u32(self.windows.len() as u32);
+        for w in &self.windows {
+            o.u32(w.id);
+            for v in [w.frame.x, w.frame.y, w.frame.w, w.frame.h] {
+                o.i32(v);
+            }
+        }
+        o.u8(u8::from(self.pins.total_warned));
+        o.u8(u8::from(self.pins.foreign));
+    }
+
+    pub(super) fn decode_pins(&mut self, r: &mut In<'_>) -> Option<()> {
+        let now = Instant::now();
+        for _ in 0..r.u32()? {
+            let id = r.u32()?;
+            let (muted, asleep, trimmed, pinned) = (r.u8()? != 0, r.u8()? != 0, r.u8()? != 0, r.u8()? != 0);
+            let pin = if pinned {
+                let mut p = Pin::new(r.str()?, true);
+                (p.warned, p.saves, p.fresh) = (r.u8()? != 0, r.u8()? != 0, r.u8()? != 0);
+                if r.u8()? != 0 {
+                    p.touch(now);
+                }
+                (p.saved, p.shown) = (r.u64()?, r.u64()?);
+                Some(p)
+            } else {
+                None
+            };
+            let Some(s) = self.sessions.iter_mut().flatten().find(|s| s.id == id) else { continue };
+            (s.muted, s.asleep) = (muted, asleep);
+            // Whether the prompt is an empty one is not known any more: it is kept.
+            s.typed = true;
+            if let Some(p) = pin {
+                if p.saves {
+                    s.history.still_kept();
+                    s.history.set_trimmed(trimmed);
+                }
+                s.term.hold_scrollback(p.fresh && s.exit_code.is_none());
+                s.pin = Some(p);
+            }
+        }
+        for _ in 0..r.u32()? {
+            let (id, meta) = (r.u32()?, Meta::decode(r)?);
+            self.pins.asleep.push(Asleep { id, meta });
+        }
+        for _ in 0..r.u32()? {
+            let id = r.u32()?;
+            let frame = Frame { x: r.i32()?, y: r.i32()?, w: r.i32()?, h: r.i32()? };
+            if let Some(w) = self.win(id) {
+                self.windows[w].frame = frame;
+            }
+        }
+        self.pins.total_warned = r.u8()? != 0;
+        self.pins.foreign = r.u8()? != 0;
+        self.list_soon();
+        Some(())
+    }
+}
+
+/// A tab of which only its history on disk is known: a shell in the home folder under it.
+fn nameless(root: &Path, key: &str) -> Option<Meta> {
+    let mut files = std::fs::read_dir(root.join(key)).ok()?.flatten();
+    let segment = files.find(|e| e.path().extension().is_some_and(|x| x == "fz"))?;
+    let written = segment.metadata().ok()?.modified().ok()?.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+    let meta = Meta {
+        key: key.into(),
+        cwd: ferma_pty::home_dir().to_string_lossy().into_owned(),
+        argv: Some(Vec::new()),
+        default_shell: true,
+        cols: 80,
+        rows: 24,
+        saved: written.as_secs(),
+        ..Meta::default()
+    };
+    let mut o = Out(Vec::new());
+    meta.encode(&mut o);
+    // Read back: only a key that is a name of ours.
+    Meta::decode(&mut In(&o.0))
+}
+
+/// The folder of all pinned tabs: of this user only, not in Time Machine (Р-5: histories hold
+/// secrets and change all the time).
+fn prepare_root(root: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    if root.is_dir() {
+        return Ok(());
+    }
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
+    ferma_pty::exclude_from_backup(root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn meta(key: &str) -> Meta {
+        Meta {
+            key: key.into(),
+            name: "имя".into(),
+            title: "t".into(),
+            cwd: "/tmp".into(),
+            command: "claude".into(),
+            argv: Some(vec!["claude".into(), "--resume".into()]),
+            muted: true,
+            idle_prompt: true,
+            cols: 120,
+            rows: 40,
+            saved: 1_797_364_440,
+            shown: 7,
+            lines: 14_032,
+            bytes: 1 << 40,
+            ..Meta::default()
+        }
+    }
+
+    #[test]
+    fn the_list_reads_as_it_was_written() {
+        let frame = Frame { x: -1200, y: 40, w: 960, h: 620 };
+        let w = SavedWindow { frame, front: "p2-1".into(), tabs: vec![meta("p1-1"), meta("p2-1")] };
+        let bytes = pack_list(&[w], true);
+        let List::Good(back, warned) = unpack_list(&bytes) else { panic!("not read") };
+        assert!(warned && back.len() == 1);
+        assert_eq!((back[0].frame, back[0].front.as_str()), (frame, "p2-1"));
+        assert_eq!(back[0].tabs, [meta("p1-1"), meta("p2-1")]);
+    }
+
+    #[test]
+    fn a_damaged_list_is_bad_and_a_newer_one_is_left_alone() {
+        let w = SavedWindow { frame: Frame::default(), front: String::new(), tabs: vec![meta("p1-1")] };
+        let bytes = pack_list(&[w], false);
+        for n in 0..bytes.len() {
+            assert!(!matches!(unpack_list(&bytes[..n]), List::Good(..)), "cut at {n}");
+            let mut bad = bytes.clone();
+            bad[n] ^= 0x55;
+            assert!(!matches!(unpack_list(&bad), List::Good(..)), "changed at {n}");
+        }
+        let mut newer = bytes.clone();
+        newer[4] += 1;
+        assert!(matches!(unpack_list(&newer), List::Newer));
+    }
+
+    #[test]
+    fn the_folder_of_a_tab_is_always_one_of_ours() {
+        // A list changed by hand must not name a folder elsewhere: closing the tab deletes it.
+        for key in ["", "..", "../../Documents", "/etc", "a/b", "a\0b", "p 1"] {
+            let mut o = Out(Vec::new());
+            meta(key).encode(&mut o);
+            assert!(Meta::decode(&mut In(&o.0)).is_none(), "{key:?}");
+        }
+    }
+
+    #[test]
+    fn a_tab_is_saved_after_silence_and_at_most_once_in_the_gap() {
+        // FR-HIS-9: quiet for `idle_after`; printing without a pause, once in the gap.
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let idle = s(5);
+        let mut p = Pin::new("p".into(), true);
+        assert_eq!(p.due(t0, idle), None, "nothing to save");
+        p.touch(t0);
+        assert_eq!(p.due(t0, idle), Some(t0 + idle), "after the silence");
+        // Output all the time: not later than the gap after the first of it.
+        assert_eq!(p.due(t0 + s(300), idle), Some(t0 + SAVE_GAP));
+        // Saved a moment ago: the next one waits for the gap, however quiet it is.
+        p.last_save = Some(t0 + s(10));
+        p.dirty = Some(t0 + s(12));
+        assert_eq!(p.due(t0 + s(12), idle), Some(t0 + s(10) + SAVE_GAP));
+        p.hurry(t0);
+        assert_eq!(p.due(t0 + s(12), idle), Some(t0 + s(12)), "erased: at once");
+        p.saving = Some((1, 0));
+        assert_eq!(p.due(t0, idle), None, "one at a time");
+        let mut fresh = Pin::new("p".into(), true);
+        fresh.fresh = true;
+        fresh.hurry(t0);
+        assert_eq!(fresh.due(t0, idle), None, "FR-SES-12: looked at, not used");
+    }
+}

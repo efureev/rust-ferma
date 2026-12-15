@@ -47,6 +47,14 @@ fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))
 }
 
+/// Where the pinned tabs of the fermad on `socket` are (FR-HIS-9): not among the caches,
+/// which macOS clears by itself. None without a home folder.
+fn pinned_root(socket: &Path) -> Option<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute() && h.is_dir())?;
+    let name = format!("{:016x}", fnv(socket.as_os_str().as_encoded_bytes()));
+    Some(home.join("Library/Application Support/Ferma/pinned").join(name))
+}
+
 fn secs(v: Option<String>) -> std::time::Duration {
     let s: f64 = v.and_then(|s| s.parse().ok()).unwrap_or_else(|| {
         eprintln!("{USAGE}");
@@ -143,6 +151,7 @@ fn run(settings: Settings, foreground: bool, resume: Option<Resume>) -> io::Resu
     }
     let socket = settings.socket.clone();
     let mut settings = settings;
+    settings.pinned_root = pinned_root(&socket);
     // History of this daemon lives under a folder named after its socket, so two
     // daemons (another socket, tests) never touch each other's files. Holding the
     // lock, whatever is there belongs to an earlier run that did not clean up.
@@ -152,7 +161,10 @@ fn run(settings: Settings, foreground: bool, resume: Option<Resume>) -> io::Resu
         ferma_history::remove_stale(root);
     }
     settings.lock_fd = Some(std::os::fd::AsRawFd::as_raw_fd(&lock));
-    let result = Daemon::new(listener, settings).and_then(|mut d| d.run());
+    let result = Daemon::new(listener, settings).and_then(|mut d| {
+        d.load_pins();
+        d.run()
+    });
     let _ = std::fs::remove_file(&socket);
     drop(lock);
     result
@@ -166,6 +178,7 @@ fn run_resumed(mut settings: Settings, r: Resume) -> io::Result<()> {
         ferma_pty::inherited_fd(r.listener_fd).ok_or_else(|| io::Error::other("no listening descriptor"))?,
     );
     let socket = settings.socket.clone();
+    settings.pinned_root = pinned_root(&socket);
     settings.history_root = settings
         .history_root
         .take()

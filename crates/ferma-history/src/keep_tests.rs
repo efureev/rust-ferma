@@ -305,7 +305,7 @@ fn clearing_takes_the_files_and_the_saved_state_away() {
     let mut tab = Tab::new(1, &temp_dir("unused"));
     tab.h.keep(dir.clone());
     tab.feed(0..20_000);
-    assert!(tab.w.save(tab.h.ticket(7), &dir, b"the state".to_vec()));
+    assert!(tab.w.save(tab.h.ticket(7), &dir, b"the state".to_vec()).is_ok());
     tab.h.saved();
     tab.idle();
     assert_eq!(std::fs::read(dir.join(SCREEN_FILE)).map(|b| !b.is_empty()).ok(), Some(true));
@@ -315,7 +315,7 @@ fn clearing_takes_the_files_and_the_saved_state_away() {
     // A state saved before the clear and written after it would bring the erased back.
     let stale = tab.h.ticket(8);
     tab.feed(20_000..21_000);
-    assert!(tab.w.save(stale, &dir, b"old".to_vec()));
+    assert!(tab.w.save(stale, &dir, b"old".to_vec()).is_ok());
     tab.h.clear();
     tab.idle();
     let done = tab.w.results();
@@ -338,7 +338,7 @@ fn a_state_is_saved_whole_or_not_at_all() {
         w.results()
     };
     let body = b"state ".repeat(1000);
-    assert!(w.save(h.ticket(1), &dir, body.clone()));
+    assert!(w.save(h.ticket(1), &dir, body.clone()).is_ok());
     let r = wait(&w);
     assert_eq!((r[0].owner, r[0].serial, r[0].outcome.clone()), (5, 1, Outcome::Done), "{r:?}");
     let on_disk = std::fs::read(dir.join(SCREEN_FILE)).unwrap();
@@ -347,7 +347,7 @@ fn a_state_is_saved_whole_or_not_at_all() {
     assert_eq!(files(&dir, "").len(), 1, "no temporary file is left");
     // The folder cannot be written: the old state stays, and the failure is told.
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-    assert!(w.save(h.ticket(2), &dir, b"new".to_vec()));
+    assert!(w.save(h.ticket(2), &dir, b"new".to_vec()).is_ok());
     let r = wait(&w);
     assert!(matches!(&r[0].outcome, Outcome::Failed { full: false, error } if !error.is_empty()), "{r:?}");
     assert_eq!(read_state(&dir).unwrap(), body);
@@ -367,7 +367,7 @@ fn unpinned_the_files_go_back_and_with_the_session() {
     let mut tab = Tab::new(1, &cache);
     tab.h.keep(pinned.clone());
     tab.feed(0..20_000);
-    assert!(tab.w.save(tab.h.ticket(1), &pinned, b"state".to_vec()));
+    assert!(tab.w.save(tab.h.ticket(1), &pinned, b"state".to_vec()).is_ok());
     tab.h.saved();
     tab.idle();
     let before = tab.rows();
@@ -458,4 +458,29 @@ fn a_forgotten_history_is_not_brought_back_by_what_was_queued() {
         }
         assert!(!dir.exists(), "round {round}: {:?}", files(&dir, ""));
     }
+}
+
+#[test]
+fn without_a_state_the_rows_on_disk_come_back() {
+    // NFR-REL-6: the saved screen is damaged.
+    let dir = temp_dir("recover").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    tab.idle();
+    let on_disk = tab.h.cold.back().map(|c| c.first + c.rows as u64).unwrap();
+    drop(tab);
+    let mut h = History::recover(2, dir.clone(), budgets(), None);
+    assert_eq!(h.range(), (0, on_disk));
+    assert_eq!(h.row(5).map(|r| row::row_text(&r.1)).unwrap(), "line 000005");
+    let before = bytes_of(&dir);
+    let freed = drop_oldest_segment(&dir).unwrap();
+    assert!(freed > 0 && bytes_of(&dir) < before && files(&dir, ".ix").is_empty());
+    assert!(drop_oldest_segment(&dir).is_none());
+    assert_eq!(History::recover(3, dir.clone(), budgets(), None).range(), (0, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn bytes_of(dir: &Path) -> u64 {
+    files(dir, "").iter().map(|f| std::fs::metadata(dir.join(f)).unwrap().len()).sum()
 }

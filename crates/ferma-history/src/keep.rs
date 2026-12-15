@@ -79,15 +79,15 @@ pub struct SaveDone {
 }
 
 impl Worker {
-    /// Queues a job without waiting; false when the history thread is behind (try again
-    /// after it wakes the loop) or gone.
-    fn offer(&self, job: Job) -> bool {
+    /// Queues a job without waiting; it comes back when the history thread is behind (try
+    /// again after it wakes the loop) or gone.
+    fn offer(&self, job: Job) -> Result<(), Job> {
         match self.tx.try_send(job) {
             Ok(()) => {
                 self.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                true
+                Ok(())
             }
-            Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
+            Err(TrySendError::Full(job) | TrySendError::Disconnected(job)) => Err(job),
         }
     }
 
@@ -101,14 +101,18 @@ impl Worker {
 
     /// The state of a pinned tab into its folder: compressed and written on the history
     /// thread, after the blocks queued before it; the old one stays until the new one is whole.
-    pub fn save(&self, ticket: Ticket, dir: &Path, state: Vec<u8>) -> bool {
-        self.offer(Job::Save { ticket, dir: dir.to_path_buf(), state })
+    /// The state comes back when the thread has no room for it yet.
+    pub fn save(&self, ticket: Ticket, dir: &Path, state: Vec<u8>) -> Result<(), Vec<u8>> {
+        self.offer(Job::Save { ticket, dir: dir.to_path_buf(), state }).map_err(|job| match job {
+            Job::Save { state, .. } => state,
+            _ => Vec::new(),
+        })
     }
 
     /// A small file of fermad's own (the list of pinned tabs), replaced whole; its end comes
     /// with owner 0.
     pub fn put(&self, serial: u64, path: &Path, bytes: Vec<u8>) -> bool {
-        self.offer(Job::Put { serial, path: path.to_path_buf(), bytes })
+        self.offer(Job::Put { serial, path: path.to_path_buf(), bytes }).is_ok()
     }
 
     /// Ends of `save` and `put` since the last call.
@@ -179,6 +183,18 @@ impl History {
         self.kept
     }
 
+    /// A kept history handed over by another fermad (FR-SES-10): its files are in place.
+    pub fn still_kept(&mut self) {
+        self.kept = true;
+        self.on_disk = true;
+        self.enforce();
+    }
+
+    /// The number `Worker::results` knows it by.
+    pub fn owner(&self) -> u64 {
+        self.owner
+    }
+
     /// The life of this history now, for `Worker::save`.
     pub fn ticket(&self, serial: u64) -> Ticket {
         Ticket { owner: self.owner, generation: self.generation, serial }
@@ -245,6 +261,24 @@ impl History {
         h.trim_cold();
         h.enforce();
         Some(h)
+    }
+
+    /// What the segments in `dir` hold, when there is no state to go with them (it is damaged,
+    /// NFR-REL-6): the rows on disk, and nothing after them.
+    pub fn recover(owner: u64, dir: PathBuf, budgets: Budgets, worker: Option<Worker>) -> History {
+        let mut h = History::new(owner, dir, budgets, worker);
+        h.kept = true;
+        h.on_disk = true;
+        let (cold, segment, bytes) = read_indexes(&h.dirs.dir, u64::MAX);
+        if let (Some(a), Some(b)) = (cold.front(), cold.back()) {
+            (h.first, h.end) = (a.first, b.first + b.rows as u64);
+            h.first_segment = a.segment;
+        }
+        h.cold_bytes = cold.iter().map(|c| c.len as u64 + BLOCK_HEADER as u64).sum();
+        h.cold = cold;
+        (h.segment, h.segment_bytes) = (segment, bytes);
+        h.trim_cold();
+        h
     }
 
     fn building_first_or_end(&self) -> u64 {
@@ -467,6 +501,18 @@ pub fn unpack(file: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     zstd::bulk::decompress(z, len).ok().filter(|s| s.len() == len)
+}
+
+/// Deletes the oldest segment in the folder of a tab that sleeps, with its index: the limit
+/// of all tabs. How many bytes that gave; None when there is none.
+pub fn drop_oldest_segment(dir: &Path) -> Option<u64> {
+    let names = std::fs::read_dir(dir).ok()?.flatten();
+    let oldest = names.filter_map(|e| segment_of(&e.file_name().to_string_lossy())).min()?;
+    let file = dir.join(segment_name(oldest));
+    let bytes = std::fs::metadata(&file).ok()?.len();
+    std::fs::remove_file(&file).ok()?;
+    let _ = std::fs::remove_file(dir.join(index_name(oldest)));
+    Some(bytes)
 }
 
 /// The saved state in the folder of a pinned tab.

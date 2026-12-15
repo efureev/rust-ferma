@@ -5,7 +5,7 @@ pub mod msg;
 pub mod screen;
 pub mod wire;
 
-pub use msg::{ClientKind, EndHow, Event, List, ListBuf, Msg, Notice, SessionInfo, Span, Status, VERSION};
+pub use msg::{ClientKind, EndHow, Event, Frame, List, ListBuf, Msg, Notice, SessionInfo, Span, Status, VERSION};
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};
 
@@ -48,6 +48,10 @@ mod tests {
             ..SessionInfo::default()
         });
         let none = ListBuf::default();
+        let mut frames = ListBuf::default();
+        let place = Frame { x: -1200, y: 40, w: 960, h: 620 };
+        frames.push_frame(3, &place);
+        frames.push_frame(9, &Frame::default());
         let msgs = [
             Msg::Hello { version: VERSION, kind: ClientKind::Ctl },
             Msg::List,
@@ -105,7 +109,15 @@ mod tests {
             Msg::End { all: false, how: EndHow::Ask },
             Msg::End { all: true, how: EndHow::KeepBusy },
             Msg::End { all: true, how: EndHow::Force },
-            Msg::ConfirmEnd { all: true, what: argv.as_list() },
+            Msg::End { all: true, how: EndHow::Unsaved },
+            Msg::ConfirmEnd { all: true, what: argv.as_list(), pinned: 1 },
+            Msg::ConfirmUnsaved { all: true, tabs: 2, error: "No space left on device" },
+            Msg::ConfirmClose { session: 4, what: "vim", pinned: false, lines: 0 },
+            Msg::ConfirmClose { session: 4, what: "", pinned: true, lines: 1 << 40 },
+            Msg::SetPinned { session: 4, pinned: true },
+            Msg::SetPinned { session: 4, pinned: false },
+            Msg::WindowFrame { frame: Frame { x: -1200, y: 40, w: 960, h: 620 } },
+            Msg::WindowPlaces { own: Frame::default(), others: frames.as_list() },
             Msg::Ended { all: false, kept: true },
             Msg::NoSessions,
             Msg::Error { text: "нет такой сессии" },
@@ -116,12 +128,40 @@ mod tests {
         let list = sessions.as_list();
         let s = list.sessions().next().unwrap().unwrap();
         assert_eq!((s.id, s.name, s.status), (3, "агент", Status::Waiting));
+        let back: Vec<(u32, Frame)> = frames.as_list().frames().map(|f| f.unwrap()).collect();
+        assert_eq!(back, [(3, place), (9, Frame::default())]);
+        assert!(place.is_known() && !Frame::default().is_known());
+    }
+
+    #[test]
+    fn the_flags_of_a_session_do_not_mix() {
+        // FR-TAB-15: one byte holds them.
+        for i in 0..5 {
+            let on = |k: usize| k == i;
+            let s = SessionInfo {
+                activity: on(0),
+                attention: on(1),
+                muted: on(2),
+                pinned: on(3),
+                asleep: on(4),
+                ..SessionInfo::default()
+            };
+            let mut l = ListBuf::default();
+            l.push_session(&s);
+            assert_eq!(l.as_list().sessions().next().unwrap().unwrap(), s);
+        }
     }
 
     #[test]
     fn notices_and_a_retry_roundtrip() {
         // NFR-REL-5: what fermad tells the window, and the window's answer.
-        for kind in [Notice::HistoryDiskFailed, Notice::HistoryDiskFull, Notice::HistoryDropped] {
+        for kind in [
+            Notice::HistoryDiskFailed,
+            Notice::HistoryDiskFull,
+            Notice::HistoryDropped,
+            Notice::HistoryNearLimit,
+            Notice::PinnedNearLimit,
+        ] {
             roundtrip(&Msg::SessionEvent {
                 session: 4,
                 event: Event::Notice { kind, detail: "No space left on device" },

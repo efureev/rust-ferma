@@ -73,6 +73,10 @@ pub struct Tab {
     pub attention: bool,
     /// FR-AG-10: no notifications, not counted on the Dock; 🔕 beside the title.
     pub muted: bool,
+    /// FR-TAB-15: pinned: first in the bar, a pin in place of the close button.
+    pub pinned: bool,
+    /// FR-SES-12: a pinned tab without a program.
+    pub asleep: bool,
     /// The session's process and the folder it reported, where paths of its output start
     /// from (FR-IN-11).
     pub pid: i32,
@@ -261,6 +265,12 @@ pub enum BannerAction {
     OpenSettingsFile,
     /// Settings → Shell (FR-TAB-14: the folder of new tabs and windows).
     ShellSettings,
+    /// Settings → History (FR-HIS-9: the limits).
+    HistorySettings,
+    /// FR-HIS-9: Save History to File… of this tab, before its oldest lines go.
+    SaveHistory(u32),
+    /// FR-TAB-15: the tab just unpinned is pinned again.
+    PinAgain(u32),
     /// A new release: download and install it (FR-UPD-1).
     Update,
     /// A new release: say nothing about this version again.
@@ -281,6 +291,9 @@ impl BannerAction {
             BannerAction::StorageSettings => "Storage…",
             BannerAction::OpenSettingsFile => "Open the file",
             BannerAction::ShellSettings => "Settings…",
+            BannerAction::HistorySettings => "History Settings…",
+            BannerAction::SaveHistory(_) => "Save to File…",
+            BannerAction::PinAgain(_) => "Pin Again",
             BannerAction::Update => "Update",
             BannerAction::SkipUpdate => "Skip This Version",
             BannerAction::ReleasePage => "Release Page",
@@ -300,6 +313,8 @@ pub enum Topic {
     Connection,
     /// History that the disk did not take (NFR-REL-5).
     History,
+    /// A history near its limit (FR-HIS-9): the disk works, the room ends.
+    Limit,
     /// The settings file.
     Settings,
     /// A folder of one's own for new tabs or windows that did not open (FR-TAB-14): its own
@@ -371,7 +386,7 @@ impl Banner {
             Topic::Info => Kind::Info,
             Topic::Connection if actions.is_empty() => Kind::Progress,
             Topic::Connection => Kind::Error,
-            Topic::History | Topic::Settings | Topic::Folder => Kind::Warning,
+            Topic::History | Topic::Limit | Topic::Settings | Topic::Folder => Kind::Warning,
             Topic::Clipboard => Kind::Security,
             Topic::Update if actions.contains(&BannerAction::Update) => Kind::Offer,
             Topic::Update if actions.contains(&BannerAction::ReleasePage) => Kind::Error,
@@ -380,6 +395,12 @@ impl Banner {
         };
         let (title, text, sep) = split_message(&text.into());
         Banner { title, text, sep, actions: actions.to_vec(), topic, kind }
+    }
+
+    /// A message whose title holds a name a user or a program gave: it is the title whole,
+    /// whatever marks are in it.
+    pub fn titled(topic: Topic, title: String, text: String, actions: &[BannerAction]) -> Banner {
+        Banner { title, text, ..Banner::with(topic, "", actions) }
     }
 
     pub fn kind(mut self, kind: Kind) -> Banner {
