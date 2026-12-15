@@ -438,7 +438,11 @@ define_class!(
     unsafe impl NSWindowDelegate for WindowDelegate {
         #[unsafe(method(windowDidResize:))]
         fn windowDidResize(&self, _n: &NSNotification) {
-            app::later_window(*self.ivars(), |a| a.resized());
+            // AppKit tells of a resize only, also when the window's corner moved with it.
+            app::later_window(*self.ivars(), |a| {
+                a.resized();
+                a.frame_changed();
+            });
         }
 
         /// ADR-0020: in full screen the tab bar starts at the edge (AppKit keeps the window

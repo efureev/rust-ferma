@@ -108,6 +108,9 @@ pub struct Seen {
     pub bar_buttons: Vec<(&'static str, f32, f32)>,
     pub tab_grounds: Vec<([u8; 4], bool, f64)>,
     pub tab_marks: Vec<&'static str>,
+    /// FR-TAB-15: the place of the window, and the one fermad was told (whole screen points).
+    pub place: Option<(i32, i32, i32, i32)>,
+    pub place_told: Option<(i32, i32, i32, i32)>,
     /// The titles as the bar draws them (FR-AG-10: with 🔕).
     pub bar_titles: Vec<String>,
     pub lights: Option<(f32, f32, f32, f32)>,
@@ -237,6 +240,8 @@ pub fn seen() -> Vec<Seen> {
                     bar_buttons: a.bar_buttons(),
                     tab_grounds: a.bar.as_ref().map_or_else(Vec::new, |b| b.tab_grounds()),
                     tab_marks: a.tab_marks.clone(),
+                    place: a.window_frame().map(|f| (f.x, f.y, f.w, f.h)),
+                    place_told: a.frame_told.map(|f| (f.x, f.y, f.w, f.h)),
                     bar_titles: a.bar_titles.clone(),
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
@@ -1318,6 +1323,12 @@ pub struct App {
     /// a count of changes since, so that only the last one is told.
     start_frame: Option<Place>,
     frame_told: Option<Place>,
+    /// fermad was to be told of it once this window had its number.
+    frame_asked: bool,
+    /// FR-TAB-15: the tab the user pinned or unpinned, until fermad says it is so.
+    pin_asked: Option<(u32, bool)>,
+    /// The button pressed last was a pin: the next clicks of the same series press nothing.
+    pin_pressed: bool,
     frame_tick: u64,
     /// FR-TAB-13: what goes on in hidden windows, and its chip in the bar.
     bg_counts: (usize, usize, usize, usize),
@@ -1506,6 +1517,9 @@ impl App {
             menu_tab: None,
             start_frame: None,
             frame_told: None,
+            frame_asked: false,
+            pin_asked: None,
+            pin_pressed: false,
             frame_tick: 0,
             bg_counts: (0, 0, 0, 0),
             reconnecting: false,
@@ -1932,7 +1946,8 @@ impl App {
     }
 
     fn tell_frame(&mut self, tick: u64) {
-        if tick != self.frame_tick {
+        // Before fermad said which window this is, the place is not that of the last run yet.
+        if tick != self.frame_tick || self.window_id == 0 {
             return;
         }
         if let Some(frame) = self.window_frame().filter(|f| self.frame_told != Some(*f)) {
@@ -2434,10 +2449,12 @@ impl App {
                 open_window_at(window, frame);
             }
         }
-        // fermad learns where the window is once it knows the window.
-        if self.frame_told.is_none() && self.window_id != 0 {
+        // fermad learns where the window is once it knows the window. Asked for once: lists that
+        // keep coming (a spinner in a title) would put it off again and again.
+        if self.window_id != 0 && !std::mem::replace(&mut self.frame_asked, true) {
             self.frame_changed();
         }
+        self.pin_told();
     }
 
     /// NFR-REL-5: what fermad tells about the history of a tab of this window, as a message
@@ -3886,11 +3903,27 @@ impl App {
         self.tab(self.active()).is_some_and(|t| t.pinned)
     }
 
-    /// FR-TAB-15: pins a tab, or makes it an ordinary one again, and says what that means: the
-    /// first pin of this user, and every unpin (with a way back).
+    /// FR-TAB-15: pins a tab, or makes it an ordinary one again. What that means is said once
+    /// fermad did it (`pin_told`): it may refuse.
     pub fn set_pinned(&mut self, session: u32, pinned: bool) {
-        let Some(tab) = self.tab(session).filter(|t| t.pinned != pinned) else { return };
-        self.send(&Msg::SetPinned { session, pinned });
+        if self.tab(session).is_some_and(|t| t.pinned != pinned) {
+            self.send(&Msg::SetPinned { session, pinned });
+            self.pin_asked = Some((session, pinned));
+        }
+    }
+
+    /// The tab is pinned or unpinned as asked: the first pin of this user and every unpin (with
+    /// a way back) say what it means.
+    fn pin_told(&mut self) {
+        let Some((session, pinned)) = self.pin_asked else { return };
+        let Some(tab) = self.tab(session) else {
+            self.pin_asked = None;
+            return;
+        };
+        if tab.pinned != pinned {
+            return;
+        }
+        self.pin_asked = None;
         let name: String = tab.title.chars().take(30).collect();
         let name = if name.len() < tab.title.len() { format!("{name}…") } else { name };
         let card = if !pinned {
@@ -6312,10 +6345,15 @@ impl App {
                     dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_tabs_menu(wid));
                 }
                 Part::Plus => self.new_tab(),
+                // A double click on a pin: the first click made the tab an ordinary one, and its
+                // close button, or the pin of the next tab, may be under the pointer now.
+                Part::Close(_) | Part::Tab(_) if clicks > 1 && self.pin_pressed => {}
                 Part::Close(i) => {
+                    self.pin_pressed = false;
                     if let Some(id) = tab_id(self, i) {
                         // FR-TAB-15: where others have the close button a pinned tab has its pin.
                         if self.tab(id).is_some_and(|t| t.pinned) {
+                            self.pin_pressed = true;
                             self.set_pinned(id, false);
                         } else {
                             self.send(&Msg::TabClose { session: id, force: false });
@@ -6323,6 +6361,7 @@ impl App {
                     }
                 }
                 Part::Tab(i) => {
+                    self.pin_pressed = false;
                     let Some(id) = tab_id(self, i) else { return };
                     if clicks == 2 {
                         // FR-TAB-6: rename in place; Enter keeps, Esc cancels, empty resets.

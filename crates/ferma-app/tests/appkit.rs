@@ -68,6 +68,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "the_menu_of_a_tab_acts_on_that_tab", config: "", steps: the_menu_of_a_tab_acts_on_that_tab },
     Scenario { name: "a_pinned_tab_has_a_pin_and_asks", config: "", steps: a_pinned_tab_has_a_pin_and_asks },
     Scenario {
+        name: "fermad_knows_the_size_a_window_was_given",
+        config: "",
+        steps: fermad_knows_the_size_a_window_was_given,
+    },
+    Scenario {
         name: "pinned_tabs_are_dragged_among_themselves",
         config: "",
         steps: pinned_tabs_are_dragged_among_themselves,
@@ -757,6 +762,20 @@ fn a_pinned_tab_has_a_pin_and_asks() -> Vec<Step> {
             click(wid(), x, y, 1);
         }),
         until("pinned again", || pinned().len() == 1),
+        act("a double click on the pin", || {
+            let p = pin_px();
+            hover(wid(), p.0, p.1);
+            click(wid(), p.0, p.1, 1);
+        }),
+        until("unpinned by the first click", || pinned().is_empty()),
+        act("the second, where the close button came under the pointer", || {
+            let p = pin_px();
+            click(wid(), p.0, p.1, 2);
+        }),
+        pause(500),
+        check("closes nothing", || tabs().len() == 2 && !modal_open()),
+        act("pinned once more", || press("cmd+ctrl+p")),
+        until("pinned", || pinned().len() == 1),
         act("Cmd+W, and yes", || press("cmd+w")),
         until("the question", modal_open),
         act("Close and Delete History", || answer_modal_button(0)),
@@ -823,6 +842,38 @@ fn pinned_tabs_are_dragged_among_themselves() -> Vec<Step> {
         until("settled, not pinned", || front().dragged.is_none() && pinned() == [t(1), t(0)]),
     ]);
     steps
+}
+
+fn fermad_knows_the_size_a_window_was_given() -> Vec<Step> {
+    // FR-TAB-15: AppKit tells of a resize, not of a move, also when the corner moves with it.
+    fn resize(by: (f64, f64)) {
+        let w = app::window_point(wid(), 0.0, 0.0).unwrap().0;
+        let mut f = w.frame();
+        (f.origin.x, f.origin.y) = (f.origin.x + by.0, f.origin.y + by.1);
+        (f.size.width, f.size.height) = (f.size.width - by.0, f.size.height - by.1);
+        w.setFrame_display(f, true);
+    }
+    let told = || front().place.is_some() && front().place_told == front().place;
+    thread_local! {
+        static OLD: std::cell::Cell<Option<(i32, i32, i32, i32)>> = const { std::cell::Cell::new(None) };
+    }
+    let changed = || front().place_told != OLD.get();
+    vec![
+        until("the shell", prompt),
+        until("the first place is told", told),
+        act("its left edge dragged in", || {
+            OLD.set(front().place);
+            resize((60.0, 0.0));
+        }),
+        until("told", move || told() && changed()),
+        act("its lower edge too, and back", || {
+            OLD.set(front().place);
+            resize((-60.0, 40.0));
+        }),
+        until("told again", move || told() && changed()),
+        act("as it was", || resize((0.0, -40.0))),
+        until("told", told),
+    ]
 }
 
 fn pinned_tabs_come_back_asleep_after_a_quit() -> Vec<Step> {
