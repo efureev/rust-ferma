@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.22] — 2026-12-15
+
 ### Добавлено
 
 - **Check for Updates…** (FR-UPD-2): в меню Ferma под About Ferma и в палитре (Cmd+/). Ищет новый выпуск сейчас и
@@ -374,7 +376,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.21...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.22...HEAD
+[0.1.22]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.22
 [0.1.21]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.21
 [0.1.20]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.20
 [0.1.19]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.19

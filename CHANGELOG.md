@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.22] — 2026-12-15
+
 ### Added
 
 - **Check for Updates…** (FR-UPD-2): in the Ferma menu under About Ferma, and in the palette (Cmd+/). It looks for a
@@ -372,7 +374,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.21...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.22...HEAD
+[0.1.22]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.22
 [0.1.21]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.21
 [0.1.20]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.20
 [0.1.19]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.19
