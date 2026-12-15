@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferma_app::platform::testing::{
-    SavedPasteboard, Step, act, answer_modal, answer_modal_button, check, click, clipboard, cmd_click, cmd_hover, drag,
-    drive, hover, modal_open, modifiers, pause, scroll, set_clipboard, type_text, until,
+    SavedPasteboard, Step, act, answer_modal, answer_modal_button, check, choose_menu, click, clipboard, cmd_click,
+    cmd_hover, drag, drive, hover, menu_items, modal_open, modifiers, pause, scroll, set_clipboard, type_text, until,
 };
 use ferma_app::platform::{app, start};
 use ferma_app::theme::Theme;
@@ -26,7 +26,11 @@ v=$(cat "$HOME/updater-version" 2>/dev/null || echo 9.9.9)
 case "$1" in
 check)
   [ -f "$HOME/updater-slow" ] && sleep 2
-  if [ -n "$mode" ] && [ "$mode" != current ]; then
+  if [ "$mode" = offline ]; then
+    echo '{"status":"error","error":"could not resolve the host"}'
+  elif [ "$mode" = unsigned ]; then
+    echo '{"status":"unsigned"}'
+  elif [ -n "$mode" ] && [ "$mode" != current ]; then
     echo "{\"status\":\"newer\",\"version\":\"$v\",\"page\":\"https://example.com/p\",\"zip\":\"https://example.com/z\",\"sha256\":\"https://example.com/s\"}"
   else
     echo '{"status":"current","version":"0.0.1"}'
@@ -145,6 +149,31 @@ const SCENARIOS: &[Scenario] = &[
         name: "a_new_release_is_offered_and_can_be_skipped",
         config: "",
         steps: a_new_release_is_offered_and_can_be_skipped,
+    },
+    Scenario {
+        name: "check_for_updates_in_the_menu_tells_every_outcome",
+        config: "",
+        steps: check_for_updates_in_the_menu_tells_every_outcome,
+    },
+    Scenario {
+        name: "an_offer_asked_for_stays_until_answered",
+        config: "",
+        steps: an_offer_asked_for_stays_until_answered,
+    },
+    Scenario {
+        name: "check_for_updates_is_answered_where_it_is_seen",
+        config: "nonsense = 1\n",
+        steps: check_for_updates_is_answered_where_it_is_seen,
+    },
+    Scenario {
+        name: "check_for_updates_works_with_the_daily_check_off",
+        config: "updates.check = false\n",
+        steps: check_for_updates_works_with_the_daily_check_off,
+    },
+    Scenario {
+        name: "check_for_updates_joins_a_check_or_an_install_that_runs",
+        config: "",
+        steps: check_for_updates_joins_a_check_or_an_install_that_runs,
     },
     Scenario {
         name: "update_quits_for_the_swap_and_keeps_the_sessions",
@@ -1341,6 +1370,229 @@ fn a_new_release_is_offered_and_can_be_skipped() -> Vec<Step> {
             update::check();
         }),
         until("the offer goes", || banner().is_none()),
+    ]
+}
+
+fn updater_mode(mode: &str) {
+    std::fs::write(home_file("updater-mode"), mode).unwrap();
+}
+
+fn said(what: &'static str) -> impl Fn() -> bool {
+    move || banner().is_some_and(|b| b.contains(what))
+}
+
+fn check_for_updates_in_the_menu_tells_every_outcome() -> Vec<Step> {
+    // FR-UPD-2: the item under About Ferma; whatever the check finds is said, unlike the
+    // checks Ferma makes by itself.
+    use ferma_app::platform::update;
+    let ask = || choose_menu("Ferma", "Check for Updates…");
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        check("under About Ferma", || menu_items("Ferma")[..3] == ["About Ferma", "Check for Updates…", "-"]),
+        act("a slow check: the latest version runs", move || {
+            updater_mode("current");
+            std::fs::write(home_file("updater-slow"), "").unwrap();
+            ask();
+        }),
+        until("it says it checks", said("Checking for updates…")),
+        until("the latest version", said(concat!("Ferma ", env!("CARGO_PKG_VERSION"), " is the latest version"))),
+        check("nothing to press", || buttons().is_empty()),
+        act("no longer slow", || std::fs::remove_file(home_file("updater-slow")).unwrap()),
+        until("it goes by itself", || banner().is_none()),
+        act("New Window", || app::open_new_window(0)),
+        until("two windows", || shown().len() == 2),
+        pause(300),
+        check("a window opened later does not say it", || shown().iter().all(|w| w.banner.is_none())),
+        act("no network", move || {
+            updater_mode("offline");
+            ask();
+        }),
+        until("why it failed", said("Could not check for updates: could not resolve the host")),
+        check("with the release page", || buttons() == ["Release Page"]),
+        // It stays until a later check, Ferma's own too, knows better.
+        act("the network is back, Ferma's own check", || {
+            updater_mode("current");
+            update::check();
+        }),
+        until("the failure goes", || banner().is_none()),
+        act("no network again", move || {
+            updater_mode("offline");
+            ask();
+        }),
+        until("it failed", said("Could not check for updates")),
+        act("a newer release, Ferma's own check", || {
+            updater_mode("newer");
+            update::check();
+        }),
+        until("the offer", said("Ferma 9.9.9 is out")),
+        act("Skip This Version", update::skip),
+        until("the offer goes", || banner().is_none()),
+        act("asked again", ask),
+        until("the skipped version is offered", said("Ferma 9.9.9 is out")),
+        check("with Update and Skip This Version", || buttons() == ["Skip This Version", "Update"]),
+        act("a build of one's own", move || {
+            updater_mode("unsigned");
+            ask();
+        }),
+        until("it says so", said("the releases do not update it")),
+        check("with the release page again", || buttons() == ["Release Page"]),
+    ]
+}
+
+fn an_offer_asked_for_stays_until_answered() -> Vec<Step> {
+    // FR-UPD-2, review: an offer asked for, of a version skipped before: Ferma's own check
+    // (10 s after the start, once a day) took it down, or made it one of its own, which
+    // updates.check = false takes down. Closed, it is a skipped version again.
+    use ferma_app::platform::update;
+    fn own_check() {
+        CHECKS_AT.set(updater_calls().lines().count());
+        update::check();
+    }
+    thread_local! {
+        static CHECKS_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+    let ran = || updater_calls().lines().count() == CHECKS_AT.get() + 1;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a newer release, skipped before", || {
+            let p = home_file("Library/Application Support/Ferma/update-state");
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, "skipped=9.9.9\nlast_check=0\n").unwrap();
+            updater_mode("newer");
+            choose_menu("Ferma", "Check for Updates…");
+        }),
+        until("the offer", said("Ferma 9.9.9 is out")),
+        act("Ferma's own check", own_check),
+        until("it ran", ran),
+        pause(500),
+        check("the offer stays", || buttons() == ["Skip This Version", "Update"]),
+        act("updates.check = false written by hand, Ferma in front", || {
+            let text = config_text();
+            std::fs::write(config_file(), format!("updates.check = false\n{text}")).unwrap();
+            app::later_all(|a| a.check_settings_file());
+        }),
+        pause(500),
+        check("and stays", said("Ferma 9.9.9 is out")),
+        act("on again, ×, Ferma's own check", || {
+            let text = config_text().replace("updates.check = false\n", "");
+            std::fs::write(config_file(), text).unwrap();
+            app::later_all(|a| a.check_settings_file());
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+            own_check();
+        }),
+        until("it ran again", ran),
+        pause(500),
+        check("closed, the skipped version is not offered by itself", || banner().is_none()),
+    ]
+}
+
+fn check_for_updates_is_answered_where_it_is_seen() -> Vec<Step> {
+    // FR-UPD-2, review: the answer goes in front of a warning that waits, which comes back
+    // after it; with every window hidden one comes back; and "Checking…" that had to wait for
+    // busy windows does not cover the outcome that overtook it.
+    use ferma_app::platform::update;
+    let ask = || choose_menu("Ferma", "Check for Updates…");
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        until("a warning of the settings file", || buttons().contains(&"Open the file".to_string())),
+        act("asked, the latest version runs", move || {
+            updater_mode("current");
+            ask();
+        }),
+        until("the answer in front of it", said("is the latest version")),
+        until("the warning is back", || buttons().contains(&"Open the file".to_string())),
+        act("× on it, the window hidden, asked", move || {
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+            app::with(|a| a.hide_window());
+            assert!(shown().iter().all(|w| !w.shown), "hidden");
+            ask();
+        }),
+        until("the window is back with the answer", || {
+            shown().iter().any(|w| w.shown && w.banner.as_deref().is_some_and(|b| b.contains("is the latest version")))
+        }),
+        until("it goes", || banner().is_none()),
+        act("Ferma's own check ends while the windows are busy, asked meanwhile", || {
+            update::check();
+            app::with(|_| {
+                std::thread::sleep(Duration::from_millis(1500));
+                update::check_now();
+            });
+        }),
+        until("the answer", said("is the latest version")),
+        until("it goes too, nothing left under it", || banner().is_none()),
+    ]
+}
+
+fn check_for_updates_works_with_the_daily_check_off() -> Vec<Step> {
+    // FR-UPD-2, NFR-SEC-5: updates.check = false is about the checks Ferma makes by itself;
+    // what was asked for is said, and stays when the settings are read again.
+    use ferma_app::platform::update;
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("Ferma's own check", || {
+            updater_mode("newer");
+            update::check();
+        }),
+        pause(500),
+        check("does not run", || updater_calls().is_empty() && banner().is_none()),
+        act("Check for Updates…", || choose_menu("Ferma", "Check for Updates…")),
+        until("the offer", said("Ferma 9.9.9 is out")),
+        act("the settings file changed, Ferma in front", || {
+            std::fs::write(config_file(), format!("{}# a line\n", config_text())).unwrap();
+            app::later_all(|a| a.check_settings_file());
+        }),
+        pause(500),
+        check("the offer stays", said("Ferma 9.9.9 is out")),
+        act("from the palette: the release is taken back", || {
+            updater_mode("current");
+            app::with(|a| a.palette_toggle(ferma_app::palette::Mode::Commands));
+            type_text("check for updates\n");
+        }),
+        until("the latest version", said("is the latest version")),
+    ]
+}
+
+fn check_for_updates_joins_a_check_or_an_install_that_runs() -> Vec<Step> {
+    // FR-UPD-2: one check at a time: asked while Ferma's own runs, its outcome is told; asked
+    // during an install whose message was closed, the install shows again.
+    use ferma_app::platform::update;
+    fn checks() -> usize {
+        updater_calls().lines().filter(|l| l.starts_with("check")).count()
+    }
+    let ask = || choose_menu("Ferma", "Check for Updates…");
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a slow check of Ferma's own, and one asked for", move || {
+            updater_mode("current");
+            std::fs::write(home_file("updater-slow"), "").unwrap();
+            update::check();
+            ask();
+            ask();
+        }),
+        until("the outcome", said("is the latest version")),
+        check("one check", || checks() == 1),
+        act("a newer release", move || {
+            std::fs::remove_file(home_file("updater-slow")).unwrap();
+            updater_mode("slow");
+            ask();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        act("Update", update::install),
+        until("downloading", said("Downloading")),
+        act("×", || {
+            let (x, y) = banner_button("×").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("closed", || banner().is_none()),
+        act("Check for Updates…", ask),
+        until("the install shows again", said("Downloading Ferma 9.9.9")),
+        act("the next step", || std::fs::write(home_file("go-verify"), "").unwrap()),
+        until("and goes on", said("Checking the signature")),
+        check("no check meanwhile", || checks() == 2),
+        act("the outcome", || std::fs::write(home_file("go-end"), "").unwrap()),
+        until("the outcome is shown", said("slow and broken")),
     ]
 }
 

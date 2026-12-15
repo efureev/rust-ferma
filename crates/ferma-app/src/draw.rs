@@ -469,6 +469,8 @@ impl Banners {
         // gives way to anything as important or more (an error read once stays for a mere copy).
         let replaces = if cur.topic == Topic::Info { b.kind <= cur.kind } else { cur.topic == b.topic };
         if replaces {
+            // Nor does an older one on its topic wait behind the one it replaces.
+            self.waiting.retain(|w| w.topic != b.topic);
             self.shown = Some(b);
         } else if b.topic == Topic::Connection || b.kind < cur.kind {
             // Without fermad nothing else can be done: it goes in front, the rest waits; so
@@ -489,11 +491,30 @@ impl Banners {
         }
     }
 
+    /// The answer to what the user just asked for (FR-UPD-2) goes in front of anything but a
+    /// lost connection, whatever its kind; the message it covers comes back after it.
+    pub fn answer(&mut self, b: Banner) {
+        if self.shown.as_ref().is_some_and(|cur| cur.topic == Topic::Connection) {
+            self.say(b);
+            return;
+        }
+        self.version += 1;
+        self.waiting.retain(|w| w.topic != b.topic);
+        let topic = b.topic;
+        if let Some(cur) = self.shown.replace(b)
+            && cur.topic != topic
+            && (cur.topic != Topic::Info || cur.kind.lasts().is_none())
+        {
+            self.waiting.insert(0, cur);
+        }
+    }
+
     /// The message in front is closed (its ×, Cmd+., its button was used, it went by itself).
     pub fn close(&mut self) {
         self.version += 1;
-        // The most important waiting one comes to the front.
-        let next = self.waiting.iter().enumerate().min_by_key(|(_, w)| w.kind).map(|(i, _)| i);
+        // The most important waiting one comes to the front; an answer that goes by itself
+        // (FR-UPD-2) before it, or it would come out long after the question.
+        let next = self.waiting.iter().enumerate().min_by_key(|(_, w)| (w.kind != Kind::Done, w.kind)).map(|(i, _)| i);
         self.shown = next.map(|i| self.waiting.remove(i));
     }
 
@@ -1012,6 +1033,56 @@ mod tests {
         assert_eq!(b.shown().map(|x| x.topic), Some(Topic::History));
         b.close();
         assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Update), "the offer comes back");
+    }
+
+    #[test]
+    fn an_answer_goes_in_front_and_what_it_covered_comes_back() {
+        // FR-UPD-2, review: "Ferma is the latest version" waited behind a warning, and came out
+        // long after, when the warning was closed.
+        let done = || Banner::with(Topic::Update, "Ferma 1 is the latest version.", &[]).kind(Kind::Done);
+        let mut b = Banners::default();
+        b.say(Banner::with(Topic::Settings, "Some settings are not used: line 1", &[BannerAction::OpenSettingsFile]));
+        b.answer(Banner::with(Topic::Update, "Checking for updates…", &[]));
+        b.answer(done());
+        assert_eq!(b.shown(), Some(&done()));
+        b.close();
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Settings), "the warning comes back");
+        b.close();
+        assert_eq!(b.shown(), None, "and nothing is left of the answer");
+        // Review: an error read once stays until closed, so it comes back as well.
+        b.say(Banner::text("History not saved: the disk is full").kind(Kind::Error));
+        b.answer(done());
+        b.close();
+        assert_eq!(b.shown().map(|x| x.title.as_str()), Some("History not saved"));
+        b.close();
+        // Review: covered in its turn (a program's copy), the answer is told before the
+        // warning, not once the warning is closed.
+        b.say(Banner::with(Topic::Settings, "Some settings are not used: line 1", &[BannerAction::OpenSettingsFile]));
+        b.answer(done());
+        b.say(Banner::with(Topic::Clipboard, "A program copied 3 characters", &[]));
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Clipboard));
+        b.close();
+        assert_eq!(b.shown(), Some(&done()));
+        b.close();
+        b.close();
+        assert_eq!(b.shown(), None);
+        // Without fermad nothing goes in front of that.
+        b.say(Banner::with(Topic::Connection, "fermad is gone", &[BannerAction::StartFermad]));
+        b.answer(done());
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Connection));
+    }
+
+    #[test]
+    fn a_message_replacing_one_read_once_leaves_no_older_one_on_its_topic() {
+        // Review: "Checking…" waited behind an error read once; the outcome took the error's
+        // place, and "Checking…" came to the front after it, for good.
+        let mut b = Banners::default();
+        b.say(Banner::text("Agent hooks not installed: no file").kind(Kind::Error));
+        b.say(Banner::with(Topic::Update, "Checking for updates…", &[]));
+        b.say(Banner::with(Topic::Update, "Could not check for updates: no network", &[BannerAction::ReleasePage]));
+        assert_eq!(b.shown().map(|x| x.title.as_str()), Some("Could not check for updates"));
+        b.close();
+        assert_eq!(b.shown(), None);
     }
 
     #[test]

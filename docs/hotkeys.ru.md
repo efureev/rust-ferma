@@ -24,6 +24,7 @@
 | — | Window → Move Tab to New Window | `move_tab_to_new_window` |
 | — | Window → Merge All Windows | `merge_windows` |
 | Cmd+Ctrl+F | Во весь экран и обратно | — |
+| — | Ferma → Check for Updates… | — |
 | Cmd+, | Настройки | `settings` |
 | Cmd+H | Спрятать Ferma | — |
 | Cmd+Q | Выйти; если в сессиях что-то работает — сначала вопрос | — |

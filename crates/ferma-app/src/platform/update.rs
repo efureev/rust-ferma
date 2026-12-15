@@ -2,7 +2,8 @@
 //! a low priority and reads its reports; the network, the download and the swap are that
 //! program's. A check 10 s after the start and, when Ferma comes to the front, once a day:
 //! no timer, nothing while idle. A new release is offered at the bottom of every window (no
-//! notification of macOS); Skip This Version quiets it until a later one.
+//! notification of macOS); Skip This Version quiets it until a later one. Check for Updates…
+//! (FR-UPD-2) runs the same check at once and tells its outcome, whatever it is.
 
 use std::cell::RefCell;
 use std::io::BufRead;
@@ -12,6 +13,7 @@ use std::process::{Command, Stdio};
 use ferma_update::{Release, Report, should_offer};
 
 use super::app;
+use crate::draw::{Banner, BannerAction, Kind, Topic};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DAY: u64 = 24 * 60 * 60;
@@ -24,18 +26,34 @@ struct Offer {
     release: Option<Release>,
     /// A check runs: no second one meanwhile. Update still works.
     checking: bool,
+    /// FR-UPD-2: the check that runs was asked for; its outcome is told, whatever it is.
+    asked: bool,
+    /// The release offered was asked for (FR-UPD-2): it stays until answered, whatever
+    /// `updates.check` and the skipped version say to the checks Ferma makes by itself.
+    by_hand: bool,
     /// An install runs: a second Update does nothing, a check leaves the message alone.
     installing: bool,
     /// × during an install: its next steps stay quiet, its outcome is shown.
     quiet_steps: bool,
+    /// What the install does now, as its message says it.
+    step: String,
     /// What the message says now, for a window opened later.
     shown: Option<(String, Shown)>,
+    /// Counts messages said and taken down: one that had to wait for busy windows is dropped
+    /// when a later one overtook it.
+    said: u64,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shown {
     Offer,
     Progress,
+    /// FR-UPD-2: a check asked for runs.
+    Checking,
+    /// FR-UPD-2: the latest version runs already; it goes by itself.
+    Latest,
+    /// FR-UPD-2: a check asked for found nothing out; a later one that does takes it away.
+    CheckFailed,
     Failed,
     /// A swap that failed after the last quit: an offer of a check may take its place.
     Note,
@@ -107,26 +125,48 @@ pub fn launched() {
     let _ = std::fs::remove_file(&path);
     let mut lines = text.lines();
     let (version, why) = (lines.next().unwrap_or(""), lines.next().unwrap_or("unknown"));
-    show(format!("Ferma {version} could not be put in place: {why}."), Shown::Note);
+    show(format!("Ferma {version} could not be put in place: {why}."), Shown::Note, false);
 }
 
-/// The message in every window, and in windows opened later (`greet`).
-fn show(text: String, kind: Shown) {
-    OFFER.with(|o| o.borrow_mut().shown = Some((text.clone(), kind)));
-    app::later_all(move |a| put(a, &text, kind));
+/// The message in every window, and in windows opened later (`greet`). `asked`: the answer to
+/// Check for Updates…, in front of what the window shows.
+fn show(text: String, kind: Shown, asked: bool) {
+    // What goes by itself is not told again in a window opened later.
+    let keep = (kind != Shown::Latest).then(|| (text.clone(), kind));
+    OFFER.with(|o| o.borrow_mut().shown = keep);
+    in_all(move |a| put(a, &text, kind, asked));
 }
 
-fn put(a: &mut app::App, text: &str, kind: Shown) {
-    match kind {
-        Shown::Offer => a.say_update(text, true),
-        Shown::Progress => a.say_update(text, false),
-        Shown::Failed | Shown::Note => a.say_update_failed(text),
+fn put(a: &mut app::App, text: &str, kind: Shown, asked: bool) {
+    let actions: &[BannerAction] = match kind {
+        Shown::Offer => &[BannerAction::Update, BannerAction::SkipUpdate],
+        Shown::Progress | Shown::Checking | Shown::Latest => &[],
+        Shown::Failed | Shown::CheckFailed | Shown::Note => &[BannerAction::ReleasePage],
+    };
+    let mut b = Banner::with(Topic::Update, text, actions);
+    if kind == Shown::Latest {
+        b = b.kind(Kind::Done);
     }
+    a.say_update(b, asked);
 }
 
 fn take_down() {
     OFFER.with(|o| o.borrow_mut().shown = None);
-    app::later_all(|a| a.take_update_down());
+    in_all(|a| a.take_update_down());
+}
+
+/// `f` in every window, at once or when they are free, unless something was said since.
+fn in_all(f: impl Fn(&mut app::App) + 'static) {
+    let said = OFFER.with(|o| {
+        let mut o = o.borrow_mut();
+        o.said += 1;
+        o.said
+    });
+    app::later_all(move |a| {
+        if OFFER.with(|o| o.borrow().said) == said {
+            f(a);
+        }
+    });
 }
 
 /// × on the message: closed in every window, and not shown in windows opened later.
@@ -134,6 +174,8 @@ pub fn dismissed() {
     OFFER.with(|o| {
         let mut o = o.borrow_mut();
         o.quiet_steps = o.installing;
+        // An offer closed is answered: its version is offered again as any other.
+        o.by_hand = false;
     });
     take_down();
 }
@@ -141,16 +183,17 @@ pub fn dismissed() {
 /// A new window shows what the others do.
 pub fn greet(a: &mut app::App) {
     if let Some((text, kind)) = OFFER.with(|o| o.borrow().shown.clone()) {
-        put(a, &text, kind);
+        put(a, &text, kind, false);
     }
 }
 
 /// The settings were applied (a hand edit of the file read when Ferma comes to the front, or
-/// anything saved in Settings): with updates off the offer goes (an install goes on).
+/// anything saved in Settings): with updates off the offer goes (an install goes on, and what
+/// Check for Updates… found stays).
 pub fn settings_applied(on: bool) {
     let offered = OFFER.with(|o| {
         let o = o.borrow();
-        !on && !o.installing && o.shown.as_ref().is_some_and(|(_, k)| *k == Shown::Offer)
+        !on && !o.installing && !o.by_hand && o.shown.as_ref().is_some_and(|(_, k)| *k == Shown::Offer)
     });
     if offered {
         OFFER.with(|o| o.borrow_mut().release = None);
@@ -239,38 +282,83 @@ pub fn check() {
     run(vec!["check".into(), "--current".into(), VERSION.into()], true, checked);
 }
 
+/// Ferma → Check for Updates… (FR-UPD-2): a check now, whose outcome is told whatever it is.
+/// Also with `updates.check = false`, which is about the checks Ferma makes by itself.
+pub fn check_now() {
+    // With every window hidden or in the Dock there would be nowhere to read the answer.
+    app::show_some_window();
+    let (step, checking) = OFFER.with(|o| {
+        let mut o = o.borrow_mut();
+        if o.installing {
+            // Its message comes back when it was closed, and the next steps show again.
+            o.quiet_steps = false;
+            return (Some(o.step.clone()), false);
+        }
+        o.asked = true;
+        (None, std::mem::replace(&mut o.checking, true))
+    });
+    if let Some(step) = step {
+        show(step, Shown::Progress, true);
+        return;
+    }
+    show("Checking for updates…".into(), Shown::Checking, true);
+    // A check that runs already answers for this one. The user waits: at the normal priority.
+    if !checking {
+        run(vec!["check".into(), "--current".into(), VERSION.into()], false, checked);
+    }
+}
+
 fn checked(r: Report) {
-    let installing = OFFER.with(|o| {
+    let (installing, asked, by_hand) = OFFER.with(|o| {
         let mut o = o.borrow_mut();
         o.checking = false;
-        o.installing
+        let asked = std::mem::take(&mut o.asked);
+        (o.installing, asked, asked || o.by_hand && o.release.is_some())
     });
     let mut state = read_state();
-    // An error (no network, GitHub down) says nothing and is tried again in a day.
+    // An error (no network, GitHub down) says nothing, unless asked for, and is tried again
+    // in a day.
     state.last_check = now();
     write_state(&state);
-    let skipped = state.skipped.clone();
+    // Asked for, a skipped version is offered too, and a check of Ferma's own leaves it.
+    let skipped = state.skipped.filter(|_| !by_hand);
     // An install (going, or failed meanwhile: its message stays until closed) and
     // updates turned off meanwhile leave the message as it is.
-    let install_said =
-        OFFER.with(|o| o.borrow().shown.as_ref().is_some_and(|(_, k)| matches!(k, Shown::Progress | Shown::Failed)));
-    if installing || install_said || !enabled() {
+    let said = OFFER.with(|o| o.borrow().shown.as_ref().map(|s| s.1));
+    let install_said = matches!(said, Some(Shown::Progress | Shown::Failed));
+    if installing || !asked && (install_said || !enabled()) {
         return;
     }
     let release = match r {
         Report::Newer(release) if should_offer(&release.version, VERSION, skipped.as_deref()) => release,
-        Report::Error(_) => return,
+        Report::Error(e) => {
+            if asked {
+                show(format!("Could not check for updates: {e}."), Shown::CheckFailed, true);
+            }
+            return;
+        }
         // Nothing newer any more (a release taken back), or the one offered was skipped.
-        _ => {
-            if OFFER.with(|o| o.borrow_mut().release.take().is_some()) {
+        r => {
+            let offered = OFFER.with(|o| o.borrow_mut().release.take().is_some());
+            // The check works again: that it did not no longer holds.
+            let failed = said == Some(Shown::CheckFailed) && r != Report::Unsigned;
+            if asked && r == Report::Unsigned {
+                let text = "This Ferma has no Developer ID; the releases do not update it.";
+                show(text.into(), Shown::CheckFailed, true);
+            } else if asked {
+                show(format!("Ferma {VERSION} is the latest version."), Shown::Latest, true);
+            } else if offered || failed {
                 take_down();
             }
             return;
         }
     };
     let version = release.version.clone();
-    OFFER.with(|o| o.borrow_mut().release = Some(release));
-    show(format!("Ferma {version} is out; this is {VERSION}."), Shown::Offer);
+    OFFER.with(|o| {
+        let mut o = o.borrow_mut();
+        (o.release, o.by_hand) = (Some(release), by_hand);
+    });
+    show(format!("Ferma {version} is out; this is {VERSION}."), Shown::Offer, asked);
 }
 
 /// Skip This Version: nothing more about it, a later one is offered again.
@@ -289,8 +377,13 @@ pub fn install() {
     if OFFER.with(|o| std::mem::replace(&mut o.borrow_mut().installing, true)) {
         return;
     }
-    OFFER.with(|o| o.borrow_mut().quiet_steps = false);
-    show(format!("Downloading Ferma {}…", r.version), Shown::Progress);
+    let step = format!("Downloading Ferma {}…", r.version);
+    OFFER.with(|o| {
+        let mut o = o.borrow_mut();
+        o.quiet_steps = false;
+        o.step.clone_from(&step);
+    });
+    show(step, Shown::Progress, false);
     let args =
         vec!["install".into(), "--version".into(), r.version, "--zip".into(), r.zip, "--sha256".into(), r.sha256];
     run(args, false, installing);
@@ -305,8 +398,13 @@ fn installing(r: Report) {
                 "verify" => format!("Checking the signature of Ferma {version}…"),
                 _ => format!("Putting Ferma {version} in place…"),
             };
-            if !OFFER.with(|o| o.borrow().quiet_steps) {
-                show(text, Shown::Progress);
+            let quiet = OFFER.with(|o| {
+                let mut o = o.borrow_mut();
+                o.step.clone_from(&text);
+                o.quiet_steps
+            });
+            if !quiet {
+                show(text, Shown::Progress, false);
             }
         }
         Report::Ready(staged) => {
@@ -335,7 +433,7 @@ fn installing(r: Report) {
         }
         Report::Error(e) => {
             OFFER.with(|o| o.borrow_mut().installing = false);
-            show(format!("Ferma {version} could not be installed: {e}."), Shown::Failed);
+            show(format!("Ferma {version} could not be installed: {e}."), Shown::Failed, false);
         }
         _ => {}
     }

@@ -503,7 +503,7 @@ with what it last read, as it does the settings file: a theme file added, edited
 ### 6.8 Command palette (FR-WIN-7)
 
 - **Model** (`palette.rs`, plain functions): the commands are the `[keys]` actions with the names of their menu items,
-  a few commands of their own (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, New Tab in Folder…, Restart Tab Command, Close Other Tabs, Keep Tab in Background, Save History to File…, the folder in Finder, its
+  a few commands of their own (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, New Tab in Folder…, Restart Tab Command, Close Other Tabs, Keep Tab in Background, Save History to File…, Check for Updates…, the folder in Finder, its
   path, the folder in the editor, the panes of Settings) and the tabs of every window. An action's shortcut is the one `[keys]` binds to it, else
   the menu's unless `[keys]` gives that one away. An empty field shows the commands without a shortcut, the settings in
   one row and the tabs (those waiting first), the ones run last on top; a query keeps the commands whose name, detail
@@ -546,7 +546,7 @@ with what it last read, as it does the settings file: a theme file added, edited
   press on a row runs it, outside closes it, the wheel steps through the rows. VoiceOver is told the chosen row by an
   announcement. Losing the focus closes it.
 
-### 6.9 Updates (FR-UPD-1, ADR-0015)
+### 6.9 Updates (FR-UPD-1, FR-UPD-2, ADR-0015)
 
 The window has no network code: `ferma-update` next to it does the work and writes one line of JSON per report to
 stdout (`ferma_update::Report`: `newer`, `current`, `unsigned`, `progress`, `ready`, `error`). `platform::update`
@@ -554,6 +554,13 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
 
 - **When.** 10 s after the start, and on `applicationDidBecomeActive` when the last check is a day old; no timer.
   `updates.check = false` or no `ferma-update` in the bundle: nothing. An error of the check says nothing.
+- **Asked for** (FR-UPD-2, `check_now`). Ferma → Check for Updates…: the same `check` at the normal priority, also
+  with `updates.check = false`; a check that runs already answers for it. Its outcome is always told on the topic
+  `Update`: the offer (a skipped version too), "is the latest version" (goes by itself, not told in a window opened
+  later), or why it failed. During an install it shows the install's step again. The answer goes in front
+  (`Banners::answer`), and a window hidden or in the Dock comes back for it (`show_some_window`). An offer asked for
+  (`by_hand`) outlives Ferma's own checks and `updates.check = false` until × or Skip This Version, or until a check
+  finds the release taken back.
 - **Offer.** A newer version that is not the skipped one: the message of topic `Update` in every window with Update
   and Skip This Version; no notification of macOS. The skipped version and the time of the last check are in
   `~/Library/Application Support/Ferma/update-state`.
@@ -569,7 +576,7 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
   an error, so the window never waits for good. × during an install keeps its next steps quiet; its outcome shows.
 - **Windows.** What the message says is kept: a window opened later shows it too; × closes it in every window. A
   check that finds nothing newer and `updates.check = false` written in the file (read when Ferma comes to the front,
-  before the daily check; Settings has no box for it) take the offer down; the message of an install (its steps, its
+  before the daily check; Settings has no box for it) take down an offer nobody asked for; the message of an install (its steps, its
   error) stays until it is closed, whatever a check finds meanwhile.
 - **Tests.** `FERMA_UPDATER` names another program, `FERMA_UPDATE_API` another release address,
   `FERMA_UPDATE_NO_LAUNCH` leaves the new app not started; `FERMA_UPDATE_TEAM` (the expected team, `adhoc` for an ad

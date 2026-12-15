@@ -557,6 +557,12 @@ define_class!(
             super::about::show(self.mtm());
         }
 
+        /// Ferma → Check for Updates… (FR-UPD-2).
+        #[unsafe(method(checkForUpdates:))]
+        fn checkForUpdates(&self, _sender: Option<&AnyObject>) {
+            super::update::check_now();
+        }
+
         /// Ferma → Settings… (Cmd+,) from any window.
         #[unsafe(method(showSettings:))]
         fn showSettings(&self, _sender: Option<&AnyObject>) {

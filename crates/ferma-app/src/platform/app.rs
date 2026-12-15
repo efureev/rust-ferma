@@ -643,12 +643,30 @@ pub fn request_close(wid: usize) {
 
 /// The Dock icon with no window shown: a hidden window with tabs comes back first.
 pub fn reopen() {
+    later_global(show_hidden);
+}
+
+fn show_hidden(apps: &mut Apps) {
+    let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
+    let i = apps.iter_mut().flatten().filter(hidden).position(|a| a.tab_count() > 0).unwrap_or(0);
+    if let Some(a) = apps.iter_mut().flatten().filter(hidden).nth(i) {
+        a.show_window();
+    }
+}
+
+/// A command of the menu bar answers in a window (FR-UPD-2): with all of them in the Dock or
+/// hidden one comes back.
+pub fn show_some_window() {
     later_global(|apps| {
-        let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
-        let i = apps.iter_mut().flatten().filter(hidden).position(|a| a.tab_count() > 0).unwrap_or(0);
-        if let Some(a) = apps.iter_mut().flatten().filter(hidden).nth(i) {
-            a.show_window();
+        let shown = || apps.iter().flatten().filter(|a| a.window_shown).filter_map(|a| a.window.as_ref());
+        if shown().any(|w| !w.isMiniaturized()) {
+            return;
         }
+        if let Some(w) = shown().next() {
+            w.deminiaturize(None);
+            return;
+        }
+        show_hidden(apps);
     });
 }
 
@@ -2321,17 +2339,15 @@ impl App {
         self.notices_sync();
     }
 
-    /// FR-UPD-1: a new release offered (`ask`: with Update and Skip This Version), or how
-    /// its install goes.
-    pub fn say_update(&mut self, text: &str, ask: bool) {
-        let actions: &[BannerAction] = if ask { &[BannerAction::Update, BannerAction::SkipUpdate] } else { &[] };
-        self.banners.say(Banner::with(draw::Topic::Update, text.to_string(), actions));
+    /// FR-UPD-1: a message of the updates; `asked`: the answer to Check for Updates…
+    /// (FR-UPD-2), in front of what is shown.
+    pub fn say_update(&mut self, b: Banner, asked: bool) {
+        if asked {
+            self.banners.answer(b);
+        } else {
+            self.banners.say(b);
+        }
         // A card of its own: no frame of the terminal (ADR-0019).
-        self.notices_sync();
-    }
-
-    pub fn say_update_failed(&mut self, text: &str) {
-        self.banners.say(Banner::with(draw::Topic::Update, text.to_string(), &[BannerAction::ReleasePage]));
         self.notices_sync();
     }
 
@@ -4739,6 +4755,7 @@ impl App {
                 }
             }
             Act::InstallHooks => self.hooks_install(false),
+            Act::CheckUpdates => super::update::check_now(),
             Act::MuteTab => {
                 let session = self.active();
                 let muted = self.shared.lock().unwrap().tabs.iter().any(|t| t.id == session && t.muted);

@@ -24,6 +24,7 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | — | Window → Move Tab to New Window | `move_tab_to_new_window` |
 | — | Window → Merge All Windows | `merge_windows` |
 | Cmd+Ctrl+F | Full screen and back | — |
+| — | Ferma → Check for Updates… | — |
 | Cmd+, | Settings | `settings` |
 | Cmd+H | Hide Ferma | — |
 | Cmd+Q | Quit; asks first when something runs in the sessions | — |

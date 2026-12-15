@@ -39,6 +39,8 @@ pub enum Act {
     OpenFolderInEditor,
     /// The one row an empty field shows for the settings: it opens into the panes.
     SettingsPanes,
+    /// FR-UPD-2: Ferma → Check for Updates….
+    CheckUpdates,
     /// A pane of the settings window, by its number.
     SettingsPane(usize),
     /// An open tab, in whatever window it is.
@@ -539,6 +541,14 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
         let name = format!("Settings: {pane}");
         push(Act::SettingsPane(i), Group::Ferma, &name, detail.to_string(), aliases, String::new());
     }
+    push(
+        Act::CheckUpdates,
+        Group::Ferma,
+        "Check for Updates…",
+        "a newer release of Ferma, now".into(),
+        "upgrade version new release",
+        String::new(),
+    );
     // Each group together, in the groups' order (an empty field shows a title per run).
     out.sort_by_key(|c| c.group);
     out.extend(tab_commands(&ctx.tabs, false));

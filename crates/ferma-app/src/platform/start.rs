@@ -61,6 +61,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         "Ferma",
         vec![
             item(mtm, "About Ferma", Some(sel!(showAbout:)), "", NSEventModifierFlags::empty()),
+            item(mtm, "Check for Updates…", Some(sel!(checkForUpdates:)), "", NSEventModifierFlags::empty()),
             sep(),
             item(mtm, "Settings…", Some(sel!(showSettings:)), ",", cmd),
             sep(),
@@ -492,6 +493,7 @@ fn debug_hooks(mtm: MainThreadMarker) {
                     "quick_open" => app::later(|a| a.palette_toggle(crate::palette::Mode::Tabs)),
                     // FR-UPD-1 checks: a check now, Update, Skip This Version.
                     "update_check" => super::update::check(),
+                    "check_for_updates" => super::update::check_now(),
                     "update_install" => super::update::install(),
                     "update_skip" => super::update::skip(),
                     // FR-TAB-13: the window in front keeps its work in the background.

@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSEvent, NSEventModifierFlags, NSEventType,
-    NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting,
+    NSMenu, NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting,
 };
 use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
 use objc2_foundation::{NSArray, NSData, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
@@ -245,6 +245,23 @@ pub fn type_text(text: &str) {
             app::with(|a| a.insert_text(line));
         }
     }
+}
+
+/// The items of the menu `title` of the menu bar, separators as "-".
+pub fn menu_items(title: &str) -> Vec<String> {
+    let Some(menu) = menu(title) else { return Vec::new() };
+    menu.itemArray().iter().map(|i| if i.isSeparatorItem() { "-".into() } else { i.title().to_string() }).collect()
+}
+
+/// Chooses `item` in the menu `title` of the menu bar: its action goes the way of a click.
+pub fn choose_menu(title: &str, item: &str) {
+    let menu = menu(title).expect("the menu");
+    menu.performActionForItemAtIndex(menu.indexOfItemWithTitle(&NSString::from_str(item)));
+}
+
+fn menu(title: &str) -> Option<Retained<NSMenu>> {
+    let bar = NSApplication::sharedApplication(MainThreadMarker::new()?).mainMenu()?;
+    bar.itemWithTitle(&NSString::from_str(title))?.submenu()
 }
 
 /// A mouse event at a point of the view of window `wid` in pixels, through the window as

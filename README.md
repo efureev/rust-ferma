@@ -55,7 +55,7 @@ Ferma runs on Macs with Apple Silicon and macOS 14 or newer.
 Updates come by themselves: 10 s after the start, and then once a day when it comes to the front, Ferma looks for a new
 release and offers it at the bottom of the
 window, Update or Skip This Version; nothing is installed without Update, and the tabs and their programs go on
-through it. Building from source: [docs/building.md](docs/building.md).
+through it. Ferma → Check for Updates… looks at once. Building from source: [docs/building.md](docs/building.md).
 
 ## Closing and quitting
 

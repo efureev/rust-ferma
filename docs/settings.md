@@ -29,7 +29,7 @@ clipboard_notice = "unexpected"  # a program's copy (OSC 52): right after your k
 notifications.enabled = true      # macOS notifications when an agent waits for input or has finished
 notifications.min_interval = 30   # seconds between notifications of one tab
 updates.check = true        # look for a new Ferma once a day and offer it; nothing is installed without Update.
-                            # In this file only (no box in Settings): false asks nothing of the network
+                            # In this file only (no box in Settings): false leaves only Check for Updates… in the menu
 menu_bar_icon = false       # working and waiting sessions also in the menu bar (the Dock menu lists them always)
 shell_integration = true    # zsh of new tabs marks its commands for Cmd+↑/↓ (see Shell integration)
 

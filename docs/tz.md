@@ -86,8 +86,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     in Settings.
   - **Later, each with its feature.** Without a shortcut (in the empty list): Mute Tab, Install Agent Hooks…, Session
     Overview (FR-TAB-12), Keep Tab in Background (FR-TAB-10), New Tab in Folder…, Save History to File…, Restart Tab
-    Command (the own command of an ended tab, again in its folder), Close Other Tabs. With a shortcut (by typing only):
-    Reopen Closed Tab ⇧⌘T, Copy Last Command Output ⇧⌘C.
+    Command (the own command of an ended tab, again in its folder), Close Other Tabs, Check for Updates… (FR-UPD-2).
+    With a shortcut (by typing only): Reopen Closed Tab ⇧⌘T, Copy Last Command Output ⇧⌘C.
   - **A second step.** A command with a choice opens it in the same panel; ⌫ in an empty field goes back. New Tab in
     Folder… lists the folders of open tabs, recent ones, the home folder and Choose in Finder…; Enter opens a tab,
     Option+Enter a window, Cmd+Enter Claude Code in that folder.
@@ -454,6 +454,15 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   the sessions go on (FR-SES-10). A failed install says why and offers the release page; a replacement that failed
   after Ferma quit is told at its next start. `updates.check = false` in the settings file (no box in Settings; on by
   default) turns the check off; a build without a Developer ID checks nothing.
+- **FR-UPD-2 (S).** Ferma → Check for Updates…, under About Ferma, and the same command in the palette (FR-WIN-7):
+  looks for a newer release now and tells the outcome, whatever it is, where FR-UPD-1 tells its offer. "Checking for
+  updates…" stays until the answer. A newer release is offered, one skipped before too; with the latest one running the
+  message says so and goes by itself; a check that failed says why and offers the release page; a build without a
+  Developer ID says the releases do not update it. The answer goes in front of any other message but a lost connection,
+  and what it covers comes back after it; with every window hidden or in the Dock one comes back to show it. An offer
+  asked for stays until it is answered; Ferma's own checks take it down only when the release was taken back.
+  `updates.check = false` does not stop it: that is about the checks Ferma makes by itself. Asked while a check runs,
+  it tells that one's outcome; asked during an install, it shows the install again.
 
 ## 6. Non-functional requirements
 
@@ -528,7 +537,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-SEC-2 | History files: directory 0700, files 0600, deleted together with the session |
 | NFR-SEC-3 | OSC 52: reading the clipboard is forbidden; writing is allowed, no more than 1 MB (in the first version about 48 KB), and is told every time: a copy within 2 s of the user's key, click or paste in that tab (not the wheel) with a word in the session line for 1.5 s; any other with a card that names the program and the tab and goes by itself 6 s after it is in front of a window that can be seen — a card waiting behind another, or in a hidden window, stays, with no timer meanwhile (copies in a row make one card; the program's and the tab's names lose control and direction marks). `clipboard_notice`: a card every time, or nothing |
 | NFR-SEC-4 | Terminal responses do not return output-controlled data to the PTY (the window title is not reported: CSI 21 t is not supported) |
-| NFR-SEC-5 | The only network requests of Ferma are the release check of FR-UPD-1 and the download the user asked for with Update; no telemetry; `updates.check = false` turns the check off |
+| NFR-SEC-5 | The only network requests of Ferma are the release check (FR-UPD-1, and FR-UPD-2 when asked for) and the download the user asked for with Update; no telemetry; `updates.check = false` leaves only the check asked for |
 
 ### 6.7 Platform and distribution
 

@@ -29,7 +29,7 @@ clipboard_notice = "unexpected"  # копия программы (OSC 52): ср�
 notifications.enabled = true      # уведомления macOS, когда агент ждёт ввода или закончил
 notifications.min_interval = 30   # секунд между уведомлениями одной вкладки
 updates.check = true        # раз в сутки искать новую Ferma и предлагать её; без Update ничего не ставится.
-                            # Только в этом файле (в Settings флажка нет): false — ни одного запроса в сеть
+                            # Только в этом файле (в Settings флажка нет): false — только по Check for Updates… в меню
 menu_bar_icon = false       # сессии, которые работают и ждут, ещё и в строке меню (в меню Dock они есть всегда)
 shell_integration = true    # zsh новых вкладок отмечает свои команды для Cmd+↑/↓ (см. «Метки команд»)
 

@@ -9,6 +9,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **Check for Updates…** (FR-UPD-2): in the Ferma menu under About Ferma, and in the palette (Cmd+/). It looks for a
+  newer release now and says what it found: the offer (a version skipped before too), that the latest version runs, or
+  why the check failed. It works with `updates.check = false` as well.
+
 ### Fixed
 
 - **A long line under a pinned header stays one line** (FR-VT-13): when a program keeps its first rows in place and
