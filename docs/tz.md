@@ -214,6 +214,20 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     0.2 s at most; a folder that does not answer in that time gives the home folder, and while that look is out the
     folder is not waited for again. A new tab and window in a folder on a local disk are no slower than NFR-PERF-8;
     the folder is found only at the moment of opening, nothing is polled when idle.
+- **FR-TAB-15 (S).** A pinned tab (docs/design/pinned-tabs.md, ADR-0021). Pin Tab in the context menu of the tab, in the
+  Shell menu, in the palette and with ⌃⌘P (`[keys]` action `pin_tab`); `fermactl pin ID` and `unpin ID`.
+  - **Place and look.** Pinned tabs stand at the left, before the others, with a gap; a drag changes the order inside
+    their part, no tab crosses its edge. As wide as the name, 80 to 160 points; a pin in place of the close button,
+    always shown, a click on it unpins. One asleep is marked ◌.
+  - **Comes back.** After a quit, a restart of the Mac, a crash and an update the tab is in its place with its history
+    (FR-SES-12, FR-HIS-9); windows with pinned tabs open with the size and place they had.
+  - **Closes only with consent.** Cmd+W and Close Tab ask: its history is deleted with the tab. Close Other Tabs leaves it
+    alone; `exit` and the end of its program leave the tab, Enter starts the program again. The close button of one of
+    several windows moves its pinned tabs to another window, programs and all.
+- **FR-TAB-16 (S).** The context menu of a tab: a right click or Ctrl+click on the tab, a system menu. It acts on the tab
+  clicked and does not switch to it. Pin Tab / Unpin Tab, Rename…, Mute Tab / Unmute Tab, Restart Tab Command, Save History
+  to File…, Show Folder in Finder, Copy Folder Path, Move Tab to New Window, Keep Tab in Background, Close Other Tabs, Close
+  Tab; items that do not apply are not there. Every item has a way without the mouse.
 
 ### 5.2 Sessions and processes
 
@@ -251,6 +265,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   process.
 - **FR-SES-11 (C).** Preserving the tab list and history across a computer reboot (processes are not
   restored).
+- **FR-SES-12 (S).** A pinned tab (FR-TAB-15) without a program sleeps: no process, no screen in memory. Shown, it wakes: its
+  history is on the screen, under a line “saved …” the default shell starts in its folder, and a tab with a command of its
+  own waits for Enter. Until the first input nothing is saved, and a `clear` in the shell's start-up files erases nothing
+  saved: opened, looked at, closed — the tab is as before. Waking does not change the number of the tab.
 
 ### 5.3 Terminal emulation
 
@@ -334,7 +352,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   oldest blocks are deleted.
 - **FR-HIS-4 (M).** Writing history to disk can be disabled for a session; then, when the warm tier overflows,
   the oldest rows are deleted.
-- **FR-HIS-5 (M).** History files are deleted together with the session.
+- **FR-HIS-5 (M).** History files are deleted together with the session; those of a pinned tab with the tab (FR-HIS-9).
 - **FR-HIS-6 (S).** History search (Cmd+F), including the cold tier, with match highlighting: plain text, any case
   without a capital letter, a line wrapped by the edge of the window is one line; 1 GB of history in under 2 s, the
   window does not freeze; refined in ADR-0017.
@@ -371,6 +389,16 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     hands `fermad` the `last_assistant_message` Claude Code gives it; `fermad` keeps the last one a session, at most
     256 KB (longer: its start), in memory only. Hooks installed before this (Stop without `--hook`) give no answer
     until Install Agent Hooks… runs again; it updates that hook in place.
+- **FR-HIS-9 (S).** The history of a pinned tab (FR-TAB-15) stays on disk after a quit too, in
+  `~/Library/Application Support/Ferma/pinned`: everything typed and everything programs printed, with colours, links and
+  the marks of commands, within FR-HIS-3. No time limit: it is deleted by closing the tab (after a question), by Cmd+K and
+  `clear` (at once, on disk too) or by the size limit, the oldest lines.
+  - Written when the output falls silent (at most once a minute), on quit and before a program ends; a full block of
+    history at once. Nothing changed, nothing is written.
+  - Opening reads the screen, the hot history and the index; the rest comes block by block when scrolled to.
+  - Near its limit (90%) the tab says so once; a history whose oldest lines were removed starts with a line saying so. The
+    limit of all tabs takes from the ordinary ones first. Settings → History shows the room taken.
+  - A full-screen program leaves only its last frame (AT-5). `history.disk = false` is stronger than a pin.
 
 ### 5.6 Agent statuses and notifications
 
@@ -487,6 +515,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-MEM-7 | Hot path of parsing, grid and frame | zero memory allocations after warm-up |
 | NFR-MEM-8 | 24 hours of continuous output | footprint growth after reaching a plateau ≤ 1 MB |
 | NFR-MEM-9 | Memory pressure in the system | the warm tier is flushed to disk, footprint drops |
+| NFR-MEM-10 | A pinned tab asleep (FR-SES-12) | 0 processes, ≤ 2 KiB in `fermad`, ≤ 16 KiB in the window |
 
 ### 6.2 Speed
 
@@ -503,6 +532,11 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-PERF-9 | Tab switch | new screen no later than the next frame |
 | NFR-PERF-10 | History scrolling | 60 frames/s over the warm tier; first load of a block from disk ≤ 20 ms |
 | NFR-PERF-11 | `fermactl status` | ≤ 5 ms from start to exit |
+| NFR-PERF-12 | Start with 20 pinned tabs | the first frame at most 5 ms later than without them (NFR-PERF-8) |
+| NFR-PERF-13 | Opening a tab that sleeps | its history on the screen ≤ 30 ms after the press, without waiting for the shell |
+| NFR-PERF-14 | Saving a pinned tab | the loop of `fermad` busy ≤ 4 ms; the disk only on the history thread |
+| NFR-PERF-15 | 1 GB of output in a pinned tab | speed within 5% of an ordinary one, not one row lost beyond the budget |
+| NFR-PERF-16 | Cmd+Q with 20 pinned tabs | everything on disk ≤ 0.5 s |
 
 ### 6.3 Idle and energy
 
@@ -512,6 +546,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-IDLE-2 | Cursor blinking enabled, window in focus | ≤ 2 wakeups/s, the frame redraws only the cursor |
 | NFR-IDLE-3 | Window minimized, occluded or closed | zero frames |
 | NFR-IDLE-4 | Background tabs | not drawn; changes to their screens are not sent to the client |
+| NFR-IDLE-5 | Pinned tabs at rest | 0 wakeups and 0 writes to disk |
 
 ### 6.4 Reliability
 
@@ -524,6 +559,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-REL-5 | Disk full or write error | history stays in memory within the budget, a message in the window with the reason and "Try the disk again" (and Storage settings for a full disk), the session keeps working |
 | NFR-REL-6 | A history block or file is corrupted or deleted externally | in its place a mark "part of the history is unavailable", the rest of the history is readable, the session keeps working |
 | NFR-REL-7 | Incompatible protocol version | a clear message in the client, sessions are not interrupted |
+| NFR-REL-8 | `kill -9` of any process of Ferma or a power cut, with pinned tabs | the tab comes back in a state not older than 60 s |
 
 ### 6.5 Compatibility
 
@@ -539,7 +575,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | ID | Requirement |
 |---|---|
 | NFR-SEC-1 | `fermad` socket: directory 0700, socket 0600, peer UID check (`getpeereid`) |
-| NFR-SEC-2 | History files: directory 0700, files 0600, deleted together with the session |
+| NFR-SEC-2 | History files: directory 0700, files 0600, deleted together with the session; those of a pinned tab with the tab or by Cmd+K (FR-HIS-9), never in Time Machine |
 | NFR-SEC-3 | OSC 52: reading the clipboard is forbidden; writing is allowed, no more than 1 MB (in the first version about 48 KB), and is told every time: a copy within 2 s of the user's key, click or paste in that tab (not the wheel) with a word in the session line for 1.5 s; any other with a card that names the program and the tab and goes by itself 6 s after it is in front of a window that can be seen — a card waiting behind another, or in a hidden window, stays, with no timer meanwhile (copies in a row make one card; the program's and the tab's names lose control and direction marks). `clipboard_notice`: a card every time, or nothing |
 | NFR-SEC-4 | Terminal responses do not return output-controlled data to the PTY (the window title is not reported: CSI 21 t is not supported) |
 | NFR-SEC-5 | The only network requests of Ferma are the release check (FR-UPD-1, and FR-UPD-2 when asked for) and the download the user asked for with Update; no telemetry; `updates.check = false` leaves only the check asked for |
@@ -588,6 +624,10 @@ measurement output.
 - **AT-9. Many tabs.** 50 tabs: the bar scrolls, the active tab is visible, reordering and Cmd+1…9
   work, NFR-MEM-6 is met.
 - **AT-10. Compatibility.** NFR-COMPAT-3 and NFR-COMPAT-4 are met.
+- **AT-11. Pinned tabs.** Pinned: a shell with 5000 lines of coloured output, `claude` as a command of its own and a tab with
+  1 GB of `cat`. After Cmd+Q, after `kill -9` of `fermad` and after a restart of the Mac the order, names, folders and
+  screens are as before, scrolling reaches the start within the budget, Cmd+F finds what is old; NFR-PERF-12…16, NFR-MEM-10,
+  NFR-IDLE-5 and NFR-REL-8 are met.
 
 ## 8. Stages
 
@@ -599,7 +639,7 @@ measurement output.
 | 3. Window | `ferma-render` (Metal, CoreText), `ferma`: one tab, input, IME, selection, clipboard; `verify` skill | AT-5, NFR-MEM-5, NFR-PERF-3 |
 | 4. Tabs and agents | Tab bar, statuses, hooks, notifications, Dock, Cmd+J | AT-1, AT-4, AT-9 |
 | 5. History | Warm and cold tiers, budgets, memory pressure | AT-3, AT-6 |
-| 6. Compatibility and release | kitty protocol, synchronized output, OSC, vttest, esctest, Ferma.app, signing | AT-2, AT-10; all of AT-1…AT-10 |
+| 6. Compatibility and release | kitty protocol, synchronized output, OSC, vttest, esctest, Ferma.app, signing | AT-2, AT-10; all of AT-1…AT-11 |
 
 ## 9. Constraints and assumptions
 
