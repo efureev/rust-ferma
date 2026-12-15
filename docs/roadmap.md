@@ -173,6 +173,7 @@ stretched. Three rules on top of the rules above:
 | Tabs and history after a reboot | FR-SES-11 | The cold tier is on disk already; the list of tabs and folders is needed |
 | ~~Exporting history to a file~~ — done 2026-12-14: Save History to File… in the palette | FR-HIS-7 | Streamed from every tier, never loaded into memory |
 | Linux | — | Once the macOS version is stable; `fermad` and the core carry over, the window is new |
+| An iPad app: the tabs of a Ferma running on the Mac, on the tablet — to look, to answer an agent, to type | — | A specification first. iPadOS lets no app start programs, so sessions stay in `fermad` on the Mac and the app is one more client. The core and the protocol carry over; the window is new (UIKit, touch, the on-screen keyboard). The main question is the connection: `fermad` listens on a local socket only and accepts only the same user (NFR-SEC-1); pairing of devices and encryption are needed, in an ADR of their own. Until then: `fermactl attach` through an SSH app, or Sidecar |
 | Deferred 2026-12-10. Input owned by Ferma, as in Warp: while the shell waits, the line is Ferma's editor and goes to the shell whole on Enter | FR-IN-12 | Only if the composer of section 3 is not enough: completion, history, line plugins (zsh-autosuggestions, fzf, vi mode) and ssh would have to be done anew |
 
 ## Not doing
