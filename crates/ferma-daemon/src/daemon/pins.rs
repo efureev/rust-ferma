@@ -331,7 +331,9 @@ impl Session {
             key: pin.key.clone(),
             name: self.name.clone(),
             title: self.title.clone(),
-            cwd: self.current_dir().to_string_lossy().into_owned(),
+            // Not the folder a program named (OSC 7) but the one a new tab would take from it
+            // (FR-TAB-14): the next run looks there with no process to vouch for it.
+            cwd: self.new_tab_dir().to_string_lossy().into_owned(),
             command: self.command.clone(),
             argv: self.argv.clone(),
             default_shell: self.default_shell,
@@ -832,10 +834,13 @@ impl Daemon {
         if fd >= 0 {
             let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
         }
-        // Where it was: the process tells it while it runs; one that ended, the last look at it.
-        let dir = s.current_dir();
+        // Where it was, for the next program: the process tells it while it runs; of one that
+        // ended, the last look at it, when that folder is on a local disk (FR-TAB-14: a program
+        // may have named it).
+        let dir = s.new_tab_dir();
         let last = s.line.place.dir.clone();
-        s.start_cwd = if dir == s.start_cwd && last.is_absolute() { last } else { dir };
+        let trusted = || last.is_absolute() && ferma_pty::local_path(&last).is_some();
+        s.start_cwd = if dir == s.start_cwd && trusted() { last } else { dir };
         let code = s.exit_code;
         let waiters = std::mem::take(&mut s.paste_waiters);
         let session = s.id;
@@ -1366,6 +1371,9 @@ impl Daemon {
                 return;
             }
             List::Good(windows, warned) => {
+                if let Err(e) = prepare_root(&root) {
+                    log!("{}: {e}", root.display());
+                }
                 self.pins.total_warned = warned;
                 // Folders of tabs that were closed while fermad was killed.
                 for f in folders.iter().filter(|f| !windows.iter().any(|w| w.tabs.iter().any(|t| t.key == **f))) {
@@ -1513,14 +1521,20 @@ fn nameless(root: &Path, key: &str) -> Option<Meta> {
     Meta::decode(&mut In(&o.0))
 }
 
-/// The folder of all pinned tabs: of this user only, not in Time Machine (Р-5: histories hold
-/// secrets and change all the time).
+/// The folder of all pinned tabs: of this user only, not in Time Machine (histories hold
+/// secrets and change all the time). Made right every time, whoever made it: an error means no
+/// tab is pinned there.
 fn prepare_root(root: &Path) -> std::io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    if root.is_dir() {
-        return Ok(());
-    }
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(root)?;
+    // Ours and a real folder: not a link to one somewhere else.
+    let meta = std::fs::symlink_metadata(root)?;
+    if !meta.is_dir() || meta.uid() != ferma_pty::current_uid() {
+        return Err(std::io::Error::other("it is not a folder of this user"));
+    }
+    if meta.permissions().mode() & 0o777 != 0o700 {
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+    }
     ferma_pty::exclude_from_backup(root)
 }
 

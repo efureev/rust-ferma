@@ -99,6 +99,11 @@ impl Home {
         out
     }
 
+    fn list_exists(&self) -> bool {
+        let root = self.dir.join("Library/Application Support/Ferma/pinned");
+        std::fs::read_dir(root).into_iter().flatten().flatten().any(|h| h.path().join("tabs.state").exists())
+    }
+
     fn list_file(&self) -> PathBuf {
         let root = self.dir.join("Library/Application Support/Ferma/pinned");
         let hash = std::fs::read_dir(root).unwrap().flatten().next().unwrap().path();
@@ -1197,4 +1202,74 @@ fn pinned_tabs_at_rest_wake_no_one_and_write_nothing() {
     // One wakeup is the question itself.
     assert!(wakeups(&mut c) - before.0 <= 1);
     assert_eq!(stamps(&h.folders()[0]), before.1);
+}
+
+#[test]
+fn a_folder_only_a_program_named_is_not_where_the_tab_wakes() {
+    // FR-TAB-14 with FR-SES-12: output is text any program may print. A folder of a server it
+    // names is not kept as the tab's own, so no look at it is made when the tab wakes.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.type_in("cd /private/tmp; printf '\\033]7;file:///net/nowhere.invalid/share\\007'; echo told $((1+1))\r");
+    w.shows("told 2");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    assert_eq!(list(&mut c)[0].cwd, "/private/tmp", "where the shell was");
+    let mut w = Window::open(&h);
+    let text = w.shows("new shell");
+    assert!(!text.contains("is gone"), "{text}");
+    w.prompt();
+    w.type_in("pwd\r");
+    w.shows("\n/private/tmp");
+    // The same when the shell ends in the tab: its process can no longer be asked.
+    w.type_in("printf '\\033]7;file:///net/nowhere.invalid/share\\007'; exit\r");
+    w.shows("Enter");
+    w.type_in("\r");
+    w.until("had a shell", |w| w.tabs[0].pid > 0 && !w.tabs[0].asleep);
+    w.prompt();
+    w.type_in("echo at $PWD\r");
+    w.shows("\nat /private/tmp");
+}
+
+#[test]
+fn the_folder_of_pinned_tabs_is_private_and_out_of_backups_whoever_made_it() {
+    // NFR-SEC-2, Р-5: also a folder that was there before, with other rights and no mark.
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    wait_for("the list", || h.list_exists());
+    let root = h.list_file().parent().unwrap().to_path_buf();
+    let mark = |p: &Path| {
+        let o = Command::new("/usr/bin/xattr").arg(p).output().unwrap();
+        String::from_utf8_lossy(&o.stdout).contains("com_apple_backup_excludeItem")
+    };
+    assert!(mark(&root));
+    let spoil = || {
+        Command::new("/usr/bin/xattr").args(["-c"]).arg(&root).status().unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!mark(&root));
+    };
+    let right = |what: &str| {
+        assert!(mark(&root), "{what}");
+        assert_eq!(std::fs::metadata(&root).unwrap().permissions().mode() & 0o777, 0o700, "{what}");
+    };
+    // At the next pin.
+    spoil();
+    let other = w.tab();
+    w.pin(other, true).unwrap();
+    right("after a pin");
+    // At the next start.
+    w.quit();
+    drop(w);
+    h.shut_down();
+    spoil();
+    h.start();
+    right("after a start");
 }
