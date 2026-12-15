@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use ferma_core::{Modes, RowFlags, Terminal};
-use ferma_history::{Budgets, History, Outcome};
+use ferma_history::{Budgets, History, Outcome, Ticket};
 use ferma_proto::{EndHow, Event, Frame, ListBuf, Msg, Notice, SessionInfo, Status};
 use mio::Interest;
 use mio::unix::SourceFd;
@@ -71,6 +71,8 @@ struct Unsent {
     due: Instant,
     /// The moment it tells of (Unix seconds).
     at: u64,
+    /// The life of the history it tells of: cleared since, it is not written.
+    life: Ticket,
     state: Vec<u8>,
 }
 
@@ -128,6 +130,20 @@ impl Pin {
             if let Some(u) = self.unsent.as_mut() {
                 u.due = now;
             }
+        }
+    }
+
+    /// There was no room for a state: it waits, and what became of an older one is no news.
+    fn hold(&mut self, u: Unsent) {
+        self.saving = None;
+        self.unsent = Some(u);
+    }
+
+    /// A state that could not be written comes back, unless a newer one waits already or its
+    /// history was cleared since: what is erased never goes to disk again (FR-IN-9).
+    fn give_back(&mut self, u: Unsent, history: &History) {
+        if self.unsent.is_none() && history.is_current(&u.life) {
+            self.unsent = Some(u);
         }
     }
 
@@ -1038,7 +1054,7 @@ impl Daemon {
         };
         let Some(s) = self.sessions[slot].as_mut() else { return };
         let Some(mut pin) = s.pin.take() else { return };
-        let waiting = pin.unsent.take().map(|u| (u.at, u.state));
+        let waiting = pin.unsent.take().filter(|u| s.history.is_current(&u.life)).map(|u| (u.at, u.state));
         let state = if pin.saves && !pin.fresh && pin.dirty.is_some() {
             let at = unix_now();
             let meta = Meta { saved: at, ..s.meta(&pin) };
@@ -1048,12 +1064,13 @@ impl Daemon {
         };
         if let Some((at, state)) = state {
             (pin.dirty, pin.urgent, pin.last_save) = (None, false, Some(now));
-            match self.worker.save(s.history.ticket(serial), &dir, state) {
+            let life = s.history.ticket(serial);
+            match self.worker.save(life, &dir, state) {
                 Ok(()) => {
                     s.history.saved();
                     pin.saving = Some((serial, at));
                 }
-                Err(state) => pin.unsent = Some(Unsent { due: now, at, state }),
+                Err(state) => pin.hold(Unsent { due: now, at, life, state }),
             }
         }
         s.pin = Some(pin);
@@ -1140,9 +1157,9 @@ impl Daemon {
                 Outcome::Failed { error, full } => {
                     if !p.fresh {
                         p.dirty.get_or_insert(now);
-                    } else if let Some(state) = d.state {
-                        // Its program is gone: this is the only state there is.
-                        p.unsent = Some(Unsent { due: now + save_gap(), at, state });
+                    } else if let Some((life, state)) = d.state {
+                        // Its program is gone: this may be the only state there is.
+                        p.give_back(Unsent { due: now + save_gap(), at, life, state }, &s.history);
                     }
                     p.failed = Some(error.clone());
                     if !std::mem::replace(&mut p.noticed, true) && s.disk_notice.is_none() {
@@ -1655,8 +1672,9 @@ impl Daemon {
                 o.u64(p.saved);
                 o.u64(p.shown);
                 // Its only state, when the disk did not take it yet; else nothing.
-                o.u64(p.unsent.as_ref().map_or(0, |u| u.at));
-                o.bytes(p.unsent.as_ref().map_or(&[], |u| &u.state));
+                let unsent = p.unsent.as_ref().filter(|u| s.history.is_current(&u.life));
+                o.u64(unsent.map_or(0, |u| u.at));
+                o.bytes(unsent.map_or(&[], |u| &u.state));
             }
         }
         o.u32(self.pins.asleep.len() as u32);
@@ -1689,8 +1707,7 @@ impl Daemon {
                 }
                 (p.saved, p.shown) = (r.u64()?, r.u64()?);
                 let (at, state) = (r.u64()?, r.bytes()?);
-                p.unsent = (!state.is_empty()).then(|| Unsent { due: now, at, state: state.to_vec() });
-                Some(p)
+                Some((p, at, state))
             } else {
                 None
             };
@@ -1698,7 +1715,11 @@ impl Daemon {
             (s.muted, s.asleep) = (muted, asleep);
             // Whether the prompt is an empty one is not known any more: it is kept.
             s.typed = true;
-            if let Some(p) = pin {
+            if let Some((mut p, at, state)) = pin {
+                if !state.is_empty() {
+                    let life = s.history.ticket(0);
+                    p.unsent = Some(Unsent { due: now, at, life, state: state.to_vec() });
+                }
                 if p.saves {
                     s.history.still_kept();
                     s.history.set_trimmed(trimmed);
@@ -1824,6 +1845,33 @@ mod tests {
             meta(key).encode(&mut o);
             assert!(Meta::decode(&mut In(&o.0)).is_none(), "{key:?}");
         }
+    }
+
+    #[test]
+    fn a_failed_save_brings_back_neither_the_erased_nor_the_older() {
+        // FR-IN-9, FR-HIS-9: a save fails while a later state of a tab without a program waits
+        // for room, or after Cmd+K.
+        let now = Instant::now();
+        let mut h = History::new(1, PathBuf::new(), Budgets { disk: false, ..Budgets::default() }, None);
+        let state = |h: &History, at: u64| Unsent { due: now, at, life: h.ticket(at), state: vec![at as u8] };
+        let mut p = Pin::new("p".into(), true);
+        p.fresh = true;
+        let first = state(&h, 1);
+        p.give_back(state(&h, 1), &h);
+        assert_eq!(p.unsent.take().map(|u| u.at), Some(1), "the only one there is");
+
+        p.saving = Some((1, 1));
+        p.hold(state(&h, 2));
+        assert_eq!(p.saving, None, "the end of the older save is no news");
+        p.give_back(state(&h, 1), &h);
+        assert_eq!(p.unsent.take().map(|u| u.at), Some(2), "the newer one stays");
+
+        h.saved();
+        h.clear();
+        p.give_back(first, &h);
+        assert!(p.unsent.is_none(), "erased: not kept for another try");
+        p.give_back(state(&h, 3), &h);
+        assert_eq!(p.unsent.map(|u| u.at), Some(3));
     }
 
     #[test]

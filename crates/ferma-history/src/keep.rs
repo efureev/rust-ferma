@@ -76,8 +76,9 @@ pub struct SaveDone {
     pub owner: u64,
     pub serial: u64,
     pub outcome: Outcome,
-    /// The state that could not be written, for another try.
-    pub state: Option<Vec<u8>>,
+    /// The state that could not be written, for another try, and the life of the history it
+    /// tells of (`History::is_current`).
+    pub state: Option<(Ticket, Vec<u8>)>,
 }
 
 impl Worker {
@@ -221,6 +222,11 @@ impl History {
     /// The life of this history now, for `Worker::save`.
     pub fn ticket(&self, serial: u64) -> Ticket {
         Ticket { owner: self.owner, generation: self.generation, serial }
+    }
+
+    /// Nothing was cleared since `ticket` was taken: what it goes with may still be written.
+    pub fn is_current(&self, ticket: &Ticket) -> bool {
+        (ticket.owner, ticket.generation) == (self.owner, self.generation)
     }
 
     /// A state of this history was given to `Worker::save`: clearing it deletes that file too.

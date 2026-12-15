@@ -615,7 +615,8 @@ fn a_failed_save_gives_its_state_back() {
     }
     let r = w.results();
     assert!(matches!(r[0].outcome, Outcome::Failed { .. }));
-    assert_eq!(r[0].state.as_deref(), Some(&b"the only copy"[..]));
+    let (ticket, state) = r[0].state.as_ref().unwrap();
+    assert!(h.is_current(ticket) && state == b"the only copy");
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
     let _ = std::fs::remove_dir_all(parent);
 }

@@ -431,7 +431,7 @@ fn run_worker(
                 } else {
                     Outcome::Skipped
                 };
-                let state = matches!(outcome, Outcome::Failed { .. }).then_some(state);
+                let state = matches!(outcome, Outcome::Failed { .. }).then_some((ticket, state));
                 lock().saves.push(SaveDone { owner: ticket.owner, serial: ticket.serial, outcome, state });
                 // Cleared while it was written: the deletion queued meanwhile takes it away.
                 removals(&mut open);
