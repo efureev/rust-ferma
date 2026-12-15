@@ -625,7 +625,7 @@ mod tests {
         assert_eq!(added.len(), 4, "{added:?}");
         let text = to_text(&v);
         assert!(text.contains("say done") && text.contains("check.sh"), "their hooks stay");
-        assert!(text.contains("\"fermactl status turn-done --hook\""));
+        assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook""#));
         // The Stop event keeps its own group first, ours after it.
         assert!(text.find("say done").unwrap() < text.find("fermactl status turn-done").unwrap());
         // A second run adds nothing and changes nothing.
@@ -677,7 +677,8 @@ mod tests {
         ]}}"#;
         let mut v = parse(earlier).unwrap();
         let added = install(&mut v).unwrap();
-        assert!(added.contains(&"Stop: fermactl status turn-done --hook".to_string()), "{added:?}");
+        let ours = r#"Stop: [ -z "$FERMA_SOCKET" ] || fermactl status turn-done --hook"#;
+        assert!(added.contains(&ours.to_string()), "{added:?}");
         let text = to_text(&v);
         assert_eq!(text.matches("turn-done").count(), 1, "updated, not doubled: {text}");
         assert!(text.find("\"matcher\": \"m\"").unwrap() < text.find("turn-done --hook").unwrap());
@@ -702,16 +703,13 @@ mod tests {
         assert_eq!(text.matches("turn-done").count(), 1, "the second old one went: {text}");
         let mut v = parse(
             r#"{"hooks": {"Stop": [
-                {"hooks": [{"type": "command", "command": "fermactl status turn-done --hook"}]},
+                {"hooks": [{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook"}]},
                 {"hooks": [{"type": "command", "command": "fermactl status turn-done"}]}
             ]}}"#,
         )
         .unwrap();
         let added = install(&mut v).unwrap();
-        assert!(
-            added.contains(&"Stop: fermactl status turn-done --hook (an older one taken out)".to_string()),
-            "said: {added:?}"
-        );
+        assert!(added.contains(&format!("{ours} (an older one taken out)")), "said: {added:?}");
         assert_eq!(to_text(&v).matches("turn-done").count(), 1, "{}", to_text(&v));
     }
 
