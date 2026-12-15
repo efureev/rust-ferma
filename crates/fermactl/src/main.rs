@@ -316,10 +316,10 @@ fn hook_answer(input: &str) -> Option<String> {
 
 const HOOKS: &str = r#"{
   "hooks": {
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "fermactl status working" }] }],
-    "Notification": [{ "hooks": [{ "type": "command", "command": "fermactl status waiting --hook" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "fermactl status turn-done --hook" }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "fermactl status idle" }] }]
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status working" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status waiting --hook" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle" }] }]
   }
 }"#;
 

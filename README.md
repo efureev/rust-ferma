@@ -87,8 +87,8 @@ with `menu_bar_icon = true`); a window kept in the background is told at the rig
 in front. Session statuses come from the agent's hooks. Install Agent Hooks… in the palette (Cmd+/), or `fermactl hooks
 install`, adds them to `~/.claude/settings.json` after showing the change (your own hooks stay; `fermactl hooks
 uninstall` takes them out); `fermactl hooks print` prints the snippet (UserPromptSubmit, Notification, Stop,
-SessionEnd). Its commands call `fermactl` by name (Installation, step 3). Outside Ferma,
-`fermactl status` does nothing and exits with code 0.
+SessionEnd). Its commands call `fermactl` by name (Installation, step 3), and only in Ferma's tabs: in other terminals
+the hooks do nothing and exit with code 0.
 
 ```sh
 fermactl new --name review -- claude        # a new tab with an agent

@@ -392,14 +392,19 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     then `rename`); a symbolic link is written where it points; a file with hard links is not written (in place it
     could be left half written), and the error offers `fermactl hooks print`. A file that is not JSON (by the grammar; a
     key twice in one object; a BOM), or whose `hooks` is not an object, is left as it is, and the error says so. No file
-    — it is made. The hooks call `fermactl` by name: Ferma's tabs have it, other terminals do not find it.
+    — it is made.
+  - **The command.** `[ -z "$FERMA_SOCKET" ] || fermactl status …`: the agent runs its hooks in every terminal, and only
+    Ferma's tabs have `fermactl` in `PATH`; elsewhere the shell stops at the check (FR-AG-4). A hook installed before this
+    (`fermactl status …` with no check) gets the check from Install where it is; one with a full path to `fermactl` is
+    found everywhere and stays.
   - **Uninstall** (`fermactl hooks uninstall`, the same options): removes only Ferma's hooks — the `fermactl status …`
     commands of the fragment; groups, events and `hooks` left empty go only when they emptied because of it.
   - **Palette** (FR-WIN-7): Install Agent Hooks… shows on a sheet of the window what it adds, and installs after
     Install; when all is there already it says so. The window parses no JSON: it asks `fermactl` (`--dry-run`, then
     `--yes`) off the main thread.
-- **FR-AG-4 (M).** Without `FERMA_SOCKET` in the environment, `fermactl status` silently exits with code 0, so that hooks
-  do not get in the way in other terminals.
+- **FR-AG-4 (M).** Without `FERMA_SOCKET` in the environment, `fermactl status` silently exits with code 0, and the
+  installed hooks do not call it: in other terminals, where there is no `fermactl`, they print nothing and exit with
+  code 0.
 - **FR-AG-5 (M).** A macOS notification when a session moves to "waiting for input", "turn finished" or "finished"
   while not visible to the user (the window is not in focus or the tab is not active). Clicking the notification opens
   the tab. From one session — no more often than once every 30 seconds (configurable).

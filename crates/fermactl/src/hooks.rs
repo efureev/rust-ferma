@@ -16,7 +16,13 @@ pub enum Value {
     Raw(String),
 }
 
-/// The hooks of the fragment `fermactl hooks print` gives: event and command.
+/// Before every command of ours: the agent runs its hooks in any terminal, and only Ferma's
+/// tabs have `fermactl` in PATH. Elsewhere the shell would say "command not found" at each
+/// event, before the check of `fermactl status` itself (FR-AG-4).
+const GUARD: &str = r#"[ -z "$FERMA_SOCKET" ] || "#;
+
+/// The hooks of the fragment `fermactl hooks print` gives, without the guard: event and
+/// command.
 pub const OURS: [(&str, &str); 4] = [
     ("UserPromptSubmit", "fermactl status working"),
     ("Notification", "fermactl status waiting --hook"),
@@ -319,10 +325,12 @@ fn field<'a>(obj: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
     obj.iter().find(|(name, _)| decode(name) == key).map(|(_, v)| v)
 }
 
-/// A command as words, the program by its name: `/usr/local/bin/fermactl  status idle` is
-/// `fermactl status idle`.
+/// A command as words, without the guard, the program by its name:
+/// `/usr/local/bin/fermactl  status idle` is `fermactl status idle`.
 fn words(command: &str) -> Vec<String> {
-    let mut w: Vec<String> = command.split_whitespace().map(str::to_string).collect();
+    let all: Vec<&str> = command.split_whitespace().collect();
+    let guard: Vec<&str> = GUARD.split_whitespace().collect();
+    let mut w: Vec<String> = all.strip_prefix(&guard[..]).unwrap_or(&all).iter().map(|s| s.to_string()).collect();
     if let Some(first) = w.first_mut()
         && let Some(name) = Path::new(first.as_str()).file_name()
     {
@@ -331,17 +339,36 @@ fn words(command: &str) -> Vec<String> {
     w
 }
 
-/// Whether a hook (`{"type": "command", "command": …}`) runs `command`.
+/// The command of a hook (`{"type": "command", "command": …}`).
+fn command_of(hook: &Value) -> Option<String> {
+    let Value::Object(o) = hook else { return None };
+    match field(o, "command") {
+        Some(Value::Raw(c)) if c.starts_with('"') => Some(decode(c)),
+        _ => None,
+    }
+}
+
+/// Whether a hook runs `command`, with the guard or without.
 fn is(hook: &Value, command: &str) -> bool {
-    let Value::Object(o) = hook else { return false };
-    matches!(field(o, "command"), Some(Value::Raw(c)) if c.starts_with('"') && words(&decode(c)) == words(command))
+    command_of(hook).is_some_and(|c| words(&c) == words(command))
+}
+
+/// Whether a command calls `fermactl` by its bare name with no guard: not found outside Ferma.
+/// A full path is found everywhere.
+fn unguarded(command: &str) -> bool {
+    command.split_whitespace().next() == Some("fermactl")
+}
+
+/// Whether a hook is `command` as Install writes it now, or by a full path.
+fn current(hook: &Value, command: &str) -> bool {
+    is(hook, command) && command_of(hook).is_some_and(|c| !unguarded(&c))
 }
 
 /// Whether a group of an event (`{"matcher": …, "hooks": [{"type": "command", "command": …}]}`)
-/// runs `command`.
+/// has `command` as it is written now.
 fn runs(group: &Value, command: &str) -> bool {
     let Value::Object(g) = group else { return false };
-    matches!(field(g, "hooks"), Some(Value::Array(hs)) if hs.iter().any(|h| is(h, command)))
+    matches!(field(g, "hooks"), Some(Value::Array(hs)) if hs.iter().any(|h| current(h, command)))
 }
 
 /// Ferma's hooks added to `root` where missing; the ones added, as "Event: command".
@@ -367,8 +394,11 @@ pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
         }
         let Some(Value::Array(groups)) = get(hooks, event) else { continue };
         // An earlier version's hook: the first updated in place (its group, its matcher, its
-        // path to fermactl stay: " --hook" goes after it), any other taken out, also when ours
-        // is there already (the agent would tell the end of its turn twice).
+        // path to fermactl stay: " --hook" goes after it, the guard before a bare name), any
+        // other taken out, also when ours is there already (the agent would tell the end of
+        // its turn twice).
+        let guarded = format!("{GUARD}{command}");
+        let mut written = guarded.clone();
         let old: Vec<&str> = LEGACY.iter().filter(|(e, _)| *e == event).map(|&(_, c)| c).collect();
         let had = groups.iter().any(|g| runs(g, command));
         let mut has = had;
@@ -379,7 +409,8 @@ pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
             let Some(Value::Array(hs)) = get(fields, "hooks") else { continue };
             let before = hs.len();
             hs.retain_mut(|h| {
-                if !old.iter().any(|o| is(h, o)) {
+                let legacy = old.iter().any(|o| is(h, o));
+                if !legacy && (!is(h, command) || current(h, command)) {
                     return true;
                 }
                 touched = true;
@@ -390,8 +421,15 @@ pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
                     && let Some(c) = get(o, "command")
                     && let Value::Raw(raw) = c
                 {
-                    let now = format!("{} --hook", decode(raw));
+                    let mut now = decode(raw);
+                    if legacy {
+                        now.push_str(" --hook");
+                    }
+                    if unguarded(&now) {
+                        now.insert_str(0, GUARD);
+                    }
                     *c = Value::Raw(json_string(&now));
+                    written = now;
                     has = true;
                 }
                 true
@@ -408,9 +446,9 @@ pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
             if touched {
                 // Updated in place, or ours was there and only an older one beside it goes.
                 let line = if had {
-                    format!("{event}: {command} (an older one taken out)")
+                    format!("{event}: {written} (an older one taken out)")
                 } else {
-                    format!("{event}: {command}")
+                    format!("{event}: {written}")
                 };
                 added.push(line);
             }
@@ -418,10 +456,10 @@ pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
         }
         let hook = Value::Object(vec![
             (quoted("type"), Value::Raw(quoted("command"))),
-            (quoted("command"), Value::Raw(quoted(command))),
+            (quoted("command"), Value::Raw(json_string(&guarded))),
         ]);
         groups.push(Value::Object(vec![(quoted("hooks"), Value::Array(vec![hook]))]));
-        added.push(format!("{event}: {command}"));
+        added.push(format!("{event}: {guarded}"));
     }
     Ok(added)
 }
@@ -441,9 +479,15 @@ pub fn uninstall(root: &mut Value) -> Result<Vec<String>, String> {
             let Value::Object(fields) = g else { continue };
             let Some(Value::Array(hs)) = get(fields, "hooks") else { continue };
             let before = hs.len();
-            hs.retain(|h| !is(h, command));
+            hs.retain(|h| {
+                let ours = is(h, command);
+                if ours {
+                    // As the file has it: with the guard, by a full path.
+                    removed.push(format!("{event}: {}", command_of(h).unwrap_or_default()));
+                }
+                !ours
+            });
             if hs.len() != before {
-                removed.push(format!("{event}: {command}"));
                 emptied[i] = hs.is_empty();
             }
         }
@@ -669,6 +713,58 @@ mod tests {
             "said: {added:?}"
         );
         assert_eq!(to_text(&v).matches("turn-done").count(), 1, "{}", to_text(&v));
+    }
+
+    #[test]
+    fn a_hook_by_bare_name_gets_the_guard_in_place() {
+        // FR-AG-4: 0.1.21 and 0.1.22 installed `fermactl status …`, which other terminals do
+        // not find. Install puts the guard before it where it is; Uninstall knows both.
+        let earlier = r#"{"hooks": {
+            "UserPromptSubmit": [
+                {"matcher": "m", "hooks": [{"type": "command", "command": "fermactl status working", "timeout": 5}]},
+                {"hooks": [{"type": "command", "command": "say go"}]}
+            ],
+            "Stop": [{"hooks": [{"type": "command", "command": "fermactl status turn-done"}]}],
+            "SessionEnd": [{"hooks": [{"type": "command", "command": "/opt/ferma/bin/fermactl status idle"}]}]
+        }}"#;
+        let mut v = parse(earlier).unwrap();
+        let added = install(&mut v).unwrap();
+        assert_eq!(
+            added,
+            [
+                r#"UserPromptSubmit: [ -z "$FERMA_SOCKET" ] || fermactl status working"#,
+                r#"Notification: [ -z "$FERMA_SOCKET" ] || fermactl status waiting --hook"#,
+                r#"Stop: [ -z "$FERMA_SOCKET" ] || fermactl status turn-done --hook"#,
+            ],
+            "a full path is found everywhere and stays"
+        );
+        let text = to_text(&v);
+        assert_eq!(text.matches("status working").count(), 1, "updated, not doubled: {text}");
+        assert_eq!(text.matches("status turn-done").count(), 1, "{text}");
+        assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || fermactl status working""#), "{text}");
+        assert!(text.contains("\"matcher\": \"m\"") && text.contains("\"timeout\": 5"), "{text}");
+        assert!(text.find("status working").unwrap() < text.find("say go").unwrap(), "in its place: {text}");
+        assert!(text.contains("\"/opt/ferma/bin/fermactl status idle\""), "{text}");
+        let mut again = parse(&text).unwrap();
+        assert!(install(&mut again).unwrap().is_empty(), "a second run changes nothing");
+        // Install of an older Ferma after this one put its bare hook beside ours: it goes.
+        let mut twice = parse(
+            r#"{"hooks": {"SessionEnd": [
+                {"hooks": [{"type": "command", "command": "fermactl status idle"}]},
+                {"hooks": [{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle"}]}
+            ]}}"#,
+        )
+        .unwrap();
+        let added = install(&mut twice).unwrap();
+        let said = r#"SessionEnd: [ -z "$FERMA_SOCKET" ] || fermactl status idle (an older one taken out)"#;
+        assert!(added.iter().any(|a| a == said), "{added:?}");
+        assert_eq!(to_text(&twice).matches("status idle").count(), 1, "{}", to_text(&twice));
+        for before in [earlier, &text] {
+            let mut v = parse(before).unwrap();
+            uninstall(&mut v).unwrap();
+            let left = to_text(&v);
+            assert!(!left.contains("fermactl") && left.contains("say go"), "{left}");
+        }
     }
 
     #[test]

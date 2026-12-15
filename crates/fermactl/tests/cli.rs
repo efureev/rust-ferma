@@ -230,6 +230,65 @@ fn the_stop_hook_hands_the_agents_answer_over() {
     }
 }
 
+/// A hook's command as the agent runs it: `/bin/sh -c`, the event's JSON on stdin.
+fn run_hook(command: &str, env: &[(&str, &std::ffi::OsStr)]) -> Output {
+    use std::io::Write;
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", command]).env_clear().env("PATH", "/usr/bin:/bin").envs(env.iter().copied());
+    if let Some(p) = std::env::var_os("LLVM_PROFILE_FILE") {
+        sh.env("LLVM_PROFILE_FILE", p);
+    }
+    sh.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = sh.spawn().unwrap();
+    // A hook that does nothing may be gone before it reads this.
+    let _ = child.stdin.take().unwrap().write_all(br#"{"message": "needs a look"}"#);
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
+    // FR-AG-3, FR-AG-4: the settings file is the agent's everywhere, and other terminals have
+    // no fermactl in PATH: "command not found" at every prompt there.
+    let ctl = Ctl::new();
+    let file = ctl.dir.join("settings.json");
+    // Three hooks as 0.1.21 installed them; the fourth is added.
+    std::fs::write(
+        &file,
+        r#"{"hooks": {
+            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "fermactl status working"}]}],
+            "Notification": [{"hooks": [{"type": "command", "command": "fermactl status waiting --hook"}]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "fermactl status turn-done"}]}]
+        }}"#,
+    )
+    .unwrap();
+    let path = file.to_string_lossy().into_owned();
+    ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let commands: Vec<String> = text
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("\"command\": \"")?.strip_suffix('"'))
+        .map(|c| c.replace("\\\"", "\""))
+        .collect();
+    assert_eq!(commands.len(), 4, "{text}");
+    for c in &commands {
+        let out = run_hook(c, &[]);
+        assert!(out.status.success(), "{c}: {:?}", out.status);
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{c}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    // In a tab of Ferma the same commands set the status.
+    let id = ctl.ok(&["new", "--", "sleep", "30"]);
+    let bin = Path::new(env!("CARGO_BIN_EXE_fermactl")).parent().unwrap();
+    let tab_path = format!("{}:/usr/bin:/bin", bin.display());
+    let env =
+        [("PATH", tab_path.as_ref()), ("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", id.trim().as_ref())];
+    for (of, shown) in [("working", "working"), ("waiting", "waiting"), ("turn-done", "turn"), ("idle", "idle")] {
+        let c = commands.iter().find(|c| c.contains(of)).unwrap();
+        let out = run_hook(c, &env);
+        assert!(out.status.success() && out.stderr.is_empty(), "{c}: {}", String::from_utf8_lossy(&out.stderr));
+        ctl.until(&["list"], shown, |l| l.contains(shown));
+    }
+}
+
 /// `s` as a JSON string, escaped.
 fn json(s: &str) -> String {
     let mut out = String::from("\"");

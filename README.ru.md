@@ -87,8 +87,8 @@ Ferma → Check for Updates… проверяет сразу. Сборка из 
 сессий приходят от хуков агента. Install Agent Hooks… в палитре (Cmd+/) или `fermactl hooks install` вносит их в
 `~/.claude/settings.json`, сначала показав изменения (свои хуки остаются; `fermactl hooks uninstall` убирает их);
 `fermactl hooks print` печатает фрагмент (UserPromptSubmit, Notification, Stop, SessionEnd). Его команды вызывают
-`fermactl` по имени (Установка, шаг 3). Вне Ferma
-`fermactl status` ничего не делает и завершается с кодом 0.
+`fermactl` по имени (Установка, шаг 3) и только во вкладках Ferma: в других терминалах хуки ничего не делают и
+завершаются с кодом 0.
 
 ```sh
 fermactl new --name review -- claude        # новая вкладка с агентом

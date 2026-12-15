@@ -4911,7 +4911,7 @@ impl App {
         let alert = NSAlert::new(self.mtm);
         alert.setMessageText(&NSString::from_str(&format!("Add Ferma's hooks to {file}?")));
         alert.setInformativeText(&NSString::from_str(&format!(
-            "{}\n\nThe agent then tells Ferma when it works, waits for you and is done. The hooks run fermactl, which Ferma's tabs have; in other terminals they fail quietly. Your own hooks and settings stay as they are.",
+            "{}\n\nThe agent then tells Ferma when it works, waits for you and is done. The hooks run fermactl, which Ferma's tabs have; in other terminals they do nothing. Your own hooks and settings stay as they are.",
             adds.join("\n")
         )));
         alert.addButtonWithTitle(&NSString::from_str("Install"));

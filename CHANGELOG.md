@@ -9,6 +9,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- **Agent hooks are silent in other terminals** (FR-AG-3, FR-AG-4): Claude Code outside Ferma said "fermactl: command not
+  found" at every prompt and every end of a turn. The hooks now call `fermactl` only in Ferma's tabs. Run Install Agent
+  Hooks… (Cmd+/) or `fermactl hooks install` once more: it updates the hooks installed before, in their place.
+
 ## [0.1.22] — 2026-12-15
 
 ### Added
