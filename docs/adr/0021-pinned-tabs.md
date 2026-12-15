@@ -46,21 +46,20 @@ leaves with the last one itself. Speed and looks come first.
 
 ## Numbers
 
-Measured on an Apple M5 Pro, macOS 27.2.1, 2026-12-15. The state file and reading: a draft program over the core and the history (2–40 runs);
-opening, quitting and starting: the release build of `fermad` over its protocol, with other work on the Mac (load average
-10–11).
+Measured on an Apple M5 Pro, macOS 27.2.1, 2026-12-16; the conditions and the spread are in docs/testing.md, 2.1.
 
 | What | Measured | Target |
 |---|---|---|
-| Taking the state in the loop of `fermad` | 0.02–2.7 ms | ≤ 4 ms (NFR-PERF-14) |
-| Opening a tab with 1 GB on disk, 18 million rows | 1.1 ms from the SSD | — |
-| Opening a tab asleep with 20,000 rows, a command of its own | median 0.7–1.0 ms, worst 1.3 | ≤ 30 ms (NFR-PERF-13) |
-| Cmd+Q, 20 changed tabs | 130 ms, worst 144 | ≤ 500 ms (NFR-PERF-16) |
-| Start of `fermad` to the list of tabs: 0 pinned / 20 | 7.9–8.2 / 6.0–6.1 ms | the first frame at most 5 ms later (NFR-PERF-12) |
+| Taking the state in the loop of `fermad` (a draft program, 2026-12-15) | 0.02–2.7 ms | ≤ 4 ms (NFR-PERF-14) |
+| Opening a tab with 1 GB on disk, 18 million rows (the same) | 1.1 ms from the SSD | — |
+| Opening a tab asleep with 20,000 rows, a command of its own | median 1.6–1.7 ms, worst 2.2 | ≤ 30 ms (NFR-PERF-13) |
+| Cmd+Q, 20 changed tabs | 187–193 ms, worst 205 | ≤ 500 ms (NFR-PERF-16) |
+| First frame of the window: 0 pinned / 20 | 127.1 / 129.7 ms | at most 5 ms later (NFR-PERF-12) |
+| 1 GB of output: an ordinary tab / a pinned one | 250 / 251 MB/s, base64 282 / 278 | within 5% (NFR-PERF-15) |
+| A tab asleep in the memory of `fermad` | 0.81 KiB | ≤ 2 KiB (NFR-MEM-10) |
 
-Without pinned tabs the start takes longer because the window gets a new shell at once. Not measured yet: the first frame of
-the window (NFR-PERF-12), the memory of a tab asleep (NFR-MEM-10) and the flood of 1 GB (NFR-PERF-15): one interrupted run
-gave 82 MB/s in a pinned tab against 110 in an ordinary one, and the reason has to be found.
+Quitting takes longer than it could: the segments of every tab are forced to disk before its state (3–4 ms a tab), so that a
+power cut leaves no hole in the history.
 
 ## Limits
 
