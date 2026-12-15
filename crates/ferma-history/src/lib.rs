@@ -1117,10 +1117,8 @@ impl History {
         self.prompts = VecDeque::new();
         self.first = self.end;
         self.trimmed = false;
-        if self.on_disk
-            && let Some(w) = &self.worker
-        {
-            w.remove(self.dirs.dir.to_path_buf());
+        if self.on_disk {
+            self.remove_files();
         }
         self.on_disk = false;
         self.segment += 1;
@@ -1244,9 +1242,9 @@ impl Drop for History {
         // FR-HIS-5: files go with the session; results for it are not needed.
         if let Some(w) = &self.worker {
             w.set_live(self.owner, None);
-            if self.on_disk && !self.kept {
-                w.remove(self.dirs.dir.to_path_buf());
-            }
+        }
+        if self.on_disk && !self.kept {
+            self.remove_files();
         }
     }
 }

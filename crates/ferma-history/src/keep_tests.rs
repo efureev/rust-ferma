@@ -385,3 +385,77 @@ fn unpinned_the_files_go_back_and_with_the_session() {
     }
     assert!(!cache.exists(), "FR-HIS-5");
 }
+
+/// A folder nothing can be written into, with a place in it that therefore cannot be made.
+fn locked_place(name: &str) -> (PathBuf, PathBuf) {
+    let parent = temp_dir(name);
+    std::fs::create_dir_all(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o500)).unwrap();
+    (parent.clone(), parent.join("p"))
+}
+
+#[test]
+fn what_is_erased_goes_from_the_old_folder_too_when_the_move_failed() {
+    // FR-IN-9, FR-HIS-9: Cmd+K after a pin whose folder could not be moved.
+    let cache = temp_dir("cache3");
+    let (parent, pinned) = locked_place("locked");
+    let mut tab = Tab::new(1, &cache);
+    tab.h.budgets.warm = 64 * 1024;
+    tab.feed(0..40_000);
+    tab.idle();
+    tab.h.keep(pinned);
+    tab.idle();
+    assert!(!files(&cache, ".fz").is_empty(), "the move failed: the files are where they were");
+    assert!(matches!(tab.h.warning.take(), Some(Warning::DiskFailed { .. })), "and it is told");
+    expect_lines(&tab.rows()[..100], 0..100);
+    tab.h.clear();
+    tab.idle();
+    assert_eq!(files(&cache, ""), Vec::<String>::new(), "nothing erased is left");
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_dir_all(parent);
+}
+
+#[test]
+fn an_unpinned_history_that_could_not_move_back_goes_with_its_session() {
+    let pinned = temp_dir("stuck").join("p");
+    let (parent, cache) = locked_place("locked2");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(pinned.clone());
+    tab.feed(0..20_000);
+    tab.idle();
+    tab.h.unkeep(cache);
+    tab.idle();
+    assert!(!files(&pinned, ".fz").is_empty(), "the move failed");
+    let w = tab.w.clone();
+    drop(tab);
+    let end = Instant::now() + Duration::from_secs(5);
+    while (!w.idle() || pinned.exists()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!pinned.exists(), "FR-HIS-5: {:?}", files(&pinned, ""));
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = std::fs::remove_dir_all(parent);
+}
+
+#[test]
+fn a_forgotten_history_is_not_brought_back_by_what_was_queued() {
+    // FR-TAB-15: a pinned tab closed while its blocks and its state are on their way to disk.
+    for round in 0..20 {
+        let dir = temp_dir("forget").join("p");
+        let mut tab = Tab::new(round + 1, &temp_dir("unused"));
+        tab.h.keep(dir.clone());
+        for i in 0..40_000 {
+            tab.t.advance(format!("line {i:06}\r\n").as_bytes(), &mut tab.h);
+        }
+        assert!(tab.h.pending_writes() > 0, "the queue is not empty");
+        let _ = tab.w.save(tab.h.ticket(1), &dir, vec![7; 1 << 20]);
+        let Tab { h, w, .. } = tab;
+        h.forget();
+        let end = Instant::now() + Duration::from_secs(10);
+        while !w.idle() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!dir.exists(), "round {round}: {:?}", files(&dir, ""));
+    }
+}

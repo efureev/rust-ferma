@@ -116,7 +116,8 @@ impl Worker {
         std::mem::take(&mut self.lock().saves)
     }
 
-    /// Deletes the folder of a pinned tab that was closed.
+    /// Deletes the folder of a pinned tab that was closed asleep: no history of it is open, so
+    /// nothing is on its way there. An open one goes with `History::forget`.
     pub fn discard(&self, dir: &Path) {
         self.remove(dir.to_path_buf());
     }
@@ -151,6 +152,26 @@ impl History {
                 to: self.dirs.dir.to_path_buf(),
                 index,
             });
+        }
+    }
+
+    /// The tab is closed for good: its files go, and what is still queued for them is dropped.
+    pub fn forget(mut self) {
+        // A new life: the blocks and states queued in the old one are skipped.
+        self.clear();
+        self.kept = false;
+        // The folder may hold a state this history was not told of.
+        self.on_disk = true;
+    }
+
+    /// Deletes the files of this history, in the old folder too: a move that failed left them
+    /// there.
+    pub(crate) fn remove_files(&mut self) {
+        if let Some(w) = &self.worker {
+            w.remove(self.dirs.dir.to_path_buf());
+            if let Some(old) = self.dirs.old.take() {
+                w.remove(old.to_path_buf());
+            }
         }
     }
 
