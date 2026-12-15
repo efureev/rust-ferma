@@ -8,8 +8,11 @@
 //! Reading back is synchronous and goes through a small cache of decoded blocks
 //! that keeps the offset of every row, so reading a row costs O(1).
 
+mod keep;
 pub mod row;
 pub mod search;
+
+pub use keep::{Outcome, SAVED_FORMAT, SCREEN_FILE, SaveDone, Ticket, checksum, read_state, unpack};
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -43,14 +46,16 @@ const BLOCK_HEADER: usize = 4 + 4 + 8 + 4 + 4;
 const RAW_MAX: usize = 64 * 1024 * 1024;
 /// Decoded blocks kept for scrolling (section 6.3).
 const CACHE_BLOCKS: usize = 4;
-/// Cold blocks indexed per session: the index lives in memory (about 64 B each),
-/// so it has its own bound besides the disk budget.
-const MAX_COLD_BLOCKS: usize = 64 * 1024;
+/// Cold blocks indexed per session and gigabyte of its disk budget: the index lives in
+/// memory (32 B each), so it has its own bound besides that budget.
+pub(crate) const MAX_COLD_BLOCKS: usize = 64 * 1024;
 /// State handed to a new fermad (FR-SES-10).
 const STATE_MAGIC: &[u8; 4] = b"FRMY";
 pub const STATE_FORMAT: u8 = 2;
 /// Text shown for rows whose block is lost (NFR-REL-6).
 pub const LOST_ROW: &str = "\x1b[2m[part of the history is unavailable]\x1b[0m";
+/// The first row of a pinned tab's history whose oldest lines were removed (FR-HIS-9).
+pub const TRIMMED_ROW: &str = "\x1b[2m───── older lines removed · history limit ─────\x1b[0m";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budgets {
@@ -103,9 +108,17 @@ enum Job {
         rows: u32,
         raw_len: u32,
         lz4: Arc<Vec<u8>>,
+        /// The block is listed in its segment's index (a pinned tab, FR-HIS-9).
+        index: bool,
     },
     /// Delete a session's files (FR-HIS-5) or one segment.
     Remove(PathBuf),
+    /// A session's folder goes to another place (`History::keep`, `unkeep`).
+    Move { owner: u64, generation: u32, from: PathBuf, to: PathBuf, index: bool },
+    /// The state of a pinned tab (`Worker::save`).
+    Save { ticket: Ticket, dir: PathBuf, state: Vec<u8> },
+    /// A file of fermad's own (`Worker::put`).
+    Put { serial: u64, path: PathBuf, bytes: Vec<u8> },
 }
 
 /// Result of a write, picked up by the owning session.
@@ -133,6 +146,8 @@ pub enum Warning {
 #[derive(Default)]
 struct Shared {
     done: Vec<Written>,
+    /// Ends of `Worker::save` and `Worker::put`.
+    saves: Vec<SaveDone>,
     /// Current generation of every live session. A write of an older generation
     /// (the session was cleared) or of a session that is gone is skipped, so it
     /// cannot bring deleted files back (FR-IN-9, FR-HIS-5).
@@ -204,7 +219,13 @@ impl Worker {
             Ok(()) => {
                 self.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             }
-            Err(TrySendError::Full(Job::Remove(p))) => self.lock().removals.push(p),
+            Err(TrySendError::Full(Job::Remove(p))) => {
+                let mut s = self.lock();
+                // Once is enough (a flood of `clear` in a pinned tab).
+                if !s.removals.contains(&p) {
+                    s.removals.push(p);
+                }
+            }
             Err(TrySendError::Disconnected(Job::Remove(p))) => remove_path(&p),
             Err(_) => unreachable!("a remove job comes back as a remove job"),
         }
@@ -250,6 +271,18 @@ impl Recompress {
     }
 }
 
+/// The segment being written, kept open from block to block, with its index when it has one.
+struct Open {
+    path: PathBuf,
+    file: File,
+    index: Option<File>,
+}
+
+/// ENOSPC and EDQUOT (macOS numbers): the user can free space.
+fn disk_full(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(28 | 69))
+}
+
 /// Counts a job as done when the iteration that took it ends, `continue` included.
 struct JobDone<'a>(&'a std::sync::atomic::AtomicUsize);
 
@@ -265,14 +298,14 @@ fn run_worker(
     wake: Box<dyn Fn() + Send>,
     pending: Arc<std::sync::atomic::AtomicUsize>,
 ) {
-    let mut open: Option<(PathBuf, File)> = None;
+    let mut open: Option<Open> = None;
     let mut work = Recompress::new();
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
     // Deletions queued while the channel was full; they go before any later write.
-    let removals = |open: &mut Option<(PathBuf, File)>| {
+    let removals = |open: &mut Option<Open>| {
         let paths = std::mem::take(&mut lock().removals);
         for p in paths {
-            if open.as_ref().is_some_and(|(o, _)| o.starts_with(&p)) {
+            if open.as_ref().is_some_and(|o| o.path.starts_with(&p)) {
                 *open = None;
             }
             remove_path(&p);
@@ -282,32 +315,31 @@ fn run_worker(
         let _done = JobDone(&pending);
         removals(&mut open);
         match job {
-            Job::Write { owner, generation, dir, segment, first, rows, raw_len, lz4 } => {
+            Job::Write { owner, generation, dir, segment, first, rows, raw_len, lz4, index } => {
                 let current = |s: &Shared| s.live.get(&owner) == Some(&generation);
                 if !current(&lock()) {
                     // The session was cleared or closed after queueing this block.
                     continue;
                 }
-                let path = dir.join(format!("seg{segment:06}.fz"));
-                let result = append_block(&mut open, &mut work, &path, first, rows, raw_len, &lz4);
+                let path = dir.join(keep::segment_name(segment));
+                let result =
+                    append_block(&mut open, &mut work, &path, first, rows, raw_len, &lz4).and_then(|(offset, len)| {
+                        let c = Cold { first, rows, raw_len, segment, offset, len };
+                        if index {
+                            append_index(open.as_mut(), &dir, &c)?;
+                        }
+                        Ok(c)
+                    });
                 // Before the result goes out: the session takes the buffer back for reuse.
                 drop(lz4);
                 if work.z.capacity() > BLOCK_BYTES * 4 {
                     work.z = Vec::new();
                 }
                 let w = match result {
-                    Ok((offset, len)) => Written {
-                        owner,
-                        generation,
-                        entry: Some(Cold { first, rows, raw_len, segment, offset, len }),
-                        first,
-                        rows,
-                        error: None,
-                    },
+                    Ok(entry) => Written { owner, generation, entry: Some(entry), first, rows, error: None },
                     Err(e) => {
-                        // ENOSPC and EDQUOT (macOS numbers): the user can free space.
-                        let full = e.kind() == io::ErrorKind::StorageFull || matches!(e.raw_os_error(), Some(28 | 69));
-                        Written { owner, generation, entry: None, first, rows, error: Some((e.to_string(), full)) }
+                        let error = Some((e.to_string(), disk_full(&e)));
+                        Written { owner, generation, entry: None, first, rows, error }
                     }
                 };
                 {
@@ -322,17 +354,79 @@ fn run_worker(
                 wake();
             }
             Job::Remove(path) => {
-                if open.as_ref().is_some_and(|(p, _)| p.starts_with(&path)) {
+                if open.as_ref().is_some_and(|o| o.path.starts_with(&path)) {
                     open = None;
                 }
                 remove_path(&path);
+            }
+            Job::Move { owner, generation, from, to, index } => {
+                if open.as_ref().is_some_and(|o| o.path.starts_with(&from)) {
+                    open = None;
+                }
+                if lock().live.get(&owner) != Some(&generation) {
+                    // Cleared or closed meanwhile: its files would come back in the new place.
+                    remove_path(&from);
+                    continue;
+                }
+                if let Err(e) = keep::move_dir(&from, &to, index) {
+                    let error = Some((e.to_string(), disk_full(&e)));
+                    lock().done.push(Written { owner, generation, entry: None, first: 0, rows: 0, error });
+                }
+                wake();
+            }
+            Job::Save { ticket, dir, state } => {
+                let current = |s: &Shared| s.live.get(&ticket.owner) == Some(&ticket.generation);
+                let outcome = if current(&lock()) {
+                    // The blocks first: a state never tells of rows the disk does not have.
+                    let synced = match open.as_ref().filter(|o| o.path.starts_with(&dir)) {
+                        Some(o) => o.file.sync_data().and_then(|()| o.index.as_ref().map_or(Ok(()), File::sync_data)),
+                        None => Ok(()),
+                    };
+                    match synced
+                        .and_then(|()| keep::pack(&state))
+                        .and_then(|b| keep::replace_file(&dir.join(SCREEN_FILE), &b))
+                    {
+                        Ok(()) => Outcome::Done,
+                        Err(e) => Outcome::Failed { full: disk_full(&e), error: e.to_string() },
+                    }
+                } else {
+                    Outcome::Skipped
+                };
+                lock().saves.push(SaveDone { owner: ticket.owner, serial: ticket.serial, outcome });
+                // Cleared while it was written: the deletion queued meanwhile takes it away.
+                removals(&mut open);
+                wake();
+            }
+            Job::Put { serial, path, bytes } => {
+                let outcome = match keep::replace_file(&path, &bytes) {
+                    Ok(()) => Outcome::Done,
+                    Err(e) => Outcome::Failed { full: disk_full(&e), error: e.to_string() },
+                };
+                lock().saves.push(SaveDone { owner: 0, serial, outcome });
+                wake();
             }
         }
     }
 }
 
+/// Lists a block in the index of the segment just written.
+fn append_index(open: Option<&mut Open>, dir: &Path, c: &Cold) -> io::Result<()> {
+    let Some(open) = open else { return Ok(()) };
+    if open.index.is_none() {
+        use std::os::unix::fs::OpenOptionsExt;
+        let f = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(O_NOFOLLOW)
+            .open(dir.join(keep::index_name(c.segment)))?;
+        open.index = Some(f);
+    }
+    open.index.as_mut().map_or(Ok(()), |f| f.write_all(&keep::entry(c)))
+}
+
 fn append_block(
-    open: &mut Option<(PathBuf, File)>,
+    open: &mut Option<Open>,
     work: &mut Recompress,
     path: &Path,
     first: u64,
@@ -341,7 +435,7 @@ fn append_block(
     lz4: &[u8],
 ) -> io::Result<(u64, u32)> {
     let z = work.run(lz4, raw_len)?;
-    if open.as_ref().is_none_or(|(p, _)| p != path) {
+    if open.as_ref().is_none_or(|o| o.path != path) {
         if let Some(dir) = path.parent() {
             private_dir(dir)?;
         }
@@ -352,9 +446,9 @@ fn append_block(
         if f.metadata()?.len() == 0 {
             f.write_all(HEADER)?;
         }
-        *open = Some((path.to_path_buf(), f));
+        *open = Some(Open { path: path.to_path_buf(), file: f, index: None });
     }
-    let (_, f) = open.as_mut().unwrap();
+    let f = &mut open.as_mut().unwrap().file;
     let offset = f.seek(SeekFrom::End(0))?;
     let mut head = [0u8; BLOCK_HEADER];
     head[0..4].copy_from_slice(&(z.len() as u32).to_le_bytes());
@@ -383,8 +477,8 @@ fn private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn read_block(dir: &Path, c: &Cold) -> io::Result<Vec<u8>> {
-    let mut f = File::open(dir.join(format!("seg{:06}.fz", c.segment)))?;
+fn read_block(dirs: &keep::Dirs, c: &Cold) -> io::Result<Vec<u8>> {
+    let mut f = dirs.open(c.segment)?;
     f.seek(SeekFrom::Start(c.offset))?;
     let mut head = [0u8; BLOCK_HEADER];
     f.read_exact(&mut head)?;
@@ -461,7 +555,11 @@ pub struct History {
     owner: u64,
     budgets: Budgets,
     /// Shared with the jobs of the history thread.
-    dir: Arc<Path>,
+    dirs: keep::Dirs,
+    /// The tab is pinned (FR-HIS-9): the files outlive the session (`keep`).
+    kept: bool,
+    /// The oldest lines of a kept history were removed for the limit.
+    trimmed: bool,
     worker: Option<Worker>,
     /// Changes on clear and restart: results of older writes are ignored.
     generation: u32,
@@ -511,7 +609,9 @@ impl History {
         History {
             owner,
             budgets,
-            dir: Arc::from(dir),
+            dirs: keep::Dirs { dir: Arc::from(dir), old: None },
+            kept: false,
+            trimmed: false,
             worker,
             generation: 0,
             building: Vec::new(),
@@ -544,7 +644,13 @@ impl History {
     /// not survive the exec) and the block being built. The files stay where they are.
     pub fn hand_over(&mut self) -> Vec<u8> {
         self.collect();
-        let mut blocks: Vec<&Warm> = self.moving.iter().chain(self.warm.iter()).collect();
+        self.encode_state(true)
+    }
+
+    /// `whole`: with the cold index and the blocks on their way to disk.
+    fn encode_state(&self, whole: bool) -> Vec<u8> {
+        let moving = self.moving.iter().filter(|_| whole);
+        let mut blocks: Vec<&Warm> = moving.chain(self.warm.iter()).collect();
         blocks.sort_by_key(|b| b.first);
         let mut out = Vec::new();
         out.extend_from_slice(STATE_MAGIC);
@@ -556,8 +662,9 @@ impl History {
         out.extend_from_slice(&self.segment.to_le_bytes());
         out.extend_from_slice(&self.first_segment.to_le_bytes());
         out.push(u8::from(self.on_disk));
-        out.extend_from_slice(&(self.cold.len() as u32).to_le_bytes());
-        for c in &self.cold {
+        let cold = if whole { self.cold.len() } else { 0 };
+        out.extend_from_slice(&(cold as u32).to_le_bytes());
+        for c in self.cold.iter().take(cold) {
             out.extend_from_slice(&c.first.to_le_bytes());
             out.extend_from_slice(&c.rows.to_le_bytes());
             out.extend_from_slice(&c.raw_len.to_le_bytes());
@@ -591,6 +698,19 @@ impl History {
     /// The history handed over by [`History::hand_over`]; None for a state this
     /// version cannot read (the session then goes on with empty history).
     pub fn take_over(
+        owner: u64,
+        dir: PathBuf,
+        budgets: Budgets,
+        worker: Option<Worker>,
+        state: &[u8],
+    ) -> Option<History> {
+        let mut h = History::decode_state(owner, dir, budgets, worker, state)?;
+        // Over the budget of this version: the oldest blocks go to disk now.
+        h.enforce();
+        Some(h)
+    }
+
+    fn decode_state(
         owner: u64,
         dir: PathBuf,
         budgets: Budgets,
@@ -661,8 +781,6 @@ impl History {
         h.building_first = building_first;
         h.building_offsets = offsets;
         h.building = building;
-        // Over the budget of this version: the oldest blocks go to disk now.
-        h.enforce();
         Some(h)
     }
 
@@ -680,12 +798,17 @@ impl History {
 
     /// The folder of this session's segment files.
     pub fn dir(&self) -> &Path {
-        &self.dir
+        &self.dirs.dir
     }
 
-    /// Rows available here: `first..end` in absolute numbers.
+    /// Rows available here: `first..end` in absolute numbers. A kept history whose oldest
+    /// lines were removed starts with a row that says so.
     pub fn range(&self) -> (u64, u64) {
-        (self.first, self.end)
+        (self.first - u64::from(self.says_trimmed()), self.end)
+    }
+
+    fn says_trimmed(&self) -> bool {
+        self.trimmed && self.first > 0 && self.first < self.end
     }
 
     /// The most prompt rows the index keeps (FR-HIS-8): 8 bytes each, at most 1/64 of the warm
@@ -786,6 +909,15 @@ impl History {
     /// history thread is busy the block stays warm; if the disk stalls for long
     /// (twice the budget), the oldest rows are dropped to keep memory bounded.
     fn enforce(&mut self) {
+        // FR-HIS-9: a pinned tab keeps nothing back; while the disk is behind, the warm budget
+        // is the room its blocks wait in.
+        while self.kept && self.disk_enabled() {
+            let Some(b) = self.warm.pop_front() else { break };
+            self.warm_bytes -= b.size();
+            if !self.spill(b) {
+                break;
+            }
+        }
         while self.warm_bytes > self.budgets.warm && self.warm.len() > 1 {
             let b = self.warm.pop_front().unwrap();
             self.warm_bytes -= b.size();
@@ -845,12 +977,13 @@ impl History {
         let job = Job::Write {
             owner: self.owner,
             generation: self.generation,
-            dir: Arc::clone(&self.dir),
+            dir: Arc::clone(&self.dirs.dir),
             segment: self.segment,
             first: b.first,
             rows: b.rows,
             raw_len: b.raw_len,
             lz4: Arc::clone(&b.lz4),
+            index: self.kept,
         };
         match worker.tx.try_send(job) {
             Ok(()) => {
@@ -915,12 +1048,16 @@ impl History {
             }
         }
         self.trim_cold();
+        if self.kept {
+            // The thread took some: those that waited go now.
+            self.enforce();
+        }
     }
 
     /// Deletes whole segments, oldest first, while over the cold budget (FR-HIS-3)
     /// or the index bound.
     fn trim_cold(&mut self) {
-        while (self.cold_bytes > self.budgets.cold || self.cold.len() > MAX_COLD_BLOCKS) && !self.cold.is_empty() {
+        while (self.cold_bytes > self.budgets.cold || self.cold.len() > self.max_blocks()) && !self.cold.is_empty() {
             self.drop_oldest_segment();
         }
     }
@@ -945,8 +1082,12 @@ impl History {
         self.first_segment = self.first_segment.max(seg + 1);
         self.cache.retain(|c| c.first >= self.first);
         if let Some(w) = &self.worker {
-            w.remove(self.dir.join(format!("seg{seg:06}.fz")));
+            w.remove(self.dirs.dir.join(keep::segment_name(seg)));
+            if self.kept {
+                w.remove(self.dirs.dir.join(keep::index_name(seg)));
+            }
         }
+        self.trimmed |= self.kept;
         freed
     }
 
@@ -975,10 +1116,11 @@ impl History {
         self.cache.clear();
         self.prompts = VecDeque::new();
         self.first = self.end;
+        self.trimmed = false;
         if self.on_disk
             && let Some(w) = &self.worker
         {
-            w.remove(self.dir.to_path_buf());
+            w.remove(self.dirs.dir.to_path_buf());
         }
         self.on_disk = false;
         self.segment += 1;
@@ -1022,7 +1164,7 @@ impl History {
             (b.first, b.rows, lz4_flex::block::decompress(&b.lz4, b.raw_len as usize).ok()?)
         } else {
             let c = *self.cold.iter().find(|c| c.first <= abs && abs < c.first + c.rows as u64)?;
-            (c.first, c.rows, read_block(&self.dir, &c).ok()?)
+            (c.first, c.rows, read_block(&self.dirs, &c).ok()?)
         };
         let offsets = row_offsets(&raw);
         if self.cache.len() >= CACHE_BLOCKS {
@@ -1034,6 +1176,9 @@ impl History {
 
     /// Encoded row `abs` (flags, bytes); a placeholder when it was lost.
     pub fn row(&mut self, abs: u64) -> Option<(u8, Vec<u8>)> {
+        if self.says_trimmed() && abs + 1 == self.first {
+            return Some((0, TRIMMED_ROW.as_bytes().to_vec()));
+        }
         if abs < self.first || abs >= self.end {
             return None;
         }
@@ -1092,11 +1237,15 @@ impl Scrollback for History {
 
 impl Drop for History {
     fn drop(&mut self) {
+        // FR-HIS-9: those of a pinned tab stay, and what is on its way to them still goes.
+        if self.kept && !self.moving.is_empty() {
+            return;
+        }
         // FR-HIS-5: files go with the session; results for it are not needed.
         if let Some(w) = &self.worker {
             w.set_live(self.owner, None);
-            if self.on_disk {
-                w.remove(self.dir.to_path_buf());
+            if self.on_disk && !self.kept {
+                w.remove(self.dirs.dir.to_path_buf());
             }
         }
     }
@@ -1119,5 +1268,7 @@ pub fn remove_stale(root: &Path) {
     }
 }
 
+#[cfg(test)]
+mod keep_tests;
 #[cfg(test)]
 mod tests;

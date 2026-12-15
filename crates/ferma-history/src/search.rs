@@ -9,7 +9,6 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -44,7 +43,7 @@ struct Part {
 
 /// What a search reads, taken on fermad's thread and read on the search's.
 pub struct Source {
-    dir: Arc<Path>,
+    dirs: crate::keep::Dirs,
     parts: Vec<Part>,
 }
 
@@ -130,7 +129,7 @@ impl crate::History {
         // Rows older than the first still kept are gone.
         parts.retain(|p| p.first + p.rows as u64 > self.first);
         parts.sort_by_key(|p| p.first);
-        Source { dir: self.dir.clone(), parts }
+        Source { dirs: self.dirs.clone(), parts }
     }
 }
 
@@ -185,7 +184,7 @@ impl Source {
                         Err(_) => &[],
                     }
                 }
-                Data::Cold(c) => match read_cold(&self.dir, c, &mut open, &mut z, &mut buf, dec.as_mut()) {
+                Data::Cold(c) => match read_cold(&self.dirs, c, &mut open, &mut z, &mut buf, dec.as_mut()) {
                     Ok(()) => &buf,
                     Err(_) => &[],
                 },
@@ -249,7 +248,7 @@ impl Source {
                         Err(_) => &[],
                     }
                 }
-                Data::Cold(c) => match read_cold(&self.dir, c, &mut open, &mut z, &mut buf, dec.as_mut()) {
+                Data::Cold(c) => match read_cold(&self.dirs, c, &mut open, &mut z, &mut buf, dec.as_mut()) {
                     Ok(()) => &buf,
                     Err(_) => &[],
                 },
@@ -322,7 +321,7 @@ fn emit(w: &mut Work, out: &mut dyn FnMut(&[Hit], u64)) {
 
 /// Reads and decompresses a cold block into `raw`, keeping its segment open for the next.
 fn read_cold(
-    dir: &Path,
+    dirs: &crate::keep::Dirs,
     c: &Cold,
     open: &mut Option<(u32, File)>,
     z: &mut Vec<u8>,
@@ -330,7 +329,7 @@ fn read_cold(
     dec: Option<&mut zstd::bulk::Decompressor<'static>>,
 ) -> io::Result<()> {
     if open.as_ref().is_none_or(|(s, _)| *s != c.segment) {
-        *open = Some((c.segment, File::open(dir.join(format!("seg{:06}.fz", c.segment)))?));
+        *open = Some((c.segment, dirs.open(c.segment)?));
     }
     let (_, f) = open.as_mut().unwrap();
     f.seek(SeekFrom::Start(c.offset))?;

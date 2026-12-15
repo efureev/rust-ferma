@@ -1,0 +1,387 @@
+//! FR-HIS-9: the history of a pinned tab, kept on disk between runs.
+
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
+
+use ferma_core::{Config, Terminal};
+
+use super::*;
+
+fn temp_dir(name: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("ferma-keep-{}-{name}-{n}", std::process::id()))
+}
+
+/// A session: a terminal with ten rows of hot history over a history.
+struct Tab {
+    t: Terminal,
+    h: History,
+    w: Worker,
+    owner: u64,
+}
+
+fn budgets() -> Budgets {
+    Budgets { warm: 1 << 20, cold: 1 << 30, disk: true }
+}
+
+fn config() -> Config {
+    Config { max_history: 10, ..Config::default() }
+}
+
+impl Tab {
+    fn new(owner: u64, dir: &Path) -> Tab {
+        let w = Worker::start(Box::new(|| {}));
+        let h = History::new(owner, dir.to_path_buf(), budgets(), Some(w.clone()));
+        Tab { t: Terminal::new(40, 4, config()), h, w, owner }
+    }
+
+    fn feed(&mut self, lines: std::ops::Range<usize>) {
+        for i in lines {
+            self.t.advance(format!("line {i:06}\r\n").as_bytes(), &mut self.h);
+            self.t.drain_events().for_each(drop);
+            if i % 2000 == 0 {
+                self.h.collect();
+            }
+        }
+    }
+
+    fn idle(&mut self) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !self.w.idle() || self.h.pending_writes() > 0 {
+            assert!(Instant::now() < end, "the history thread did not finish");
+            std::thread::sleep(Duration::from_millis(2));
+            self.h.collect();
+        }
+    }
+
+    /// The state as fermad saves it: the screen and what the files do not hold.
+    fn state(&mut self) -> (Vec<u8>, Vec<u8>) {
+        (self.t.snapshot(), self.h.save_state())
+    }
+
+    /// What a new run makes of `state` and the files in `dir`.
+    fn load(owner: u64, dir: &Path, state: &(Vec<u8>, Vec<u8>), budgets: Budgets) -> Tab {
+        let w = Worker::start(Box::new(|| {}));
+        let mut h = History::open(owner, dir.to_path_buf(), budgets, Some(w.clone()), &state.1).expect("a history");
+        let t = Terminal::restore(config(), &state.0, &mut h).expect("a screen");
+        Tab { t, h, w, owner }
+    }
+
+    /// Every row the history and the hot rows hold, oldest first.
+    fn rows(&mut self) -> Vec<String> {
+        let (first, end) = self.h.range();
+        let mut out: Vec<String> =
+            (first..end).map(|a| self.h.row(a).map(|(_, b)| row::row_text(&b)).unwrap_or_default()).collect();
+        for i in 0..self.t.history_len() {
+            let mut s = String::new();
+            ferma_core::cells_to_text(self.t.history_row(i), self.t.graphemes(), &mut s);
+            out.push(s.trim_end().to_string());
+        }
+        out
+    }
+}
+
+fn expect_lines(rows: &[String], lines: std::ops::Range<usize>) {
+    let want: Vec<String> = lines.map(|i| format!("line {i:06}")).collect();
+    let at = rows.iter().zip(&want).position(|(a, b)| a != b);
+    assert_eq!(at, None, "the first difference: {:?}", at.map(|i| (&rows[i], &want[i])));
+    assert!(rows.len() <= want.len(), "{} rows of {}", rows.len(), want.len());
+}
+
+fn files(dir: &Path, ext: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    v.retain(|n| n.ends_with(ext));
+    v.sort();
+    v
+}
+
+#[test]
+fn a_kept_history_moves_its_files_and_goes_to_disk_at_once() {
+    let (cache, pinned) = (temp_dir("cache"), temp_dir("pinned").join("p1"));
+    let mut tab = Tab::new(1, &cache);
+    tab.h.budgets.warm = 64 * 1024;
+    tab.feed(0..40_000);
+    tab.idle();
+    assert!(!files(&cache, ".fz").is_empty(), "some of it went to disk the ordinary way");
+    let before = tab.rows();
+    tab.h.keep(pinned.clone());
+    // Read back while the move may still be on its way.
+    assert_eq!(tab.rows(), before);
+    tab.idle();
+    assert!(!cache.exists(), "the folder moved");
+    assert_eq!(files(&pinned, ".fz").len(), files(&pinned, ".ix").len());
+    assert_eq!(tab.h.warm_only_bytes(), 0, "no block waits in memory");
+    tab.feed(40_000..80_000);
+    tab.idle();
+    assert_eq!(tab.h.warm_only_bytes(), 0);
+    expect_lines(&tab.rows(), 0..80_000);
+    // FR-HIS-9: closing the program leaves the files.
+    drop(tab);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!files(&pinned, ".fz").is_empty(), "the files stay when the session goes");
+    let mode = std::fs::metadata(&pinned).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700, "NFR-SEC-2");
+    for f in files(&pinned, "") {
+        assert_eq!(std::fs::metadata(pinned.join(&f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
+    }
+    std::fs::remove_dir_all(&pinned).unwrap();
+}
+
+#[test]
+fn a_saved_history_comes_back_whole() {
+    let dir = temp_dir("whole").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..30_000);
+    let state = tab.state();
+    tab.idle();
+    let before = tab.rows();
+    drop(tab);
+    let mut back = Tab::load(2, &dir, &state, budgets());
+    assert_eq!(back.rows(), before);
+    expect_lines(&back.rows(), 0..30_000);
+    // It goes on: the next rows follow, in a new life and the one after it.
+    back.feed(30_000..60_000);
+    let state = back.state();
+    back.idle();
+    drop(back);
+    let mut again = Tab::load(3, &dir, &state, budgets());
+    expect_lines(&again.rows(), 0..60_000);
+    assert!(again.owner == 3 && again.rows().len() > 59_000);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn blocks_written_after_the_saved_state_are_cut_off() {
+    // NFR-REL-8, kill -9 between a block and the next save: no row twice, none out of order.
+    let dir = temp_dir("stale").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    let state = tab.state();
+    let at_save = tab.rows();
+    tab.feed(20_000..50_000);
+    tab.idle();
+    drop(tab);
+    let mut back = Tab::load(2, &dir, &state, budgets());
+    assert_eq!(back.rows(), at_save);
+    // Other output in the new life, then one more run.
+    for i in 20_000..45_000 {
+        back.t.advance(format!("other {i:06}\r\n").as_bytes(), &mut back.h);
+    }
+    let state = back.state();
+    back.idle();
+    let before = back.rows();
+    drop(back);
+    let mut again = Tab::load(3, &dir, &state, budgets());
+    assert_eq!(again.rows(), before);
+    assert!(!again.rows().iter().any(|r| r.contains("unavailable")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn looking_at_a_saved_history_writes_nothing() {
+    // FR-SES-12: opened, looked at, closed: the files are as before.
+    let dir = temp_dir("look").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    tab.idle();
+    let state = tab.state();
+    tab.idle();
+    drop(tab);
+    let stamp = |d: &Path| -> Vec<(String, u64, std::time::SystemTime)> {
+        files(d, "")
+            .into_iter()
+            .map(|f| {
+                let m = std::fs::metadata(d.join(&f)).unwrap();
+                (f, m.len(), m.modified().unwrap())
+            })
+            .collect()
+    };
+    let before = stamp(&dir);
+    let mut back = Tab::load(2, &dir, &state, budgets());
+    assert!(back.rows().len() > 19_000);
+    drop(back);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(stamp(&dir), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_lost_or_damaged_index_is_made_again_from_the_blocks() {
+    for damage in ["gone", "cut", "noise"] {
+        let dir = temp_dir(damage).join("p");
+        let mut tab = Tab::new(1, &temp_dir("unused"));
+        tab.h.keep(dir.clone());
+        tab.feed(0..20_000);
+        tab.idle();
+        let state = tab.state();
+        tab.idle();
+        drop(tab);
+        let ix = dir.join(&files(&dir, ".ix")[0]);
+        match damage {
+            "gone" => std::fs::remove_file(&ix).unwrap(),
+            "cut" => std::fs::File::options().write(true).open(&ix).unwrap().set_len(45).unwrap(),
+            _ => std::fs::write(&ix, vec![0xA5; 320]).unwrap(),
+        }
+        let mut back = Tab::load(2, &dir, &state, budgets());
+        expect_lines(&back.rows(), 0..20_000);
+        assert!(back.rows().len() > 19_000, "{damage}: {}", back.rows().len());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_damaged_state_is_no_history() {
+    let dir = temp_dir("badstate");
+    for bad in [&b""[..], b"FRMY", b"nonsense of some length that is no state at all"] {
+        assert!(History::open(1, dir.clone(), budgets(), None, bad).is_none());
+    }
+}
+
+#[test]
+fn over_its_limit_a_kept_history_says_that_older_lines_are_gone() {
+    let dir = temp_dir("limit").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.set_cold_budget(1 << 20);
+    tab.h.keep(dir.clone());
+    assert_eq!(tab.h.fullness(), 0.0);
+    // Text that does not compress, so that the limit is near soon.
+    let mut x = 0x9E37_79B9_7F4A_7C15u64;
+    let mut seen_near = false;
+    for _ in 0..60_000 {
+        let mut s = String::new();
+        for _ in 0..4 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            s.push_str(&format!("{x:08x}").chars().take(9).collect::<String>());
+        }
+        tab.t.advance(format!("{s}\r\n").as_bytes(), &mut tab.h);
+        tab.h.collect();
+        seen_near |= tab.h.fullness() >= 0.9 && !tab.h.trimmed();
+    }
+    tab.idle();
+    assert!(seen_near, "the limit is told of before it is reached");
+    assert!(tab.h.trimmed() && tab.h.cold_bytes() <= 1 << 20, "{}", tab.h.cold_bytes());
+    let (first, _) = tab.h.range();
+    let (_, top) = tab.h.row(first).unwrap();
+    assert!(row::row_text(&top).contains("older lines removed"), "{}", row::row_text(&top));
+    assert!(!row::row_text(&tab.h.row(first + 1).unwrap().1).contains("removed"), "one line only");
+    assert_eq!(files(&dir, ".fz").len(), files(&dir, ".ix").len(), "a segment goes with its index");
+    // Across a run too, and gone with the history.
+    let state = tab.state();
+    tab.idle();
+    drop(tab);
+    let mut back = Tab::load(2, &dir, &state, Budgets { cold: 1 << 20, ..budgets() });
+    back.h.set_trimmed(true);
+    let (first, _) = back.h.range();
+    assert!(row::row_text(&back.h.row(first).unwrap().1).contains("older lines removed"));
+    back.h.clear();
+    assert!(!back.h.trimmed());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_higher_limit_lifts_the_bound_on_blocks_too() {
+    // FR-HIS-9: logs reach the number of blocks before the size; a setting that lifts only
+    // the size would not help them.
+    let mut h = History::new(1, temp_dir("bound"), budgets(), None);
+    let one = h.max_blocks();
+    h.set_cold_budget(4 << 30);
+    assert_eq!(h.max_blocks(), one * 4);
+    h.set_cold_budget(1 << 20);
+    assert_eq!(h.max_blocks(), one, "never less than for one gigabyte");
+}
+
+#[test]
+fn clearing_takes_the_files_and_the_saved_state_away() {
+    // FR-IN-9, FR-HIS-9: Cmd+K and `clear`, on disk at once.
+    let dir = temp_dir("clear").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    assert!(tab.w.save(tab.h.ticket(7), &dir, b"the state".to_vec()));
+    tab.h.saved();
+    tab.idle();
+    assert_eq!(std::fs::read(dir.join(SCREEN_FILE)).map(|b| !b.is_empty()).ok(), Some(true));
+    tab.h.clear();
+    tab.idle();
+    assert!(!dir.exists(), "nothing of it is left: {:?}", files(&dir, ""));
+    // A state saved before the clear and written after it would bring the erased back.
+    let stale = tab.h.ticket(8);
+    tab.feed(20_000..21_000);
+    assert!(tab.w.save(stale, &dir, b"old".to_vec()));
+    tab.h.clear();
+    tab.idle();
+    let done = tab.w.results();
+    assert!(!dir.join(SCREEN_FILE).exists() || done.iter().any(|d| d.serial == 8), "{done:?}");
+    tab.idle();
+    assert!(!dir.join(SCREEN_FILE).exists());
+}
+
+#[test]
+fn a_state_is_saved_whole_or_not_at_all() {
+    let dir = temp_dir("save").join("p");
+    let w = Worker::start(Box::new(|| {}));
+    let h = History::new(5, dir.clone(), budgets(), Some(w.clone()));
+    let wait = |w: &Worker| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !w.idle() {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        w.results()
+    };
+    let body = b"state ".repeat(1000);
+    assert!(w.save(h.ticket(1), &dir, body.clone()));
+    let r = wait(&w);
+    assert_eq!((r[0].owner, r[0].serial, r[0].outcome.clone()), (5, 1, Outcome::Done), "{r:?}");
+    let on_disk = std::fs::read(dir.join(SCREEN_FILE)).unwrap();
+    assert!(on_disk.len() < body.len() / 2, "compressed: {}", on_disk.len());
+    assert_eq!(read_state(&dir).unwrap(), body);
+    assert_eq!(files(&dir, "").len(), 1, "no temporary file is left");
+    // The folder cannot be written: the old state stays, and the failure is told.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(w.save(h.ticket(2), &dir, b"new".to_vec()));
+    let r = wait(&w);
+    assert!(matches!(&r[0].outcome, Outcome::Failed { full: false, error } if !error.is_empty()), "{r:?}");
+    assert_eq!(read_state(&dir).unwrap(), body);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    // Damaged: no state, not garbage.
+    let mut bad = on_disk.clone();
+    let mid = bad.len() / 2;
+    bad[mid] ^= 0x40;
+    std::fs::write(dir.join(SCREEN_FILE), &bad).unwrap();
+    assert!(read_state(&dir).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn unpinned_the_files_go_back_and_with_the_session() {
+    let (cache, pinned) = (temp_dir("back"), temp_dir("pinned2").join("p1"));
+    let mut tab = Tab::new(1, &cache);
+    tab.h.keep(pinned.clone());
+    tab.feed(0..20_000);
+    assert!(tab.w.save(tab.h.ticket(1), &pinned, b"state".to_vec()));
+    tab.h.saved();
+    tab.idle();
+    let before = tab.rows();
+    tab.h.unkeep(cache.clone());
+    assert_eq!(tab.rows(), before);
+    tab.idle();
+    assert!(!pinned.exists());
+    assert_eq!(files(&cache, ".ix").len() + files(&cache, SCREEN_FILE).len(), 0, "only the blocks");
+    assert_eq!(tab.rows(), before);
+    let w = tab.w.clone();
+    drop(tab);
+    let end = Instant::now() + Duration::from_secs(5);
+    while (!w.idle() || cache.exists()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(!cache.exists(), "FR-HIS-5");
+}
