@@ -99,9 +99,12 @@ impl Daemon {
         while !self.worker.idle() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
+        // Only what is done: a block given to the thread now would be written by it and, waiting
+        // in the state as well, by the new fermad once more.
         for s in self.sessions.iter_mut().flatten() {
-            s.history.collect();
+            s.history.take_results();
         }
+        self.take_saves(Instant::now());
         #[allow(unused_mut)]
         let mut state = self.encode_state();
         // Debug builds only: tests reach the paths that a real hand-over meets rarely.
@@ -117,6 +120,10 @@ impl Daemon {
                 let n = self.sessions.iter().flatten().count();
                 state.drain(5..5 + 4 + n * 12);
                 state[4] = 1;
+            }
+            if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT3").is_some() {
+                // What fermad 0.1.23 wrote: nothing is known there of pinned tabs.
+                state[4] = 3;
             }
             if let Some(ms) = std::env::var("FERMA_TEST_HANDOVER_DELAY").ok().and_then(|v| v.parse().ok()) {
                 std::thread::sleep(Duration::from_millis(ms));
@@ -279,13 +286,15 @@ impl Daemon {
             }
         }
         let mut taken = Vec::new();
+        let mut pins_told = false;
         if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
             } else if format >= 3 {
                 // Only after whole records: past a cut one the bytes are not where they belong.
                 let whole = self.decode_argv(&mut r).is_some();
-                if format >= 4 && !(whole && self.decode_pins(&mut r).is_some()) {
+                pins_told = format >= 4 && whole && self.decode_pins(&mut r).is_some();
+                if format >= 4 && !pins_told {
                     log!("the hand-over state of the pinned tabs is cut short");
                 }
             }
@@ -306,6 +315,10 @@ impl Daemon {
             let w = if self.windows.is_empty() { self.add_window() } else { 0 };
             self.windows[w].tabs.extend(orphans);
         }
+        if !pins_told {
+            self.pins_from_disk();
+        }
+        self.pins.hold_until = Some(Instant::now() + Duration::from_secs(10));
         // Programs that ended during the hand-over: their SIGCHLD went to the old process.
         self.reap();
         self.window_state_dirty = true;

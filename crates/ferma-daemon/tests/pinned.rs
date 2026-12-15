@@ -228,7 +228,14 @@ enum Got {
 
 impl Window {
     fn open(h: &Home) -> Window {
-        let mut w = Window {
+        let mut w = Window::blank(h);
+        w.attach(0);
+        w
+    }
+
+    /// Connected, and no window yet.
+    fn blank(h: &Home) -> Window {
+        Window {
             c: h.conn(ClientKind::Window),
             m: Mirror::default(),
             id: 0,
@@ -238,9 +245,7 @@ impl Window {
             notices: Vec::new(),
             others: Vec::new(),
             own: Frame::default(),
-        };
-        w.attach(0);
-        w
+        }
     }
 
     fn attach(&mut self, window: u32) {
@@ -1293,4 +1298,456 @@ fn the_folder_of_pinned_tabs_is_private_and_out_of_backups_whoever_made_it() {
     spoil();
     h.start();
     right("after a start");
+}
+
+// ---- found by the review ----
+
+impl Home {
+    fn root(&self) -> PathBuf {
+        self.list_file().parent().unwrap().to_path_buf()
+    }
+}
+
+#[test]
+fn an_update_from_a_ferma_that_knows_no_pins_keeps_the_saved_tabs() {
+    // Section 8 of the design: back to an older version and forward again. The older fermad
+    // hands its sessions over in format 3; the tabs saved before it are still on disk.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.type_in("echo from before the downgrade\r");
+    w.shows("\nfrom before the downgrade");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    let root = h.root();
+    let aside = h.dir.join("aside");
+    std::fs::rename(&root, &aside).unwrap();
+    h.env.push(("FERMA_TEST_HANDOVER_FORMAT3".into(), "1".into()));
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    let live = new_session(&mut c, &["sleep", "100"]);
+    std::fs::rename(&aside, &root).unwrap();
+    ferma_client::upgrade(&h.socket(), Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = h.conn(ClientKind::Ctl);
+    let tabs = list(&mut c);
+    assert!(tabs.iter().any(|t| t.id == live && !t.pinned), "{tabs:?}");
+    let back: Vec<&Row> = tabs.iter().filter(|t| t.pinned).collect();
+    assert_eq!(back.len(), 1, "{tabs:?}");
+    // In a window that is there, so that it is seen without a restart of the app.
+    let mut w = Window::open(&h);
+    assert!(w.ids().contains(&live) && w.tabs[0].pinned, "{:?}", w.tabs);
+    w.send(&Msg::WindowFrame { frame: Frame { x: 1, y: 2, w: 300, h: 200 } });
+    w.show(back[0].id);
+    w.shows("from before the downgrade");
+    w.send(&Msg::End { all: true, how: EndHow::Force });
+    while !matches!(w.next(), Got::Ended { .. }) {}
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("from before the downgrade");
+}
+
+#[test]
+fn text_that_looks_like_the_hint_is_not_taken_away() {
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.type_in("echo first; echo Press Enter to continue; echo below it\r");
+    w.shows("\nbelow it");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had a shell", |w| w.tabs[0].pid > 0);
+    w.prompt();
+    let text = w.text();
+    assert!(text.contains("\nPress Enter to continue\nbelow it") && text.contains("new shell"), "{text}");
+}
+
+/// The wakeups of fermad so far.
+fn wakeups(c: &mut Conn) -> u64 {
+    c.send(&Msg::Stats).unwrap();
+    loop {
+        if let Msg::Counters(l) = c.recv().unwrap() {
+            return l.counters().map(|x| x.unwrap()).find(|x| x.0 == "daemon.wakeups").unwrap().1;
+        }
+    }
+}
+
+#[test]
+fn an_exit_that_could_not_be_saved_is_tried_again_and_asked_about() {
+    // FR-HIS-9, 5.4: the shell left, the disk took nothing; no busy loop, no silent loss.
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    wait_for("a saved state", || h.folders().len() == 1 && h.folders()[0].join("screen.state").exists());
+    let folder = h.folders()[0].clone();
+    std::thread::sleep(Duration::from_millis(400));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    w.type_in("echo the last words; exit\r");
+    w.shows("Enter");
+    w.until("heard of it", |w| w.notices.iter().any(|n| n.1 == Notice::HistoryDiskFailed));
+    let mut c = h.conn(ClientKind::Ctl);
+    let before = wakeups(&mut c);
+    std::thread::sleep(Duration::from_secs(1));
+    let woke = wakeups(&mut c) - before;
+    assert!(woke < 200, "{woke} wakeups in a second: a busy loop");
+    // Another tab in front: the one that is not on disk stays in memory.
+    let other = w.tab();
+    std::thread::sleep(Duration::from_millis(200));
+    w.show(id);
+    w.shows("the last words");
+    w.show(other);
+    w.send(&Msg::End { all: true, how: EndHow::Force });
+    loop {
+        match w.next() {
+            Got::ConfirmUnsaved { tabs, .. } => {
+                assert_eq!(tabs, 1);
+                break;
+            }
+            Got::Ended { .. } => panic!("ended without a word"),
+            _ => {}
+        }
+    }
+    // Room again: the next try saves it.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("the last words");
+}
+
+#[test]
+fn a_tab_the_list_does_not_name_comes_back() {
+    // The disk took the tab's own files and not the list, or fermad was killed between the two.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let first = w.active;
+    w.pin(first, true).unwrap();
+    wait_for("the list", || h.list_exists());
+    std::thread::sleep(Duration::from_millis(200));
+    let old = std::fs::read(h.list_file()).unwrap();
+    let second = w.tab();
+    w.pin(second, true).unwrap();
+    w.type_in("echo not in the list\r");
+    w.shows("\nnot in the list");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    std::fs::write(h.list_file(), old).unwrap();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had both", |w| w.tabs.len() == 2 && w.tabs.iter().all(|t| t.pinned));
+    let ids = w.ids();
+    w.show(ids[1]);
+    w.shows("not in the list");
+    // One that was closed does not: its folder went first.
+    w.send(&Msg::TabClose { session: ids[1], force: true });
+    w.until("closed it", |w| w.tabs.len() == 1);
+    wait_for("its folder to go", || h.folders().len() == 1);
+    let gone = h.folders();
+    h.kill9();
+    drop(w);
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    assert_eq!(list(&mut c).len(), 1, "{gone:?}");
+}
+
+#[test]
+fn a_window_finds_its_pinned_tabs_again_after_fermad_was_killed() {
+    // The app stays open: each window asks for the number it had.
+    let mut h = Home::new("");
+    let a = Window::open(&h);
+    let mut b = Window::open(&h);
+    b.prompt();
+    b.pin(b.active, true).unwrap();
+    b.type_in("echo in the second window\r");
+    b.shows("\nin the second window");
+    std::thread::sleep(Duration::from_millis(1500));
+    let (first, second) = (a.id, b.id);
+    assert_ne!(first, second);
+    h.kill9();
+    drop((a, b));
+    h.start();
+    let mut b = Window::blank(&h);
+    b.attach(second);
+    b.shows("in the second window");
+    assert!(b.id == second && b.tabs[0].pinned);
+    let mut a = Window::blank(&h);
+    a.attach(first);
+    assert!(a.tabs.iter().all(|t| !t.pinned) && a.id != second, "{:?}", a.tabs);
+}
+
+#[test]
+fn a_panic_costs_the_screen_and_not_the_history() {
+    // ADR-0007 with FR-HIS-9.
+    let mut h = Home::new("");
+    h.shut_down();
+    h.env.push(("FERMA_TEST_PANIC".into(), "BOOM-NOW".into()));
+    h.start();
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.type_in(&format!("{}\r", COUNT.replace("4000", "9000")));
+    w.shows("all done");
+    w.type_in("printf 'BOOM-%s\\n' NOW\r");
+    w.shows("internal error");
+    assert!(w.rows(0, 30).contains("row 3 of the output"), "{}", w.rows(0, 30));
+    w.type_in("echo goes on\r");
+    w.shows("\ngoes on");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("new shell");
+    assert!(w.rows(0, 30).contains("row 3 of the output"));
+}
+
+#[test]
+fn turning_the_disk_off_stops_the_saving_and_loses_nothing() {
+    // FR-HIS-4 with FR-TAB-15: from then on nothing more is written; what was saved stays.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in("echo public words\r");
+    w.shows("\npublic words");
+    std::thread::sleep(Duration::from_millis(600));
+    let folder = h.folders()[0].clone();
+    std::fs::write(h.dir.join("config.toml"), "[history]\ndisk = false\n").unwrap();
+    w.send(&Msg::ReloadSettings);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = stamps(&folder);
+    w.type_in(&format!("echo private words; {}\r", COUNT.replace("4000", "9000")));
+    w.shows("all done");
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(stamps(&folder), before, "nothing more goes to disk");
+    // Ended and left, it stays in memory while Ferma runs.
+    w.type_in("echo still here; exit\r");
+    w.shows("Enter");
+    w.tab();
+    std::thread::sleep(Duration::from_millis(300));
+    w.show(id);
+    assert!(w.shows("still here").contains("Enter"));
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("public words");
+    assert!(!w.rows(0, 9000).contains("private words"));
+}
+
+#[test]
+fn after_exit_the_next_shell_starts_where_the_last_one_was() {
+    // A shell that names no folder (OSC 7): only its process knew.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in("cd /private/var/tmp\r");
+    w.until("told the folder", |w| w.tabs[0].cwd == "/private/var/tmp");
+    w.type_in("exit\r");
+    w.shows("Enter");
+    w.tab();
+    wait_for("it to sleep on disk", || list(&mut h.conn(ClientKind::Ctl)).iter().any(|t| t.id == id && t.asleep));
+    std::thread::sleep(Duration::from_millis(300));
+    w.show(id);
+    w.until("had a shell", |w| w.tabs[0].pid > 0);
+    w.prompt();
+    w.type_in("echo at $PWD\r");
+    w.shows("\nat /private/var/tmp");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    assert_eq!(list(&mut h.conn(ClientKind::Ctl))[0].cwd, "/private/var/tmp");
+}
+
+#[test]
+fn try_again_tells_when_it_fails_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    wait_for("a saved state", || h.folders().len() == 1 && h.folders()[0].join("screen.state").exists());
+    let folder = h.folders()[0].clone();
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    w.type_in("echo one\r");
+    let told = |w: &Window| w.notices.iter().filter(|n| n.1 == Notice::HistoryDiskFailed).count();
+    w.until("heard of it", |w| told(w) == 1);
+    w.send(&Msg::RetryDisk);
+    w.until("heard of it again", |w| told(w) == 2);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn what_is_printed_while_ferma_quits_is_kept() {
+    // Between the save and the end of the program: the rows up to its end are there.
+    let mut h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "i=0; while :; do echo tick $i; i=$((i+1)); sleep 0.002; done"]);
+    pin(&mut c, id, true).unwrap();
+    let mut w = Window::open(&h);
+    w.shows("tick 50");
+    let last = |t: &str| t.lines().filter_map(|l| l.strip_prefix("tick ")?.trim().parse::<u32>().ok()).max();
+    w.quit();
+    let seen = last(&w.text()).unwrap();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    let text = w.shows("Enter");
+    assert!(last(&text).unwrap() >= seen, "{seen} was on the screen: {text}");
+}
+
+#[test]
+fn an_update_keeps_what_enter_does() {
+    // FR-SES-10: a tab whose shell left does not start one by itself after an update.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.type_in("echo bye; exit\r");
+    w.shows("Enter");
+    // The window is open during an update and connects again after it.
+    ferma_client::upgrade(&h.socket(), Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let id = w.id;
+    let mut w = Window::blank(&h);
+    w.attach(id);
+    let text = w.shows("Enter");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(w.tabs[0].pid == 0 && text.matches("Enter").count() == 1, "{text}");
+    w.type_in("\r");
+    w.until("had a shell", |w| w.tabs[0].pid > 0);
+    w.prompt();
+    assert!(!w.text().contains("Enter"), "{}", w.text());
+}
+
+#[test]
+fn a_tab_asleep_restarted_from_its_menu_shows_where_the_new_run_begins() {
+    let mut h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let a = new_session(&mut c, &["sh", "-c", "echo serving; sleep 100"]);
+    let b = new_session(&mut c, &["sh", "-c", "echo other; sleep 100"]);
+    pin(&mut c, a, true).unwrap();
+    pin(&mut c, b, true).unwrap();
+    let mut w = Window::open(&h);
+    w.until("had both", |w| w.tabs.len() == 2);
+    w.show(a);
+    w.shows("serving");
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("had both", |w| w.tabs.len() == 2);
+    let back = *w.ids().iter().find(|&&id| id != w.active).unwrap();
+    w.send(&Msg::TabRestart { session: back, cols: 60, rows: 10 });
+    w.until("ran in the back", |w| w.tabs.iter().any(|t| t.id == back && t.pid > 0));
+    assert_ne!(w.active, back);
+    w.show(back);
+    let text = w.text();
+    assert!(text.contains("saved ") && !text.contains("Enter"), "{text}");
+}
+
+#[test]
+fn the_last_tab_closed_asleep_quits_ferma() {
+    // FR-WIN-3: no tab is left in any window, whether a program ran in the last one or not.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    let id = list(&mut c)[0].id;
+    let mut w = Window::blank(&h);
+    // A window without the tab: it is only an entry in fermad.
+    w.send(&Msg::List);
+    while !matches!(w.next(), Got::Other) {}
+    w.send(&Msg::TabClose { session: id, force: true });
+    while !matches!(w.next(), Got::NoSessions) {}
+    wait_for("the folder to go", || h.folders().is_empty());
+}
+
+#[test]
+fn two_windows_closed_at_once_both_hear_the_end() {
+    // Close All: each window asks while the other one's tabs are still being saved.
+    let h = Home::new("");
+    let (mut a, mut b) = (Window::open(&h), Window::open(&h));
+    for (w, word) in [(&mut a, "one"), (&mut b, "two")] {
+        w.prompt();
+        w.pin(w.active, true).unwrap();
+        w.type_in(&format!("echo window {word}\r"));
+        w.shows(&format!("\nwindow {word}"));
+    }
+    let mut c = h.conn(ClientKind::Ctl);
+    new_session(&mut c, &["sleep", "100"]);
+    a.send(&Msg::End { all: true, how: EndHow::Force });
+    b.send(&Msg::End { all: true, how: EndHow::Force });
+    while !matches!(a.next(), Got::Ended { .. }) {}
+    while !matches!(b.next(), Got::Ended { .. }) {}
+}
+
+#[test]
+fn a_window_that_left_while_its_tabs_were_saved_gets_no_answer_in_another_one() {
+    let h = Home::new("");
+    let mut a = Window::open(&h);
+    a.prompt();
+    a.pin(a.active, true).unwrap();
+    a.type_in(&format!("{}\r", COUNT.replace("4000", "9000")));
+    a.shows("all done");
+    a.send(&Msg::End { all: true, how: EndHow::Force });
+    drop(a);
+    // Takes the number the first one had.
+    let mut b = Window::open(&h);
+    b.shows("all done");
+    let end = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < end {
+        // The answer to this one comes in any case.
+        b.send(&Msg::List);
+        assert!(!matches!(b.next(), Got::Ended { .. } | Got::ConfirmUnsaved { .. } | Got::NoSessions));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(b.rows(0, 30).contains("row 3 of the output"));
+}
+
+#[test]
+fn a_tab_at_rest_that_is_cleared_still_says_what_enter_does() {
+    // FR-IN-9 with FR-TAB-15.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in("echo to be erased; exit\r");
+    w.shows("Enter");
+    w.send(&Msg::ClearHistory { session: id });
+    w.until("cleared it", |w| !w.text().contains("to be erased") && w.text().contains("Enter"));
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    let text = w.shows("new shell");
+    assert!(!text.contains("erased") && !text.contains("Press"), "{text}");
 }

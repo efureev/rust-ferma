@@ -484,7 +484,9 @@ impl Daemon {
             self.search_news(Instant::now());
             self.history_notices(Instant::now());
             self.flush_clients();
-            if let Some((slot, path)) = self.upgrade_to.take() {
+            if !self.is_ending()
+                && let Some((slot, path)) = self.upgrade_to.take()
+            {
                 // Returns only when the exec failed; this fermad goes on and says why.
                 let e = self.upgrade(&path);
                 self.reply_error(slot, &format!("the hand-over did not happen: {e}"));
@@ -517,7 +519,7 @@ impl Daemon {
         let now = Instant::now();
         let ids: Vec<u32> = self.sessions.iter().flatten().filter(|s| s.kill.is_none()).map(|s| s.id).collect();
         self.stop_pins();
-        self.end_all(&ids);
+        self.end_all(&ids, true);
         self.stopping = Some(now + grace * 2 + Duration::from_secs(1));
         let _ = now;
     }
@@ -681,6 +683,7 @@ impl Daemon {
         for s in self.sessions.iter_mut().flatten() {
             s.paste_waiters.retain(|&w| w != slot);
         }
+        self.ending_client_gone(slot);
     }
 
     fn client_flush(&mut self, slot: usize) {
@@ -873,7 +876,7 @@ impl Daemon {
             Msg::Kill { session } if self.pinned(session) == Some(true) => {
                 if self.session(session).is_some_and(|s| !s.rests()) {
                     self.save_now(session);
-                    self.end_all(&[session]);
+                    self.end_all(&[session], true);
                     self.reply(slot, &Msg::Done);
                 } else {
                     let why = format!("nothing runs in {session}: it is pinned; `fermactl unpin {session}` first");
@@ -1125,9 +1128,14 @@ impl Daemon {
                         p.hurry(Instant::now());
                     }
                     s.changed = true;
-                    // Ask the program to redraw its screen (Ctrl+L).
-                    s.writeq.push_back(0x0c);
-                    self.pty_write(sl);
+                    if s.rests() {
+                        // FR-TAB-15: saved empty, and it still says what Enter does.
+                        self.clear_at_rest(sl);
+                    } else {
+                        // Ask the program to redraw its screen (Ctrl+L).
+                        s.writeq.push_back(0x0c);
+                        self.pty_write(sl);
+                    }
                     for c in self.clients.iter_mut().flatten() {
                         if c.view == Some(session) {
                             c.need_full = true;
@@ -1181,9 +1189,14 @@ impl Daemon {
             Msg::SearchStep { session, id, up } => self.search_step(slot, session, id, up),
             // FR-SES-5: a pinned tab keeps its history, its number and its place.
             Msg::TabRestart { session, cols, rows } if self.pinned(session) == Some(true) => {
-                if self.load(session).is_some() {
-                    self.resize_session(session, cols, rows);
+                let rests = self.session(session).is_none_or(|s| s.rests());
+                // FR-SES-12: one nobody has looked at yet gets its line with the time first; a
+                // shell starts with it.
+                self.wake(session, Some((cols, rows)));
+                if rests && self.session(session).is_some_and(|s| !s.rests()) {
+                    return self.touched(session);
                 }
+                self.resize_session(session, cols, rows);
                 match self.start_program(session) {
                     Ok(()) => self.touched(session),
                     Err(e) => self.reply_error(slot, &e),
@@ -1435,6 +1448,7 @@ impl Daemon {
                     }
                 }
                 self.disk_notices_answered();
+                self.retry_saves();
             }
             Msg::Appearance { dark } => {
                 if dark != self.settings.system_dark {
@@ -2124,13 +2138,17 @@ impl Daemon {
         // quits, and fermad follows once the sessions are gone and no client is left
         // (FR-WIN-3, FR-SES-7). Not when fermad itself stops (a shutdown sets `quit` first), nor
         // while a pinned tab is left to look at (FR-TAB-15).
+        self.nothing_left();
+        true
+    }
+
+    fn nothing_left(&mut self) {
         let tabs = self.windows.iter().any(|w| !w.tabs.is_empty());
         if !self.quit && !tabs && self.sessions.iter().flatten().all(|s| s.kill.is_some()) {
             for c in self.clients.iter_mut().flatten().filter(|c| c.is_window()) {
                 c.send(&Msg::NoSessions);
             }
         }
-        true
     }
 
     fn remove_tab(&mut self, id: u32) {
@@ -2670,6 +2688,7 @@ impl Daemon {
             let s = self.sessions[slot].as_mut().unwrap();
             if s.pin.is_some() {
                 // FR-TAB-15: the tab stays, with what it printed saved before its last lines.
+                s.keep_folder();
                 self.save_now(id);
                 self.rest(slot);
             } else if s.default_shell && code == 0 {
@@ -2898,7 +2917,13 @@ fn recover_from_panic(s: &mut Session) {
     s.term = Terminal::new(cols, rows, s.config.clone());
     // FR-HIS-8: the new screen counts commands from 0: an answer kept with the old count goes.
     s.last_turn = None;
-    s.history.restart_at(0);
+    if s.history.is_kept() {
+        // FR-HIS-9: what is on disk was promised to stay; the rows go on after it.
+        let next = s.history.keep_whole();
+        s.term.start_rows_at(next);
+    } else {
+        s.history.restart_at(0);
+    }
     s.term.advance(b"\x1b[2m[ferma: the screen was reset after an internal error]\x1b[0m\r\n", &mut NoScrollback);
     s.panics += 1;
     log!("session {}: panic while parsing output; screen reset", s.id);
