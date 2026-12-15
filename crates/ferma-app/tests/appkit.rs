@@ -473,6 +473,13 @@ fn shown() -> Vec<app::Seen> {
     app::seen().into_iter().filter(|w| w.shown).collect()
 }
 
+/// Two windows shown, and the new one has the tab it was opened for: a window is shown before
+/// fermad gives it its tabs, so a step that looks for one by its tabs waits for them.
+fn two_windows_with_tabs() -> bool {
+    let s = shown();
+    s.len() == 2 && s.iter().all(|w| !w.tabs.is_empty())
+}
+
 /// Tabs of the first shown window.
 fn tabs() -> Vec<u32> {
     shown().first().map(|w| w.tabs.clone()).unwrap_or_default()
@@ -1935,7 +1942,7 @@ fn background_sessions_show_in_a_chip_and_open_here() -> Vec<Step> {
             s1.set(tabs()[1]);
             app::later(|a| a.move_tab_to_new_window());
         }),
-        until("two windows", || shown().len() == 2),
+        until("two windows, each with its tabs", two_windows_with_tabs),
         act("that window kept in the background", || {
             let w = shown().iter().find(|w| w.tabs.len() == 1 && w.wid != 0).map(|w| w.wid).unwrap();
             app::with_window(w, |a| a.hide_window());
@@ -2036,7 +2043,7 @@ fn the_dock_menu_shows_a_hidden_session() -> Vec<Step> {
             S.set(tabs()[1]);
             app::later(|a| a.move_tab_to_new_window());
         }),
-        until("two windows", || shown().len() == 2),
+        until("two windows, each with its tabs", two_windows_with_tabs),
         act("kept in the background, at work", || {
             let w = shown().iter().find(|w| w.tabs == vec![S.get()]).map(|w| w.wid).unwrap();
             app::with_window(w, |a| a.hide_window());
@@ -4124,7 +4131,7 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
         act("a third tab", || app::later(|a| a.new_tab())),
         until("three tabs", || tabs().len() == 3),
         act("into a window of its own", || app::later(|a| a.move_tab_to_new_window())),
-        until("two windows", || shown().len() == 2),
+        until("two windows, each with its tabs", two_windows_with_tabs),
         act("that window hidden", || {
             let w = shown().iter().find(|w| w.tabs.len() == 1).map(|w| w.wid).unwrap();
             app::with_window(w, |a| a.hide_window());
