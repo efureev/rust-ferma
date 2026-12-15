@@ -295,6 +295,44 @@ fn rows_moved_by_il_and_dl_lose_the_lines_they_went_on_into() {
 }
 
 #[test]
+fn a_line_wrapped_at_the_bottom_of_a_region_stays_one_line() {
+    // FR-VT-13: a region below the first row scrolls in place; a line wrapped at its bottom
+    // goes on in the row the region opens there, as on the whole screen. It lost the wrap:
+    // wider, it stayed two lines, and a copy split it.
+    let all = |t: &Terminal| [history_text(t), (0..t.rows()).map(|y| row_text(t, t.row(y))).collect()].concat();
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, "top\x1b[2;5r\x1b[5;1H0123456789abc\x1b[r\x1b[6;1Hstatus");
+    assert_eq!(screen(&t), "top\n\n\n0123456789\nabc\nstatus");
+    assert!(t.row_flags(3).contains(RowFlags::WRAPPED), "the line goes on in the row below");
+    assert!(!t.row_flags(3).contains(RowFlags::SPILL), "its last column is text, not padding");
+    t.resize(20, 6, &mut NoScrollback);
+    assert!(all(&t).contains(&"0123456789abc".to_string()), "{:?}", all(&t));
+    // A wide character that did not fit the last column: the padding goes with the wrap.
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, "top\x1b[2;5r\x1b[5;1H012345678漢\x1b[r\x1b[6;1Hstatus");
+    assert!(t.row_flags(3).contains(RowFlags::WRAPPED.union(RowFlags::SPILL)), "{:?}", t.row_flags(3));
+    t.resize(20, 6, &mut NoScrollback);
+    assert!(all(&t).contains(&"012345678漢".to_string()), "{:?}", all(&t));
+    // The smallest region, two rows, and a line longer than it: the row above the region is not
+    // the start of what is left of the line.
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, "top\x1b[2;3r\x1b[3;1H0123456789abcdefghijKLM\x1b[r");
+    assert_eq!(screen(&t), "top\nabcdefghij\nKLM");
+    assert!(!t.row_flags(0).contains(RowFlags::WRAPPED) && t.row_flags(1).contains(RowFlags::WRAPPED));
+    // On the alternate screen a region from the first row scrolls in place too (FR-VT-17).
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, "\x1b[?1049h\x1b[1;5r\x1b[5;1H0123456789abc");
+    assert_eq!(screen(&t), "\n\n\n0123456789\nabc");
+    assert!(t.row_flags(3).contains(RowFlags::WRAPPED), "the alternate screen");
+    // A row wrapped into the row below the region before the region was set: a line feed
+    // at the region's bottom moves it away from its rest, which stays below.
+    let mut t = term_with_history(10, 6, 100);
+    feed(&mut t, "top\r\n\r\n0123456789abc\x1b[2;3r\x1b[3;1H\n\x1b[r");
+    assert_eq!(screen(&t), "top\n0123456789\n\nabc");
+    assert!(!t.row_flags(1).contains(RowFlags::WRAPPED), "its rest did not come along");
+}
+
+#[test]
 fn ich_and_dch_keep_the_padding_and_fill_marks_true() {
     // Review: ICH pushes text into the padding column; DCH erases the freed end with the
     // background, a fill.

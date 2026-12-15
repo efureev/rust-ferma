@@ -962,8 +962,15 @@ impl State {
         let flags = self.grid_mut().vflags_mut(y);
         flags.set(RowFlags::WRAPPED, true);
         flags.set(RowFlags::FILL, false);
+        let ends = flags.intersection(RowFlags::WRAPPED.union(RowFlags::SPILL));
         self.cur.x = 0;
         self.linefeed(sink);
+        // At the bottom of a region that scrolls in place the row went up without its marks:
+        // what it went on into usually stays below the region (`Grid::region_up`). This line
+        // goes on in the row the region opened. The whole screen's rows keep their marks.
+        if y == self.scroll_bottom && (self.scroll_top > 0 || y + 1 < self.rows) {
+            self.grid_mut().vflags_mut(y - 1).set(ends, true);
+        }
         self.place_prompt(true);
     }
 

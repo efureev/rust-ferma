@@ -279,7 +279,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-VT-12 (M).** BEL sets an attention mark on the tab and lights the tab for a moment when it can be seen (no
   frame for a window or a tab nobody sees); the system sound plays with the `bell_sound` setting, at most once a
   second; no sound by default.
-- **FR-VT-13 (S).** Reflow of soft-wrapped lines when the width changes.
+- **FR-VT-13 (S).** Reflow of soft-wrapped lines when the width changes. A line wrapped at the bottom of a scroll
+  region goes on in the row the region opens there, whether the region scrolls into the history or in place:
+  reflow and copying keep it one line.
 - **FR-VT-14 (S).** Mouse reports: modes 1000, 1002, 1003, 1006.
 - **FR-VT-15 (S).** Box-drawing and block characters (U+2500–U+259F) are drawn programmatically, without gaps.
 - **FR-VT-16 (C).** Images (kitty protocol, sixel).

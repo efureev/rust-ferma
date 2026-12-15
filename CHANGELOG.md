@@ -9,6 +9,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- **A long line under a pinned header stays one line** (FR-VT-13): when a program keeps its first rows in place and
+  scrolls the rest, a line wrapped at the bottom of the window lost its wrap. It was copied as two lines and did not
+  join again in a wider window.
+
 ## [0.1.21] — 2026-12-14
 
 ### Added
