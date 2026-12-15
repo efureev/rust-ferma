@@ -2446,7 +2446,7 @@ fn closing_a_busy_tab_asks_first() {
     w.send(&Msg::TabClose { session: id, force: false }).unwrap();
     loop {
         match w.recv().unwrap() {
-            Msg::ConfirmClose { session, what } => {
+            Msg::ConfirmClose { session, what, .. } => {
                 assert_eq!(session, id);
                 assert_eq!(what, "sleep");
                 break;
@@ -2542,7 +2542,7 @@ fn closing_a_tab_with_a_custom_command_asks_first() {
     w.send(&Msg::TabClose { session: id, force: false }).unwrap();
     loop {
         match w.recv().unwrap() {
-            Msg::ConfirmClose { session, what } => {
+            Msg::ConfirmClose { session, what, .. } => {
                 assert_eq!((session, what), (id, "sleep"));
                 break;
             }
@@ -4545,6 +4545,8 @@ fn an_ended_command_restarts_in_its_place_and_folder() {
     // A running one: no.
     w.send(&Msg::TabRestart { session: third, cols: 40, rows: 10 }).unwrap();
     assert!(error(&mut w).contains("still running"));
+    // FR-TAB-16: it comes back in front when it was there (another tab: the test below).
+    w.send(&Msg::TabActivate { session: tab }).unwrap();
     w.send(&Msg::TabRestart { session: tab, cols: 40, rows: 10 }).unwrap();
     let (new, tabs) = loop {
         if let Msg::WindowState { active, tabs, .. } = w.recv().unwrap() {
@@ -4571,6 +4573,28 @@ fn an_ended_command_restarts_in_its_place_and_folder() {
     w.send(&Msg::TabRestart { session: lost, cols: 40, rows: 10 }).unwrap();
     assert!(error(&mut w).contains("is gone"));
     assert!(list(&mut c).iter().any(|r| r.id == lost), "the ended tab stays");
+}
+
+#[test]
+fn a_tab_in_the_back_restarts_without_coming_in_front() {
+    // FR-TAB-16: Restart Tab Command from the menu of a tab acts on that tab and does not
+    // switch to it.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, first) = window(&d);
+    let back = new_session(&mut c, &["sh", "-c", "exit 3"]);
+    wait_for("the command ends", Duration::from_secs(5), || ended(&mut c, back));
+    w.send(&Msg::TabRestart { session: back, cols: 40, rows: 10 }).unwrap();
+    let tabs = loop {
+        if let Msg::WindowState { active, tabs, .. } = w.recv().unwrap() {
+            assert_eq!(active, first, "the tab in front stays there");
+            let ids: Vec<u32> = tabs.sessions().map(|s| s.unwrap().id).collect();
+            if ids.len() == 2 && !ids.contains(&back) {
+                break ids;
+            }
+        }
+    };
+    assert_eq!(tabs[0], first);
 }
 
 #[test]
