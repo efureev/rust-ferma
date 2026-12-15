@@ -133,9 +133,9 @@ simplicity and the same or lower memory use:
   the style or link changes. For display such a row is replayed through the core into a separate screen, so
   there is no separate style decoder; for copying, the sequences are stripped from it.
 - The cold block index is full (about 40 bytes per block of roughly 64 KiB of rows), not every 64th, and
-  is limited to 64 Ki blocks per session; it is counted in the session's memory. A sparse index — if a measurement
+  is limited to 64 Ki blocks per session and gigabyte of its cold budget; it is counted in the session's memory. A sparse index — if a measurement
   shows this is too much.
-- The history of each `fermad` lives in its own directory (per socket) and is deleted on exit; on startup
+- The history of each `fermad` lives in its own directory (per socket) and is deleted on exit (pinned tabs: section 6.4); on startup
   leftovers of the previous run are deleted. ED 3 (`clear`) clears both the warm and cold tiers.
 - Reading a cold block while scrolling happens on the I/O thread (`pread` of one block and zstd
   decompression — about a millisecond), not on the history thread.
@@ -199,11 +199,32 @@ with least-recently-used eviction. A view scrolled deeper than the hot rows is a
 screen: rows from all tiers are replayed through the core, and the client receives an ordinary full frame with its own
 style tables.
 
+### 6.4 The history of a pinned tab (FR-HIS-9, ADR-0021)
+
+`History::keep` moves the folder of the session into the one of pinned tabs; blocks already queued are written before the
+move, and until it is done reading looks for a file in the old place too. From then on:
+
+- **A full block goes to disk at once**; the warm budget is the room blocks wait in while the history thread is behind.
+- **The index of a segment** (`seg000000.ix`): 32 bytes a block — first row, rows, raw length, segment, offset, length.
+  Written after the block, deleted with the segment. One that does not fit its segment, or is gone, is made again from the
+  headers of the blocks.
+- **The state** (`screen.state`): `FRMT`, format 1, length, crc32, zstd; inside are the description of the tab,
+  `Terminal::snapshot` and `History::save_state` (as `hand_over`, without the index and the blocks already given away for
+  writing). `Job::Save` forces the open segment and its index to disk, writes the file beside and renames it.
+- **Opening** (`History::open`): blocks with rows newer than the state are cut off the files; segments missing at the front
+  were deleted for the limit. Without a state (`History::recover`) the rows of the segments remain.
+- **The life of a history.** A write, a save and a move carry the owner and the generation; a history cleared or closed since
+  does not carry them out. `clear` and `forget` delete the old folder as well as the new one (the move may have failed).
+- **The limit.** `fullness` is the larger of the share of bytes and the share of blocks. Once an old segment was deleted the
+  history starts with a line “older lines removed”: one more row before the first, not in the files.
+
 ## 7. Budget manager
 
 - Keeps byte accounting per session and tier; the data is available via `fermactl stats`.
 - When the total warm budget is exceeded, evicts blocks of the sessions that have gone longest without being shown
   (those shown now — last); for a session without disk writing the oldest blocks are deleted (FR-HIS-4).
+- When the total cold budget is exceeded, deletes the oldest segments of ordinary sessions, then those of the largest
+  pinned tab, asleep or not (FR-HIS-9).
 - On a memory pressure signal, evicts the whole warm tier to disk, except sessions without disk writing.
 - If writing to disk fails (disk full), switches the session to no-disk-writing mode and
   shows a warning (NFR-REL-5).

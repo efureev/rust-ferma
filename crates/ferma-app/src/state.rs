@@ -733,7 +733,7 @@ mod tests {
 
     #[test]
     fn a_pinned_tab_tells_what_closing_it_deletes() {
-        // FR-TAB-15, Р-2.
+        // FR-TAB-15, D-2.
         let (title, text) = close_pinned_text("api", "", 14_032);
         assert_eq!(title, "Close pinned tab “api”?");
         assert_eq!(text, "Its saved history (14,032 lines) will be deleted.");

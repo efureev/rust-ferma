@@ -907,7 +907,7 @@ mod tests {
 
     #[test]
     fn a_folder_is_kept_out_of_time_machine() {
-        // Р-5 of docs/design/pinned-tabs.md; tmutil is macOS's own reader of the mark.
+        // D-5 of docs/design/pinned-tabs.md; tmutil is macOS's own reader of the mark.
         let dir = std::env::temp_dir().join(format!("ferma-tm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let excluded = || {

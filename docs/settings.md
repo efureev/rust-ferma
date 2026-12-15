@@ -255,6 +255,22 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 
 Terminal editors (vim, Neovim, Helix) need a terminal to run in and cannot be the `editor` yet.
 
+## Pinned tabs
+
+A pinned tab (right click → Pin Tab, ⌃⌘P) comes back after a quit with its history. It has no settings of its own: the limits
+of `[history]` hold.
+
+- **How much is kept.** No time limit; `cold_mb` a tab and `cold_total_mb` for all. Beyond a limit the oldest lines go, for the
+  limit of all tabs those of ordinary tabs first. A tab says once that it is 90% full. Settings → History, Pinned tabs, shows
+  the room taken.
+- **Where.** `~/Library/Application Support/Ferma/pinned`. The files are readable by you only, not in Time Machine, and not
+  encrypted by Ferma.
+- **How to delete it.** Close the tab (Cmd+W asks), or erase the history and keep the tab: Cmd+K or `clear`. Unpin Tab keeps the
+  history until the tab closes. With Ferma removed from the Mac, delete the folder yourself.
+- **`disk = false`** is stronger than a pin: the tab comes back without its history.
+- **Programs do not come back.** An ordinary tab gets a new shell, a tab with a command of its own waits for Enter. A
+  full-screen program (vim, an agent) leaves its last frame.
+
 ## Shell integration
 
 A shell that prints OSC 133 marks lets Ferma tell its commands apart (FR-HIS-8, ADR-0016): Cmd+↑ and Cmd+↓ go to the

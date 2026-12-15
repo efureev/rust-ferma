@@ -190,11 +190,12 @@ A newer `fermad` takes every session over from the running one; the programs nev
    program, an older `fermad`): the requester gets an error and nothing changes.
 3. It lets every parser come to rest (`Terminal::at_rest`) and acts on what they produced (replies to the programs,
    titles, bells), waits for the history thread to finish its writes and deletions (`Worker::idle`, at most 2 s) and
-   writes a state file next to the socket (0600). The file (format 3) starts with the id, PTY master and pid of every
+   writes a state file next to the socket (0600). The file (format 4) starts with the id, PTY master and pid of every
    session, a part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
    snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written; last, each
    session's arguments (format 3, for Restart Tab Command, FR-SES-5): formats 1 and 2 are read without them, and such
-   a session is not restarted. Saves of a history (FR-HIS-7) stop first and take their temporary files away.
+   a session is not restarted. After them format 4: Mute Tab and the pin of every session, the pinned tabs asleep and the
+   places of windows (FR-TAB-15); files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take their temporary files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
    its children, the lock is never released and the socket keeps accepting connections.
@@ -243,8 +244,10 @@ is sent instead, so that the receiver does not drop the connection.
 | `SaveHistory { session, path }` | The whole history of the session as text into the file at `path` (FR-HIS-7), on a thread; answered by `HistorySaved { session, lines, lost, path, error }` (lines written and blocks lost, or why there is no file) |
 | `WindowAttachIn { window, adopt, cols, rows, cwd }` | As `WindowAttach`, and a new window's first tab starts in `cwd` instead of the folder of the settings (New Tab in Folder… with Option); a folder that is not usable: the settings' folder, and `Error` |
 | `SetMuted { session, muted }` | The tab posts no notifications and is not counted on the Dock, or does again (FR-AG-10); fermad keeps the flag and every window hears it as bit 2 of the flags of `SessionInfo` |
+| `SetPinned { session, pinned }` | Pin the tab or make it an ordinary one again (FR-TAB-15); answered by `Done`, or `Error` saying why not; windows hear of the pin and of sleep as bits 3 and 4 of the flags of `SessionInfo` (protocol 26) |
+| `WindowFrame { frame }` | Where the window is on the screen, once it has come to rest: one with pinned tabs opens there again |
 | `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |
-| `End { all, how }` | End the tabs of this window (close button) or every session (Cmd+Q): `Ask` only when none has work, `Force` all, `KeepBusy` all but those with work (FR-WIN-3) |
+| `End { all, how }` | End the tabs of this window (close button) or every session (Cmd+Q): `Ask` only when none has work, `Force` all, `KeepBusy` all but those with work (FR-WIN-3), `Unsaved` all, even when pinned ones could not be saved |
 | `Input { session, bytes }` | Keyboard input |
 | `Paste { session, bytes }` | Paste chunk of up to 64 KiB; the next one — after `PasteTaken` (FR-IN-6) |
 | `Resize { session, cols, rows }` | View size |
@@ -270,8 +273,10 @@ is sent instead, so that the receiver does not drop the connection.
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
 | `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |
-| `ConfirmClose { session, what }` | Closing the tab requires confirmation: something is running in it |
-| `ConfirmEnd { all, what }`, `Ended { all, kept }` | Answers to `End`: where work runs (nothing ended), or done (`kept`: work went on in the background) |
+| `WindowPlaces { own, others }` | After `WindowAttach`, when a place is known: where this window was and where those nobody shows were, with their numbers (FR-TAB-15; protocol 26) |
+| `ConfirmClose { session, what, pinned, lines }` | Closing the tab requires confirmation: something is running in it (`what`), or it is pinned and `lines` lines of history go with it (FR-TAB-15) |
+| `ConfirmEnd { all, what, pinned }`, `Ended { all, kept }` | Answers to `End`: where work runs (nothing ended; `pinned` of them are pinned), or done (`kept`: work went on in the background) |
+| `ConfirmUnsaved { all, tabs, error }` | Answer to `End`: so many pinned tabs could not be saved and nothing ended; `End` with `Unsaved` goes on (FR-HIS-9) |
 | `NoSessions` | The user closed the last session: the window quits the application (FR-WIN-3) |
 | `SearchFound { session, id, total, done }` | Matches of the window's search so far (at most every 100 ms), and whether it reached the oldest row |
 | `SearchHit { session, id, row, col, len, index, total }` | The match a step went to: row, cells, its number from the newest (0: none that way) |
@@ -314,6 +319,13 @@ neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
   `NoSessions` to every window and the application quits; `fermad` goes on its own once the sessions are gone and no
   client is left (FR-SES-7). `Shutdown` sets `quit` first and sends no `NoSessions`: the window stays and says
   `fermad` stopped. `WindowClose { into }` ("Merge All Windows", moving tabs) appends the tabs to group `into`.
+- **Pinned tabs** (FR-TAB-15, ADR-0021; `daemon/pins.rs`). They are always first in their group: `settle_tabs` after every change
+  of the list. A tab is a session with its program, a session without one (`Session::rests`) or an `Asleep` entry; `wake` reads
+  it from the disk when it is shown (`activate`, `WindowAttach`, `Attach`), `unload` makes it an entry again when nobody sees it
+  and it is saved. The program of a pinned tab ends apart from it: the PTY goes into a session without a tab (`rest`) and is
+  ended as any other (FR-SES-4). `End` has two steps: save the pinned tabs, wait for the history thread, end; the pinned tabs of
+  a window closed beside a shown one move there. `NoSessions` goes out when neither a live session nor a tab to show is left. At
+  the start `load_pins` makes the windows of the last run without clients, and the app takes them as after its own restart.
 - **Which window.** `fermactl new` adds the tab to the window used last (the shown window that came to the front last,
   `WindowFront`, or opened a tab), unless it is hidden (Keep in Background): a
   window that hides (`Detach`) hands "used last" to a shown window; a hidden window's group only changes its active
@@ -640,6 +652,7 @@ tests `utf8_split_across_reads_keeps_every_character` and `chunked_feeding_match
 |---|---|
 | Socket and lock | `<DARWIN_USER_TEMP_DIR>/ferma/` (directory 0700); the path is obtained via `confstr`, not from `TMPDIR` |
 | History | `~/Library/Caches/Ferma/history/<socket path hash>/<fermad pid>-<session>/`: temporary data, not included in Time Machine; deletion of files from outside is survived (NFR-REL-6) |
+| Pinned tabs | `~/Library/Application Support/Ferma/pinned/<socket path hash>/` (0700, out of Time Machine): `tabs.state` with the windows, order, names, folders, commands; a folder a tab with `screen.state` (screen, hot history, the block being filled), `seg*.fz` and `seg*.ix` (memory-model.md, 6.4). Files of a newer Ferma are left alone |
 | Settings | `~/.config/ferma/config.toml` (`$FERMA_CONFIG` overrides); the settings window writes it (section 6.7) |
 | Logs | `~/Library/Logs/Ferma/fermad.log`; at startup a file larger than 1 MB is renamed to `fermad.log.1` |
 

@@ -407,7 +407,7 @@ const COUNT: &str = "i=0; while [ $i -lt 4000 ]; do echo row $i of the output; i
 
 #[test]
 fn a_pinned_shell_comes_back_with_its_history_and_a_new_shell() {
-    // FR-TAB-15, FR-SES-12, FR-HIS-9, scenario П-1.
+    // FR-TAB-15, FR-SES-12, FR-HIS-9, scenario P-1.
     let mut h = Home::new("");
     let mut w = Window::open(&h);
     let id = w.active;
@@ -447,7 +447,7 @@ fn a_pinned_shell_comes_back_with_its_history_and_a_new_shell() {
 
 #[test]
 fn kill_dash_nine_loses_nothing_that_was_saved() {
-    // NFR-REL-8, scenario П-3.
+    // NFR-REL-8, scenario P-3.
     let mut h = Home::new("");
     let mut w = Window::open(&h);
     let id = w.active;
@@ -507,7 +507,7 @@ fn looked_at_and_closed_it_stays_as_it_was() {
 
 #[test]
 fn many_pinned_tabs_start_one_shell() {
-    // Scenario П-2, Р-1.
+    // Scenario P-2, D-1.
     let mut h = Home::new("");
     let mut w = Window::open(&h);
     let mut ids = vec![w.active];
@@ -539,7 +539,7 @@ fn many_pinned_tabs_start_one_shell() {
 
 #[test]
 fn a_tab_with_a_command_of_its_own_waits_for_enter() {
-    // FR-SES-12, Р-3, scenario П-5.
+    // FR-SES-12, D-3, scenario P-5.
     let mut h = Home::new("");
     let mut c = h.conn(ClientKind::Ctl);
     let marker = h.dir.join("runs");
@@ -570,7 +570,7 @@ fn a_tab_with_a_command_of_its_own_waits_for_enter() {
 
 #[test]
 fn exit_leaves_the_tab_and_enter_starts_a_new_shell() {
-    // FR-TAB-15, scenario П-4: no NoSessions, no Closed.
+    // FR-TAB-15, scenario P-4: no NoSessions, no Closed.
     let h = Home::new("");
     let mut w = Window::open(&h);
     let id = w.active;
@@ -647,7 +647,7 @@ fn the_shells_start_up_files_do_not_erase_what_was_saved() {
 
 #[test]
 fn clear_history_goes_to_the_disk_at_once() {
-    // FR-IN-9, FR-HIS-9, scenario П-9: Cmd+K.
+    // FR-IN-9, FR-HIS-9, scenario P-9: Cmd+K.
     let mut h = Home::new("");
     let mut w = Window::open(&h);
     let id = w.active;
@@ -672,7 +672,7 @@ fn clear_history_goes_to_the_disk_at_once() {
 
 #[test]
 fn closing_a_pinned_tab_asks_and_deletes_its_history() {
-    // FR-TAB-15, Р-2, scenario П-7.
+    // FR-TAB-15, D-2, scenario P-7.
     let h = Home::new("");
     let mut w = Window::open(&h);
     let id = w.active;
@@ -837,7 +837,7 @@ fn the_last_window_closed_puts_its_pinned_tabs_to_sleep() {
 
 #[test]
 fn one_of_two_windows_closed_gives_its_pinned_tabs_to_the_other() {
-    // FR-TAB-15, Р-4: with their programs.
+    // FR-TAB-15, D-4: with their programs.
     let h = Home::new("");
     let mut a = Window::open(&h);
     let mut b = Window::open(&h);
@@ -1123,7 +1123,7 @@ fn a_state_that_cannot_be_saved_is_asked_about_before_the_end() {
 
 #[test]
 fn near_its_limit_a_pinned_tab_says_so_once() {
-    // FR-HIS-9, Р-8.
+    // FR-HIS-9, D-8.
     let mut h = Home::new("[history]\ncold_mb = 2\n");
     let mut w = Window::open(&h);
     let id = w.active;
@@ -1259,7 +1259,7 @@ fn a_folder_only_a_program_named_is_not_where_the_tab_wakes() {
 
 #[test]
 fn the_folder_of_pinned_tabs_is_private_and_out_of_backups_whoever_made_it() {
-    // NFR-SEC-2, Р-5: also a folder that was there before, with other rights and no mark.
+    // NFR-SEC-2, D-5: also a folder that was there before, with other rights and no mark.
     use std::os::unix::fs::PermissionsExt;
     let mut h = Home::new("");
     let mut w = Window::open(&h);
