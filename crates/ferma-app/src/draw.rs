@@ -1055,6 +1055,19 @@ mod tests {
         b.close();
         assert_eq!(b.shown().map(|x| x.title.as_str()), Some("History not saved"));
         b.close();
+        // What was to be read once and go by itself does not come back.
+        b.say(Banner::text("Copied 3 lines"));
+        b.answer(done());
+        b.close();
+        assert_eq!(b.shown(), None);
+        // Nor does an older message on the answer's topic that waited.
+        b.say(Banner::with(Topic::Settings, "Some settings are not used: line 1", &[BannerAction::OpenSettingsFile]));
+        b.say(Banner::with(Topic::Update, "Ferma 9.9 is out", &[BannerAction::Update]));
+        b.answer(done());
+        b.close();
+        assert_eq!(b.shown().map(|x| x.topic), Some(Topic::Settings));
+        b.close();
+        assert_eq!(b.shown(), None);
         // Review: covered in its turn (a program's copy), the answer is told before the
         // warning, not once the warning is closed.
         b.say(Banner::with(Topic::Settings, "Some settings are not used: line 1", &[BannerAction::OpenSettingsFile]));

@@ -459,10 +459,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   updates…" stays until the answer. A newer release is offered, one skipped before too; with the latest one running the
   message says so and goes by itself; a check that failed says why and offers the release page; a build without a
   Developer ID says the releases do not update it. The answer goes in front of any other message but a lost connection,
-  and what it covers comes back after it; with every window hidden or in the Dock one comes back to show it. An offer
-  asked for stays until it is answered; Ferma's own checks take it down only when the release was taken back.
-  `updates.check = false` does not stop it: that is about the checks Ferma makes by itself. Asked while a check runs,
-  it tells that one's outcome; asked during an install, it shows the install again.
+  and what it covers comes back after it; with every window hidden or in the Dock one comes back to show it, and one
+  behind Settings comes in front. An offer asked for stays until it is answered; Ferma's own checks take it down only
+  when the release was taken back. `updates.check = false` does not stop it: that is about the checks Ferma makes by
+  itself. Asked while a check runs, it tells that one's outcome; asked during an install, it shows the install again.
 
 ## 6. Non-functional requirements
 

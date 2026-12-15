@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 
 use ferma_app::platform::testing::{
     SavedPasteboard, Step, act, answer_modal, answer_modal_button, check, choose_menu, click, clipboard, cmd_click,
-    cmd_hover, drag, drive, hover, menu_items, modal_open, modifiers, pause, scroll, set_clipboard, type_text, until,
+    cmd_hover, drag, drive, front_title, hover, menu_items, modal_open, modifiers, pause, scroll, set_clipboard,
+    type_text, until,
 };
 use ferma_app::platform::{app, start};
 use ferma_app::theme::Theme;
@@ -1520,6 +1521,16 @@ fn check_for_updates_is_answered_where_it_is_seen() -> Vec<Step> {
             shown().iter().any(|w| w.shown && w.banner.as_deref().is_some_and(|b| b.contains("is the latest version")))
         }),
         until("it goes", || banner().is_none()),
+        // Review: the Settings window, centred as the terminal's is, covered half of the answer.
+        act("Settings", || app::later_settings(|a| a.show_settings(None))),
+        until("in front", || shown()[0].settings_open && front_title().as_ref() != shown()[0].titles.first()),
+        act("asked from there", ask),
+        until("the terminal in front of it, with the answer", || {
+            front_title().as_ref() == shown()[0].titles.first()
+                && banner().is_some_and(|b| b.contains("is the latest version"))
+        }),
+        check("Settings still open", || shown()[0].settings_open),
+        until("the answer goes", || banner().is_none()),
         act("Ferma's own check ends while the windows are busy, asked meanwhile", || {
             update::check();
             app::with(|_| {

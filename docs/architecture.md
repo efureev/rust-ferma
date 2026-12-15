@@ -558,9 +558,9 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
   with `updates.check = false`; a check that runs already answers for it. Its outcome is always told on the topic
   `Update`: the offer (a skipped version too), "is the latest version" (goes by itself, not told in a window opened
   later), or why it failed. During an install it shows the install's step again. The answer goes in front
-  (`Banners::answer`), and a window hidden or in the Dock comes back for it (`show_some_window`). An offer asked for
-  (`by_hand`) outlives Ferma's own checks and `updates.check = false` until × or Skip This Version, or until a check
-  finds the release taken back.
+  (`Banners::answer`), and a window hidden, in the Dock or behind Settings comes in front for it (`show_some_window`).
+  An offer asked for (`by_hand`) outlives Ferma's own checks and `updates.check = false` until × or Skip This Version,
+  or until a check finds the release taken back.
 - **Offer.** A newer version that is not the skipped one: the message of topic `Update` in every window with Update
   and Skip This Version; no notification of macOS. The skipped version and the time of the last check are in
   `~/Library/Application Support/Ferma/update-state`.

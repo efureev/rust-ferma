@@ -655,10 +655,20 @@ fn show_hidden(apps: &mut Apps) {
 }
 
 /// A command of the menu bar answers in a window (FR-UPD-2): with all of them in the Dock or
-/// hidden one comes back.
+/// hidden one comes back, and one behind another window of Ferma (Settings) comes in front.
 pub fn show_some_window() {
     later_global(|apps| {
+        let Some(mtm) = MainThreadMarker::new() else { return };
         let shown = || apps.iter().flatten().filter(|a| a.window_shown).filter_map(|a| a.window.as_ref());
+        let order = NSApplication::sharedApplication(mtm).orderedWindows();
+        let on_screen = order.iter().filter(|w| w.isVisible());
+        let front = on_screen.enumerate().find(|(_, w)| shown().any(|x| **x == **w));
+        if let Some((i, w)) = front {
+            if i > 0 {
+                w.makeKeyAndOrderFront(None);
+            }
+            return;
+        }
         if shown().any(|w| !w.isMiniaturized()) {
             return;
         }

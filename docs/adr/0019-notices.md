@@ -24,6 +24,8 @@ first in Ferma.
   two more peek out under it. The card of the first start (FR-WIN-9) is an exception: it stays until closed, so
   any other message goes in front of it, and it comes back after. The answer to what the user just asked for (Check for
   Updates…, FR-UPD-2) goes in front of whatever is shown but a lost connection, and what it covers comes back after it.
+  When a message goes, a waiting one that goes by itself (done) is shown before the more important ones, or it would come
+  out long after what it tells of.
 - **Drawn off the main thread.** A card's picture is made whole on the CPU by Core Graphics and Core Text in the system
   font (`ferma_render::notice`, thread-safe), on a thread of its own: 0.77–0.80 ms a card, none of it on the main
   thread. The picture comes back as a `CGImage` for a `CALayer` over the Metal layer; the frames of the terminal never

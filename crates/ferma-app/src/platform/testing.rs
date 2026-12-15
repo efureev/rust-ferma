@@ -247,6 +247,12 @@ pub fn type_text(text: &str) {
     }
 }
 
+/// The title of the app's window in front of its others (not whether the app itself is).
+pub fn front_title() -> Option<String> {
+    let ns = NSApplication::sharedApplication(MainThreadMarker::new()?);
+    ns.orderedWindows().iter().find(|w| w.isVisible()).map(|w| w.title().to_string())
+}
+
 /// The items of the menu `title` of the menu bar, separators as "-".
 pub fn menu_items(title: &str) -> Vec<String> {
     let Some(menu) = menu(title) else { return Vec::new() };
