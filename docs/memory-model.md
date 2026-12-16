@@ -212,8 +212,9 @@ move, and until it is done reading looks for a file in the old place too. From t
   Written after the block, deleted with the segment. One that does not fit its segment, or is gone, is made again from the
   headers of the blocks.
 - **The state** (`screen.state`): `FRMT`, format 1, length, crc32, zstd; inside are the description of the tab,
-  `Terminal::snapshot` and `History::save_state` (as `hand_over`, without the index; blocks on their way are in it until the
-  thread says that they are written). `Job::Save` forces all segments of the tab written since its last save, with their indexes, to disk, writes the file
+  `Terminal::snapshot`, `History::save_state` (as `hand_over`, without the index; blocks on their way are in it until the
+  thread says that they are written) and, at the very end, the conversation with an agent (FR-AG-11; an older Ferma does not
+  look there). `Job::Save` forces all segments of the tab written since its last save, with their indexes, to disk, writes the file
   beside and renames it. A save that failed gives the state back: there may be nothing to make it from again.
 - **Opening** (`History::open`): blocks with rows newer than the state are cut off the files; segments missing at the front
   were deleted for the limit. A block written twice (a hand-over cut the history thread off) counts once. Without a state

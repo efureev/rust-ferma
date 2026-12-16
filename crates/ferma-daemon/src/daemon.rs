@@ -18,6 +18,7 @@ use ferma_proto::{
 };
 
 use crate::session::{NewSession, Session, Source};
+use crate::talk::{Offer, Talk};
 use ferma_config::NewDir;
 
 const LISTENER: Token = Token(0);
@@ -345,6 +346,7 @@ macro_rules! log {
 mod bytes;
 mod handover;
 mod pins;
+mod talks;
 pub use handover::state_formats;
 pub use pins::Pin;
 
@@ -956,6 +958,20 @@ impl Daemon {
                     None => self.no_session(slot, session),
                 }
             }
+            Msg::Conversation { session, agent, id } => {
+                if self.pinned(session).is_none() {
+                    return self.no_session(slot, session);
+                }
+                if agent == crate::talk::AGENT && (id.is_empty() || crate::talk::is_id(id)) {
+                    self.set_talk(session, id);
+                }
+                self.reply(slot, &Msg::Done);
+            }
+            Msg::TabContinue { session, cols, rows } => {
+                if let Err(e) = self.go_on(session, cols, rows) {
+                    self.reply_error(slot, &e);
+                }
+            }
             // FR-HIS-8: the agent's last answer, at most TURN_BYTES (its start).
             Msg::TurnText { session, text } => match self.session(session) {
                 Some(s) => {
@@ -1066,6 +1082,9 @@ impl Daemon {
                 }
                 if !told_focus(bytes) {
                     self.touched(session);
+                }
+                if !told_focus(bytes) {
+                    self.heard(sl, bytes, paste);
                 }
                 {
                     let s = self.sessions[sl].as_mut().unwrap();
@@ -1213,12 +1232,16 @@ impl Daemon {
                     return self.touched(session);
                 }
                 self.resize_session(session, cols, rows);
-                match self.start_program(session) {
+                match self.start_program(session, false) {
                     Ok(()) => self.touched(session),
                     Err(e) => self.reply_error(slot, &e),
                 }
             }
-            Msg::TabRestart { session, cols, rows } => self.restart(slot, session, cols, rows),
+            Msg::TabRestart { session, cols, rows } => {
+                if let Err(e) = self.restart(session, cols, rows, false) {
+                    self.reply_error(slot, &e);
+                }
+            }
             // FR-TAB-3, Close Other Tabs: the window's tabs but this one; work asks first.
             Msg::CloseOthers { session, force, asked } => {
                 let Some(w) = self.window_of(session) else { return };
@@ -2085,43 +2108,41 @@ impl Daemon {
     }
 
     /// FR-SES-5, Restart Tab Command: an ended tab's command again, with its arguments, in its
-    /// folder, in its place and with its name; the ended session goes.
-    fn restart(&mut self, slot: usize, id: u32, cols: u16, rows: u16) {
-        let Some(s) = self.session(id) else {
-            self.reply_error(slot, "Can't restart: no such tab");
-            return;
-        };
+    /// folder, in its place and with its name; the ended session goes. With `go_on` its
+    /// conversation does as well (FR-AG-11). The error is for the user.
+    fn restart(&mut self, id: u32, cols: u16, rows: u16, go_on: bool) -> Result<(), String> {
+        let Some(s) = self.session(id) else { return Err("Can't restart: no such tab".into()) };
         if s.exit_code.is_none() {
-            self.reply_error(slot, "Can't restart: its command is still running");
-            return;
+            return Err("Can't restart: its command is still running".into());
         }
         let Some(argv) = s.argv.clone() else {
-            self.reply_error(
-                slot,
-                "Can't restart: this tab started before Ferma kept its command (an update came in between)",
+            return Err(
+                "Can't restart: this tab started before Ferma kept its command (an update came in between)".into()
             );
-            return;
         };
-        let (cwd, name, muted) = (s.new_tab_dir(), s.name.clone(), s.muted);
-        let Some(window) = self.window_of(id).map(|w| self.windows[w].id) else { return };
+        let run = s.continues().filter(|_| go_on).unwrap_or_else(|| argv.clone());
+        let talk = s.talk.clone().filter(|_| go_on);
+        let (cwd, name, muted, command) = (s.new_tab_dir(), s.name.clone(), s.muted, s.command.clone());
+        let Some(window) = self.window_of(id).map(|w| self.windows[w].id) else { return Ok(()) };
         // FR-TAB-16: restarted from its menu, a tab in the back stays there.
         let front = self.win(window).map_or(0, |w| self.windows[w].active);
         // In its folder or not at all: not quietly in the home folder (FR-TAB-14 looks at it).
         if !self.folders.usable(&cwd) {
-            let shown = cwd.display().to_string();
-            self.reply_error(slot, &format!("Can't restart: its folder {shown} is gone or its disk does not answer"));
-            return;
+            let shown = cwd.display();
+            return Err(format!("Can't restart: its folder {shown} is gone or its disk does not answer"));
         }
         self.folders.vouch(&cwd);
-        let new = match self.new_session(argv, Some(cwd), name, cols, rows, Some(window)) {
-            Ok(new) => new,
-            Err(e) => {
-                self.reply_error(slot, &format!("Can't restart: {e}"));
-                return;
-            }
-        };
+        let new = self
+            .new_session(run, Some(cwd), name, cols, rows, Some(window))
+            .map_err(|e| format!("Can't restart: {e}"))?;
         if let Some(s) = self.session(new) {
             s.muted = muted;
+            if let Some(talk) = talk {
+                // The tab is still that of its own command.
+                (s.argv, s.command) = (Some(argv), command);
+                s.offer = if s.default_shell { Offer::Due } else { Offer::None };
+                s.talk = Some(Talk { trying: !s.default_shell, declined: false, ..talk });
+            }
         }
         if let Some(w) = self.win(window) {
             let tabs = &mut self.windows[w].tabs;
@@ -2131,6 +2152,7 @@ impl Daemon {
         }
         self.close_session(id);
         self.activate(if front == id { new } else { front });
+        Ok(())
     }
 
     /// Removes the tab and starts killing the session (FR-SES-4). False when unknown.
@@ -2525,9 +2547,19 @@ impl Daemon {
                             s.line.name_due = None;
                             line_changed = true;
                         }
+                        // FR-AG-11: no such conversation any more.
+                        if code.is_some_and(|c| c != 0) && s.talk.as_ref().is_some_and(|t| t.trying) {
+                            s.talk = None;
+                            line_changed = true;
+                        }
                     }
                 }
             }
+            s.make_offer(now);
+            if !s.writeq.is_empty() {
+                self.pty_write(slot);
+            }
+            let s = self.sessions[slot].as_mut().unwrap();
             // FR-HIS-9: a pinned tab is saved after the silence that follows, erased at once.
             if let Some(p) = s.pin.as_mut() {
                 if cleared {
@@ -2705,6 +2737,10 @@ impl Daemon {
             s.idle_armed = false;
             self.broadcast_event(id, Event::Exited(code));
             let s = self.sessions[slot].as_mut().unwrap();
+            // FR-AG-11: it was asked to go on with a conversation that is not there any more.
+            if code != 0 && s.talk.as_ref().is_some_and(|t| t.trying) {
+                s.talk = None;
+            }
             if s.pin.is_some() {
                 // FR-TAB-15: the tab stays, with what it printed saved before its last lines.
                 s.keep_folder();

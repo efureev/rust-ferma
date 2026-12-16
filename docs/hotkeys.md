@@ -143,7 +143,7 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Click a tab | Go to it |
 | Drag a tab | Reorder: the tab is lifted and follows the pointer (the window's only tab stays) |
 | Drag a tab out of the window | Its copy follows the pointer; let go over another window, it goes there, elsewhere a new window (not for the window's only tab) |
-| Right click, Ctrl+click a tab | The menu of that tab: Pin Tab, Rename…, Mute Tab, Save History to File… and more; it does not switch to the tab |
+| Right click, Ctrl+click a tab | The menu of that tab: Pin Tab, Rename…, Mute Tab, Continue Conversation, Save History to File… and more; it does not switch to the tab |
 | Click the pin of a pinned tab | Unpin it (the message offers Pin Again) |
 | Double click a tab | Rename: Enter keeps, Esc cancels, an empty name brings back the old one |
 | Click + | New tab |

@@ -17,8 +17,9 @@ use mio::Interest;
 use mio::unix::SourceFd;
 
 use super::bytes::{In, Out};
-use super::{Daemon, TabWindow, guarded, insert, log, printable, session_token};
+use super::{Daemon, TabWindow, guarded, insert, log, printable, session_token, talks};
 use crate::session::{NewSession, Session, Source};
+use crate::talk::{Offer, Talk};
 
 /// The list of pinned tabs, beside their folders.
 const LIST_FILE: &str = "tabs.state";
@@ -249,6 +250,9 @@ pub struct Meta {
     /// Rows with text and the bytes they take on disk.
     pub lines: u64,
     pub bytes: u64,
+    /// FR-AG-11: the conversation cut short there. Not among the rest (`encode`) but after all of
+    /// it, where Ferma 0.1.24 does not look: the files keep their format.
+    pub talk: Option<Talk>,
 }
 
 impl Meta {
@@ -310,6 +314,7 @@ impl Meta {
             shown,
             lines,
             bytes,
+            talk: None,
         })
     }
 }
@@ -388,6 +393,12 @@ fn pack_list(windows: &[SavedWindow], total_warned: bool) -> Vec<u8> {
         o.u32(w.tabs.len() as u32);
         w.tabs.iter().for_each(|t| t.encode(&mut o));
     }
+    let talks: Vec<&Meta> = windows.iter().flat_map(|w| &w.tabs).filter(|t| t.talk.is_some()).collect();
+    o.u32(talks.len() as u32);
+    for t in talks {
+        o.str(&t.key);
+        talks::encode(t.talk.as_ref(), &mut o);
+    }
     let mut out = LIST_MAGIC.to_vec();
     out.push(ferma_history::SAVED_FORMAT);
     out.extend_from_slice(&ferma_history::checksum(&o.0).to_le_bytes());
@@ -418,6 +429,18 @@ fn unpack_list(file: &[u8]) -> List {
             }
             windows.push(SavedWindow { id, frame, front, tabs });
         }
+        // Not there in the file of an older Ferma.
+        let mut told = || -> Option<()> {
+            for _ in 0..r.u32()? {
+                let (key, talk) = (r.str()?, talks::decode(&mut r)?);
+                let tab = windows.iter_mut().flat_map(|w: &mut SavedWindow| &mut w.tabs).find(|t| t.key == key);
+                if let Some(t) = tab {
+                    t.talk = talk;
+                }
+            }
+            Some(())
+        };
+        let _ = told();
         Some((windows, warned))
     };
     read().map_or(List::Bad, |(w, t)| List::Good(w, t))
@@ -429,13 +452,16 @@ fn pack_tab(meta: &Meta, term: &[u8], history: &[u8]) -> Vec<u8> {
     meta.encode(&mut o);
     o.bytes(term);
     o.bytes(history);
+    talks::encode(meta.talk.as_ref(), &mut o);
     o.0
 }
 
 /// The same read back: the tab, and the places of the other two.
 fn unpack_tab(state: &[u8]) -> Option<(Meta, &[u8], &[u8])> {
     let mut r = In(state);
-    Some((Meta::decode(&mut r)?, r.bytes()?, r.bytes()?))
+    let (mut meta, term, history) = (Meta::decode(&mut r)?, r.bytes()?, r.bytes()?);
+    meta.talk = talks::decode(&mut r).flatten();
+    Some((meta, term, history))
 }
 
 impl Session {
@@ -462,6 +488,7 @@ impl Session {
             shown: pin.shown,
             lines: self.lines(),
             bytes: self.history.cold_bytes(),
+            talk: self.talk.clone().map(|t| Talk { trying: false, ..t }),
         }
     }
 
@@ -495,7 +522,7 @@ impl Session {
     }
 
     /// Text of fermad's own after the last line of the main screen.
-    fn say(&mut self, text: &str) {
+    pub(super) fn say(&mut self, text: &str) {
         let at = self.term.text_rows();
         let go = if at >= self.term.rows() {
             format!("\x1b[0m\x1b[{};1H\r\n", self.term.rows())
@@ -513,13 +540,17 @@ impl Session {
         let what = if self.default_shell {
             "\x1b[0;2mPress \x1b[0;1mEnter\x1b[0;2m for a new shell\x1b[0m".to_string()
         } else {
-            let argv = self.argv.as_ref().map_or(self.command.clone(), |a| a.join(" "));
+            // FR-AG-11: the very command that will run.
+            let on = self.continues().zip(self.talk.as_ref());
+            let on = on.map(|(a, t)| crate::talk::shown(&a, &t.id, &ferma_pty::home_dir()));
+            let (to, again) = if on.is_some() { ("continue:", "") } else { ("run", " again") };
+            let argv = on.unwrap_or_else(|| self.argv.as_ref().map_or(self.command.clone(), |a| a.join(" ")));
             let mut command = printable(&argv, 60);
             if argv.chars().count() > 60 {
                 command.push('…');
             }
             let dir = home_short(&self.new_tab_dir());
-            format!("\x1b[0;2mPress \x1b[0;1mEnter\x1b[0;2m to run \x1b[0;1m{command}\x1b[0;2m again in {dir}\x1b[0m")
+            format!("\x1b[0;2mPress \x1b[0;1mEnter\x1b[0;2m to {to} \x1b[0;1m{command}\x1b[0;2m{again} in {dir}\x1b[0m")
         };
         self.say(&what);
         if let Some(p) = self.pin.as_mut() {
@@ -646,6 +677,10 @@ impl Daemon {
             muted: m.muted,
             pinned: true,
             asleep: true,
+            conversation: m.talk.as_ref().map_or("", |t| t.id.as_str()),
+            resumable: m.talk.as_ref().is_some_and(|t| {
+                m.default_shell || m.argv.as_ref().is_some_and(|a| crate::talk::arguments(a, &t.id).is_some())
+            }),
             ..SessionInfo::default()
         }
     }
@@ -810,6 +845,7 @@ impl Daemon {
             argv: meta.argv,
             default_shell: meta.default_shell,
             muted: meta.muted,
+            talk: meta.talk,
             status: Status::Exited,
             source: Source::Explicit,
             exit_code: Some(0),
@@ -879,16 +915,18 @@ impl Daemon {
         if there {
             self.folders.vouch(&dir);
         }
+        let is_shell = self.settings.default_command.is_empty();
         let Some(s) = self.sessions[slot].as_mut() else { return };
         guarded(s, |s| {
             if saved > 0 {
                 let gone = if there { String::new() } else { format!(" in ~, {} is gone", home_short(&dir)) };
                 s.say(&format!("\x1b[0;2m── {when}· new shell{gone} ──\x1b[0m\r\n"));
             }
+            s.offer(is_shell);
             // Its start-up files erase nothing of what was saved.
             s.term.hold_scrollback(true);
         });
-        if let Err(e) = self.start_program(id) {
+        if let Err(e) = self.start_program(id, false) {
             log!("session {id}: {e}");
             if let Some(s) = self.session(id) {
                 guarded(s, |s| {
@@ -900,8 +938,9 @@ impl Daemon {
     }
 
     /// A pinned tab without a program gets it, under what is on its screen: the same tab, the
-    /// same number. The error is for the user.
-    pub(super) fn start_program(&mut self, id: u32) -> Result<(), String> {
+    /// same number. `go_on`: with the conversation that was cut short in it (FR-AG-11). The
+    /// error is for the user.
+    pub(super) fn start_program(&mut self, id: u32, go_on: bool) -> Result<(), String> {
         let Some(slot) = self.slot_of(id) else { return Err("Can't restart: no such tab".into()) };
         let Some(s) = self.sessions[slot].as_ref() else { return Err("Can't restart: no such tab".into()) };
         if !s.rests() {
@@ -913,6 +952,9 @@ impl Daemon {
             );
         };
         let (shell, mut cwd) = (s.default_shell, s.new_tab_dir());
+        let on = s.continues().filter(|_| go_on);
+        let goes_on = on.is_some();
+        let argv = on.unwrap_or(argv);
         let (cols, rows) = (s.term.cols() as u16, s.term.rows() as u16);
         let home = ferma_pty::home_dir();
         if !self.folders.usable(&cwd) {
@@ -945,7 +987,12 @@ impl Daemon {
         guarded(s, |s| s.unhint());
         let now = Instant::now();
         s.pty = pty;
-        s.command = command;
+        if goes_on {
+            // The tab is still that of its own command.
+            s.talk.iter_mut().for_each(|t| t.trying = true);
+        } else {
+            s.command = command;
+        }
         s.start_cwd = new.cwd;
         s.cwd.clear();
         s.cwd_foreign = false;
@@ -976,7 +1023,7 @@ impl Daemon {
         if !bytes.contains(&b'\r') {
             return;
         }
-        match self.start_program(id) {
+        match self.start_program(id, true) {
             Ok(()) => self.touched(id),
             Err(e) => self.reply_error(slot, &e),
         }
@@ -1049,6 +1096,7 @@ impl Daemon {
         s.write_registered = false;
         s.line.running = None;
         s.line.name_due = None;
+        s.offer = Offer::None;
         let note = match code {
             Some(c) if !s.asleep => format!("\x1b[0;2m[process exited with code {c}]\x1b[0m\r\n"),
             _ => String::new(),
@@ -1959,6 +2007,31 @@ mod tests {
         assert!(warned && back.len() == 1);
         assert_eq!((back[0].id, back[0].frame, back[0].front.as_str()), (7, frame, "p2-1"));
         assert_eq!(back[0].tabs, [meta("p1-1"), meta("p2-1")]);
+    }
+
+    #[test]
+    fn the_conversations_are_after_all_that_an_older_ferma_reads() {
+        // FR-AG-11: 0.1.24 reads this list and ours reads its one.
+        let talk = Some(Talk::new("3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55"));
+        let tabs = vec![meta("p1-1"), Meta { talk: talk.clone(), ..meta("p2-1") }];
+        let one = |tabs| SavedWindow { id: 7, frame: Frame::default(), front: String::new(), tabs };
+        let bytes = pack_list(&[one(tabs.clone())], false);
+        let List::Good(back, _) = unpack_list(&bytes) else { panic!("not read") };
+        assert_eq!(back[0].tabs, tabs);
+        // What 0.1.24 writes ends where its reader stops: one count of none less.
+        let plain = pack_list(&[one(vec![meta("p1-1"), meta("p2-1")])], false);
+        let old = &plain[9..plain.len() - 4];
+        assert!(bytes[9..].starts_with(old), "nothing before the end has changed");
+        let mut file = plain[..5].to_vec();
+        file.extend_from_slice(&ferma_history::checksum(old).to_le_bytes());
+        file.extend_from_slice(old);
+        let List::Good(back, _) = unpack_list(&file) else { panic!("the list of 0.1.24 is not read") };
+        assert_eq!(back[0].tabs, [meta("p1-1"), meta("p2-1")]);
+        // The folder of a tab, the same way.
+        let state = pack_tab(&tabs[1], b"screen", b"history");
+        assert_eq!(unpack_tab(&state), Some((tabs[1].clone(), &b"screen"[..], &b"history"[..])));
+        let state = pack_tab(&tabs[0], b"screen", b"history");
+        assert_eq!(unpack_tab(&state[..state.len() - 4]).unwrap().0, tabs[0]);
     }
 
     #[test]

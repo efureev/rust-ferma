@@ -77,6 +77,8 @@ pub struct Tab {
     pub pinned: bool,
     /// FR-SES-12: a pinned tab without a program.
     pub asleep: bool,
+    /// FR-AG-11: a conversation with an agent was cut short there and can go on now.
+    pub resumable: bool,
     /// The session's process and the folder it reported, where paths of its output start
     /// from (FR-IN-11).
     pub pid: i32,

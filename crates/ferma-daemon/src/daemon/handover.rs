@@ -24,7 +24,7 @@ use crate::session::{Kill, KillStage, Session, Source};
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 4;
+const FORMAT: u8 = 5;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -255,6 +255,8 @@ impl Daemon {
         }
         // Format 4: pinned tabs, Mute Tab and the places of windows (FR-TAB-15), after the rest.
         self.encode_pins(&mut o);
+        // Format 5: the conversations with agents (FR-AG-11).
+        self.encode_talks(&mut o);
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -306,6 +308,9 @@ impl Daemon {
                 pins_told = format >= 4 && whole && self.decode_pins(&mut r).is_some();
                 if format >= 4 && !pins_told {
                     log!("the hand-over state of the pinned tabs is cut short");
+                }
+                if format >= 5 && pins_told && self.decode_talks(&mut r).is_none() {
+                    log!("the hand-over state of the conversations is cut short");
                 }
             }
         } else {

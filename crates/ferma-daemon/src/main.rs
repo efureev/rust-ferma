@@ -8,6 +8,7 @@ mod save;
 mod search;
 mod session;
 mod shell;
+mod talk;
 
 use std::fs::{File, OpenOptions};
 use std::io;

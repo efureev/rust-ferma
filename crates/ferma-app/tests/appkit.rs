@@ -386,6 +386,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "agent_hooks_go_in_after_a_yes", config: "", steps: agent_hooks_go_in_after_a_yes },
     Scenario { name: "the_history_goes_into_a_file", config: "", steps: the_history_goes_into_a_file },
     Scenario { name: "an_ended_command_runs_again", config: "", steps: an_ended_command_runs_again },
+    Scenario {
+        name: "a_conversation_cut_short_goes_on_from_the_palette",
+        config: "",
+        steps: a_conversation_cut_short_goes_on_from_the_palette,
+    },
     Scenario { name: "other_tabs_close_after_a_question", config: "", steps: other_tabs_close_after_a_question },
     Scenario { name: "a_closed_tab_comes_back", config: "", steps: a_closed_tab_comes_back },
     Scenario { name: "ferma_opens_where_finder_says", config: "", steps: ferma_opens_where_finder_says },
@@ -4934,6 +4939,40 @@ fn an_ended_command_runs_again() -> Vec<Step> {
         act("the palette there", palette("restart tab")),
         pause(400),
         check("no restart for a tab that runs", move || !rows().contains(&"Restart Tab Command".to_string())),
+    ]
+}
+
+fn a_conversation_cut_short_goes_on_from_the_palette() -> Vec<Step> {
+    // FR-AG-11: the agent was killed and its conversation is whole. The menu of the tab is built
+    // from the same flag (`tab_menu`).
+    const TALK: &str = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55";
+    let rows = || shown().first().and_then(|w| w.palette.clone()).map(|p| p.2).unwrap_or_default();
+    let palette = || {
+        app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        app::later(|a| a.insert_text("continue"));
+    };
+    let has = move || rows().contains(&"Continue Conversation".to_string());
+    vec![
+        until("the prompt", prompt),
+        act("the palette", palette),
+        pause(400),
+        check("nothing to go on with", move || !has()),
+        act("Esc", || app::later(|a| a.command("cancelOperation:"))),
+        act("the agent's hook names its conversation", || {
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            c.send(&ferma_proto::Msg::Conversation { session: tabs()[0], agent: "claude", id: TALK }).unwrap();
+            assert!(matches!(c.recv().unwrap(), ferma_proto::Msg::Done));
+        }),
+        pause(400),
+        act("the palette again", palette),
+        until("Continue Conversation", has),
+        act("Enter", || app::later(|a| a.command("insertNewline:"))),
+        until("the command is on the line", || {
+            screen().iter().any(|l| l.replace(' ', "").ends_with(&format!("claude--resume{TALK}")))
+        }),
+        pause(500),
+        check("and not run", || !screen().iter().any(|l| l.contains("not found") || l.contains("No conversation"))),
     ]
 }
 

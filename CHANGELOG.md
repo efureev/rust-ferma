@@ -9,6 +9,20 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **A conversation with an agent goes on** (FR-AG-11): a pinned tab remembers the conversation with Claude Code that a quit, a
+  restart or a crash cut short in it. When it comes back, `claude --resume …` is already on the line of the shell and Enter is
+  all that is left; a tab opened with `claude` goes on with Enter, with its flags and without its first prompt. Nothing starts
+  by itself. A conversation ended with `/exit` or `/clear` is not offered. Continue Conversation is in the menu of the tab and
+  in the palette (Cmd+/). It needs the agent's hooks. The ones installed will do; for a conversation cut short in its first
+  answer, choose Install Agent Hooks… once more.
+
+### Fixed
+
+- An agent started inside an agent (`claude -p` in one of its commands) no longer changes the status of the tab (FR-AG-11): its
+  end made the tab “idle” while the main agent still worked.
+
 ## [0.1.24] — 2026-12-16
 
 ### Added

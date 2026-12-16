@@ -87,32 +87,6 @@ fn json_str(s: &str) -> String {
     o
 }
 
-/// The value of a top-level string field in a JSON object (enough for hook input).
-fn json_field(json: &str, field: &str) -> Option<String> {
-    let key = format!("\"{field}\"");
-    let at = json.find(&key)? + key.len();
-    let rest = json[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    let mut out = String::new();
-    let mut chars = rest.chars();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
-                'n' => out.push('\n'),
-                't' => out.push('\t'),
-                'r' => out.push('\r'),
-                'u' => {
-                    let hex: String = chars.by_ref().take(4).collect();
-                    out.push(u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32).unwrap_or('\u{FFFD}'));
-                }
-                other => out.push(other),
-            },
-            c => out.push(c),
-        }
-    }
-    None
-}
-
 fn status_label(s: &SessionInfo<'_>) -> String {
     let status = match s.status {
         // FR-SES-12: no program until it is shown.
@@ -139,7 +113,7 @@ fn list(json: bool) -> io::Result<()> {
             .iter()
             .map(|s| {
                 format!(
-                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{}}}",
                     s.id,
                     json_str(s.name),
                     json_str(&s.display_title()),
@@ -153,7 +127,8 @@ fn list(json: bool) -> io::Result<()> {
                     s.started_unix,
                     s.heap_bytes,
                     s.pinned,
-                    s.asleep
+                    s.asleep,
+                    if s.conversation.is_empty() { "null".into() } else { json_str(s.conversation) }
                 )
             })
             .collect();
@@ -266,8 +241,10 @@ fn status(args: &[String]) -> io::Result<()> {
     let state = args.first().ok_or_else(|| io::Error::other(format!("expected a status\n\n{USAGE}")))?;
     let status = Status::parse(state).ok_or_else(|| io::Error::other(format!("unknown status {state}")))?;
     let mut message = String::new();
-    let mut turn: Option<String> = None;
+    let mut hook: Option<Hook> = None;
     let mut session = std::env::var("FERMA_SESSION").ok().and_then(|s| s.parse().ok());
+    let caller = caller(&ferma_pty::programs_above());
+    let mut named = false;
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -278,29 +255,40 @@ fn status(args: &[String]) -> io::Result<()> {
             "--session" => {
                 i += 1;
                 session = Some(parse_id(args.get(i))?);
+                named = true;
             }
             "--hook" => {
-                // A hook's input: Notification's "message"; Stop's "last_assistant_message",
-                // the agent's answer (FR-HIS-8), which may be long.
+                // A hook's input may be long: Stop has the agent's answer (FR-HIS-8).
                 let mut input = String::new();
                 let _ = io::stdin().take(8 << 20).read_to_string(&mut input);
-                if let Some(m) = json_field(&input, "message") {
-                    message = m;
+                let read = Hook::read(&input);
+                if let Some(m) = &read.message {
+                    message.clone_from(m);
                 }
-                turn = hook_answer(&input);
+                hook = Some(read);
             }
             other => return Err(io::Error::other(format!("unknown option {other}"))),
         }
         i += 1;
     }
     let Some(session) = session else { return Ok(()) };
+    // FR-AG-11: an agent started by an agent (`claude -p` in one of its commands) has the tab's
+    // number in its environment; the tab is not its own.
+    if caller == Caller::Nested && !named {
+        return Ok(());
+    }
     let mut c = Conn::connect(&socket())?;
     // A hook must never hang the agent.
     c.set_read_timeout(Some(Duration::from_secs(2)))?;
     c.hello(ClientKind::Ctl)?;
     c.send(&Msg::SetStatus { session, status, message: &message })?;
     expect_done(&mut c)?;
-    if let Some(mut text) = turn.filter(|t| !t.trim().is_empty()) {
+    let conversation = match &hook {
+        Some(h) => h.conversation(),
+        // The SessionEnd hook as Ferma wrote it before: with no word of why.
+        None => (caller == Caller::Agent && status == Status::Idle).then(String::new),
+    };
+    if let Some(mut text) = hook.and_then(|h| h.answer).filter(|t| !t.trim().is_empty()) {
         // fermad keeps 256 KiB of it (its start): no more goes.
         let mut end = text.len().min(256 * 1024);
         while !text.is_char_boundary(end) {
@@ -310,25 +298,91 @@ fn status(args: &[String]) -> io::Result<()> {
         c.send(&Msg::TurnText { session, text: &text })?;
         expect_done(&mut c)?;
     }
+    if let Some(id) = conversation {
+        c.send(&Msg::Conversation { session, agent: "claude", id: &id })?;
+        expect_done(&mut c)?;
+    }
     Ok(())
 }
 
-/// FR-HIS-8: the agent's answer of a Stop hook's input (`last_assistant_message`), its escapes
-/// undone; None when it is not there or the input is no JSON object.
-fn hook_answer(input: &str) -> Option<String> {
-    let hooks::Value::Object(fields) = hooks::parse(input).ok()? else { return None };
-    fields.iter().find(|(k, _)| hooks::decode(k) == "last_assistant_message").and_then(|(_, v)| match v {
-        hooks::Value::Raw(r) if r.starts_with('"') => Some(hooks::decode(r)),
-        _ => None,
-    })
+/// What a hook of the agent was given on stdin: the fields Ferma uses, their escapes undone.
+#[derive(Debug, Default)]
+struct Hook {
+    event: Option<String>,
+    /// Notification: what the agent wants.
+    message: Option<String>,
+    /// Stop: the agent's answer (FR-HIS-8, `last_assistant_message`).
+    answer: Option<String>,
+    /// FR-AG-11: the number of the conversation.
+    id: Option<String>,
+    /// SessionEnd: why.
+    reason: Option<String>,
+}
+
+impl Hook {
+    /// Nothing is there when the input is no JSON object.
+    fn read(input: &str) -> Hook {
+        let mut h = Hook::default();
+        let Ok(hooks::Value::Object(fields)) = hooks::parse(input) else { return h };
+        for (k, v) in &fields {
+            let hooks::Value::Raw(raw) = v else { continue };
+            if !raw.starts_with('"') {
+                continue;
+            }
+            let to = match hooks::decode(k).as_str() {
+                "hook_event_name" => &mut h.event,
+                "message" => &mut h.message,
+                "last_assistant_message" => &mut h.answer,
+                "session_id" => &mut h.id,
+                "reason" => &mut h.reason,
+                _ => continue,
+            };
+            *to = Some(hooks::decode(raw));
+        }
+        h
+    }
+
+    /// FR-AG-11: the conversation the tab has from now on, "" for none; None when this event
+    /// changes nothing. "other" is the end by a signal: the tab closes, Ferma quits.
+    fn conversation(&self) -> Option<String> {
+        match self.event.as_deref()? {
+            "SessionEnd" => (self.reason.as_deref() != Some("other")).then(String::new),
+            _ => self.id.clone(),
+        }
+    }
+}
+
+/// Who runs this `fermactl`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Caller {
+    /// An agent, through a hook.
+    Agent,
+    /// An agent started by an agent.
+    Nested,
+    Other,
+}
+
+/// By the programs above it, nearest first: a hook is a child of the agent, with a shell
+/// between them or without. What is above fermad is no business of the tab: Ferma itself may
+/// have been started by an agent of another terminal.
+fn caller(above: &[PathBuf]) -> Caller {
+    let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let shell = |p: &&PathBuf| matches!(name(p).as_str(), "sh" | "bash" | "zsh" | "dash" | "fish");
+    // Its own installer names the file by the version, in …/claude/versions/.
+    let agent = |p: &PathBuf| name(p) == "claude" || p.parent().is_some_and(|d| d.ends_with("claude/versions"));
+    let mut rest = above.iter().take_while(|p| name(p) != "fermad").skip_while(shell);
+    if !rest.next().is_some_and(agent) {
+        return Caller::Other;
+    }
+    if rest.any(agent) { Caller::Nested } else { Caller::Agent }
 }
 
 const HOOKS: &str = r#"{
   "hooks": {
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status working" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status working --hook" }] }],
     "Notification": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status waiting --hook" }] }],
     "Stop": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook" }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle" }] }]
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle --hook" }] }]
   }
 }"#;
 
@@ -527,8 +581,54 @@ mod tests {
     #[test]
     fn hook_message_is_extracted() {
         let j = r#"{"session_id":"x","hook_event_name":"Notification","message":"Claude needs your permission to use \"Bash\"\nok"}"#;
-        assert_eq!(json_field(j, "message").unwrap(), "Claude needs your permission to use \"Bash\"\nok");
-        assert_eq!(json_field("{}", "message"), None);
+        assert_eq!(Hook::read(j).message.unwrap(), "Claude needs your permission to use \"Bash\"\nok");
+        // Only a field of the event itself: not one of an object in it, nor text that looks like it.
+        for j in ["{}", "", "[1]", r#"{"tool":{"message":"no"}}"#, r#"{"prompt":"\"message\":\"no\""}"#] {
+            assert_eq!(Hook::read(j).message, None, "{j}");
+        }
+    }
+
+    #[test]
+    fn a_hook_tells_whose_conversation_goes_on_and_which_ended() {
+        // FR-AG-11: as Claude Code 2.1.346 sends them.
+        let of = |j: &str| Hook::read(j).conversation();
+        let id = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55";
+        for event in ["UserPromptSubmit", "Stop", "Notification"] {
+            let j = format!(r#"{{"session_id":"{id}","hook_event_name":"{event}","cwd":"/tmp"}}"#);
+            assert_eq!(of(&j).as_deref(), Some(id), "{event}");
+        }
+        for (reason, forgotten) in
+            [("prompt_input_exit", true), ("clear", true), ("resume", true), ("logout", true), ("other", false)]
+        {
+            let j = format!(r#"{{"session_id":"{id}","hook_event_name":"SessionEnd","reason":"{reason}"}}"#);
+            assert_eq!(of(&j).as_deref(), forgotten.then_some(""), "{reason}");
+        }
+        // Another agent's hook, or a JSON of something else, says nothing of it.
+        assert_eq!(of(r#"{"message":"look"}"#), None);
+    }
+
+    #[test]
+    fn an_agent_inside_an_agent_is_known_by_the_one_above_it() {
+        // FR-AG-11: the chain of a hook, nearest first, as `ps` showed it.
+        let chain = |names: &[&str]| caller(&names.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(chain(&["/opt/homebrew/bin/claude", "/bin/zsh", "/App/fermad"]), Caller::Agent);
+        assert_eq!(chain(&["/bin/sh", "/usr/local/bin/claude", "/bin/zsh"]), Caller::Agent);
+        // As the installer of Claude Code names its program.
+        let native = "/Users/me/.local/share/claude/versions/2.1.346";
+        assert_eq!(chain(&[native, "/bin/zsh", "/App/fermad"]), Caller::Agent);
+        assert_eq!(chain(&[native, "/bin/zsh", native, "/bin/zsh"]), Caller::Nested);
+        assert_eq!(chain(&["/a/claude", "/bin/bash", "/a/claude", "/bin/zsh"]), Caller::Nested);
+        // In tmux, and a command the agent runs: nobody else's.
+        assert_eq!(chain(&["/bin/sh", "/a/claude", "/bin/zsh", "/opt/homebrew/bin/tmux"]), Caller::Agent);
+        // Ferma started from a terminal where an agent runs.
+        assert_eq!(
+            chain(&["/a/claude", "/bin/zsh", "/App/fermad", "/App/ferma", "/bin/zsh", "/a/claude"]),
+            Caller::Agent
+        );
+        // A script of the user, also one run by an agent through a program of its own.
+        assert_eq!(chain(&["/bin/zsh", "/App/fermad"]), Caller::Other);
+        assert_eq!(chain(&["/usr/bin/make", "/bin/zsh", "/a/claude"]), Caller::Other);
+        assert_eq!(chain(&[]), Caller::Other);
     }
 
     #[test]

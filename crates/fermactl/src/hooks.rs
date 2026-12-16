@@ -24,16 +24,21 @@ const GUARD: &str = r#"[ -z "$FERMA_SOCKET" ] || "#;
 /// The hooks of the fragment `fermactl hooks print` gives, without the guard: event and
 /// command.
 pub const OURS: [(&str, &str); 4] = [
-    ("UserPromptSubmit", "fermactl status working"),
+    // --hook: what the agent tells goes along, the number of the conversation too (FR-AG-11).
+    ("UserPromptSubmit", "fermactl status working --hook"),
     ("Notification", "fermactl status waiting --hook"),
-    // --hook: the agent's last answer goes along (FR-HIS-8, Copy Last Command Output).
+    // The agent's last answer as well (FR-HIS-8, Copy Last Command Output).
     ("Stop", "fermactl status turn-done --hook"),
-    ("SessionEnd", "fermactl status idle"),
+    ("SessionEnd", "fermactl status idle --hook"),
 ];
 
 /// Ferma's hooks as earlier versions installed them: Install updates them in place, Uninstall
 /// takes them out too.
-pub const LEGACY: [(&str, &str); 1] = [("Stop", "fermactl status turn-done")];
+pub const LEGACY: [(&str, &str); 3] = [
+    ("UserPromptSubmit", "fermactl status working"),
+    ("Stop", "fermactl status turn-done"),
+    ("SessionEnd", "fermactl status idle"),
+];
 
 /// `s` as a JSON string, escaped.
 fn json_string(s: &str) -> String {
@@ -722,6 +727,7 @@ mod tests {
                 {"matcher": "m", "hooks": [{"type": "command", "command": "fermactl status working", "timeout": 5}]},
                 {"hooks": [{"type": "command", "command": "say go"}]}
             ],
+            "Notification": [{"hooks": [{"type": "command", "command": "/opt/ferma/bin/fermactl status waiting --hook"}]}],
             "Stop": [{"hooks": [{"type": "command", "command": "fermactl status turn-done"}]}],
             "SessionEnd": [{"hooks": [{"type": "command", "command": "/opt/ferma/bin/fermactl status idle"}]}]
         }}"#;
@@ -730,31 +736,32 @@ mod tests {
         assert_eq!(
             added,
             [
-                r#"UserPromptSubmit: [ -z "$FERMA_SOCKET" ] || fermactl status working"#,
-                r#"Notification: [ -z "$FERMA_SOCKET" ] || fermactl status waiting --hook"#,
+                r#"UserPromptSubmit: [ -z "$FERMA_SOCKET" ] || fermactl status working --hook"#,
                 r#"Stop: [ -z "$FERMA_SOCKET" ] || fermactl status turn-done --hook"#,
+                r#"SessionEnd: /opt/ferma/bin/fermactl status idle --hook"#,
             ],
             "a full path is found everywhere and stays"
         );
         let text = to_text(&v);
         assert_eq!(text.matches("status working").count(), 1, "updated, not doubled: {text}");
         assert_eq!(text.matches("status turn-done").count(), 1, "{text}");
-        assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || fermactl status working""#), "{text}");
+        assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || fermactl status working --hook""#), "{text}");
         assert!(text.contains("\"matcher\": \"m\"") && text.contains("\"timeout\": 5"), "{text}");
         assert!(text.find("status working").unwrap() < text.find("say go").unwrap(), "in its place: {text}");
-        assert!(text.contains("\"/opt/ferma/bin/fermactl status idle\""), "{text}");
+        assert!(text.contains("\"/opt/ferma/bin/fermactl status idle --hook\""), "{text}");
+        assert!(text.contains("\"/opt/ferma/bin/fermactl status waiting --hook\""), "{text}");
         let mut again = parse(&text).unwrap();
         assert!(install(&mut again).unwrap().is_empty(), "a second run changes nothing");
         // Install of an older Ferma after this one put its bare hook beside ours: it goes.
         let mut twice = parse(
             r#"{"hooks": {"SessionEnd": [
                 {"hooks": [{"type": "command", "command": "fermactl status idle"}]},
-                {"hooks": [{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle"}]}
+                {"hooks": [{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle --hook"}]}
             ]}}"#,
         )
         .unwrap();
         let added = install(&mut twice).unwrap();
-        let said = r#"SessionEnd: [ -z "$FERMA_SOCKET" ] || fermactl status idle (an older one taken out)"#;
+        let said = r#"SessionEnd: [ -z "$FERMA_SOCKET" ] || fermactl status idle --hook (an older one taken out)"#;
         assert!(added.iter().any(|a| a == said), "{added:?}");
         assert_eq!(to_text(&twice).matches("status idle").count(), 1, "{}", to_text(&twice));
         for before in [earlier, &text] {
@@ -763,6 +770,32 @@ mod tests {
             let left = to_text(&v);
             assert!(!left.contains("fermactl") && left.contains("say go"), "{left}");
         }
+    }
+
+    #[test]
+    fn the_hooks_of_0_1_24_get_what_they_lack_where_they_are() {
+        // FR-AG-11: two of the four read nothing of what the agent tells.
+        let four = [
+            ("UserPromptSubmit", "working"),
+            ("Notification", "waiting --hook"),
+            ("Stop", "turn-done --hook"),
+            ("SessionEnd", "idle"),
+        ];
+        let one = |(event, what): &(&str, &str)| {
+            format!(
+                r#""{event}": [{{"hooks": [{{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status {what}"}}]}}]"#
+            )
+        };
+        let mut v =
+            parse(&format!(r#"{{"hooks": {{{}}}}}"#, four.iter().map(one).collect::<Vec<_>>().join(","))).unwrap();
+        let added = install(&mut v).unwrap();
+        assert_eq!(added.len(), 2, "{added:?}");
+        let text = to_text(&v);
+        assert_eq!(text.matches("fermactl").count(), 4, "{text}");
+        for (event, command) in OURS {
+            assert!(text.contains(&format!("{command}\"")), "{event}: {text}");
+        }
+        assert!(install(&mut v).unwrap().is_empty());
     }
 
     #[test]

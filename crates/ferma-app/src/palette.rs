@@ -32,6 +32,8 @@ pub enum Act {
     SaveHistory,
     /// FR-SES-5: an ended tab's command again, in its folder and place.
     RestartTab,
+    /// FR-AG-11: the conversation cut short in the tab.
+    ContinueTab,
     /// FR-TAB-3: every other tab of this window closes (work asks first).
     CloseOthers,
     ShowFolder,
@@ -404,6 +406,8 @@ pub struct Context<'a> {
     /// The tab in front has ended, or sleeps: nothing to keep in the background (FR-TAB-10), its
     /// command to restart (FR-SES-5).
     pub ended: bool,
+    /// The tab in front has a conversation to go on with (FR-AG-11).
+    pub resumable: bool,
     /// The other tabs of this window (Close Other Tabs, FR-TAB-3).
     pub others: usize,
     /// The program of the `editor` setting ("Zed", "code"); empty: no such command.
@@ -460,6 +464,16 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
         "sessions processes cpu memory resources activity monitor agents",
         String::new(),
     );
+    if ctx.resumable {
+        push(
+            Act::ContinueTab,
+            Group::Agents,
+            "Continue Conversation",
+            "the one cut short in this tab".into(),
+            "resume claude agent session again",
+            String::new(),
+        );
+    }
     let hooks_detail = "statuses from the agent's own hooks; shows the change first";
     push(
         Act::InstallHooks,
@@ -945,6 +959,7 @@ mod tests {
 
     fn ctx(keys: &[(Shortcut, KeyAction)]) -> Context<'_> {
         Context {
+            resumable: false,
             keys,
             folder: "~/ferma".into(),
             title: "ferma".into(),
@@ -1141,6 +1156,10 @@ mod tests {
         let tests = cs.iter().find(|c| c.act == Act::Tab(1)).unwrap();
         assert_eq!(tests.detail, "~/ferma · done");
         assert!(!cs.iter().any(|c| c.act == Act::RestartTab), "FR-SES-5: not for a tab that runs");
+        // FR-AG-11: only with a conversation that was cut short.
+        assert!(!cs.iter().any(|c| c.act == Act::ContinueTab));
+        c.resumable = true;
+        assert!(commands(&c).iter().any(|c| c.act == Act::ContinueTab && c.group == Group::Agents));
         c.ended = true;
         assert!(!commands(&c).iter().any(|c| c.act == Act::KeepInBackground));
         assert!(commands(&c).iter().any(|c| c.act == Act::RestartTab && c.group == Group::Tabs));

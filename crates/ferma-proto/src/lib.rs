@@ -45,6 +45,8 @@ mod tests {
             last: "git",
             last_exit: -1,
             last_ms: Some(0),
+            conversation: "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55",
+            resumable: true,
             ..SessionInfo::default()
         });
         let none = ListBuf::default();
@@ -70,6 +72,9 @@ mod tests {
             Msg::WindowAttachIn { window: 0, adopt: 0, cols: 80, rows: 24, cwd: "/tmp" },
             Msg::SaveHistory { session: 3, path: "/tmp/история.txt" },
             Msg::TabRestart { session: 5, cols: 120, rows: 40 },
+            Msg::Conversation { session: 5, agent: "claude", id: "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55" },
+            Msg::Conversation { session: 5, agent: "claude", id: "" },
+            Msg::TabContinue { session: 5, cols: 120, rows: 40 },
             Msg::TabReopen { cols: 120, rows: 40 },
             Msg::CopyLastOutput { request: 9, session: 2 },
             Msg::TurnText { session: 2, text: "Готово 😀\n```rust\nfn main() {}\n```" },

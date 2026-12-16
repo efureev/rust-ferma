@@ -21,6 +21,9 @@ together. A budget is set in bytes, not in rows.
 
 **Cold tier.** zstd-compressed history blocks in files on disk.
 
+**Conversation.** A talk with an agent, which the agent itself keeps under a number (a UUID). A tab remembers the number of the
+one cut short in it (FR-AG-11). Not a session of Ferma, though Claude Code calls it a session.
+
 **Fast path.** Parsing a run of printable ASCII bytes in bulk, bypassing the `vte` state machine.
 
 **Footprint.** A process's physical memory use as estimated by macOS (`footprint`, Activity Monitor). The main

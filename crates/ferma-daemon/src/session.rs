@@ -10,6 +10,8 @@ use ferma_history::{Budgets, History, Worker};
 use ferma_proto::{SessionInfo, Status};
 use ferma_pty::{Pty, Signal, SpawnSpec};
 
+use crate::talk::{Offer, Talk};
+
 /// Steps of FR-SES-4: hang up, then SIGTERM, then SIGKILL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KillStage {
@@ -129,6 +131,10 @@ pub struct Session {
     pub typed: bool,
     /// Only the program of a pinned tab that ends (`Daemon::rest`): it never had a tab.
     pub husk: bool,
+    /// FR-AG-11: the conversation with an agent that can go on here.
+    pub talk: Option<Talk>,
+    /// What the shell under a saved screen was given of it.
+    pub offer: Offer,
 }
 
 #[derive(Clone)]
@@ -302,6 +308,26 @@ impl Session {
             asleep: false,
             typed: false,
             husk: false,
+            talk: None,
+            offer: Offer::None,
+        }
+    }
+
+    /// FR-AG-11: the arguments that go on with the conversation in a tab with a command of its
+    /// own; None when there is none or the command is not the agent.
+    pub fn continues(&self) -> Option<Vec<String>> {
+        let argv = self.argv.as_ref().filter(|_| !self.default_shell)?;
+        crate::talk::arguments(argv, &self.talk.as_ref()?.id)
+    }
+
+    /// It can go on now: the agent does not run, and the tab can take the command. `fg`: the
+    /// program in the foreground.
+    fn resumable(&self, fg: &str) -> bool {
+        let ended = self.exit_code.is_some();
+        match &self.talk {
+            Some(_) if self.default_shell => ended || fg.is_empty(),
+            Some(_) => ended && self.continues().is_some(),
+            None => false,
         }
     }
 
@@ -417,6 +443,8 @@ impl Session {
             last: self.line.last.as_ref().map_or("", |l| l.0.as_str()),
             last_exit: self.line.last.as_ref().map_or(0, |l| l.1),
             last_ms: self.line.last.as_ref().map(|l| l.2),
+            conversation: self.talk.as_ref().map_or("", |t| t.id.as_str()),
+            resumable: self.resumable(fg),
         }
     }
 

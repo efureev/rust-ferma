@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 26;
+pub const VERSION: u16 = 27;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -130,6 +130,10 @@ pub struct SessionInfo<'a> {
     pub last: &'a str,
     pub last_exit: i32,
     pub last_ms: Option<u32>,
+    /// FR-AG-11: the agent's conversation cut short here, its number; empty when none.
+    pub conversation: &'a str,
+    /// It can go on now: no agent runs in the tab, and its program takes the command.
+    pub resumable: bool,
 }
 
 impl<'a> SessionInfo<'a> {
@@ -147,7 +151,7 @@ impl<'a> SessionInfo<'a> {
         put_u16(out, self.rows);
         put_u64(out, self.started_unix);
         put_u64(out, self.heap_bytes);
-        let flags = [self.activity, self.attention, self.muted, self.pinned, self.asleep];
+        let flags = [self.activity, self.attention, self.muted, self.pinned, self.asleep, self.resumable];
         put_u8(out, flags.iter().enumerate().fold(0, |v, (i, &on)| v | (on as u8) << i));
         put_str(out, self.status_message);
         put_str(out, self.branch);
@@ -156,6 +160,7 @@ impl<'a> SessionInfo<'a> {
         put_str(out, self.last);
         put_i32(out, self.last_exit);
         put_u32(out, self.last_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
+        put_str(out, self.conversation);
     }
 
     fn decode(d: &mut Dec<'a>) -> Result<Self> {
@@ -171,6 +176,7 @@ impl<'a> SessionInfo<'a> {
         let some = |v: u32| (v != u32::MAX).then_some(v);
         let (branch, running, running_ms) = (d.str()?, d.str()?, some(d.u32()?));
         let (last, last_exit, last_ms) = (d.str()?, d.i32()?, some(d.u32()?));
+        let conversation = d.str()?;
         Ok(SessionInfo {
             id,
             pid,
@@ -197,6 +203,8 @@ impl<'a> SessionInfo<'a> {
             last,
             last_exit,
             last_ms,
+            conversation,
+            resumable: flags & 32 != 0,
         })
     }
 
@@ -619,6 +627,21 @@ pub enum Msg<'a> {
         session: u32,
         text: &'a str,
     },
+    /// FR-AG-11: the conversation the agent named in a hook is the one of this tab; an empty
+    /// `id` forgets it, whichever it is. Answered by `Done`; what is no conversation of an agent
+    /// we know is dropped.
+    Conversation {
+        session: u32,
+        agent: &'a str,
+        id: &'a str,
+    },
+    /// FR-AG-11, Continue Conversation: a shell gets the command on its line, a command of the
+    /// tab's own runs.
+    TabContinue {
+        session: u32,
+        cols: u16,
+        rows: u16,
+    },
     /// FR-TAB-3, Reopen Closed Tab: the last tab closed in this window, again in its place.
     TabReopen {
         cols: u16,
@@ -858,6 +881,8 @@ mod ty {
     pub const TURN_TEXT: u16 = 47;
     pub const SET_PINNED: u16 = 48;
     pub const WINDOW_FRAME: u16 = 49;
+    pub const CONVERSATION: u16 = 50;
+    pub const TAB_CONTINUE: u16 = 51;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -926,6 +951,8 @@ impl<'a> Msg<'a> {
             Msg::TabReopen { .. } => TAB_REOPEN,
             Msg::CopyLastOutput { .. } => COPY_LAST_OUTPUT,
             Msg::TurnText { .. } => TURN_TEXT,
+            Msg::Conversation { .. } => CONVERSATION,
+            Msg::TabContinue { .. } => TAB_CONTINUE,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -1061,6 +1088,16 @@ impl<'a> Msg<'a> {
             Msg::TurnText { session, text } => {
                 put_u32(out, session);
                 put_str(out, text);
+            }
+            Msg::Conversation { session, agent, id } => {
+                put_u32(out, session);
+                put_str(out, agent);
+                put_str(out, id);
+            }
+            Msg::TabContinue { session, cols, rows } => {
+                put_u32(out, session);
+                put_u16(out, cols);
+                put_u16(out, rows);
             }
             Msg::CopyLastOutput { request, session } => {
                 put_u32(out, request);
@@ -1270,6 +1307,8 @@ impl<'a> Msg<'a> {
             TAB_REOPEN => Msg::TabReopen { cols: d.u16()?, rows: d.u16()? },
             COPY_LAST_OUTPUT => Msg::CopyLastOutput { request: d.u32()?, session: d.u32()? },
             TURN_TEXT => Msg::TurnText { session: d.u32()?, text: d.str()? },
+            CONVERSATION => Msg::Conversation { session: d.u32()?, agent: d.str()?, id: d.str()? },
+            TAB_CONTINUE => Msg::TabContinue { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             CLOSE_OTHERS => Msg::CloseOthers { session: d.u32()?, force: d.bool()?, asked: List::decode(d)? },
             CONFIRM_OTHERS => Msg::ConfirmOthers { session: d.u32()?, what: List::decode(d)?, asked: List::decode(d)? },
             HISTORY_SAVED => Msg::HistorySaved {

@@ -4818,7 +4818,7 @@ impl App {
         }
         let Some(layer) = self.layer.clone() else { return };
         let others = self.tab_count().saturating_sub(1);
-        let (folder, title, muted, ended, pinned) = {
+        let (folder, title, muted, ended, pinned, resumable) = {
             let s = self.shared.lock().unwrap();
             let t = s.tabs.iter().find(|t| t.id == s.active);
             (
@@ -4827,6 +4827,7 @@ impl App {
                 t.is_some_and(|t| t.muted),
                 t.is_some_and(|t| t.status == Status::Exited || t.asleep),
                 t.is_some_and(|t| t.pinned),
+                t.is_some_and(|t| t.resumable),
             )
         };
         let editor = crate::links::editor_name(&self.config.editor);
@@ -4837,6 +4838,7 @@ impl App {
             muted,
             pinned,
             ended,
+            resumable,
             others,
             editor,
             tabs: Self::palette_items(tabs),
@@ -5183,6 +5185,13 @@ impl App {
                 let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
                 if session != 0 {
                     self.send(&Msg::TabRestart { session, cols, rows });
+                }
+            }
+            Act::ContinueTab => {
+                let session = self.active();
+                let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
+                if session != 0 {
+                    self.send(&Msg::TabContinue { session, cols, rows });
                 }
             }
             Act::SettingsPanes | Act::SessionOverview | Act::NewTabInFolder => {}
@@ -5847,6 +5856,7 @@ impl App {
             T::Rename => self.rename_tab(session),
             T::Mute => self.send(&Msg::SetMuted { session, muted: !tab.muted }),
             T::Restart => self.send(&Msg::TabRestart { session, cols, rows }),
+            T::Continue => self.send(&Msg::TabContinue { session, cols, rows }),
             T::SaveHistory => self.save_history(session),
             T::ShowFolder => self.show_folder(tab.cwd),
             T::CopyFolder => set_clipboard(&tab.cwd),

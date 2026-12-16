@@ -535,6 +535,32 @@ pub fn process_name(pid: i32) -> Option<String> {
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
 }
 
+/// The program files of the processes above this one, nearest first, without `launchd`.
+pub fn programs_above() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    // SAFETY: getppid has no arguments and cannot fail.
+    let mut pid = unsafe { libc::getppid() };
+    // A chain is short; a parent that ended and whose number was taken cannot make it endless.
+    while pid > 1 && out.len() < 64 {
+        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+        // SAFETY: proc_pidpath writes at most the given size; proc_bsdshortinfo is plain data,
+        // written at most its size.
+        let (n, parent) = unsafe {
+            let n = libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32);
+            let mut info: libc::proc_bsdshortinfo = std::mem::zeroed();
+            let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+            let p = (&mut info as *mut libc::proc_bsdshortinfo).cast();
+            let told = libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, p, size) == size;
+            (n, if told { info.pbsi_ppid as i32 } else { 0 })
+        };
+        if n > 0 {
+            out.push(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path[..n as usize])));
+        }
+        pid = parent;
+    }
+    out
+}
+
 /// Per-user temporary directory (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), not `$TMPDIR`.
 ///
 /// Computed once. The first `confstr` call for this directory, made while another

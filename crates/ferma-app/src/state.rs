@@ -177,6 +177,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     muted: t.muted,
                     pinned: t.pinned,
                     asleep: t.asleep,
+                    resumable: t.resumable,
                     pid: t.pid,
                     cwd: t.cwd.to_string(),
                     started_unix: t.started_unix,
@@ -258,6 +259,7 @@ pub enum TabAct {
     Pin,
     Rename,
     Mute,
+    Continue,
     Restart,
     SaveHistory,
     ShowFolder,
@@ -269,10 +271,11 @@ pub enum TabAct {
 }
 
 impl TabAct {
-    pub const ALL: [TabAct; 11] = [
+    pub const ALL: [TabAct; 12] = [
         TabAct::Pin,
         TabAct::Rename,
         TabAct::Mute,
+        TabAct::Continue,
         TabAct::Restart,
         TabAct::SaveHistory,
         TabAct::ShowFolder,
@@ -300,6 +303,7 @@ pub fn tab_menu(tabs: &[Tab], id: u32) -> Vec<TabItem> {
             (true, TabAct::Mute, if t.muted { "Unmute Tab" } else { "Mute Tab" }),
         ],
         &[
+            (t.resumable, TabAct::Continue, "Continue Conversation"),
             (rests, TabAct::Restart, "Restart Tab Command"),
             (true, TabAct::SaveHistory, "Save History to File…"),
             (!t.cwd.is_empty(), TabAct::ShowFolder, "Show Folder in Finder"),
@@ -724,6 +728,12 @@ mod tests {
         let ended = Tab { status: Status::Exited, exit_code: 3, ..t(1) };
         let menu = names(std::slice::from_ref(&ended), 1);
         assert!(menu.contains(&"Restart Tab Command") && !menu.contains(&"Keep Tab in Background"));
+        // FR-AG-11: before the command that begins anew; also in a shell, which does not rest.
+        let cut = Tab { resumable: true, ..ended };
+        let menu = names(std::slice::from_ref(&cut), 1);
+        let at = menu.iter().position(|n| *n == "Continue Conversation").unwrap();
+        assert_eq!(menu[at + 1], "Restart Tab Command");
+        assert!(names(&[Tab { resumable: true, ..t(1) }], 1).contains(&"Continue Conversation"));
         assert!(tab_menu(&[t(1)], 9).is_empty(), "a tab that closed while the button was down");
         // Every act has its own number in the menu.
         for (i, a) in TabAct::ALL.iter().enumerate() {

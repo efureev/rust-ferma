@@ -92,6 +92,10 @@ uninstall` takes them out); `fermactl hooks print` prints the snippet (UserPromp
 SessionEnd). Its commands call `fermactl` by name (Installation, step 3), and only in Ferma's tabs: in other terminals
 the hooks do nothing and exit with code 0.
 
+A conversation with Claude Code that a quit or a restart cut short is offered again by a pinned tab: in a shell `claude
+--resume …` is already on the line, a tab opened with `claude` waits for Enter. Nothing starts by itself. Continue
+Conversation is in the menu of a tab as well.
+
 ```sh
 fermactl new --name review -- claude        # a new tab with an agent
 fermactl list                               # sessions and their statuses

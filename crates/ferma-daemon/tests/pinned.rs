@@ -160,6 +160,9 @@ struct Row {
     pinned: bool,
     asleep: bool,
     muted: bool,
+    title: String,
+    conversation: String,
+    resumable: bool,
 }
 
 fn row(s: ferma_proto::SessionInfo<'_>) -> Row {
@@ -172,6 +175,9 @@ fn row(s: ferma_proto::SessionInfo<'_>) -> Row {
         pinned: s.pinned,
         asleep: s.asleep,
         muted: s.muted,
+        title: s.display_title(),
+        conversation: s.conversation.into(),
+        resumable: s.resumable,
     }
 }
 
@@ -2397,5 +2403,379 @@ fn a_folder_another_computer_named_is_not_where_the_tab_wakes() {
         assert_eq!(t.pid, 0);
         assert!(there.contains(&t.id) || here.contains(&t.id));
         assert_eq!(Path::new(&t.cwd) == folder, here.contains(&t.id), "{}", t.cwd);
+    }
+}
+
+// ---- FR-AG-11: the conversation with an agent goes on ----
+
+const TALK: &str = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55";
+const OTHER: &str = "0b54d7aa-1111-4222-8333-123456789abc";
+
+/// What the agent's hook says: `id` is the conversation of `session`; "" for none.
+fn talk(c: &mut Conn, session: u32, id: &str) {
+    c.send(&Msg::Conversation { session, agent: "claude", id }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Done) {}
+}
+
+impl Home {
+    /// With zsh as the user's shell, and an agent in its PATH that says how it was started.
+    fn with_agent() -> Home {
+        use std::os::unix::fs::PermissionsExt;
+        let mut h = Home::new("");
+        h.shut_down();
+        std::fs::write(h.dir.join(".zshrc"), "PS1='$ '; PATH=$HOME/bin:$PATH\n").unwrap();
+        std::fs::create_dir(h.dir.join("bin")).unwrap();
+        let agent = "#!/bin/sh\necho \"agent: $*.\"\n[ -e \"$HOME/gone\" ] && { echo No conversation found; exit 1; }\nexec cat\n";
+        std::fs::write(h.agent(), agent).unwrap();
+        std::fs::set_permissions(h.agent(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        h.env.push(("SHELL".into(), "/bin/zsh".into()));
+        h.start();
+        h
+    }
+
+    fn agent(&self) -> PathBuf {
+        self.dir.join("bin/claude")
+    }
+}
+
+#[test]
+fn a_conversation_cut_short_waits_on_the_line_of_the_new_shell() {
+    // FR-AG-11, AT-12, D-1 and D-3: typed and not run; looked at and left, it is there again.
+    let mut h = Home::with_agent();
+    let mut w = Window::open(&h);
+    w.prompt();
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in("claude\r");
+    w.shows("agent: .");
+    let mut c = h.conn(ClientKind::Ctl);
+    talk(&mut c, id, TALK);
+    assert!(!list(&mut c)[0].resumable, "the agent runs");
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    let line = format!("\n$ claude --resume {TALK}");
+    let before = stamps(&h.folders()[0]);
+    for _ in 0..2 {
+        h.start();
+        let mut w = Window::open(&h);
+        let text = w.shows(&line);
+        assert!(text.contains("agent: .") && text.contains("new shell"), "{text}");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!w.text().contains("agent: --resume"), "nothing starts by itself");
+        w.quit();
+        drop(w);
+        h.shut_down();
+        assert_eq!(stamps(&h.folders()[0]), before, "looked at and left");
+    }
+    // Enter goes on with it.
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows(&line);
+    w.type_in("\r");
+    w.shows(&format!("agent: --resume {TALK}."));
+    w.quit();
+    drop(w);
+    h.shut_down();
+    // Cut short again before the agent said a word: offered again.
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("offered again", |w| w.text().trim_end().ends_with(line.trim_start()));
+    // Something else first: then it is not typed any more, and is still there when asked for.
+    w.type_in("\x15echo so$((1+1))mething\r");
+    w.shows("\nso2mething");
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("a prompt", |w| w.text().contains("so2mething") && w.text().trim_end().ends_with("\n$"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(w.text().trim_end().ends_with("\n$"), "{}", w.text());
+    let id = w.active;
+    w.until("told of it", |w| w.tabs[0].resumable && w.tabs[0].conversation == TALK);
+    // A word typed already goes: the line is this command.
+    w.type_in("half");
+    w.shows("$ half");
+    w.send(&Msg::TabContinue { session: id, cols: 60, rows: 10 });
+    w.until("on the line", |w| w.text().trim_end().ends_with(line.trim_start()));
+}
+
+#[test]
+fn keys_typed_before_the_shell_is_ready_are_the_users_own() {
+    let mut h = Home::with_agent();
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    let mut c = h.conn(ClientKind::Ctl);
+    talk(&mut c, w.active, TALK);
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    std::fs::write(h.dir.join(".zshrc"), "PS1='$ '; sleep 1\n").unwrap();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("new shell");
+    w.type_in("echo mi$((1+1))");
+    w.shows("$ echo mi$((1+1))");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!w.text().contains("--resume"), "{}", w.text());
+    w.type_in("ne\r");
+    w.shows("\nmi2ne");
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(!w.text().contains("--resume"), "{}", w.text());
+}
+
+#[test]
+fn a_shell_that_does_not_say_when_it_is_ready_is_given_nothing() {
+    // The bash of macOS, sh: the command is a line of text above the prompt.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    let mut c = h.conn(ClientKind::Ctl);
+    talk(&mut c, w.active, TALK);
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.prompt();
+    std::thread::sleep(Duration::from_millis(300));
+    let text = w.text();
+    assert!(text.replace('\n', "").contains(&format!("──To continue: claude --resume {TALK}")), "{text}");
+    assert_eq!(text.matches("--resume").count(), 1, "not on the line: {text}");
+}
+
+#[test]
+fn a_tab_opened_with_the_agent_goes_on_with_enter() {
+    // FR-AG-11, D-4: with its flags and without its first prompt.
+    let mut h = Home::with_agent();
+    let agent = h.agent().display().to_string();
+    let mut c = h.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[&agent, "the first prompt", "--verbose"]);
+    pin(&mut c, id, true).unwrap();
+    let mut w = Window::open(&h);
+    w.show(id);
+    w.shows("agent: the first prompt --verbose.");
+    talk(&mut c, id, TALK);
+    let title = w.tabs.iter().find(|t| t.id == id).unwrap().title.clone();
+    assert!(title.contains("the first prompt"), "{title}");
+    w.quit();
+    // The agent's last word: Ferma has ended it, and the tab is saved by then.
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    let id = w.tabs.iter().find(|t| t.pinned).unwrap().id;
+    w.show(id);
+    let text = w.shows("to continue:");
+    let one = text.replace('\n', "");
+    assert!(one.contains("Press Enter to continue: ~/bin/claude --resume 3f2a9c1e… --verbose in "), "{text}");
+    assert!(!text.contains(&format!("--resume {TALK}")), "nothing starts by itself");
+    w.type_in("\r");
+    let want = format!("agent: --resume {TALK} --verbose.");
+    w.until("went on", |w| w.text().replace('\n', "").contains(&want));
+    let mut c = h.conn(ClientKind::Ctl);
+    let of = |c: &mut Conn| list(c).into_iter().find(|t| t.id == id).unwrap();
+    assert_eq!(of(&mut c).title, title, "the tab is still that of its own command");
+    // Restart Tab Command is a new conversation.
+    c.send(&Msg::Kill { session: id }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Done) {}
+    // What the agent says as it is ended changes nothing.
+    talk(&mut c, id, "");
+    assert_eq!(of(&mut c).conversation, TALK);
+    w.until("waits again", |w| w.text().replace('\n', "").trim_end().ends_with("--verbose in /private/tmp"));
+    w.send(&Msg::TabRestart { session: id, cols: 60, rows: 10 });
+    w.until("anew", |w| w.text().matches("agent: the first prompt --verbose.").count() >= 2);
+    talk(&mut c, id, OTHER);
+    wait_for("the new one", || list(&mut c).iter().any(|t| t.id == id && t.conversation == OTHER));
+}
+
+#[test]
+fn a_conversation_that_is_not_there_any_more_is_forgotten() {
+    // The agent keeps them for 30 days. Its answer stays; the next Enter runs the tab's command.
+    let mut h = Home::with_agent();
+    let agent = h.agent().display().to_string();
+    let mut w = Window::open(&h);
+    w.prompt();
+    let shell = w.active;
+    w.pin(shell, true).unwrap();
+    let mut c = h.conn(ClientKind::Ctl);
+    let own = new_session(&mut c, &[&agent, "go"]);
+    pin(&mut c, own, true).unwrap();
+    talk(&mut c, own, TALK);
+    talk(&mut c, shell, OTHER);
+    std::fs::write(h.dir.join("gone"), "").unwrap();
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    let of = |w: &Window, talk: &str| w.tabs.iter().find(|t| t.conversation == talk).unwrap().id;
+    let (own, shell) = (of(&w, TALK), of(&w, OTHER));
+    w.show(own);
+    w.shows("to continue:");
+    w.type_in("\r");
+    let text = w.shows("to run");
+    assert!(text.contains("No conversation found") && !text.contains("to continue:"), "{text}");
+    std::fs::remove_file(h.dir.join("gone")).unwrap();
+    w.type_in("\r");
+    w.shows("agent: go.");
+    // Typed into a shell that tells how its commands end (OSC 133).
+    let marks = "precmd() { print -n \"\\e]133;D;$?\\a\\e]133;A\\a\" }; preexec() { print -n '\\e]133;C\\a' }\n";
+    std::fs::write(h.dir.join(".zshrc"), format!("PS1='$ '; PATH=$HOME/bin:$PATH\n{marks}")).unwrap();
+    std::fs::write(h.dir.join("gone"), "").unwrap();
+    w.show(shell);
+    w.shows(&format!("$ claude --resume {OTHER}"));
+    w.type_in("\r");
+    w.shows("No conversation found");
+    w.until("forgot it", |w| w.tabs.iter().any(|t| t.id == shell && t.conversation.is_empty()));
+}
+
+#[test]
+fn only_a_number_the_agent_names_is_a_conversation_and_the_user_ends_it() {
+    let mut h = Home::with_agent();
+    let mut w = Window::open(&h);
+    w.prompt();
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    let mut c = h.conn(ClientKind::Ctl);
+    for bad in ["x", "$(touch /tmp/ferma-x)", "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b;ls;"] {
+        talk(&mut c, id, bad);
+        assert_eq!(list(&mut c)[0].conversation, "", "{bad}");
+    }
+    c.send(&Msg::Conversation { session: id, agent: "nobody", id: TALK }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Done) {}
+    assert_eq!(list(&mut c)[0].conversation, "");
+    c.send(&Msg::Conversation { session: 999, agent: "claude", id: TALK }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Error { .. }));
+    // Output cannot name one: there is no sequence for it. `/exit` and `/clear` end it.
+    talk(&mut c, id, TALK);
+    assert_eq!(list(&mut c)[0].conversation, TALK);
+    talk(&mut c, id, "");
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.prompt();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!w.text().contains("--resume"), "{}", w.text());
+    w.send(&Msg::TabContinue { session: w.active, cols: 60, rows: 10 });
+    loop {
+        if let Got::Error(e) = w.next() {
+            assert!(e.contains("no conversation"), "{e}");
+            break;
+        }
+    }
+}
+
+#[test]
+fn a_conversation_is_of_the_tab_where_it_went_on_last() {
+    // Two programs in one conversation lose messages. Also with the first tab asleep.
+    let mut h = Home::with_agent();
+    let mut w = Window::open(&h);
+    w.prompt();
+    let a = w.active;
+    let b = w.tab();
+    for t in [a, b] {
+        w.pin(t, true).unwrap();
+    }
+    let mut c = h.conn(ClientKind::Ctl);
+    let of = |c: &mut Conn| -> Vec<String> { list(c).into_iter().map(|t| t.conversation).collect() };
+    talk(&mut c, a, TALK);
+    talk(&mut c, b, TALK);
+    assert_eq!(of(&mut c), ["", TALK]);
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.until("both", |w| w.tabs.len() == 2);
+    let mut c = h.conn(ClientKind::Ctl);
+    assert_eq!(of(&mut c), ["", TALK]);
+    let n = w.tab();
+    talk(&mut c, n, TALK);
+    assert_eq!(of(&mut c), ["", "", TALK]);
+}
+
+#[test]
+fn an_update_keeps_the_conversation() {
+    // FR-SES-10: of a tab whose agent works, of one that waits for Enter and of one asleep.
+    let mut h = Home::with_agent();
+    let agent = h.agent().display().to_string();
+    let mut c = h.conn(ClientKind::Ctl);
+    let ids: Vec<u32> = (0..2).map(|_| new_session(&mut c, &[&agent])).collect();
+    ids.iter().for_each(|&i| pin(&mut c, i, true).unwrap());
+    talk(&mut c, ids[0], TALK);
+    talk(&mut c, ids[1], OTHER);
+    let mut w = Window::open(&h);
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    let first = w.tabs.iter().find(|t| t.conversation == TALK).unwrap().id;
+    w.show(first);
+    w.shows("to continue:");
+    ferma_client::upgrade(&h.socket(), Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = h.conn(ClientKind::Ctl);
+    let mut now: Vec<(String, bool)> = list(&mut c).into_iter().map(|t| (t.conversation, t.resumable)).collect();
+    now.retain(|t| !t.0.is_empty());
+    now.sort();
+    assert_eq!(now, [(OTHER.to_string(), true), (TALK.to_string(), true)]);
+    let mut w = Window::open(&h);
+    w.show(first);
+    w.type_in("\r");
+    w.shows(&format!("agent: --resume {TALK}."));
+}
+
+#[test]
+fn a_tab_that_is_not_pinned_goes_on_when_the_agent_crashed() {
+    let h = Home::with_agent();
+    let mut c = h.conn(ClientKind::Ctl);
+    let agent = h.agent().display().to_string();
+    let id = new_session(&mut c, &[&agent, "go"]);
+    let mut w = Window::open(&h);
+    w.show(id);
+    w.shows("agent: go.");
+    talk(&mut c, id, TALK);
+    let pid = w.tabs.iter().find(|t| t.id == id).unwrap().pid;
+    Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+    w.until("ended", |w| w.tabs.iter().any(|t| t.id == id && t.status == Status::Exited && t.resumable));
+    w.send(&Msg::TabContinue { session: id, cols: 60, rows: 10 });
+    w.shows(&format!("agent: --resume {TALK}."));
+    let new = w.active;
+    assert!(new != id && !w.ids().contains(&id));
+    assert_eq!(list(&mut c).iter().find(|t| t.id == new).unwrap().conversation, TALK);
+    // Restarted later it is the command of the tab again.
+    let pid = w.tabs.iter().find(|t| t.id == new).unwrap().pid;
+    Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+    w.until("ended", |w| w.tabs.iter().any(|t| t.id == new && t.status == Status::Exited));
+    w.send(&Msg::TabRestart { session: new, cols: 60, rows: 10 });
+    w.shows("agent: go.");
+}
+
+#[test]
+fn the_command_is_typed_into_sh_when_the_user_asks() {
+    // It does not say when it takes a line, and the user sees that it does. /bin/sh runs as bash.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let mut c = h.conn(ClientKind::Ctl);
+    talk(&mut c, w.active, TALK);
+    w.until("told of it", |w| w.tabs[0].resumable);
+    w.send(&Msg::TabContinue { session: w.active, cols: 60, rows: 10 });
+    w.until("on the line", |w| w.text().replace('\n', "").contains(&format!("$ claude --resume {TALK}")));
+    // Not into a program.
+    w.type_in("\x15cat\r");
+    w.until("told again", |w| !w.tabs[0].resumable);
+    w.send(&Msg::TabContinue { session: w.active, cols: 60, rows: 10 });
+    loop {
+        if let Got::Error(e) = w.next() {
+            assert!(e.contains("a program runs"), "{e}");
+            break;
+        }
     }
 }

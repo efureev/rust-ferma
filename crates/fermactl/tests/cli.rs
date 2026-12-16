@@ -337,3 +337,108 @@ fn json(s: &str) -> String {
     out.push('"');
     out
 }
+
+/// The text of field `conversation` of the only session.
+fn conversation(ctl: &Ctl) -> String {
+    let list = ctl.ok(&["list", "--json"]);
+    let at = list.find("\"conversation\":").unwrap_or_else(|| panic!("{list}")) + 15;
+    list[at..].split(['}', ',']).next().unwrap().trim_matches('"').to_string()
+}
+
+#[test]
+fn hooks_tell_the_conversation_of_the_tab_and_its_end() {
+    // FR-AG-11: the JSON as Claude Code 2.1.346 gives it, through the hooks as they are installed.
+    let ctl = Ctl::new();
+    let id: u32 = ctl.ok(&["new", "--", "sleep", "30"]).trim().parse().unwrap();
+    assert_eq!(conversation(&ctl), "null");
+    let talk = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55";
+    let hook = |args: &[&str], event: &str, more: &str| {
+        use std::io::Write;
+        let mut c = ctl.command(args);
+        c.env("FERMA_SESSION", id.to_string()).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let json = format!(r#"{{"session_id":"{talk}","cwd":"/tmp","hook_event_name":"{event}"{more}}}"#);
+        child.stdin.take().unwrap().write_all(json.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        // The agent takes what UserPromptSubmit prints for words of the user.
+        assert!(out.status.success() && out.stdout.is_empty(), "{out:?}");
+    };
+    hook(&["status", "working", "--hook"], "UserPromptSubmit", r#","prompt":"\"session_id\":\"no\"""#);
+    assert_eq!(conversation(&ctl), talk);
+    ctl.until(&["list"], "working", |l| l.contains("working"));
+    // The tab is closed or Ferma quits: cut short, not ended.
+    hook(&["status", "idle", "--hook"], "SessionEnd", r#","reason":"other""#);
+    assert_eq!(conversation(&ctl), talk);
+    hook(&["status", "idle", "--hook"], "SessionEnd", r#","reason":"prompt_input_exit""#);
+    assert_eq!(conversation(&ctl), "null");
+    hook(&["status", "turn-done", "--hook"], "Stop", r#","last_assistant_message":"done""#);
+    assert_eq!(conversation(&ctl), talk);
+    // `fermactl status idle` in a script of the user's says nothing of it.
+    let out = ctl.command(&["status", "idle"]).env("FERMA_SESSION", id.to_string()).output().unwrap();
+    assert!(out.status.success());
+    assert_eq!(conversation(&ctl), talk);
+}
+
+/// Not a test: what a copy of this program under the name of an agent does in the next one. It
+/// runs a command and waits for it.
+#[test]
+#[ignore = "run by another test"]
+fn run_the_line_of_the_other_test() {
+    if let Some(line) = std::env::var_os("FERMACTL_TEST_LINE") {
+        assert!(Command::new("/bin/sh").arg("-c").arg(line).status().unwrap().success());
+    }
+}
+
+#[test]
+fn an_agent_started_by_an_agent_changes_nothing_of_the_tab() {
+    // FR-AG-11: `claude -p` in a command of the agent has the tab's number in its environment;
+    // its end made the tab idle while the agent worked. Real processes: a program that runs
+    // another one and waits, under the name of the agent.
+    let ctl = Ctl::new();
+    let id = ctl.ok(&["new", "--", "sleep", "30"]).trim().to_string();
+    let agent = ctl.dir.join("claude");
+    std::fs::copy(std::env::current_exe().unwrap(), &agent).unwrap();
+    let script = ctl.dir.join("hook.sh");
+    let talk = |n: u8| format!("3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e5{n}");
+    std::fs::write(
+        &script,
+        format!(
+            "echo '{{\"hook_event_name\":\"UserPromptSubmit\",\"session_id\":\"'$1'\"}}' | {} status $2 --hook\n:\n",
+            env!("CARGO_BIN_EXE_fermactl")
+        ),
+    )
+    .unwrap();
+    let run = |line: &str| {
+        // On its own: an agent may run these tests, and it would be above them too.
+        let done = ctl.dir.join("done");
+        let _ = std::fs::remove_file(&done);
+        let line = format!("( {{ {line}; echo > {}; }} & )", done.display());
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", &line]).env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &ctl.dir);
+        c.env("FERMA_SOCKET", &ctl.socket).env("FERMA_SESSION", &id);
+        if let Some(p) = std::env::var_os("LLVM_PROFILE_FILE") {
+            c.env("LLVM_PROFILE_FILE", p);
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success(), "{line}: {}", String::from_utf8_lossy(&out.stderr));
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done.exists() {
+            assert!(Instant::now() < end, "it did not end: {line}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let (agent, script) = (agent.display(), script.display());
+    // `line` run by the agent.
+    let by = |line: &str| {
+        let quoted = line.replace('\'', "'\\''");
+        format!(
+            "FERMACTL_TEST_LINE='{quoted}' {agent} --exact run_the_line_of_the_other_test --ignored >/dev/null 2>&1"
+        )
+    };
+    run(&by(&format!("/bin/sh {script} {} working", talk(1))));
+    assert_eq!(conversation(&ctl), talk(1));
+    ctl.until(&["list"], "working", |l| l.contains("working"));
+    run(&by(&by(&format!("/bin/sh {script} {} idle", talk(2)))));
+    assert_eq!(conversation(&ctl), talk(1));
+    assert!(ctl.ok(&["list"]).contains("working"), "{}", ctl.ok(&["list"]));
+}
