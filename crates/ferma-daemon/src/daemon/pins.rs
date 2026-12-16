@@ -197,7 +197,9 @@ impl Pin {
         let quiet = (last_output + idle_after).min(since + gap);
         if self.settling {
             let at = if self.urgent { since } else { quiet };
-            return Some(at.max((last_output + FRAME_PAUSE).min(at + FRAME_MAX)));
+            let pause = test_ms("FERMA_TEST_FRAME_PAUSE_MS", FRAME_PAUSE);
+            let longest = test_ms("FERMA_TEST_FRAME_MAX_MS", FRAME_MAX);
+            return Some(at.max((last_output + pause).min(at + longest)));
         }
         if self.urgent {
             return Some(since);
@@ -206,13 +208,18 @@ impl Pin {
     }
 }
 
-/// Debug builds only: tests do not wait a minute between two saves.
 fn save_gap() -> Duration {
+    test_ms("FERMA_TEST_SAVE_GAP_MS", SAVE_GAP)
+}
+
+/// Debug builds only: tests do not wait a minute between two saves, and a busy machine may take
+/// its time over their frames.
+fn test_ms(_name: &str, real: Duration) -> Duration {
     #[cfg(debug_assertions)]
-    if let Some(ms) = std::env::var("FERMA_TEST_SAVE_GAP_MS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(ms) = std::env::var(_name).ok().and_then(|v| v.parse().ok()) {
         return Duration::from_millis(ms);
     }
-    SAVE_GAP
+    real
 }
 
 fn unix_now() -> u64 {

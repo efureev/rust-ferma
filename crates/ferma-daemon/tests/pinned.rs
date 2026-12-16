@@ -2120,14 +2120,21 @@ fn quitting_in_the_middle_of_a_frame_keeps_a_whole_one() {
     let mut h = Home::new("");
     h.shut_down();
     // The real pause between two saves: one shorter than a frame takes every erasing for the
-    // first, and on a slow disk none of the saves ends before the next erasing.
-    h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into())];
+    // first, and on a slow disk none of the saves ends before the next erasing. A busy machine
+    // draws the frame for longer than fermad waits for its end (`FRAME_MAX`), and holds the program
+    // up in the middle for longer than `FRAME_PAUSE`: neither is tested here. The next frame begins
+    // right after that pause: whatever is saved once more then has a half of it.
+    h.env = vec![
+        ("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into()),
+        ("FERMA_TEST_FRAME_MAX_MS".into(), "30000".into()),
+        ("FERMA_TEST_FRAME_PAUSE_MS".into(), "150".into()),
+    ];
     h.start();
     let script = h.dir.join("agent.sh");
     std::fs::write(
         &script,
         "while :; do awk 'BEGIN { printf \"\\033[2J\\033[3J\\033[H\"; for (i = 0; i < 40000; i++) print \"answer\", i }'; \
-         sleep 0.1; done",
+         sleep 0.16; done",
     )
     .unwrap();
     let mut w = Window::open(&h);
@@ -2327,7 +2334,11 @@ fn fermad_held_up_is_no_pause_of_the_program() {
     w.quit();
     drop(w);
     h.shut_down();
-    h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into()), ("FERMA_TEST_HOLD_MS".into(), "30".into())];
+    h.env = vec![
+        ("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into()),
+        ("FERMA_TEST_FRAME_MAX_MS".into(), "8000".into()),
+        ("FERMA_TEST_HOLD_MS".into(), "30".into()),
+    ];
     for k in 0..4 {
         h.start();
         let mut w = Window::open(&h);

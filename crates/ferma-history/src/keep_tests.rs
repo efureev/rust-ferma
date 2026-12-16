@@ -1217,8 +1217,11 @@ fn a_disk_that_fell_behind_hides_nothing_that_is_on_it() {
         holes = unavailable;
         assert_eq!(n.windows(2).filter(|p| p[1] != p[0] + 1).count(), holes);
         assert!(n[..20_000].iter().enumerate().all(|(i, l)| i == *l) && n[n.len() - 1] > from + 999_000);
-        // A match found before it may be another row now; one found since is right.
-        assert_eq!(tab.h.numbered_anew(before), first);
+        // A match found before it may be another row now: not from the mark on (more rows go
+        // while the disk catches up, so that is no lower than it was), nor one found since.
+        let mark = tab.h.numbered_anew(before);
+        let row = tab.h.row(mark).map(|(_, b)| row::row_text(&b)).unwrap_or_default();
+        assert!(mark >= first && row == format!("line {mark:06}"), "{mark} {first} {row}");
         assert_eq!(tab.h.numbered_anew(tab.h.numbering()), 0);
         // The same in the next run.
         let saved = tab.state();
