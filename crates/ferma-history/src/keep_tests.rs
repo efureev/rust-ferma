@@ -286,7 +286,10 @@ fn over_its_limit_a_kept_history_says_that_older_lines_are_gone() {
             s.push_str(&format!("{x:08x}").chars().take(9).collect::<String>());
         }
         tab.t.advance(format!("{s}\r\n").as_bytes(), &mut tab.h);
-        tab.h.collect();
+        if tab.h.pending_writes() > 0 {
+            // Block by block: a few at once are a tenth of so small a limit.
+            tab.idle();
+        }
         seen_near |= tab.h.fullness() >= 0.9 && !tab.h.trimmed();
     }
     tab.idle();
@@ -341,12 +344,11 @@ fn clearing_takes_the_files_and_the_saved_state_away() {
     let stale = tab.h.ticket(8);
     tab.feed(20_000..21_000);
     assert!(tab.w.save(stale, &dir, b"old".to_vec()).is_ok());
+    // As fermad does at once: the deletion comes after a state the thread is busy with.
+    tab.h.saved();
     tab.h.clear();
     tab.idle();
-    let done = tab.w.results();
-    assert!(!dir.join(SCREEN_FILE).exists() || done.iter().any(|d| d.serial == 8), "{done:?}");
-    tab.idle();
-    assert!(!dir.join(SCREEN_FILE).exists());
+    assert!(!dir.join(SCREEN_FILE).exists(), "{:?}", tab.w.results());
     // Closed: the folder too, also one cleared a moment ago.
     tab.feed(21_000..22_000);
     tab.h.clear();
