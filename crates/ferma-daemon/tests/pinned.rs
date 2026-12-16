@@ -237,6 +237,7 @@ enum Got {
     NoSessions,
     Done,
     Error(String),
+    Text(String),
     Other,
 }
 
@@ -303,6 +304,7 @@ impl Window {
             Msg::NoSessions => Got::NoSessions,
             Msg::Done => Got::Done,
             Msg::Error { text } => Got::Error(text.into()),
+            Msg::Text { utf8, .. } => Got::Text(utf8.to_string()),
             _ => Got::Other,
         };
         if matches!(got, Got::Screen) {
@@ -378,14 +380,10 @@ impl Window {
         let session = self.active;
         let span = ferma_proto::Span { from_row: from, from_col: 0, to_row: to, to_col: 500, rect: false };
         self.send(&Msg::Copy { request: 1, session, span });
+        // What comes meanwhile is kept: a change of the tabs is told once.
         loop {
-            match self.c.recv().unwrap() {
-                Msg::Text { utf8, .. } => return utf8.to_string(),
-                Msg::Screen(u) => {
-                    self.m.apply(&u).unwrap();
-                    self.c.send(&Msg::FrameReady).unwrap();
-                }
-                _ => {}
+            if let Got::Text(t) = self.next() {
+                return t;
             }
         }
     }
@@ -1822,12 +1820,16 @@ fn an_update_with_the_disk_turned_off_keeps_what_was_saved() {
     wait_for("the folder to go", || h.folders().is_empty());
 }
 
+/// Tests give a program 0.6 s to end, and a busy Mac kills zsh while it writes its history: the next
+/// one waits up to 10 s for the lock that is left (`.zsh_history.LOCK`). No file, no lock.
+const NO_HISTORY: &str = "unset HISTFILE\n";
+
 /// A home whose shell is zsh with Ferma's marks and this prompt.
 fn zsh_home(prompt: &str) -> Home {
     let mut h = Home::new("");
     h.shut_down();
     h.env.push(("SHELL".into(), "/bin/zsh".into()));
-    std::fs::write(h.dir.join(".zshrc"), format!("PS1={prompt}\nunsetopt BG_NICE\n")).unwrap();
+    std::fs::write(h.dir.join(".zshrc"), format!("{NO_HISTORY}PS1={prompt}\nunsetopt BG_NICE\n")).unwrap();
     h.start();
     h
 }
@@ -2423,7 +2425,7 @@ impl Home {
         use std::os::unix::fs::PermissionsExt;
         let mut h = Home::new("");
         h.shut_down();
-        std::fs::write(h.dir.join(".zshrc"), "PS1='$ '; PATH=$HOME/bin:$PATH\n").unwrap();
+        std::fs::write(h.dir.join(".zshrc"), format!("{NO_HISTORY}PS1='$ '; PATH=$HOME/bin:$PATH\n")).unwrap();
         std::fs::create_dir(h.dir.join("bin")).unwrap();
         let agent = "#!/bin/sh\necho \"agent: $*.\"\n[ -e \"$HOME/gone\" ] && { echo No conversation found; exit 1; }\nexec cat\n";
         std::fs::write(h.agent(), agent).unwrap();
@@ -2512,7 +2514,7 @@ fn keys_typed_before_the_shell_is_ready_are_the_users_own() {
     w.quit();
     drop((w, c));
     h.shut_down();
-    std::fs::write(h.dir.join(".zshrc"), "PS1='$ '; sleep 1\n").unwrap();
+    std::fs::write(h.dir.join(".zshrc"), format!("{NO_HISTORY}PS1='$ '; sleep 1\n")).unwrap();
     h.start();
     let mut w = Window::open(&h);
     w.shows("new shell");
@@ -2624,7 +2626,7 @@ fn a_conversation_that_is_not_there_any_more_is_forgotten() {
     w.shows("agent: go.");
     // Typed into a shell that tells how its commands end (OSC 133).
     let marks = "precmd() { print -n \"\\e]133;D;$?\\a\\e]133;A\\a\" }; preexec() { print -n '\\e]133;C\\a' }\n";
-    std::fs::write(h.dir.join(".zshrc"), format!("PS1='$ '; PATH=$HOME/bin:$PATH\n{marks}")).unwrap();
+    std::fs::write(h.dir.join(".zshrc"), format!("{NO_HISTORY}PS1='$ '; PATH=$HOME/bin:$PATH\n{marks}")).unwrap();
     std::fs::write(h.dir.join("gone"), "").unwrap();
     w.show(shell);
     w.shows(&format!("$ claude --resume {OTHER}"));
@@ -2800,7 +2802,8 @@ impl Home {
     }
 
     fn zshrc(&self, more: &str) {
-        std::fs::write(self.dir.join(".zshrc"), format!("PS1='$ '; PATH=$HOME/bin:$PATH\n{more}\n")).unwrap();
+        std::fs::write(self.dir.join(".zshrc"), format!("{NO_HISTORY}PS1='$ '; PATH=$HOME/bin:$PATH\n{more}\n"))
+            .unwrap();
     }
 }
 
@@ -2882,7 +2885,7 @@ fn a_program_of_the_start_up_files_is_given_nothing() {
         let mut h = Home::cut_short("");
         std::fs::write(h.dir.join("bin/pick"), pick).unwrap();
         std::fs::set_permissions(h.dir.join("bin/pick"), std::fs::Permissions::from_mode(0o700)).unwrap();
-        std::fs::write(h.dir.join(file), format!("PS1='$ '; PATH=$HOME/bin:$PATH\n{line}\n")).unwrap();
+        std::fs::write(h.dir.join(file), format!("{NO_HISTORY}PS1='$ '; PATH=$HOME/bin:$PATH\n{line}\n")).unwrap();
         h.env.push(("SHELL".into(), shell.into()));
         h.start();
         if shell == "/bin/bash" {
