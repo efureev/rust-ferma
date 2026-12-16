@@ -3311,3 +3311,133 @@ fn a_shell_without_marks_has_the_time_to_drop_its_line() {
     assert!(asked.elapsed() >= Duration::from_millis(150), "{:?}", asked.elapsed());
     assert!(!w.text().contains("abcclaude"), "{}", w.text());
 }
+
+// ---- found by the third review of FR-AG-11 ----
+
+/// The program in front of the shell of the only tab.
+fn in_front_of(h: &Home) -> i32 {
+    let shell = list(&mut h.conn(ClientKind::Ctl))[0].pid;
+    let mut found = 0;
+    wait_for("a program in front", || {
+        found = ferma_pty::session_members(shell).into_iter().find(|m| m.0 != shell).map_or(0, |m| m.0);
+        found != 0
+    });
+    found
+}
+
+#[test]
+fn another_command_that_fails_does_not_forget_the_conversation() {
+    // Only the answer of the agent itself does; here it was killed, and the next command ended
+    // with the same code. Without marks the code of the shell is not its answer either.
+    for config in ["", "shell_integration = false\n"] {
+        let mut h = Home::cut_short(config);
+        h.start();
+        let mut w = Window::open(&h);
+        w.shows(&format!("$ claude --resume {TALK}"));
+        w.type_in("\r");
+        w.shows(&format!("agent: --resume {TALK}."));
+        Command::new("kill").arg(in_front_of(&h).to_string()).status().unwrap();
+        w.until("a prompt", |w| w.text().trim_end().ends_with("\n$"));
+        w.type_in("false\r");
+        w.until("another", |w| w.text().trim_end().ends_with("$ false\n$"));
+        w.catch_up();
+        assert_eq!(w.tabs[0].conversation, TALK, "{config}");
+        w.type_in("exit 1\r");
+        w.shows("Enter");
+        w.catch_up();
+        assert_eq!(w.tabs[0].conversation, TALK, "{config}");
+    }
+}
+
+#[test]
+fn the_hint_says_what_enter_does_when_the_conversation_went_elsewhere() {
+    // It promised to go on, and Enter sent the first prompt a second time.
+    let h = Home::with_agent();
+    let agent = h.agent().display().to_string();
+    let mut w = Window::open(&h);
+    w.prompt();
+    let mut c = h.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[&agent, "go"]);
+    pin(&mut c, id, true).unwrap();
+    w.show(id);
+    w.shows("agent: go.");
+    talk(&mut c, id, TALK);
+    let pid = list(&mut c).iter().find(|t| t.id == id).unwrap().pid;
+    Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+    w.shows("to continue:");
+    let other = new_session(&mut c, &["/bin/sh"]);
+    talk(&mut c, other, TALK);
+    let text = w.shows("to run");
+    assert!(!text.contains("to continue:") && text.matches("Press Enter").count() == 1, "{text}");
+}
+
+#[test]
+fn enter_pressed_twice_runs_nothing() {
+    // The command came between two presses, and the second one ran it unseen.
+    let mut h = Home::cut_short("");
+    h.zshrc("sleep 0.6");
+    // A slow machine presses late: the real pause would be over.
+    h.env.push(("FERMA_TEST_HAND_MS".into(), "3000".into()));
+    h.start();
+    let mut w = Window::open(&h);
+    for _ in 0..9 {
+        w.type_in("\r");
+        std::thread::sleep(Duration::from_millis(130));
+    }
+    w.ends_with(&format!("$ claude --resume {TALK}"));
+    assert!(!w.text().contains("agent:"), "{}", w.text());
+    // Seen, it runs at once.
+    w.type_in("\r");
+    w.shows(&format!("agent: --resume {TALK}."));
+}
+
+#[test]
+fn what_was_typed_ahead_is_not_the_start_of_the_command() {
+    let mut h = Home::cut_short("");
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows(&format!("$ claude --resume {TALK}"));
+    w.type_in("\x15sleep 1\r");
+    w.catch_up();
+    w.type_in("git push ");
+    w.until("the prompt with it", |w| w.text().contains("$ git push"));
+    w.catch_up();
+    w.go_on();
+    w.ends_with(&format!("\n$ claude --resume {TALK}"));
+}
+
+#[test]
+fn asked_for_in_vain_it_says_so() {
+    // The second one of a pipe in the background looks like a program that waits for the user.
+    let mut h = Home::cut_short("");
+    std::fs::write(h.dir.join(".bash_profile"), "PS1='$ '; tail -f /dev/null | cat >/dev/null &\n").unwrap();
+    h.another_bash();
+    h.start();
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.catch_up();
+    w.go_on();
+    w.refused("a program runs in this tab");
+}
+
+#[test]
+fn a_new_shell_after_the_old_one_is_given_the_conversation_too() {
+    // `fermactl kill` of the tab on the screen, then Enter: the same as to leave it and come back.
+    let mut h = Home::cut_short("");
+    h.env.push(("FERMA_TEST_HAND_MS".into(), "3000".into()));
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows(&format!("$ claude --resume {TALK}"));
+    let mut c = h.conn(ClientKind::Ctl);
+    c.send(&Msg::Kill { session: w.active }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Done) {}
+    w.shows("for a new shell");
+    w.type_in("\r");
+    // Time enough for a quick shell, not for a hand that presses twice.
+    std::thread::sleep(Duration::from_millis(350));
+    w.type_in("\r");
+    // The first one is of the old shell.
+    w.until("the second one", |w| w.text().matches("$ claude --resume").count() == 2);
+    w.ends_with(&format!("$ claude --resume {TALK}"));
+    assert!(!w.text().contains("agent:") && !w.text().contains("for a new shell"), "{}", w.text());
+}

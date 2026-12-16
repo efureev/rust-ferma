@@ -13,6 +13,9 @@ use crate::talk::{AGENT, Offer, Talk, command, has_editor, is_id, is_shell, take
 /// the background has let the terminal go.
 const ANSWER: Duration = Duration::from_millis(150);
 
+/// The command is not typed this soon after Enter.
+const HAND: Duration = Duration::from_millis(500);
+
 fn answer() -> Duration {
     super::pins::test_ms("FERMA_TEST_ANSWER_MS", ANSWER)
 }
@@ -58,6 +61,12 @@ impl Session {
     /// Looked at after each output of the shell while it is due: it draws its prompt with the
     /// editor on. `late`: it has printed nothing more since.
     pub(super) fn make_offer(&mut self, now: Instant, late: bool) {
+        // Enter pressed again and again would run the command before anybody has seen it.
+        let hand = self.entered.map(|t| t + super::pins::test_ms("FERMA_TEST_HAND_MS", HAND)).filter(|&t| now < t);
+        if hand.is_some() && matches!(self.offer, Offer::Due | Offer::Asked) {
+            self.look_again = hand;
+            return;
+        }
         let ready = match self.offer {
             Offer::Due => self.takes_a_line(false),
             Offer::Asked => self.takes_a_line(true),
@@ -111,6 +120,8 @@ impl Daemon {
             let of = |t: &Option<Talk>| t.as_ref().is_some_and(|t| t.id == new.id);
             for s in self.sessions.iter_mut().flatten().filter(|s| s.id != id && of(&s.talk)) {
                 (s.talk, s.offer) = (None, Offer::None);
+                // What Enter does there is another thing now.
+                s.hint_again();
             }
             self.pins.asleep.iter_mut().filter(|a| of(&a.meta.talk)).for_each(|a| a.meta.talk = None);
         }
@@ -123,13 +134,17 @@ impl Daemon {
         let Some(s) = self.sessions[slot].as_mut() else { return };
         let enter = !paste && bytes.contains(&b'\r');
         s.touched = !enter;
+        s.ahead = !enter && s.line.running.is_some() && (s.ahead || !s.pty.takes_keys());
         let Some(t) = s.talk.as_mut().filter(|_| s.offer != Offer::None) else { return };
         let empty = !paste && bytes.iter().all(|&b| b == b'\r');
         match s.offer {
             // Enter on the line as it was typed.
             Offer::Made if empty => (t.trying, s.offer) = (true, Offer::None),
             // An empty line is no other command.
-            Offer::Due | Offer::Asked | Offer::Again | Offer::Shown if empty => return,
+            Offer::Due | Offer::Asked | Offer::Again | Offer::Shown if empty => {
+                s.entered = Some(Instant::now());
+                return;
+            }
             _ if enter => (t.declined, s.offer) = (true, Offer::None),
             _ => s.offer = Offer::Edited,
         }
@@ -181,9 +196,13 @@ impl Daemon {
         match s.offer {
             // It may wait at its prompt already, and print nothing more.
             Offer::Due | Offer::Asked => {
-                s.offer = Offer::Asked;
                 if s.takes_a_line(true) {
                     s.type_command(now);
+                } else if s.look_again.is_none() && s.pty.takes_keys() {
+                    // Something reads keys there, and it is not known to be the prompt.
+                    return Err("Can't continue: a program runs in this tab".into());
+                } else {
+                    s.offer = Offer::Asked;
                 }
             }
             Offer::Made | Offer::Again => {}

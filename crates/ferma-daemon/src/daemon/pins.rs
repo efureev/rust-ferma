@@ -565,6 +565,16 @@ impl Session {
         }
     }
 
+    /// The hint of a tab without a program, when it is there, as it is true now.
+    pub(super) fn hint_again(&mut self) {
+        if self.rests() && self.pin.as_ref().is_some_and(|p| p.hinted) {
+            guarded(self, |s| {
+                s.unhint();
+                s.hint();
+            });
+        }
+    }
+
     /// Where the hint starts: it is the last line, wrapped in a narrow window.
     fn hint_row(&self) -> Option<usize> {
         let last = self.term.text_rows().checked_sub(1)?;
@@ -1035,9 +1045,15 @@ impl Daemon {
         if !bytes.contains(&b'\r') {
             return;
         }
-        match self.start_program(id, true) {
-            Ok(()) => self.touched(id),
-            Err(e) => self.reply_error(slot, &e),
+        if let Err(e) = self.start_program(id, true) {
+            return self.reply_error(slot, &e);
+        }
+        self.touched(id);
+        // FR-AG-11: a new shell in place of the old one, as when the tab comes back.
+        let is_shell = self.settings.default_command.is_empty();
+        if let Some(s) = self.session(id).filter(|s| s.default_shell) {
+            s.entered = Some(Instant::now());
+            guarded(s, |s| s.offer(is_shell));
         }
     }
 

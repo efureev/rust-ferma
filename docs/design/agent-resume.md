@@ -97,7 +97,9 @@ Ferma has quit: the next `fermad` numbers them anew.
   input. That is looked at after output of the shell itself and once more after 150 ms of silence, while the command is due;
   there are no other timers.
 - A program of the start-up files of the shell (`fzf`, `vared`) is not given the command: it appears at the first prompt.
-- The user began to type before that: nothing is typed. An empty Enter does not count.
+- The user began to type before that: nothing is typed. An empty Enter does not count, but the command comes no sooner than half a
+  second after it: the second press would run it before anybody has seen it.
+- A new shell started with Enter in place of one that ended is given the command as when the tab comes back.
 - The bash 3.2 of macOS and sh: the command is not typed by itself, a line under the rule shows all of it,
   `To continue: claude --resume 3f2a9c1e-…`.
 - Looked at and closed with nothing typed, the tab is as it was, and next time the command is there again.
@@ -116,7 +118,7 @@ Ferma has quit: the next `fermad` numbers them anew.
   is always seen.
 - It could not go on (the conversation was deleted for its age): the answer of Claude Code stays on the screen, the number is
   forgotten, and the next Enter runs the command of the tab anew. Could not: it exited with code 1 before any event of the
-  agent; `kill` and a crash are not that.
+  agent; `kill` and a crash are not that, nor is the code of the next command or of the shell itself.
 - The folder is gone: it does not start, as Restart Tab Command does not.
 
 ### 4.4 The menu and `fermactl`

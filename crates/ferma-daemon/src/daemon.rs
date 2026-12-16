@@ -2538,7 +2538,8 @@ impl Daemon {
                     // FR-HIS-8: what the command after each prompt did, for its mark.
                     CoreEvent::Prompt => {
                         s.commands.push_back(crate::session::CommandRec::default());
-                        (s.typed, s.touched, s.prompted) = (false, false, true);
+                        // What was typed ahead of it is on its line.
+                        (s.typed, s.touched, s.prompted) = (false, std::mem::take(&mut s.ahead), true);
                         prompted = true;
                         // FR-WIN-6: a prompt with no end before it (exec zsh, a lost D): what ran
                         // is over, its end unknown; the line shows none running.
@@ -2571,8 +2572,10 @@ impl Daemon {
                             s.line.name_due = None;
                             line_changed = true;
                         }
-                        // FR-AG-11: no such conversation any more.
-                        if code == Some(NO_SUCH_TALK) && s.talk.as_ref().is_some_and(|t| t.trying) {
+                        // FR-AG-11: no such conversation any more. Whatever it ended with, the next
+                        // command is another one.
+                        let tried = s.talk.as_mut().is_some_and(|t| std::mem::take(&mut t.trying));
+                        if tried && code == Some(NO_SUCH_TALK) {
                             s.talk = None;
                             line_changed = true;
                         }
@@ -2761,8 +2764,9 @@ impl Daemon {
             s.idle_armed = false;
             self.broadcast_event(id, Event::Exited(code));
             let s = self.sessions[slot].as_mut().unwrap();
-            // FR-AG-11: it was asked to go on with a conversation that is not there any more.
-            if code == NO_SUCH_TALK && s.talk.as_ref().is_some_and(|t| t.trying) {
+            // FR-AG-11: it was asked to go on with a conversation that is not there any more. The
+            // code of a shell is not the answer of the agent.
+            if code == NO_SUCH_TALK && !s.default_shell && s.talk.as_ref().is_some_and(|t| t.trying) {
                 s.talk = None;
             }
             if s.pin.is_some() {

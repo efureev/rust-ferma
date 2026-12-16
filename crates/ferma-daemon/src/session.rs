@@ -141,6 +141,10 @@ pub struct Session {
     pub prompted: bool,
     /// Any key since the last line went to the program: its line may not be empty.
     pub touched: bool,
+    /// Typed while a command ran that does not read keys: the next prompt will have it.
+    pub ahead: bool,
+    /// An Enter that was no command while the conversation is due (FR-AG-11).
+    pub entered: Option<Instant>,
     /// The shell is looked at once more then, for the conversation it is due (FR-AG-11).
     pub look_again: Option<Instant>,
 }
@@ -331,6 +335,8 @@ impl Session {
             marks: false,
             prompted: false,
             touched: false,
+            ahead: false,
+            entered: None,
             look_again: None,
         }
     }
