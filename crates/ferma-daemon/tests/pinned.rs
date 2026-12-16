@@ -3244,6 +3244,23 @@ fn a_background_job_of_the_start_up_files_holds_nothing_up() {
 }
 
 #[test]
+fn a_shell_slow_to_answer_ctrl_c_still_gets_the_command() {
+    // Found while the second round was run again: fish was busy for longer than the wait, and the
+    // command the user had asked for was dropped without a word.
+    let mut h = Home::cut_short("");
+    let slow = "TRAPINT() { stty icanon; sleep 1; stty -icanon; return 1 }";
+    h.zshrc(slow);
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows(&format!("$ claude --resume {TALK}"));
+    w.type_in("x");
+    w.catch_up();
+    w.go_on();
+    w.until("on a new line", |w| w.text().matches("$ claude --resume").count() == 2);
+    w.ends_with(&format!("\n$ claude --resume {TALK}"));
+}
+
+#[test]
 fn a_program_gone_without_a_word_holds_nothing_up() {
     // A job that was just put in the background still has the terminal for a moment. The prompt came
     // within it and nothing after: the command never did.

@@ -56,7 +56,7 @@ impl Session {
 
     /// The command is typed as soon as the shell takes a line. Nobody presses Enter for the user.
     /// Looked at after each output of the shell while it is due: it draws its prompt with the
-    /// editor on. `late`: it has printed nothing more since, and this is the last look.
+    /// editor on. `late`: it has printed nothing more since.
     pub(super) fn make_offer(&mut self, now: Instant, late: bool) {
         let ready = match self.offer {
             Offer::Due => self.takes_a_line(false),
@@ -207,7 +207,7 @@ impl Daemon {
         Ok(())
     }
 
-    /// The last look at shells that print nothing more.
+    /// One more look at shells that have printed nothing more.
     pub(super) fn look_again(&mut self, now: Instant) {
         for slot in 0..self.sessions.len() {
             let Some(s) = self.sessions[slot].as_mut().filter(|s| s.look_again.is_some_and(|t| now >= t)) else {
@@ -215,8 +215,9 @@ impl Daemon {
             };
             s.look_again = None;
             s.make_offer(now, true);
+            // Still busy with Ctrl+C: the command comes with its next prompt.
             if s.offer == Offer::Again {
-                s.offer = Offer::None;
+                s.offer = Offer::Asked;
             }
             self.pty_write(slot);
         }
