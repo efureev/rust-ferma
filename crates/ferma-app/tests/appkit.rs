@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use ferma_app::platform::testing::{
     SavedPasteboard, Step, act, answer_modal, answer_modal_button, check, choose_menu, click, clipboard, cmd_click,
-    cmd_hover, drag, drive, front_title, hover, menu_items, modal_open, modifiers, pause, scroll, set_clipboard,
-    type_text, until,
+    cmd_hover, come_forward, drag, drive, front_title, has_keyboard, hover, menu_items, modal_open, modifiers, pause,
+    scroll, set_clipboard, type_text, until,
 };
 use ferma_app::platform::{app, start};
 use ferma_app::theme::Theme;
@@ -824,6 +824,9 @@ fn a_pinned_tab_has_a_pin_and_asks() -> Vec<Step> {
         until("the question", modal_open),
         act("Close and Delete History", || answer_modal_button(0)),
         until("the tab is gone", || tabs().len() == 1 && pinned().is_empty()),
+        // The question may leave another app in front, and whoever opens a menu has this one there.
+        act("Ferma in front", come_forward),
+        until("its window has the keyboard", has_keyboard),
         act("Shell → Pin Tab", || choose_menu("Shell", "Pin Tab")),
         until("pinned from the menu", || pinned().len() == 1),
     ]

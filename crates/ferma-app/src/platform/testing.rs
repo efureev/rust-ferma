@@ -61,7 +61,7 @@ fn finish(code: i32) -> ! {
 /// cooperative on macOS 14 and later: the terminal the tests run in does not yield, the window
 /// opens behind it (with Stage Manager, in the strip), and a window no one sees draws nothing
 /// (NFR-IDLE-3): no chip, no flash.
-fn come_forward() {
+pub fn come_forward() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     #[allow(deprecated)]
     NSApplication::sharedApplication(mtm).activateIgnoringOtherApps(true);
@@ -70,6 +70,12 @@ fn come_forward() {
 fn in_front() -> bool {
     MainThreadMarker::new().is_some_and(|m| NSApplication::sharedApplication(m).isActive())
         && app::seen().first().is_some_and(|w| w.on_screen)
+}
+
+/// A window of the app has the keyboard. Without it a menu finds no window to ask: the items of
+/// the window in front do not say what they would do now, and choosing one does nothing.
+pub fn has_keyboard() -> bool {
+    MainThreadMarker::new().is_some_and(|m| NSApplication::sharedApplication(m).keyWindow().is_some())
 }
 
 /// Runs the steps after the app starts its run loop and its window is on the screen; the
