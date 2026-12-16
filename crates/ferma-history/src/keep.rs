@@ -58,6 +58,8 @@ pub struct Ticket {
     pub serial: u64,
     /// Segments before this one hold nothing of it: erased, they go once the state is there.
     pub(crate) before: u32,
+    /// The state on disk is an erased one (`erase_waits`).
+    pub(crate) erased: bool,
 }
 
 /// How a saved file went.
@@ -225,7 +227,13 @@ impl History {
 
     /// The life of this history now, for `Worker::save`.
     pub fn ticket(&self, serial: u64) -> Ticket {
-        Ticket { owner: self.owner, generation: self.generation, serial, before: self.first_segment }
+        Ticket {
+            owner: self.owner,
+            generation: self.generation,
+            serial,
+            before: self.first_segment,
+            erased: self.erased,
+        }
     }
 
     /// Nothing was cleared since `ticket` was taken: what it goes with may still be written.
@@ -236,6 +244,17 @@ impl History {
     /// A state of this history was given to `Worker::save`: clearing it deletes that file too.
     pub fn saved(&mut self) {
         self.on_disk = true;
+        self.erased = false;
+    }
+
+    /// What is on disk was erased and only waits for the next state (`clear_later`).
+    pub fn erase_waits(&self) -> bool {
+        self.erased
+    }
+
+    /// That state could not be written: it waits for another.
+    pub fn not_saved(&mut self, ticket: &Ticket) {
+        self.erased |= ticket.erased && self.is_current(ticket);
     }
 
     /// While `on`, ED 3 leaves the files until the next saved state (`clear_later`).
@@ -655,6 +674,8 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let tmp = path.with_extension("tmp");
     let _ = std::fs::remove_file(&tmp);
     let written = (|| {
+        #[cfg(test)]
+        crate::keep_tests::fail_state_here(dir)?;
         let mut f = OpenOptions::new().create_new(true).write(true).mode(0o600).custom_flags(O_NOFOLLOW).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
@@ -664,6 +685,20 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = std::fs::remove_file(&tmp);
     }
     written
+}
+
+/// The state of a tab takes the place of the one before it. On a full disk one that was erased
+/// goes first, with its segments: it was to go anyway, and leaves room.
+pub(crate) fn put_state(dir: &Path, ticket: &Ticket, bytes: &[u8]) -> io::Result<()> {
+    let file = dir.join(SCREEN_FILE);
+    match replace_file(&file, bytes) {
+        Err(e) if ticket.erased && crate::disk_full(&e) => {
+            let _ = std::fs::remove_file(&file);
+            remove_segments(dir, ticket.before);
+            replace_file(&file, bytes)
+        }
+        r => r,
+    }
 }
 
 /// `state` as its file holds it: magic, format, length, checksum, zstd.

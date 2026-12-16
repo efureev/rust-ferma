@@ -436,7 +436,7 @@ fn run_worker(
                     // All of this tab's: another one may have written since, or a new segment begun.
                     match keep::sync_segments(&mut unsynced, &dir)
                         .and_then(|()| keep::pack(&state))
-                        .and_then(|b| keep::replace_file(&dir.join(SCREEN_FILE), &b))
+                        .and_then(|b| keep::put_state(&dir, &ticket, &b))
                     {
                         Ok(()) => {
                             // What was erased before this state stayed only until now.
@@ -651,6 +651,8 @@ pub struct History {
     kept: bool,
     /// Its program erases the history with every frame (`redraws`).
     redraws: bool,
+    /// The state on disk was erased (`clear_later`).
+    erased: bool,
     /// The oldest lines of a kept history were removed for the limit.
     trimmed: bool,
     worker: Option<Worker>,
@@ -728,6 +730,7 @@ impl History {
             cache: VecDeque::new(),
             on_disk: false,
             redraws: false,
+            erased: false,
             warning: None,
             disk_failed: false,
         }
@@ -1220,7 +1223,7 @@ impl History {
         if self.on_disk {
             self.remove_files();
         }
-        self.on_disk = false;
+        (self.on_disk, self.erased) = (false, false);
     }
 
     /// The same, and the files stay until the next saved state takes their place: a crash
@@ -1229,6 +1232,7 @@ impl History {
     /// queued for them is written as well: that state and its blocks belong together.
     pub(crate) fn clear_later(&mut self) {
         self.drop_rows();
+        self.erased = self.on_disk;
     }
 
     fn drop_rows(&mut self) {

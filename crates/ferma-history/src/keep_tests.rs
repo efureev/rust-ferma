@@ -24,6 +24,16 @@ struct Tab {
 /// Folders whose blocks fail to be written after their headers, as on a full disk.
 static FULL: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
+/// No room for a state in this folder while its first segment is there.
+static NO_ROOM: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn fail_state_here(dir: &Path) -> std::io::Result<()> {
+    if NO_ROOM.lock().unwrap().iter().any(|d| d == dir) && dir.join("seg000000.fz").exists() {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    Ok(())
+}
+
 pub(crate) fn fail_here(path: &Path) -> std::io::Result<()> {
     if FULL.lock().unwrap().iter().any(|d| path.starts_with(d)) {
         return Err(std::io::ErrorKind::StorageFull.into());
@@ -860,4 +870,37 @@ fn a_cleared_folder_is_emptied_and_not_made_anew() {
     finish_wipes(&root);
     assert!(files(&root.join("p2"), "").is_empty() && root.join("p2").is_dir() && !aside.exists());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn on_a_full_disk_the_erased_makes_room_for_the_next_state() {
+    // FR-IN-9: what was erased waits for a state that has no room. It goes first then; what was
+    // not erased stays as it is.
+    for erased in [true, false] {
+        let dir = temp_dir("room-for-state").join("p");
+        let mut tab = Tab::new(1, &temp_dir("unused"));
+        tab.h.keep(dir.clone());
+        tab.feed(0..30_000);
+        assert!(tab.w.save(tab.h.ticket(1), &dir, b"the first".to_vec()).is_ok());
+        tab.h.saved();
+        tab.idle();
+        tab.w.results();
+        tab.h.set_redraws(true);
+        if erased {
+            tab.t.advance(b"\x1b[2J\x1b[3J\x1b[H", &mut tab.h);
+            assert!(tab.h.erase_waits());
+        }
+        tab.feed(30_000..60_000);
+        NO_ROOM.lock().unwrap().push(dir.clone());
+        assert!(tab.w.save(tab.h.ticket(2), &dir, b"the second".to_vec()).is_ok());
+        tab.h.saved();
+        tab.idle();
+        let failed = matches!(tab.w.results()[0].outcome, Outcome::Failed { .. });
+        NO_ROOM.lock().unwrap().retain(|d| *d != dir);
+        assert_eq!(failed, !erased);
+        let state = read_state(&dir).unwrap();
+        assert_eq!(state, if erased { &b"the second"[..] } else { b"the first" });
+        assert_eq!(dir.join("seg000000.fz").exists(), !erased);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

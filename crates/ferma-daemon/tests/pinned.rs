@@ -1993,3 +1993,42 @@ fn a_tab_whose_folder_was_being_emptied_stays() {
     assert!(!text.contains("to be erased") && !text.contains("could not be read"), "{text}");
     assert_eq!(h.folders(), [folder]);
 }
+
+#[test]
+fn the_erased_does_not_stay_on_disk_when_saving_is_turned_off() {
+    // FR-IN-9, FR-HIS-4: erased again within a minute, the old state waits for the new one; with
+    // `history.disk = false` none comes.
+    for erased_first in [true, false] {
+        let mut h = Home::new("");
+        h.shut_down();
+        h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into())];
+        h.start();
+        let mut w = Window::open(&h);
+        w.prompt();
+        w.pin(w.active, true).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        w.type_in("printf '\\033[2J\\033[3J\\033[H'; echo SEC''RET\r");
+        w.shows("SECRET");
+        let holds = |h: &Home| {
+            let state = h.folders().first().and_then(|f| ferma_history::read_state(f)).unwrap_or_default();
+            state.windows(6).any(|w| w == b"SECRET")
+        };
+        wait_for("it on disk", || holds(&h));
+        let off = |w: &mut Window| {
+            std::fs::write(h.dir.join("config.toml"), "[history]\ndisk = false\n").unwrap();
+            w.send(&Msg::ReloadSettings);
+        };
+        if !erased_first {
+            off(&mut w);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        // Never silent: nothing would be saved for a minute.
+        w.type_in("printf '\\033[2J\\033[3J\\033[H'; while :; do echo goes on; sleep 0.02; done\r");
+        w.until("erased it", |w| w.text().contains("goes on\ngoes on") && !w.text().contains("SECRET"));
+        if erased_first {
+            assert!(holds(&h), "it waits");
+            off(&mut w);
+        }
+        wait_for("the erased to leave the disk", || !holds(&h));
+    }
+}

@@ -123,8 +123,9 @@ impl Pin {
     /// Its program erases the history again and again: agents draw all anew with every frame.
     /// The first time the files go at once; from then on they stay until a new state takes
     /// their place, or a crash would find nothing on disk (NFR-REL-8).
+    /// Not when no new state comes (`history.disk = false`).
     pub fn redraws(&self, now: Instant) -> bool {
-        self.erased.is_some_and(|t| now < t + save_gap())
+        self.saves && !self.fresh && self.erased.is_some_and(|t| now < t + save_gap())
     }
 
     /// The program erased what is saved.
@@ -1209,6 +1210,9 @@ impl Daemon {
                 // Erased meanwhile: the state after that is due already.
                 Outcome::Skipped => p.touch(now),
                 Outcome::Failed { error, full } => {
+                    if let Some((ticket, _)) = &d.state {
+                        s.history.not_saved(ticket);
+                    }
                     if !p.fresh {
                         p.dirty.get_or_insert(now);
                     } else if let Some((life, state)) = d.state {
@@ -1566,7 +1570,13 @@ impl Daemon {
         let disk = self.session_budgets().disk;
         let now = Instant::now();
         let root = self.pins.root.clone();
-        for s in self.sessions.iter_mut().flatten() {
+        for slot in 0..self.sessions.len() {
+            let waits = |s: &Session| s.pin.as_ref().is_some_and(|p| p.saves) && s.history.erase_waits();
+            if !disk && self.sessions[slot].as_ref().is_some_and(waits) {
+                // What is on disk was erased and waits for a state to take its place: the last.
+                self.save(slot, now);
+            }
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
             let Some(p) = s.pin.as_mut() else { continue };
             if p.saves != disk {
                 s.history.set_disk(disk);
