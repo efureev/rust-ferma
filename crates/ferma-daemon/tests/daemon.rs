@@ -4202,13 +4202,15 @@ fn quitting_ends_everything_or_keeps_the_work() {
 #[test]
 fn only_the_last_closed_session_tells_the_windows_to_quit() {
     // FR-WIN-3: a tab closed while another session lives says nothing; the last one does.
+    // Closed by force: on a busy machine the shells still read their start-up files, which is
+    // work, and fermad would ask.
     let d = Daemon::start(&[]);
     let (mut a, (_, ta, _, _)) = attach(&d, 0);
     let (mut b, (_, tb, _, _)) = attach(&d, 0);
-    a.send(&Msg::TabClose { session: ta, force: false }).unwrap();
+    a.send(&Msg::TabClose { session: ta, force: true }).unwrap();
     win_state_until(&mut a, |s| s.3.is_empty());
     assert!(!heard_no_sessions(&mut a) && !heard_no_sessions(&mut b), "{tb} still runs");
-    b.send(&Msg::TabClose { session: tb, force: false }).unwrap();
+    b.send(&Msg::TabClose { session: tb, force: true }).unwrap();
     assert!(heard_no_sessions(&mut b) && heard_no_sessions(&mut a));
 }
 
