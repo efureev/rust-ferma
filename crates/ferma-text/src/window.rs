@@ -112,7 +112,7 @@ thread_local! {
     /// Everything but the text: made anew when it changes.
     static AROUND: RefCell<Vec<Retained<NSView>>> = const { RefCell::new(Vec::new()) };
     static PARTS: RefCell<Option<Parts>> = const { RefCell::new(None) };
-    /// Where each button is, and since when.
+    /// Where each button is from the right edge, where they all are, and since when it is seen there.
     static PLACES: RefCell<Vec<(String, NSRect, Instant)>> = const { RefCell::new(Vec::new()) };
     /// Something about the bottom was said and is not laid out yet.
     static UNSETTLED: Cell<bool> = const { Cell::new(false) };
@@ -333,6 +333,8 @@ pub fn heard(say: Say) {
 }
 
 fn to_front(mtm: MainThreadMarker) {
+    // It may come over the pointer: its buttons are as new there.
+    PLACES.with(|p| p.borrow_mut().iter_mut().for_each(|p| p.2 = Instant::now()));
     if let Some(v) = views() {
         v.window.deminiaturize(None);
         v.window.makeKeyAndOrderFront(None);
@@ -562,8 +564,9 @@ fn lay_out(mtm: MainThreadMarker, views: &Views, s: &Parts) {
                 let (w, h) = (b.frame().size.width.max(84.0), b.frame().size.height);
                 right -= w;
                 let place = NSRect::new(NSPoint::new(right, ((BOTTOM - h) / 2.0).floor()), NSSize::new(w, h));
-                let since = PLACES.with(|p| p.borrow().iter().find(|p| p.0 == *id && p.1 == place).map(|p| p.2));
-                places.push((id.clone(), place, since.unwrap_or_else(Instant::now)));
+                let seen = NSRect::new(NSPoint::new(size.width - right, place.origin.y), place.size);
+                let since = PLACES.with(|p| p.borrow().iter().find(|p| p.0 == *id && p.1 == seen).map(|p| p.2));
+                places.push((id.clone(), seen, since.unwrap_or_else(Instant::now)));
                 b.setFrame(place);
                 right -= 6.0;
                 add(&b, NSAutoresizingMaskOptions::ViewMinXMargin);

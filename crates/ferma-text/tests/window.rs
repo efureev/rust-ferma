@@ -150,6 +150,21 @@ fn the_second_click_is_not_for_what_came_to_its_place() {
 }
 
 #[test]
+fn the_window_that_comes_to_the_front_takes_no_second_click() {
+    // Review, round 4: it lay behind, a double click on What's New brought it over the pointer, and
+    // the second click pressed what was there.
+    let mut p = Program::start();
+    p.say(Say::Title("Front".into())).button("close", false).button("update", true).say(Say::Show).settled();
+    p.press("mark UPDATE").say(Say::Front).press("click").settled().press("CLOSE");
+    assert_eq!(p.tells().unwrap(), "pressed close", "not update");
+    // Its edge dragged, the buttons are where they were: at the right.
+    p.press("narrow").press("CLOSE");
+    assert_eq!((p.tells().unwrap(), p.tells().unwrap()), ("pressed fits".into(), "pressed close".into()));
+    p.press("esc");
+    assert_eq!(p.ended(), ["closed"]);
+}
+
+#[test]
 fn a_press_outlives_the_text_that_comes_meanwhile() {
     // Review, round 3: the buttons were made anew with every line, and the one held was gone.
     let mut p = Program::start();
