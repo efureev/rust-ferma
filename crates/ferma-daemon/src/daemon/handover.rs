@@ -94,22 +94,27 @@ impl Daemon {
                 save.finish();
             }
         }
-        // The history thread finishes its writes and deletions: it does not survive exec.
+        // The history thread finishes its writes and deletions: it does not survive exec. Their
+        // results are taken first: a save that failed may ask for one more deletion.
         let end = Instant::now() + Duration::from_secs(2);
-        while !self.worker.idle() && Instant::now() < end {
+        loop {
+            // Only what is done: a block given to the thread now would be written by it and,
+            // waiting in the state as well, by the new fermad once more.
+            let quiet = self.worker.idle();
+            for s in self.sessions.iter_mut().flatten() {
+                s.history.take_results();
+            }
+            self.take_saves(Instant::now());
+            if quiet && self.worker.idle() {
+                break;
+            }
+            if Instant::now() >= end {
+                // It would be cut off in the middle: a state that is made once, or the deletion
+                // of what was erased or closed (FR-IN-9).
+                return io::Error::other("the disk is slow to take the history; try again in a moment");
+            }
             std::thread::sleep(Duration::from_millis(5));
         }
-        if !self.worker.idle() {
-            // It would be cut off in the middle: a state that is made once, or the deletion of what
-            // was erased or closed (FR-IN-9).
-            return io::Error::other("the disk is slow to take the history; try again in a moment");
-        }
-        // Only what is done: a block given to the thread now would be written by it and, waiting
-        // in the state as well, by the new fermad once more.
-        for s in self.sessions.iter_mut().flatten() {
-            s.history.take_results();
-        }
-        self.take_saves(Instant::now());
         #[allow(unused_mut)]
         let mut state = self.encode_state();
         // Debug builds only: tests reach the paths that a real hand-over meets rarely.
