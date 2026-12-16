@@ -894,6 +894,9 @@ impl Daemon {
                 let c = self.clients[slot].as_mut().unwrap();
                 c.send(&Msg::Sessions(self.list.as_list()));
             }
+            // FR-CLI-2: a fermad that stops would end the session with itself. It does not answer:
+            // the connection closes as it leaves, and `fermactl new` goes to the next one.
+            Msg::New { .. } if self.stopping.is_some() || self.quit => {}
             Msg::New { cwd, name, argv, cols, rows } => {
                 if argv.count > 4096 {
                     self.reply_error(slot, "too many arguments");

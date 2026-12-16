@@ -55,6 +55,17 @@ fn connect(spawn: bool) -> io::Result<Conn> {
     Ok(c)
 }
 
+/// The running fermad; None when there is none. One that answers with an error (another protocol
+/// version right after an update) runs, and its sessions with it.
+fn running() -> io::Result<Option<Conn>> {
+    use io::ErrorKind::{ConnectionRefused, NotFound};
+    match connect(false) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) || ferma_client::closed(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 fn parse_id(s: Option<&String>) -> io::Result<u32> {
     s.and_then(|s| s.parse().ok()).ok_or_else(|| io::Error::other(format!("expected a session id\n\n{USAGE}")))
 }
@@ -99,12 +110,9 @@ fn status_label(s: &SessionInfo<'_>) -> String {
 }
 
 fn list(json: bool) -> io::Result<()> {
-    let mut c = match connect(false) {
-        Ok(c) => c,
-        Err(_) => {
-            println!("{}", if json { "[]" } else { "no sessions (fermad is not running)" });
-            return Ok(());
-        }
+    let Some(mut c) = running()? else {
+        println!("{}", if json { "[]" } else { "no sessions (fermad is not running)" });
+        return Ok(());
     };
     c.send(&Msg::List)?;
     let Msg::Sessions(l) = c.recv()? else { return Err(io::Error::other("unexpected reply")) };
@@ -222,13 +230,27 @@ fn new(args: &[String]) -> io::Result<()> {
         i += 1;
     }
     let (cols, rows) = ferma_pty::terminal_size(1).unwrap_or((120, 40));
-    let mut c = connect(true)?;
-    c.send(&Msg::New { cwd: &cwd, name: &name, argv: argv.as_list(), cols, rows })?;
-    match c.recv()? {
-        Msg::Created { session } => {
-            println!("{session}");
-            Ok(())
+    let m = Msg::New { cwd: &cwd, name: &name, argv: argv.as_list(), cols, rows };
+    let mut tries = 3;
+    let session = loop {
+        tries -= 1;
+        match start(&m) {
+            // A fermad that stops (`shutdown` a moment ago) starts nothing more and closes the
+            // connection as it leaves: the session goes to the next one.
+            Err(e) if tries > 0 && ferma_client::closed(&e) => {}
+            done => break done?,
         }
+    };
+    println!("{session}");
+    Ok(())
+}
+
+/// The number of the session that `new` started.
+fn start(new: &Msg<'_>) -> io::Result<u32> {
+    let mut c = connect(true)?;
+    c.send(new)?;
+    match c.recv()? {
+        Msg::Created { session } => Ok(session),
         Msg::Error { text } => Err(io::Error::other(text.to_string())),
         other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
     }
@@ -483,12 +505,12 @@ fn run(args: &[String]) -> io::Result<()> {
             println!("fermad now runs {}", daemon.display());
             Ok(())
         }
-        "shutdown" => match connect(false) {
-            Ok(mut c) => {
+        "shutdown" => match running()? {
+            Some(mut c) => {
                 c.send(&Msg::Shutdown)?;
                 expect_done(&mut c)
             }
-            Err(_) => Ok(()),
+            None => Ok(()),
         },
         "version" | "--version" => {
             println!("fermactl {}", env!("CARGO_PKG_VERSION"));

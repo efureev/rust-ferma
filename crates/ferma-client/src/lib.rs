@@ -27,7 +27,7 @@ impl Conn {
     /// hello; what it answers comes as it is. A fermad that leaves (Cmd+Q a moment ago, its pinned
     /// tabs still being saved) takes the connection and closes it: then another is started.
     pub fn open(path: &Path, daemon: &Path, kind: ClientKind) -> io::Result<(Conn, io::Result<(String, String)>)> {
-        use io::ErrorKind::{BrokenPipe, ConnectionReset, TimedOut, UnexpectedEof, WouldBlock};
+        use io::ErrorKind::{TimedOut, WouldBlock};
         let mut tries = 3;
         loop {
             let mut c = Conn::connect_or_spawn(path, daemon)?;
@@ -40,9 +40,7 @@ impl Conn {
                 c.set_read_timeout(None)?;
             }
             tries -= 1;
-            let gone = |e: &io::Error| {
-                matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe | WouldBlock | TimedOut)
-            };
+            let gone = |e: &io::Error| closed(e) || matches!(e.kind(), WouldBlock | TimedOut);
             if tries == 0 || !hello.as_ref().is_err_and(gone) {
                 return Ok((c, hello));
             }
@@ -138,6 +136,12 @@ impl Conn {
     pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
         self.stream.set_read_timeout(t)
     }
+}
+
+/// Whether fermad closed the connection instead of answering: it has left, or is leaving.
+pub fn closed(e: &io::Error) -> bool {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe)
 }
 
 /// Write half of a connection.

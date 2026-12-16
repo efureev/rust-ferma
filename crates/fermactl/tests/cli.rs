@@ -172,6 +172,51 @@ fn a_pinned_session_is_there_after_a_shutdown() {
 }
 
 #[test]
+fn new_right_after_a_shutdown_starts_in_the_next_fermad() {
+    // FR-CLI-2: a fermad that stops waits for its programs (here one that ignores SIGHUP and
+    // SIGTERM). It took the new session meanwhile and ended it a moment later with itself.
+    let c = Ctl::new();
+    let ready = c.dir.join("ready");
+    let script = format!("trap '' HUP TERM; touch '{}'; sleep 30; sleep 30", ready.display());
+    assert_eq!(c.ok(&["new", "--name", "stubborn", "--", "/bin/sh", "-c", &script]).trim(), "1");
+    let end = Instant::now() + Duration::from_secs(10);
+    while !ready.exists() {
+        assert!(Instant::now() < end, "the program did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    c.ok(&["shutdown"]);
+    // The next fermad numbers its sessions anew.
+    assert_eq!(c.ok(&["new", "--name", "after", "--", "sleep", "30"]).trim(), "1");
+    let list = c.ok(&["list"]);
+    assert!(list.contains("after") && !list.contains("stubborn") && !list.contains("exited"), "{list}");
+}
+
+#[test]
+fn a_fermad_of_another_version_is_not_taken_for_none() {
+    // FR-CLI-1: right after an update the fermad of the last version still has the sessions.
+    // `list` said that none runs, and `shutdown` that it was done.
+    use ferma_proto::Msg;
+    use std::io::{Read, Write};
+    let c = Ctl::new();
+    let why = "protocol version 27 is not supported by fermad 0.1.0 (version 26); restart Ferma";
+    let other = std::os::unix::net::UnixListener::bind(&c.socket).unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = other.accept() {
+            let mut out = Vec::new();
+            Msg::Error { text: why }.encode(&mut out);
+            let _ = s.read(&mut [0; 64]);
+            let _ = s.write_all(&out);
+        }
+    });
+    for args in [&["list"][..], &["list", "--json"], &["shutdown"], &["stats"]] {
+        let out = c.run(args);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success() && said.contains(why), "{args:?}: {said}");
+        assert!(out.stdout.is_empty(), "{args:?}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
+#[test]
 fn attach_shows_a_session_and_ctrl_bracket_leaves() {
     // FR-CLI-6: attach draws the screen of the session in this terminal.
     let c = Ctl::new();
