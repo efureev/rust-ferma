@@ -1159,8 +1159,9 @@ fn near_its_limit_a_pinned_tab_says_so_once() {
     w.shows("e2nd");
     let told = |w: &Window| w.notices.iter().filter(|n| n.0 == id && n.1 == Notice::HistoryNearLimit).count();
     assert_eq!(told(&w), 1, "{:?}", w.notices);
-    let info: Vec<u64> = vec![w.m.first_abs];
-    let top = w.rows(info[0], info[0] + 1);
+    // Whatever row is the oldest by now: a slow disk still takes blocks, and old ones go.
+    let all = w.rows(w.m.first_abs, w.m.first_abs + 1_000_000);
+    let top = all.lines().next().unwrap_or_default();
     assert!(top.contains("older lines removed"), "{top}");
     w.quit();
     drop(w);
@@ -1885,11 +1886,14 @@ fn a_screen_redrawn_with_its_history_erased_is_not_saved_every_time() {
     let mut h = Home::new("");
     h.shut_down();
     h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "700".into())];
+    // A silence is longer than the pause between two frames on any machine, as it is for a user.
+    h.args = vec!["--idle-after".into(), "3".into(), "--kill-grace".into(), "0.3".into()];
     h.start();
     let mut c = h.conn(ClientKind::Ctl);
+    // The command is in the state as well: not with the word it prints.
     let id = new_session(
         &mut c,
-        &["sh", "-c", "echo SECRET; sleep 1; while :; do printf '\\033[2J\\033[3J\\033[Hframe'; sleep 0.05; done"],
+        &["sh", "-c", "echo SEC''RET; sleep 1; while :; do printf '\\033[2J\\033[3J\\033[Hframe'; sleep 0.05; done"],
     );
     pin(&mut c, id, true).unwrap();
     let holds = |h: &Home| {
@@ -2034,6 +2038,8 @@ fn the_erased_does_not_stay_on_disk_when_saving_is_turned_off() {
         let mut h = Home::new("");
         h.shut_down();
         h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into())];
+        // `sleep 0.02` below is no silence, on a slow machine neither.
+        h.args = vec!["--idle-after".into(), "1.5".into(), "--kill-grace".into(), "0.3".into()];
         h.start();
         let mut w = Window::open(&h);
         w.prompt();
