@@ -211,8 +211,8 @@ move, and until it is done reading looks for a file in the old place too. From t
   Written after the block, deleted with the segment. One that does not fit its segment, or is gone, is made again from the
   headers of the blocks.
 - **The state** (`screen.state`): `FRMT`, format 1, length, crc32, zstd; inside are the description of the tab,
-  `Terminal::snapshot` and `History::save_state` (as `hand_over`, without the index and the blocks already given away for
-  writing). `Job::Save` forces all segments of the tab written since its last save, with their indexes, to disk, writes the file
+  `Terminal::snapshot` and `History::save_state` (as `hand_over`, without the index; blocks on their way are in it until the
+  thread says that they are written). `Job::Save` forces all segments of the tab written since its last save, with their indexes, to disk, writes the file
   beside and renames it. A save that failed gives the state back: there may be nothing to make it from again.
 - **Opening** (`History::open`): blocks with rows newer than the state are cut off the files; segments missing at the front
   were deleted for the limit. A block written twice (a hand-over cut the history thread off) counts once. Without a state
@@ -226,6 +226,11 @@ move, and until it is done reading looks for a file in the old place too. From t
   erases more often than once a minute only memory is cleared (`clear_later`) and the files wait for a new state: once that is
   written, `Job::Save` deletes the segments before `first_segment`, and opening does not read them. Else a crash would find an
   empty folder nearly always. The state is taken in the pause between two frames.
+- **Order.** Blocks are in a file in the order of their rows, and opening relies on it. When the disk refuses one, the history
+  thread refuses all behind it too (`attempt`), and writing starts again with the refused one once all are back (`regroup`): a
+  nearly full disk often takes the next block.
+- **What could not be cut off.** A full APFS does not shorten files. Then the state remembers how far a segment is ours
+  (`Limit`), the rest is not read, and new blocks go into a new segment.
 - **Half a block** (the disk filled up) is cut off before the next write to that file (`cut_back`): blocks after it would not
   be found. Pinning takes the index from memory, and from the file only the blocks after it.
 - **A gap.** Rows that found room neither in memory nor on a full disk take one “unavailable” row: the blocks before the gap

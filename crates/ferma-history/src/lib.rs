@@ -62,7 +62,7 @@ const CACHE_BLOCKS: usize = 4;
 pub(crate) const MAX_COLD_BLOCKS: usize = 64 * 1024;
 /// State handed to a new fermad (FR-SES-10).
 const STATE_MAGIC: &[u8; 4] = b"FRMY";
-pub const STATE_FORMAT: u8 = 2;
+pub const STATE_FORMAT: u8 = 3;
 /// Text shown for rows whose block is lost (NFR-REL-6).
 pub const LOST_ROW: &str = "\x1b[2m[part of the history is unavailable]\x1b[0m";
 /// The first row of a pinned tab's history whose oldest lines were removed (FR-HIS-9).
@@ -121,6 +121,8 @@ enum Job {
         lz4: Arc<Vec<u8>>,
         /// The block is listed in its segment's index (a pinned tab, FR-HIS-9).
         index: bool,
+        /// Refused when a block of the same attempt failed before it.
+        attempt: u32,
     },
     /// Delete a session's files (FR-HIS-5) or one segment.
     Remove(PathBuf),
@@ -143,6 +145,8 @@ pub struct Written {
     rows: u32,
     /// Why the write failed, and whether the disk was full.
     error: Option<(String, bool)>,
+    /// Of which attempt it was: one that is over says nothing of the disk now.
+    attempt: Option<u32>,
 }
 
 /// What the window tells the user about a history (NFR-REL-5), once per event.
@@ -333,6 +337,8 @@ fn run_worker(
     let mut unsynced: Vec<PathBuf> = Vec::new();
     // Files a failed write left longer than what is whole in them.
     let mut cuts: Vec<(PathBuf, u64)> = Vec::new();
+    // The attempt of a history that met a failure: nothing more of it is written.
+    let mut failed: HashMap<u64, u32> = HashMap::new();
     let mut work = Recompress::new();
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
     let delete = |path: &Path| {
@@ -356,14 +362,16 @@ fn run_worker(
         let _done = JobDone(&pending, &*wake);
         removals(&mut open);
         match job {
-            Job::Write { owner, generation, dir, segment, first, rows, raw_len, lz4, index } => {
+            Job::Write { owner, generation, dir, segment, first, rows, raw_len, lz4, index, attempt } => {
                 let current = |s: &Shared| s.live.get(&owner) == Some(&generation);
                 if !current(&lock()) {
                     // The session was cleared or closed after queueing this block.
                     continue;
                 }
                 let path = dir.join(keep::segment_name(segment));
-                let result = cut_back(&mut cuts, |p| p.with_extension("fz") == path)
+                let refused = failed.get(&owner) == Some(&attempt);
+                let result = if refused { Err(io::Error::other("a block before it was not written")) } else { Ok(()) }
+                    .and_then(|()| cut_back(&mut cuts, |p| p.with_extension("fz") == path))
                     .and_then(|()| append_block(&mut open, &mut work, &path, first, rows, raw_len, &lz4, &mut cuts))
                     .and_then(|(offset, len)| {
                         let c = Cold { first, rows, raw_len, segment, offset, len };
@@ -375,9 +383,12 @@ fn run_worker(
                         }
                         Ok(c)
                     });
-                if result.is_err() {
+                if result.is_err() && !refused {
                     // The next write looks at the file afresh.
                     open = None;
+                    let live = lock();
+                    failed.retain(|o, _| live.live.contains_key(o));
+                    failed.insert(owner, attempt);
                 }
                 // Before the result goes out: the session takes the buffer back for reuse.
                 drop(lz4);
@@ -385,10 +396,18 @@ fn run_worker(
                     work.z = Vec::new();
                 }
                 let w = match result {
-                    Ok(entry) => Written { owner, generation, entry: Some(entry), first, rows, error: None },
+                    Ok(entry) => Written {
+                        owner,
+                        generation,
+                        entry: Some(entry),
+                        first,
+                        rows,
+                        error: None,
+                        attempt: Some(attempt),
+                    },
                     Err(e) => {
                         let error = Some((e.to_string(), disk_full(&e)));
-                        Written { owner, generation, entry: None, first, rows, error }
+                        Written { owner, generation, entry: None, first, rows, error, attempt: Some(attempt) }
                     }
                 };
                 {
@@ -427,7 +446,15 @@ fn run_worker(
                     Ok(segments) => unsynced.extend(segments),
                     Err(e) => {
                         let error = Some((e.to_string(), disk_full(&e)));
-                        lock().done.push(Written { owner, generation, entry: None, first: 0, rows: 0, error });
+                        lock().done.push(Written {
+                            owner,
+                            generation,
+                            entry: None,
+                            first: 0,
+                            rows: 0,
+                            error,
+                            attempt: None,
+                        });
                     }
                 }
                 wake();
@@ -543,7 +570,7 @@ fn append_block(
     head[20..24].copy_from_slice(&raw_len.to_le_bytes());
     let written = f.write_all(&head).and_then(|()| {
         #[cfg(test)]
-        keep_tests::fail_here(path)?;
+        keep_tests::fail_here(path, first)?;
         f.write_all(z)
     });
     written.inspect_err(|_| cuts.push((path.to_path_buf(), offset)))?;
@@ -654,10 +681,15 @@ pub struct History {
     kept: bool,
     /// Its program erases the history with every frame (`redraws`).
     redraws: bool,
+    /// Segments with blocks after their end that are not ours: a full disk would not cut them.
+    limits: Vec<keep::Limit>,
+    /// Blocks are written in the order of their rows. After one that failed the thread refuses
+    /// those queued behind it; they are written once more in the next attempt, which starts when
+    /// all of them have come back (`regroup`).
+    attempt: u32,
+    regroup: bool,
     /// The state on disk was erased (`clear_later`).
     erased: bool,
-    /// The history thread was asked to take it away and has not said that it did.
-    erasing: bool,
     /// The oldest lines of a kept history were removed for the limit.
     trimmed: bool,
     worker: Option<Worker>,
@@ -735,8 +767,10 @@ impl History {
             cache: VecDeque::new(),
             on_disk: false,
             redraws: false,
+            limits: Vec::new(),
+            attempt: 0,
+            regroup: false,
             erased: false,
-            erasing: false,
             warning: None,
             disk_failed: false,
         }
@@ -750,10 +784,10 @@ impl History {
         self.encode_state(true)
     }
 
-    /// `whole`: with the cold index and the blocks on their way to disk.
+    /// `whole`: with the cold index. The blocks on their way to disk are there in any case: the
+    /// disk may refuse one of them and take what is written after it.
     fn encode_state(&self, whole: bool) -> Vec<u8> {
-        let moving = self.moving.iter().filter(|_| whole);
-        let mut blocks: Vec<&Warm> = moving.chain(self.warm.iter()).collect();
+        let mut blocks: Vec<&Warm> = self.moving.iter().chain(self.warm.iter()).collect();
         blocks.sort_by_key(|b| b.first);
         let mut out = Vec::new();
         out.extend_from_slice(STATE_MAGIC);
@@ -795,6 +829,13 @@ impl History {
         for p in &self.prompts {
             out.extend_from_slice(&p.to_le_bytes());
         }
+        // Format 3: how far the segments that could not be shortened are ours.
+        let limits: Vec<&keep::Limit> = self.limits.iter().filter(|l| l.segment >= self.first_segment).collect();
+        out.extend_from_slice(&(limits.len() as u32).to_le_bytes());
+        for l in limits {
+            out.extend_from_slice(&l.segment.to_le_bytes());
+            out.extend_from_slice(&l.len.to_le_bytes());
+        }
         out
     }
 
@@ -826,7 +867,7 @@ impl History {
         }
         // Format 1 (fermad before FR-HIS-8) has no prompt rows: the history reads the same.
         let format = r.u8()?;
-        if format != 1 && format != STATE_FORMAT {
+        if !(1..=STATE_FORMAT).contains(&format) {
             return None;
         }
         let generation = r.u32()?;
@@ -859,7 +900,13 @@ impl History {
         } else {
             VecDeque::new()
         };
+        let limits = if format >= 3 {
+            (0..r.u32()?).map(|_| Some(keep::Limit { segment: r.u32()?, len: r.u64()? })).collect::<Option<_>>()?
+        } else {
+            Vec::new()
+        };
         let mut h = History::new(owner, dir, budgets, worker);
+        h.limits = limits;
         h.prompts = prompts;
         let keep = h.max_prompts();
         if h.prompts.len() > keep {
@@ -962,6 +1009,7 @@ impl History {
                 self.set_disk(true);
             } else {
                 self.budgets.disk = true;
+                self.next_attempt();
             }
         }
     }
@@ -1077,6 +1125,11 @@ impl History {
             self.recycle(b.lz4);
             return true;
         };
+        if self.regroup {
+            self.warm_bytes += b.size();
+            self.warm.push_front(b);
+            return false;
+        }
         if self.segment_bytes > self.segment_limit() {
             self.segment += 1;
             self.segment_bytes = 0;
@@ -1091,6 +1144,7 @@ impl History {
             raw_len: b.raw_len,
             lz4: Arc::clone(&b.lz4),
             index: self.kept,
+            attempt: self.attempt,
         };
         // A pinned tab gives its blocks away as fast as the thread takes them: room is left for
         // its state, which a flood would never let in.
@@ -1159,7 +1213,8 @@ impl History {
                 (None, err) => {
                     // NFR-REL-5: the disk failed. Stop writing; the block stays in memory. Told
                     // once: the blocks queued before the first failure fail one by one after it.
-                    if std::mem::replace(&mut self.budgets.disk, false) {
+                    let now = w.attempt.is_none_or(|a| a == self.attempt);
+                    if now && std::mem::replace(&mut self.budgets.disk, false) {
                         let (error, full) = err.unwrap_or_default();
                         self.warning = Some(Warning::DiskFailed { error, full });
                         self.disk_failed = true;
@@ -1172,6 +1227,7 @@ impl History {
                 }
             }
         }
+        self.regroup &= !self.moving.is_empty();
         self.trim_cold();
     }
 

@@ -1205,15 +1205,11 @@ impl Daemon {
             let id = s.id;
             let Some(p) = s.pin.as_mut() else { continue };
             // Also of a save nobody waits for any more (`stop_saving`): what is erased goes.
-            match &d.state {
-                Some((ticket, _)) => {
-                    s.history.not_saved(ticket);
-                    if !p.saves {
-                        s.history.erase_now();
-                    }
+            if let Some((ticket, _)) = &d.state {
+                s.history.not_saved(ticket);
+                if !p.saves {
+                    s.history.erase_now();
                 }
-                None if d.outcome == Outcome::Done => s.history.state_written(),
-                None => {}
             }
             let Some((_, at)) = p.saving.filter(|x| x.0 == d.serial) else { continue };
             p.saving = None;
@@ -1246,14 +1242,6 @@ impl Daemon {
                 }
             }
         }
-    }
-
-    /// The history thread is busy with what the next fermad cannot do again: a state that cannot
-    /// be made once more, or taking away what was erased.
-    pub(super) fn must_finish(&self) -> bool {
-        let last = |s: &Session| s.pin.as_ref().is_some_and(|p| p.fresh && p.saving.is_some());
-        let busy = !self.worker.idle();
-        self.sessions.iter().flatten().any(|s| last(s) || busy && s.history.is_erasing())
     }
 
     /// Try Again (NFR-REL-5): what could not be saved is saved now, or its failure told again.
@@ -1382,7 +1370,12 @@ impl Daemon {
             {
                 // A save on its way is of a moment ago, and the one after it counts.
                 p.retry(now);
-                self.save(slot, now);
+                if p.redraws(now) && p.dirty.is_some() {
+                    // Half a frame is nothing to keep: in the next pause (`due`).
+                    (p.dirty, p.urgent, p.settling) = (Some(now), true, true);
+                } else {
+                    self.save(slot, now);
+                }
             }
         }
         self.ending_client_gone(client);
@@ -1487,8 +1480,12 @@ impl Daemon {
             match self.slot_of(id) {
                 Some(slot) if self.pinned(id) == Some(true) => {
                     if self.sessions[slot].as_ref().is_some_and(|s| !s.rests()) {
-                        if save {
-                            self.save(slot, Instant::now());
+                        // One that draws all again was saved between two frames a moment ago.
+                        let now = Instant::now();
+                        let drawing =
+                            |s: &Session| s.pin.as_ref().is_some_and(|p| p.redraws(now) && p.last_save.is_some());
+                        if save && !self.sessions[slot].as_ref().is_some_and(drawing) {
+                            self.save(slot, now);
                         }
                         self.rest(slot);
                     }

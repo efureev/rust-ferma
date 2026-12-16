@@ -244,17 +244,7 @@ impl History {
     /// A state of this history was given to `Worker::save`: clearing it deletes that file too.
     pub fn saved(&mut self) {
         self.on_disk = true;
-        self.erasing |= std::mem::take(&mut self.erased);
-    }
-
-    /// That state is on disk: nothing erased is left there but what was erased since.
-    pub fn state_written(&mut self) {
-        self.erasing = false;
-    }
-
-    /// What was erased is perhaps still on disk, its deletion on the way.
-    pub fn is_erasing(&self) -> bool {
-        self.erasing
+        self.erased = false;
     }
 
     /// What is on disk was erased and only waits for the next state (`clear_later`).
@@ -272,7 +262,6 @@ impl History {
     pub fn erase_now(&mut self) {
         if let Some(w) = self.worker.as_ref().filter(|_| std::mem::take(&mut self.erased)) {
             w.insist(Job::Erase { dir: self.dirs.dir.to_path_buf(), before: self.first_segment });
-            self.erasing = true;
         }
     }
 
@@ -294,8 +283,16 @@ impl History {
         self.disk_failed = false;
         if on {
             self.reach_back();
+            self.next_attempt();
             self.enforce();
         }
+    }
+
+    /// Writing starts again with the oldest block in memory: not before every one queued
+    /// behind the one that failed is back.
+    pub(crate) fn next_attempt(&mut self) {
+        self.attempt = self.attempt.wrapping_add(1);
+        self.regroup = !self.moving.is_empty();
     }
 
     /// Rows dropped from memory (the disk was full, or off) put everything before them out of
@@ -357,8 +354,8 @@ impl History {
         self.trimmed = on && self.kept;
     }
 
-    /// What the files do not hold: as `hand_over`, without the cold index (the segments have
-    /// theirs) and the blocks on their way to disk (the thread writes them first).
+    /// What the files do not hold for certain: as `hand_over`, without the cold index (the
+    /// segments have theirs).
     pub fn save_state(&mut self) -> Vec<u8> {
         self.collect();
         self.encode_state(false)
@@ -374,7 +371,8 @@ impl History {
         h.on_disk = true;
         h.claim_folder();
         let until = h.warm.front().map_or(h.building_first_or_end(), |b| b.first);
-        let (mut cold, segment, bytes) = read_indexes(&h.dirs.dir, h.first_segment, until);
+        let Found { mut cold, segment, bytes, limits } = read_indexes(&h.dirs.dir, h.first_segment, until, &h.limits);
+        h.limits = limits;
         // Rows that never reached the disk. What the state says of prompts is of its own rows.
         let saved = h.first;
         h.prompts.retain(|&p| p >= saved);
@@ -399,7 +397,8 @@ impl History {
         h.kept = true;
         h.on_disk = true;
         h.claim_folder();
-        let (mut cold, segment, bytes) = read_indexes(&h.dirs.dir, 0, u64::MAX);
+        let Found { mut cold, segment, bytes, limits } = read_indexes(&h.dirs.dir, 0, u64::MAX, &[]);
+        h.limits = limits;
         close_gaps(&mut cold, u64::MAX);
         if let (Some(a), Some(b)) = (cold.front(), cold.back()) {
             (h.first, h.end) = (a.first, b.first + b.rows as u64);
@@ -478,34 +477,54 @@ pub(crate) fn remove_segments(dir: &Path, before: u32) {
     }
 }
 
-/// The blocks of the segments in `dir` from segment `from` on, oldest first, up to row `until`;
-/// the segment to go on with and its size. Whatever is newer, or does not follow, is cut from
-/// the files; segments before `from` were erased.
-fn read_indexes(dir: &Path, from: u32, until: u64) -> (std::collections::VecDeque<Cold>, u32, u64) {
+/// How far a segment is ours: what follows is newer than the state and could not be cut off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Limit {
+    pub segment: u32,
+    pub len: u64,
+}
+
+/// What `read_indexes` found: the blocks, the segment to go on with and its size.
+struct Found {
+    cold: std::collections::VecDeque<Cold>,
+    segment: u32,
+    bytes: u64,
+    limits: Vec<Limit>,
+}
+
+/// The blocks of the segments in `dir` from segment `from` on, oldest first, up to row `until`.
+/// Whatever is newer, or does not follow, is cut from the files; segments before `from` were
+/// erased. A full disk refuses to shorten a file: then the rest of it is passed over from now on
+/// (`limits`), and the history goes on in a segment of its own.
+fn read_indexes(dir: &Path, from: u32, until: u64, limits: &[Limit]) -> Found {
     remove_segments(dir, from);
     let mut segments: Vec<u32> = std::fs::read_dir(dir)
         .map(|d| d.flatten().filter_map(|e| segment_of(&e.file_name().to_string_lossy())).collect())
         .unwrap_or_default();
     segments.sort_unstable();
-    let mut out = std::collections::VecDeque::new();
-    let (mut last, mut size) = (from, 0);
+    let mut found = Found { cold: Default::default(), segment: from, bytes: 0, limits: Vec::new() };
     // The first row a block may start with, once one is there.
     let mut next = 0;
     let mut over = false;
+    let top = segments.last().copied();
     for s in segments {
         let (fz, ix) = (dir.join(segment_name(s)), dir.join(index_name(s)));
         if over {
             // After the cut: none of it is wanted.
-            let _ = std::fs::remove_file(&fz);
-            let _ = std::fs::remove_file(&ix);
+            let gone = remove(&fz);
+            if !(remove(&ix) && gone) {
+                found.limits.push(Limit { segment: s, len: 0 });
+            }
             continue;
         }
         let len = std::fs::metadata(&fz).map_or(0, |m| m.len());
+        let limit = limits.iter().find(|l| l.segment == s).map(|l| l.len);
+        let ours = limit.map_or(len, |l| l.min(len));
         let listed = std::fs::read(&ix).unwrap_or_default();
-        let mut blocks = parse_index(&listed, s, len);
+        let mut blocks = parse_index(&listed, s, ours, limit.is_some());
         let mut rewrite = false;
         if blocks.is_none() {
-            blocks = Some(scan_segment(&fz, s, HEADER.len() as u64));
+            blocks = Some(scan_segment(&fz, s, HEADER.len() as u64, ours));
             rewrite = true;
         }
         let mut blocks = blocks.unwrap_or_default();
@@ -516,13 +535,14 @@ fn read_indexes(dir: &Path, from: u32, until: u64) -> (std::collections::VecDequ
             over = true;
         }
         let end = blocks.last().map_or(HEADER.len() as u64, |b| b.offset + (BLOCK_HEADER + b.len as usize) as u64);
-        if end < len {
-            cut(&fz, end);
-        }
+        let mut cut_off = end >= len || cut(&fz, end);
         if rewrite {
-            let _ = write_index(&ix, &blocks);
+            cut_off &= write_index(&ix, &blocks).is_ok();
         } else if blocks.len() * ENTRY < listed.len() {
-            cut(&ix, (blocks.len() * ENTRY) as u64);
+            cut_off &= cut(&ix, (blocks.len() * ENTRY) as u64);
+        }
+        if !cut_off {
+            found.limits.push(Limit { segment: s, len: end });
         }
         // One written twice (an exec cut the thread off before anyone heard of it) counts once.
         blocks.retain(|b| {
@@ -532,20 +552,30 @@ fn read_indexes(dir: &Path, from: u32, until: u64) -> (std::collections::VecDequ
             }
             new
         });
-        (last, size) = (s, end);
-        out.extend(blocks);
+        (found.segment, found.bytes) = (s, end);
+        found.cold.extend(blocks);
     }
-    (out, last, size)
+    if let Some(top) = top.filter(|_| found.limits.iter().any(|l| l.segment >= found.segment)) {
+        (found.segment, found.bytes) = (top + 1, 0);
+    }
+    found
+}
+
+/// True when there is no such file any more.
+fn remove(path: &Path) -> bool {
+    std::fs::remove_file(path).is_ok() || !path.exists()
 }
 
 fn segment_of(name: &str) -> Option<u32> {
     name.strip_prefix("seg")?.strip_suffix(".fz")?.parse().ok()
 }
 
-fn cut(path: &Path, len: u64) {
-    if let Ok(f) = OpenOptions::new().write(true).custom_flags(O_NOFOLLOW).open(path) {
-        let _ = f.set_len(len);
+fn cut(path: &Path, len: u64) -> bool {
+    #[cfg(test)]
+    if crate::keep_tests::uncuttable(path) {
+        return false;
     }
+    OpenOptions::new().write(true).custom_flags(O_NOFOLLOW).open(path).and_then(|f| f.set_len(len)).is_ok()
 }
 
 use std::os::unix::fs::OpenOptionsExt;
@@ -562,8 +592,8 @@ pub(crate) fn entry(c: &Cold) -> [u8; ENTRY] {
 }
 
 /// The blocks an index lists; None when it does not fit its segment of `len` bytes: cut short,
-/// damaged, missing. Blocks after the last one listed are newer than the last save.
-fn parse_index(listed: &[u8], segment: u32, len: u64) -> Option<Vec<Cold>> {
+/// damaged, missing. `limited`: the segment goes on after `len`, and so may its index. Blocks after the last one listed are newer than the last save.
+fn parse_index(listed: &[u8], segment: u32, len: u64, limited: bool) -> Option<Vec<Cold>> {
     if listed.is_empty() && len > HEADER.len() as u64 {
         return None;
     }
@@ -581,6 +611,9 @@ fn parse_index(listed: &[u8], segment: u32, len: u64) -> Option<Vec<Cold>> {
             offset: u64_at(20),
             len: u32_at(28),
         };
+        if limited && c.offset >= len {
+            return Some(out);
+        }
         let end = c.offset.checked_add(BLOCK_HEADER as u64 + c.len as u64)?;
         if c.segment != segment || c.offset < offset || end > len || c.rows == 0 {
             return None;
@@ -594,11 +627,12 @@ fn parse_index(listed: &[u8], segment: u32, len: u64) -> Option<Vec<Cold>> {
 }
 
 /// The blocks of a segment from their own headers, from `offset` on: for what a tab wrote last
-/// before it was pinned, and for a lost index. One small read a block.
-fn scan_segment(path: &Path, segment: u32, mut offset: u64) -> Vec<Cold> {
+/// before it was pinned, and for a lost index. `ours`: its bytes to look at. One small read a
+/// block.
+fn scan_segment(path: &Path, segment: u32, mut offset: u64, ours: u64) -> Vec<Cold> {
     let mut out = Vec::new();
     let Ok(mut f) = File::open(path) else { return out };
-    let len = f.metadata().map_or(0, |m| m.len());
+    let len = f.metadata().map_or(0, |m| m.len()).min(ours);
     let mut head = [0u8; BLOCK_HEADER];
     while offset + BLOCK_HEADER as u64 <= len {
         if f.seek(SeekFrom::Start(offset)).is_err() || f.read_exact(&mut head).is_err() {
@@ -660,7 +694,8 @@ pub(crate) fn move_dir(from: &Path, to: &Path, index: bool, known: &[Cold]) -> i
                 let mut blocks: Vec<Cold> = known.iter().copied().filter(|c| c.segment == s).collect();
                 let end =
                     blocks.last().map_or(HEADER.len() as u64, |c| c.offset + (BLOCK_HEADER + c.len as usize) as u64);
-                blocks.extend(scan_segment(&f.path(), s, end));
+                // What is not ours in it (`Limit`) is listed too; the state says where that begins.
+                blocks.extend(scan_segment(&f.path(), s, end, u64::MAX));
                 write_index(&to.join(index_name(s)), &blocks)?;
                 segments.push(f.path());
             }

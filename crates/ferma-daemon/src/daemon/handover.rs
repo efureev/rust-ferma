@@ -99,16 +99,17 @@ impl Daemon {
         while !self.worker.idle() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(5));
         }
+        if !self.worker.idle() {
+            // It would be cut off in the middle: a state that is made once, or the deletion of what
+            // was erased or closed (FR-IN-9).
+            return io::Error::other("the disk is slow to take the history; try again in a moment");
+        }
         // Only what is done: a block given to the thread now would be written by it and, waiting
         // in the state as well, by the new fermad once more.
         for s in self.sessions.iter_mut().flatten() {
             s.history.take_results();
         }
         self.take_saves(Instant::now());
-        // It would be cut off in the middle.
-        if self.must_finish() {
-            return io::Error::other("the disk is slow to take a pinned tab; try again in a moment");
-        }
         #[allow(unused_mut)]
         let mut state = self.encode_state();
         // Debug builds only: tests reach the paths that a real hand-over meets rarely.

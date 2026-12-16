@@ -2109,3 +2109,37 @@ fn a_tab_left_after_exit_wakes_when_it_is_shown_again_however_slow_the_disk_is()
     drop((w, c));
     h.shut_down();
 }
+
+#[test]
+fn quitting_in_the_middle_of_a_frame_keeps_a_whole_one() {
+    // Review, round 4: a long answer drawn anew, Cmd+Q meanwhile.
+    let mut h = Home::new("");
+    let script = h.dir.join("agent.sh");
+    std::fs::write(
+        &script,
+        "while :; do awk 'BEGIN { printf \"\\033[2J\\033[3J\\033[H\"; for (i = 0; i < 40000; i++) print \"answer\", i }'; \
+         sleep 0.1; done",
+    )
+    .unwrap();
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    for k in 0..8 {
+        w.type_in(&format!("sh {}\r", script.display()));
+        w.shows("answer 39999");
+        std::thread::sleep(Duration::from_millis(300 + 17 * k));
+        w.quit();
+        drop(w);
+        h.shut_down();
+        h.start();
+        w = Window::open(&h);
+        w.shows("new shell");
+        w.prompt();
+        let from = w.m.first_abs;
+        // Its first rows and its last: half a frame has only one of the two.
+        let top = w.rows(from, from + 1);
+        assert!(top.starts_with("answer 0\nanswer 1"), "quit {k}: {top}");
+        let text = w.text();
+        assert!(text.contains("answer 39998\nanswer 39999\n"), "quit {k}: {text}");
+    }
+}

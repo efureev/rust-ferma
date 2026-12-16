@@ -34,8 +34,20 @@ pub(crate) fn fail_state_here(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn fail_here(path: &Path) -> std::io::Result<()> {
-    if FULL.lock().unwrap().iter().any(|d| path.starts_with(d)) {
+/// Folders where only the block with this row fails, once.
+static ONE_FAILS: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// Folders whose files a full disk refuses to shorten.
+static UNCUTTABLE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn uncuttable(path: &Path) -> bool {
+    UNCUTTABLE.lock().unwrap().iter().any(|d| path.starts_with(d))
+}
+
+pub(crate) fn fail_here(path: &Path, first: u64) -> std::io::Result<()> {
+    let mut one = ONE_FAILS.lock().unwrap();
+    let hit = one.iter().position(|(d, row)| path.starts_with(d) && first >= *row);
+    if hit.map(|i| one.swap_remove(i)).is_some() || FULL.lock().unwrap().iter().any(|d| path.starts_with(d)) {
         return Err(std::io::ErrorKind::StorageFull.into());
     }
     Ok(())
@@ -944,7 +956,7 @@ fn the_erased_counts_as_there_until_the_thread_says_otherwise() {
     tab.feed(0..20_000);
     assert!(tab.w.save(tab.h.ticket(1), &dir, b"erased".to_vec()).is_ok());
     tab.h.saved();
-    assert!(!tab.h.erase_waits() && !tab.h.is_erasing());
+    assert!(!tab.h.erase_waits());
     tab.h.set_redraws(true);
     tab.t.advance(b"\x1b[2J\x1b[3J\x1b[H", &mut tab.h);
     tab.idle();
@@ -953,7 +965,7 @@ fn the_erased_counts_as_there_until_the_thread_says_otherwise() {
     std::fs::create_dir_all(dir.join("screen.tmp/x")).unwrap();
     assert!(tab.w.save(tab.h.ticket(2), &dir, b"new".to_vec()).is_ok());
     tab.h.saved();
-    assert!(!tab.h.erase_waits() && tab.h.is_erasing());
+    assert!(!tab.h.erase_waits());
     tab.idle();
     let r = tab.w.results();
     let Some((ticket, _)) = &r[0].state else { panic!("{r:?}") };
@@ -962,14 +974,198 @@ fn the_erased_counts_as_there_until_the_thread_says_otherwise() {
     // No other comes: it goes by itself, once.
     tab.h.erase_now();
     tab.idle();
-    assert!(read_state(&dir).is_none() && !tab.h.erase_waits() && tab.h.is_erasing());
+    assert!(read_state(&dir).is_none() && !tab.h.erase_waits());
     // Cleared at once since: that result says nothing of the new life.
     tab.h.clear();
     tab.h.not_saved(ticket);
     assert!(!tab.h.erase_waits());
-    tab.h.state_written();
-    assert!(!tab.h.is_erasing());
     // The folder is being emptied under another name meanwhile.
     tab.idle();
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Lines with a mark, so that those of two lives with the same numbers are told apart.
+fn marked(tab: &mut Tab, mark: &str, lines: std::ops::Range<usize>) {
+    for i in lines {
+        tab.t.advance(format!("{mark} {i:06}\r\n").as_bytes(), &mut tab.h);
+        if i % 2000 == 0 {
+            tab.h.collect();
+        }
+    }
+}
+
+#[test]
+fn what_a_full_disk_would_not_cut_off_never_comes_back() {
+    // Review, round 4: fermad was killed and started again while the disk was full. The blocks
+    // newer than the state stayed in the segment, and the new ones after them were taken for
+    // the same written twice.
+    for way in ["quit", "update", "pinned again", "twice"] {
+        let root = temp_dir("uncut");
+        let mut dir = root.join("p");
+        let mut tab = Tab::new(1, &temp_dir("unused"));
+        tab.h.keep(dir.clone());
+        marked(&mut tab, "kept", 0..30_000);
+        let saved = tab.state();
+        marked(&mut tab, "lost", 30_000..90_000);
+        tab.idle();
+        // Killed: nothing of it runs any more.
+        std::mem::forget(tab);
+        UNCUTTABLE.lock().unwrap().push(root.clone());
+        let mut tab = Tab::open(2, &dir, &saved);
+        if way == "twice" {
+            // And killed once more before anything was saved.
+            marked(&mut tab, "lost", 30_000..70_000);
+            tab.idle();
+            std::mem::forget(tab);
+            tab = Tab::open(3, &dir, &saved);
+        }
+        marked(&mut tab, "new", 30_000..50_000);
+        if way == "update" {
+            while !tab.w.idle() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let state = tab.h.hand_over();
+            let w = Worker::start(Box::new(|| {}));
+            let h = History::take_over(2, dir.clone(), budgets(), Some(w.clone()), &state).unwrap();
+            std::mem::forget(std::mem::replace(&mut tab.h, h));
+            tab.h.still_kept();
+            tab.w = w;
+        }
+        // Room again.
+        UNCUTTABLE.lock().unwrap().retain(|d| *d != root);
+        marked(&mut tab, "new", 50_000..80_000);
+        if way == "pinned again" {
+            tab.h.unkeep(root.join("cache"));
+            dir = root.join("again");
+            tab.h.keep(dir.clone());
+        }
+        let saved = tab.state();
+        tab.idle();
+        let rows = tab.rows();
+        let count = |m: &str| rows.iter().filter(|r| r.starts_with(m)).count();
+        assert_eq!((count("kept"), count("lost")), (30_000, 0), "{way}");
+        assert_eq!(count("new") + 3, 50_000, "{way}: the last three are on the screen");
+        drop(tab);
+        assert!(Tab::open(4, &dir, &saved).rows() == rows, "{way}: after the next start");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn after_a_block_that_failed_none_is_written_before_it() {
+    // Review, round 4: a nearly full disk refuses one block and takes the next. Out of order in
+    // the file, what came after the failed one was cut off at the next start, or it was.
+    for (retry, slow) in [(false, false), (true, false), (true, true)] {
+        let dir = temp_dir("order").join("p");
+        let mut tab = Tab::new(1, &temp_dir("unused"));
+        tab.h.keep(dir.clone());
+        tab.feed(0..20_000);
+        ONE_FAILS.lock().unwrap().push((dir.clone(), 30_000));
+        // All in the queue before the thread says that one failed.
+        for i in 20_000..80_000 {
+            tab.t.advance(format!("line {i:06}\r\n").as_bytes(), &mut tab.h);
+        }
+        let end = Instant::now() + Duration::from_secs(10);
+        while tab.h.disk_enabled() {
+            assert!(Instant::now() < end, "it never failed");
+            tab.h.take_results();
+        }
+        if !slow {
+            tab.idle();
+        }
+        if retry {
+            // Also while those behind it are still on their way back.
+            tab.h.retry_disk();
+        }
+        tab.feed(80_000..120_000);
+        if retry {
+            tab.idle();
+        }
+        let saved = tab.state();
+        while !tab.w.idle() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        tab.h.take_results();
+        assert!(tab.h.cold.iter().zip(tab.h.cold.iter().skip(1)).all(|(a, b)| a.first < b.first));
+        let rows = tab.rows();
+        expect_lines(&rows, 0..120_000);
+        assert_eq!(rows.len(), 119_997);
+        drop(tab);
+        assert!(Tab::open(2, &dir, &saved).rows() == rows, "retry {retry}, slow {slow}: after the next start");
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+}
+
+/// A history whose thread is this test: what it is given to write, and what it answers.
+struct Hand {
+    jobs: std::sync::mpsc::Receiver<Job>,
+    worker: Worker,
+}
+
+impl Hand {
+    fn new() -> Hand {
+        let (tx, jobs) = std::sync::mpsc::sync_channel(QUEUE);
+        let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        Hand { jobs, worker: Worker { tx, shared: Default::default(), pending } }
+    }
+
+    /// The first rows of the blocks given since.
+    fn given(&self) -> Vec<(u64, u32)> {
+        let mut out = Vec::new();
+        while let Ok(job) = self.jobs.try_recv() {
+            self.worker.pending.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+            if let Job::Write { first, rows, .. } = job {
+                out.push((first, rows));
+            }
+        }
+        out
+    }
+
+    fn refuse(&self, (first, rows): (u64, u32)) {
+        let error = Some(("No space left".to_string(), true));
+        self.worker.lock().done.push(Written {
+            owner: 1,
+            generation: 0,
+            entry: None,
+            first,
+            rows,
+            error,
+            attempt: Some(0),
+        });
+    }
+}
+
+#[test]
+fn writing_starts_again_only_when_every_block_is_back() {
+    // Review, round 4: Try Again while blocks behind the failed one are still on their way back.
+    let hand = Hand::new();
+    let mut h = History::new(1, temp_dir("hand"), budgets(), Some(hand.worker.clone()));
+    h.keep(temp_dir("hand").join("p"));
+    let mut tab = Tab { t: Terminal::new(40, 4, config()), h, w: hand.worker.clone(), owner: 1 };
+    let lines = |tab: &mut Tab, r: std::ops::Range<usize>| {
+        r.for_each(|i| tab.t.advance(format!("line {i:06}\r\n").as_bytes(), &mut tab.h));
+    };
+    lines(&mut tab, 0..20_000);
+    let given = hand.given();
+    assert!(given.len() >= 3, "{given:?}");
+    // A state made now holds them all: none is known to be on disk.
+    let saved = tab.state();
+    let mut back = Tab::open(2, &temp_dir("nothing-there"), &saved);
+    expect_lines(&back.rows(), 0..20_000);
+    assert_eq!(back.rows().len(), 19_997);
+    // One fails; the user tries again before the others are back.
+    hand.refuse(given[0]);
+    tab.h.take_results();
+    assert!(!tab.h.disk_enabled());
+    tab.h.retry_disk();
+    lines(&mut tab, 20_000..30_000);
+    assert_eq!(hand.given(), [], "not before the others");
+    for &b in &given[1..] {
+        hand.refuse(b);
+    }
+    tab.h.collect();
+    // The failure of the old ones says nothing of the new attempt.
+    let again = hand.given();
+    assert!(again.starts_with(&given) && again.len() > given.len(), "{again:?}");
+    assert!(again.is_sorted() && tab.h.disk_enabled());
 }
