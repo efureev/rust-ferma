@@ -464,7 +464,7 @@ pub fn whats_new() {
         (o.release.as_ref().map(|r| r.version.clone()), o.news.clone())
     });
     let Some(version) = version else { return };
-    if shown.as_ref() == Some(&version) && text_window::say(NEWS, vec![Say::Front]) {
+    if shown.as_ref() == Some(&version) && text_window::front(NEWS) {
         return;
     }
     let mut says = vec![Say::Title(format!("What's New in Ferma — since {VERSION}"))];
@@ -501,6 +501,13 @@ fn news_bottom(link: (String, &str), main: (&str, &str)) -> Vec<Say> {
 
 fn news_loading(version: &str) -> Vec<Say> {
     let mut says = news_bottom(code_changes(version), ("update", "Update"));
+    says.push(Say::Status("Loading…".into()));
+    says
+}
+
+/// After Try Again: it stays where it is, and the second click of a double one only tries once more.
+fn news_loading_again(version: &str) -> Vec<Say> {
+    let mut says = news_bottom(code_changes(version), ("again", "Try Again"));
     says.push(Say::Status("Loading…".into()));
     says
 }
@@ -558,7 +565,7 @@ fn news_told(t: Told) {
         Told::Pressed(id) if id == "update" => install(),
         Told::Pressed(id) if id == "again" => {
             let Some(version) = OFFER.with(|o| o.borrow().news.clone()) else { return };
-            text_window::say(NEWS, news_loading(&version));
+            text_window::say(NEWS, news_loading_again(&version));
             news_load(version);
         }
         Told::Pressed(_) => close_news(),

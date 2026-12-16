@@ -56,6 +56,8 @@ The browser engine is not needed: CHANGELOG has only headings, lists, bold, code
   it. What comes next is theirs to decide.
 - **The theme is that of Ferma's window**, not of the system: ground, text, links. The theme changes, and the open window with it
   (decided by the owner on 2026-12-16).
+- A button that has just come to its place takes no press for half a second, in a window that has just opened too: the second click of
+  a double one was meant for what had been there.
 - What it shows can be replaced while it is open: “Loading…” → text → an error.
 - One purpose, one window: the second call brings it to the front. Different purposes open side by side.
 - Short questions (“close the tab?”) stay messages of the system. The window has no fields, lists to choose from or pictures.
@@ -73,7 +75,7 @@ The browser engine is not needed: CHANGELOG has only headings, lists, bold, code
 - **Numbers of requirements** such as “(FR-TAB-15, FR-SES-12)” are not shown: they are for developers.
 - **Update** does what it does in the card: the window closes, the install goes on as now. **Close**, Cmd+W, Esc close it.
 - **Code Changes on GitHub** is the page that compares the two versions, in the browser.
-- Not downloaded: the window says why and offers Try Again and the link to GitHub.
+- Not downloaded: the window says why and offers Try Again and the link to GitHub. While it loads again Try Again stays where it is and there is no Update.
 - The file has no installed or no new version: what is newer than the installed one is shown; nothing found, the release page on
   GitHub.
 - Ferma has quit or updates: the window closes.

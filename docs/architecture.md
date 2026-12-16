@@ -626,13 +626,15 @@ nothing behind. It knows nothing of versions or the network. The contract is lin
 stdout), the text by its length. A line over 4 KB and an unknown one are passed over, of a text over 1 MB the beginning is shown,
 links are `https` only.
 
-On the side of `ferma` it is `platform::text_window`: `open(purpose, …)`, `say`, `close`. One purpose, one window. The pipes are
-written and read on threads of their own: a text is larger than a pipe takes at once. The colours are of Ferma's theme
-(`theme::text_window`): every new window gets them, and those open when the theme changes; small text and links read on the ground of
-any theme (4.5:1). Closing the window is a closed stdin, which
-happens by itself when `ferma` is gone. In the bundle the program is in `Contents/Helpers`: beside `ferma`, macOS would take it for
-a second Ferma with the same identifier. The window comes to the front by itself, and closed, gives the focus back to Ferma.
-`FERMA_TEXT` names another program; `FERMA_TEXT_SNAPSHOT=x.png` writes a picture of the window in a debug build.
+On the side of `ferma` it is `platform::text_window`: `open(purpose, …)`, `say`, `close`. One purpose, one window. The pipes
+are written and read on threads of their own: a text is larger than a pipe takes at once. The colours are of Ferma's theme
+(`theme::text_window`): every new window gets them, and those open when the theme changes; small text and links read on the
+ground of any theme (4.5:1). Closing the window is a closed stdin, which happens by itself when `ferma` is gone. In the bundle
+the program is in `Contents/Helpers`: beside `ferma`, macOS would take it for a second Ferma with the same identifier. The
+window comes to the front by itself, and closed, gives the focus back to Ferma. To bring an open one forward (`front`), Ferma
+gives way to it first (`yieldActivationToApplication`): macOS 14 and later may refuse otherwise. Lines about the bottom are
+gathered for 50 ms and laid out together; buttons are not made anew unless they changed, and take no press for 500 ms in a new
+place. `FERMA_TEXT` names another program; `FERMA_TEXT_SNAPSHOT=x.png` writes a picture of the window in a debug build.
 
 ## 7. Output pipeline
 

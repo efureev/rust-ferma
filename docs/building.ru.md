@@ -12,7 +12,7 @@ Rust 1.100+ и Xcode Command Line Tools (компилятор Metal для за�
 ## Сборка и запуск
 
 ```sh
-scripts/bundle.sh            # target/Ferma.app: окно, fermad, fermactl и ferma-update, подпись ad-hoc
+scripts/bundle.sh            # target/Ferma.app: окно, fermad, fermactl, ferma-update, ferma-text; подпись ad-hoc
 open target/Ferma.app
 ```
 

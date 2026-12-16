@@ -1,7 +1,8 @@
 //! The window itself: AppKit, the platform layer of `ferma-text`.
 #![allow(unsafe_code)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
 
 use ferma_text::markup::{self, Block};
 use ferma_text::{MAX_BUTTONS, Say, Theme, Told};
@@ -43,7 +44,32 @@ struct Shown {
     status: String,
     text: String,
     link: Option<(String, String)>,
-    buttons: Vec<(String, String, bool)>,
+    buttons: Vec<Button>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Button {
+    id: String,
+    label: String,
+    main: bool,
+}
+
+/// A button that has just come to its place is not what the hand was after: the second click of a
+/// double one was meant for what had been there, in this window or under it.
+const HAND: Duration = Duration::from_millis(500);
+/// Lines about the bottom come together; what is between them is never laid out.
+const TOGETHER: Duration = Duration::from_millis(50);
+
+/// What the parts around the text are made of. The same again, they stay as they are: a button made
+/// anew loses the press that is on it, and the keyboard.
+#[derive(Clone, PartialEq)]
+struct Parts {
+    header: String,
+    note: String,
+    link: Option<(String, String)>,
+    buttons: Vec<Button>,
+    theme: Option<Theme>,
+    size: NSSize,
 }
 
 /// The colours of the theme, or the system's when none was said.
@@ -85,6 +111,11 @@ thread_local! {
     static VIEWS: RefCell<Option<Views>> = const { RefCell::new(None) };
     /// Everything but the text: made anew when it changes.
     static AROUND: RefCell<Vec<Retained<NSView>>> = const { RefCell::new(Vec::new()) };
+    static PARTS: RefCell<Option<Parts>> = const { RefCell::new(None) };
+    /// Where each button is, and since when.
+    static PLACES: RefCell<Vec<(String, NSRect, Instant)>> = const { RefCell::new(Vec::new()) };
+    /// Something about the bottom was said and is not laid out yet.
+    static UNSETTLED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The views, with nothing borrowed: AppKit calls back in the middle of its methods (a window that
@@ -118,8 +149,13 @@ define_class!(
                         unsafe { main.performClick(None) }
                     }
                 }
-                // SAFETY: the method of NSWindow this one stands in for.
-                _ => unsafe { msg_send![super(self), sendEvent: e] },
+                key => {
+                    // SAFETY: the method of NSWindow this one stands in for.
+                    let () = unsafe { msg_send![super(self), sendEvent: e] };
+                    if key == Some(48) {
+                        keyboard_to_text();
+                    }
+                }
             }
         }
     }
@@ -136,7 +172,12 @@ define_class!(
         #[unsafe(method(pressed:))]
         fn pressed(&self, sender: &NSButton) {
             let at = sender.tag();
-            if let Some(id) = SHOWN.with(|s| s.borrow().buttons.get(at as usize).map(|b| b.0.clone())) {
+            let id = SHOWN.with(|s| s.borrow().buttons.get(at as usize).map(|b| b.id.clone()));
+            let there = |id: &String| {
+                PLACES.with(|p| p.borrow().iter().any(|(i, _, since)| i == id && since.elapsed() >= HAND))
+            };
+            let id = id.filter(there);
+            if let Some(id) = id {
                 crate::tell(&Told::Pressed(id));
             }
         }
@@ -223,7 +264,8 @@ pub fn run(mtm: MainThreadMarker) {
 /// One line from whoever opened the window.
 pub fn heard(say: Say) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let (mut show, mut front, mut text, mut theme) = (false, false, false, false);
+    let there = views().is_some();
+    let (mut show, mut front, mut text, mut theme, mut bottom) = (false, false, false, false, false);
     #[cfg(debug_assertions)]
     let mut press = None;
     SHOWN.with(|s| {
@@ -241,11 +283,13 @@ pub fn heard(say: Say) {
                 (s.text, text) = (t, true);
                 s.status.clear();
             }
-            Say::Link { url, label } => s.link = Some((url, label)),
-            Say::Button { id, label, main } if s.buttons.len() < MAX_BUTTONS => s.buttons.push((id, label, main)),
+            Say::Link { url, label } => (s.link, bottom) = (Some((url, label)), true),
+            Say::Button { id, label, main } if s.buttons.len() < MAX_BUTTONS => {
+                (bottom, _) = (true, s.buttons.push(Button { id, label, main }));
+            }
             Say::Button { .. } => {}
             Say::Clear => {
-                s.link = None;
+                (s.link, bottom) = (None, true);
                 s.buttons.clear();
             }
             Say::Show => show = true,
@@ -256,9 +300,17 @@ pub fn heard(say: Say) {
     });
     #[cfg(debug_assertions)]
     if let Some(id) = press {
+        settle();
         return debug::press(&id);
     }
-    let there = views().is_some();
+    if bottom && there {
+        if !UNSETTLED.with(|u| u.replace(true))
+            && let Ok(soon) = dispatch2::DispatchTime::try_from(TOGETHER)
+        {
+            let _ = dispatch2::DispatchQueue::main().after(soon, settle);
+        }
+        return;
+    }
     if show && !there {
         open(mtm);
         (front, text, theme) = (true, true, true);
@@ -284,6 +336,8 @@ fn to_front(mtm: MainThreadMarker) {
     if let Some(v) = views() {
         v.window.deminiaturize(None);
         v.window.makeKeyAndOrderFront(None);
+        // The system may refuse the focus (macOS 14 and later): then at least it is seen.
+        v.window.orderFrontRegardless();
     }
     NSApplication::sharedApplication(mtm).activate();
 }
@@ -294,8 +348,9 @@ fn open(mtm: MainThreadMarker) {
         | NSWindowStyleMask::Miniaturizable
         | NSWindowStyleMask::Resizable;
     // With larger text a small screen has less room than that.
-    let room = NSScreen::mainScreen(mtm)
-        .map_or(f64::MAX, |s| NSWindow::contentRectForFrameRect_styleMask(s.visibleFrame(), mask, mtm).size.height);
+    // On the screen with the keyboard: that of the window it was opened from.
+    let screen = NSScreen::mainScreen(mtm).map(|s| s.visibleFrame());
+    let room = screen.map_or(f64::MAX, |s| NSWindow::contentRectForFrameRect_styleMask(s, mask, mtm).size.height);
     let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEIGHT.min(room)));
     // SAFETY: the designated initializer of NSWindow; the window is kept in VIEWS, so closing it
     // must not release it once more.
@@ -313,7 +368,16 @@ fn open(mtm: MainThreadMarker) {
     };
     window.setContentMinSize(NSSize::new(NARROW, 260.0));
     window.setDelegate(Some(ProtocolObject::from_ref(&*target(mtm))));
-    window.center();
+    match screen {
+        Some(s) => {
+            let f = window.frame().size;
+            let (x, y) = ((s.size.width - f.width) / 2.0, (s.size.height - f.height) * 0.6);
+            window.setFrameOrigin(NSPoint::new((s.origin.x + x).floor(), (s.origin.y + y.max(0.0)).floor()));
+        }
+        None => window.center(),
+    }
+    // The buttons are made anew: Tab finds those there are now.
+    window.setAutorecalculatesKeyViewLoop(true);
 
     let scroll = NSTextView::scrollableTextView(mtm);
     let text: Retained<NSTextView> =
@@ -388,8 +452,14 @@ fn fill(new: bool) {
     v.status.setStringValue(&NSString::from_str(&status));
     v.status.setHidden(status.is_empty());
     v.scroll.setHidden(!status.is_empty());
-    // Hidden, the text has lost the keyboard to the window: Page Down and Cmd+A are its own.
-    if status.is_empty() && v.window.firstResponder().is_none_or(|r| r.downcast::<Window>().is_ok()) {
+    keyboard_to_text();
+}
+
+/// Page Down and Cmd+A are of the text: it has the keyboard unless a button does. Hidden, or after
+/// Tab with nowhere to go, it has lost it to the window.
+fn keyboard_to_text() {
+    let Some(v) = views() else { return };
+    if !v.scroll.isHidden() && v.window.firstResponder().is_none_or(|r| r.downcast::<Window>().is_ok()) {
         v.window.makeFirstResponder(Some(&v.text));
     }
 }
@@ -397,16 +467,46 @@ fn fill(new: bool) {
 /// The title, the header and the bottom, and the room they leave to the text.
 fn around(mtm: MainThreadMarker) {
     let Some(views) = views() else { return };
+    UNSETTLED.with(|u| u.set(false));
+    let Some(size) = views.window.contentView().map(|c| c.bounds().size) else { return };
+    let (parts, title) = SHOWN.with(|s| {
+        let s = s.borrow();
+        let (header, note, link) = (s.header.clone(), s.note.clone(), s.link.clone());
+        (Parts { header, note, link, buttons: s.buttons.clone(), theme: s.theme, size }, s.title.clone())
+    });
+    views.window.setTitle(&NSString::from_str(&title));
+    if PARTS.with(|p| p.borrow().as_ref() != Some(&parts)) {
+        lay_out(mtm, &views, &parts);
+        PARTS.with(|p| p.replace(Some(parts)));
+    }
+    let room = views.scroll.frame();
+    let wide = size.width - 2.0 * SIDE;
+    let h = views.status.sizeThatFits(NSSize::new(wide, f64::MAX)).height.ceil();
+    let y = room.origin.y + ((room.size.height - h) / 2.0).floor();
+    views.status.setFrame(NSRect::new(NSPoint::new(SIDE, y), NSSize::new(wide, h)));
+}
+
+/// What was said about the bottom is laid out.
+fn settle() {
+    if UNSETTLED.with(Cell::get)
+        && let Some(mtm) = MainThreadMarker::new()
+    {
+        around(mtm);
+        #[cfg(debug_assertions)]
+        debug::snapshot();
+    }
+}
+
+fn lay_out(mtm: MainThreadMarker, views: &Views, s: &Parts) {
     let mut made: Vec<Retained<NSView>> = Vec::new();
+    let mut places: Vec<(String, NSRect, Instant)> = Vec::new();
     for v in AROUND.with(|a| a.take()) {
         v.removeFromSuperview();
     }
-    SHOWN.with(|s| {
-        let s = s.borrow();
-        let colors = Colors::of(s.theme);
-        views.window.setTitle(&NSString::from_str(&s.title));
-        let Some(content) = views.window.contentView() else { return };
-        let size = content.bounds().size;
+    let colors = Colors::of(s.theme);
+    let Some(content) = views.window.contentView() else { return };
+    let size = s.size;
+    {
         let mut top = size.height;
         let mut add = |view: &NSView, mask: NSAutoresizingMaskOptions| {
             view.setAutoresizingMask(mask);
@@ -443,7 +543,7 @@ fn around(mtm: MainThreadMarker) {
             add(&line, wide);
             let target = target(mtm);
             let mut right = size.width - 14.0;
-            for (i, (_, name, main)) in s.buttons.iter().enumerate().rev() {
+            for (i, Button { id, label: name, main }) in s.buttons.iter().enumerate().rev() {
                 // SAFETY: `pressed:` takes the button, as an action does.
                 let b = unsafe {
                     NSButton::buttonWithTitle_target_action(
@@ -461,7 +561,10 @@ fn around(mtm: MainThreadMarker) {
                 b.sizeToFit();
                 let (w, h) = (b.frame().size.width.max(84.0), b.frame().size.height);
                 right -= w;
-                b.setFrame(NSRect::new(NSPoint::new(right, ((BOTTOM - h) / 2.0).floor()), NSSize::new(w, h)));
+                let place = NSRect::new(NSPoint::new(right, ((BOTTOM - h) / 2.0).floor()), NSSize::new(w, h));
+                let since = PLACES.with(|p| p.borrow().iter().find(|p| p.0 == *id && p.1 == place).map(|p| p.2));
+                places.push((id.clone(), place, since.unwrap_or_else(Instant::now)));
+                b.setFrame(place);
                 right -= 6.0;
                 add(&b, NSAutoresizingMaskOptions::ViewMinXMargin);
             }
@@ -489,12 +592,11 @@ fn around(mtm: MainThreadMarker) {
         }
         let room = NSRect::new(NSPoint::new(0.0, bottom), NSSize::new(size.width, (top - bottom).max(0.0)));
         views.scroll.setFrame(room);
-        let wide = size.width - 2.0 * SIDE;
-        let h = views.status.sizeThatFits(NSSize::new(wide, f64::MAX)).height.ceil();
-        let y = bottom + ((top - bottom - h) / 2.0).floor();
-        views.status.setFrame(NSRect::new(NSPoint::new(SIDE, y), NSSize::new(wide, h)));
-    });
+    }
+    PLACES.with(|p| p.replace(places));
     AROUND.with(|a| a.replace(made));
+    // A button that had the keyboard is another one now.
+    keyboard_to_text();
 }
 
 fn rule(mtm: MainThreadMarker, y: f64, width: f64) -> Retained<NSBox> {
@@ -595,7 +697,7 @@ fn drawn(text: &str, colors: &Colors) -> Retained<NSMutableAttributedString> {
 /// What the tests and a look by eye need; not in a release.
 #[cfg(debug_assertions)]
 mod debug {
-    use super::{AROUND, NSApplication, NSTextView, views};
+    use super::{AROUND, Cell, NSApplication, NSTextView, views};
     use objc2_app_kit::{
         NSAppearance, NSAppearanceNameDarkAqua, NSBitmapImageFileType, NSButton, NSEvent, NSEventModifierFlags,
         NSEventType, NSView,
@@ -606,6 +708,8 @@ mod debug {
     /// the window; "keyboard": who has it; "narrow": its edge is dragged; "tall": it opens taller
     /// than the screen.
     pub fn press(name: &str) {
+        let mark = name.strip_prefix("mark ");
+        let name = mark.unwrap_or(name);
         let found = views().map(|v| {
             let around = AROUND.with(|a| a.borrow().clone());
             let buttons = around.iter().filter_map(|b| b.clone().downcast::<NSButton>().ok());
@@ -614,10 +718,18 @@ mod debug {
         });
         // Not inside the borrow: a press may come back here.
         match found {
+            Some((_, Some(b))) if mark.is_some() => {
+                let f = b.frame();
+                SPOT.with(|s| {
+                    s.set(NSPoint::new(f.origin.x + f.size.width / 2.0, f.origin.y + f.size.height / 2.0));
+                });
+            }
             // SAFETY: the action of a button, on the main thread.
             Some((_, Some(b))) => unsafe { b.performClick(None) },
             Some((w, None)) if name == "esc" => key(&w, 53, "\u{1b}"),
             Some((w, None)) if name == "return" => key(&w, 36, "\r"),
+            Some(_) if name == "ready" => say("ready"),
+            Some((w, None)) if name == "tab" => key(&w, 48, "\t"),
             Some((w, None)) if name == "keyboard" => {
                 let text = w.firstResponder().is_some_and(|r| r.downcast::<NSTextView>().is_ok());
                 say(if text { "in the text" } else { "in the window" });
@@ -635,7 +747,33 @@ mod debug {
                 snapshot();
                 say(if fits() { "fits" } else { "does not fit" });
             }
+            Some(_) if name == "click" => {
+                mouse(NSEventType::LeftMouseDown);
+                mouse(NSEventType::LeftMouseUp);
+            }
+            // For 0.4 s; what is said meanwhile is heard.
+            Some(_) if name == "hold" => {
+                mouse(NSEventType::LeftMouseDown);
+                if let Ok(t) = dispatch2::DispatchTime::try_from(super::Duration::from_millis(400)) {
+                    let _ = dispatch2::DispatchQueue::main().after(t, || mouse(NSEventType::LeftMouseUp));
+                }
+            }
             _ => eprintln!("no button {name}"),
+        }
+    }
+
+    thread_local! {
+        static SPOT: Cell<NSPoint> = const { Cell::new(NSPoint::new(0.0, 0.0)) };
+    }
+
+    /// The mouse at the spot marked before, the way its events come from the system.
+    fn mouse(kind: NSEventType) {
+        let (Some(v), Some(mtm)) = (views(), objc2::MainThreadMarker::new()) else { return };
+        let event = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            kind, SPOT.with(Cell::get), NSEventModifierFlags::empty(), 0.0, v.window.windowNumber(), None, 0, 1, 1.0,
+        );
+        if let Some(e) = event {
+            NSApplication::sharedApplication(mtm).postEvent_atStart(&e, false);
         }
     }
 

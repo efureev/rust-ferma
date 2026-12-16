@@ -12,7 +12,7 @@ newer.
 ## Build and run
 
 ```sh
-scripts/bundle.sh            # target/Ferma.app: the window, fermad, fermactl and ferma-update, ad-hoc signed
+scripts/bundle.sh            # target/Ferma.app: the window, fermad, fermactl, ferma-update, ferma-text; ad-hoc signed
 open target/Ferma.app
 ```
 

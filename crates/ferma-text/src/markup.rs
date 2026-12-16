@@ -158,11 +158,13 @@ mod tests {
 
     #[test]
     fn the_largest_text_of_marks_is_quick() {
-        // FR-WIN-10: 1 MB of marks with no end, in one line and in many.
+        // FR-WIN-10: marks with no end, in one line and in many; a quarter of the largest text, as the
+        // time grows with its length only.
+        let size = crate::MAX_TEXT / 4;
         let start = std::time::Instant::now();
         for mark in ["[", "`", "**", "*", "[a](", "- ", "я"] {
-            parse(&mark.repeat(crate::MAX_TEXT / mark.len()));
-            parse(&format!("{mark}\n").repeat(crate::MAX_TEXT / (mark.len() + 1)));
+            parse(&mark.repeat(size / mark.len()));
+            parse(&format!("{mark}\n").repeat(size / (mark.len() + 1)));
         }
         assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }

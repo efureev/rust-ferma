@@ -2386,6 +2386,7 @@ fn whats_new_shows_the_changes_and_updates() -> Vec<Step> {
         until("it is gone", || !text_open() && text_programs() == 0),
         act("What's New once more", card("What's New")),
         until("a new one", || text_said().matches("title What's New").count() == 2 && text_programs() == 1),
+        pause(600),
         act("no signature in time, then Update in it", || {
             updater_mode("broken");
             text_press("Update");
@@ -2499,10 +2500,13 @@ fn whats_new_without_an_answer_says_so() -> Vec<Step> {
             text_said().contains("status Could not load the changes: could not resolve the host.\n")
         }),
         check("with Try Again", || text_said().contains("button close Close\nbutton again! Try Again\n")),
-        act("nothing about these versions; Try Again", || {
+        pause(600),
+        act("nothing about these versions; a double click on Try Again", || {
             std::fs::remove_file(home_file("no-network")).unwrap();
             std::fs::write(home_file("no-notes"), "").unwrap();
             text_press("Try Again");
+            text_press("Try Again");
+            text_press("Update");
         }),
         until("it names the release page", || {
             let said = text_said();
@@ -2510,6 +2514,15 @@ fn whats_new_without_an_answer_says_so() -> Vec<Step> {
                 && said.contains("status What changed in Ferma 9.9.9 is on its release page.\n")
         }),
         check("in the same window", || text_programs() == 1 && text_said().matches("title").count() == 1),
+        // Review, round 2: Update had come in the place of Try Again, and the second click pressed it.
+        pause(300),
+        check("nothing is installed", || !updater_calls().contains("install")),
+        check("no Update while it loads again", || {
+            let said = text_said();
+            let again = said.rfind("status Loading…").unwrap();
+            let bottom = said[..again].rfind("clear\n").unwrap();
+            said[bottom..again].contains("button close Close\n") && !said[bottom..again].contains("Update")
+        }),
         act("Skip This Version", card("Skip This Version")),
         until("the offer goes", || banner().is_none()),
         // At once: the first check of Ferma's own, 10 s after the start, would close it too.

@@ -10,11 +10,14 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
 
 use ferma_text::{Say, Told};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSApplication, NSRunningApplication};
 
 struct Open {
     purpose: &'static str,
     /// Tells a window from the one opened in its place.
     number: u64,
+    pid: i32,
     /// Dropped, it closes the window.
     says: Sender<Say>,
 }
@@ -50,6 +53,7 @@ pub fn open(purpose: &'static str, says: Vec<Say>, on: fn(Told)) -> Result<(), S
     let (Some(mut to), Some(from)) = (child.stdin.take(), child.stdout.take()) else {
         return Err("ferma-text has no pipes".into());
     };
+    let pid = child.id() as i32;
     let number = OPENED.with(|o| {
         o.set(o.get() + 1);
         o.get()
@@ -90,7 +94,7 @@ pub fn open(purpose: &'static str, says: Vec<Say>, on: fn(Told)) -> Result<(), S
         let _ = tx.send(Say::Theme(t));
     }
     says.into_iter().for_each(|s| drop(tx.send(s)));
-    OPEN.with(|o| o.borrow_mut().push(Open { purpose, number, says: tx }));
+    OPEN.with(|o| o.borrow_mut().push(Open { purpose, number, pid, says: tx }));
     Ok(())
 }
 
@@ -105,6 +109,17 @@ pub fn say(purpose: &str, says: Vec<Say>) -> bool {
         let Some(w) = o.iter().find(|w| w.purpose == purpose) else { return false };
         says.into_iter().all(|s| w.says.send(s).is_ok())
     })
+}
+
+/// The window of `purpose` comes to the front; false when there is none. Ferma is the active app and
+/// gives way: macOS 14 and later may refuse the focus otherwise.
+pub fn front(purpose: &str) -> bool {
+    let pid = OPEN.with(|o| o.borrow().iter().find(|w| w.purpose == purpose).map(|w| w.pid));
+    let app = pid.and_then(NSRunningApplication::runningApplicationWithProcessIdentifier);
+    if let (Some(app), Some(mtm)) = (app, MainThreadMarker::new()) {
+        NSApplication::sharedApplication(mtm).yieldActivationToApplication(&app);
+    }
+    say(purpose, vec![Say::Front])
 }
 
 /// Ferma's windows have these colours now: so do the windows for text, those open already too.
