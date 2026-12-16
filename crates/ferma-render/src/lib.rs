@@ -892,7 +892,10 @@ mod tests {
         let before = draw(&mut r);
         for round in 0..2 {
             r.rest(None);
-            assert_eq!((state(&r.mask), state(&r.color)), (MTLPurgeableState::Volatile, MTLPurgeableState::Volatile));
+            // Volatile, or taken by the system already.
+            for t in [&r.mask, &r.color] {
+                assert_ne!(state(t), MTLPurgeableState::NonVolatile);
+            }
             let after = draw(&mut r);
             assert!(before == after, "the frame after rest {round} differs");
             assert_eq!(
@@ -915,6 +918,11 @@ mod tests {
         let before = draw(&mut r);
         r.rest(None);
         wipe(&r);
+        if r.wake() {
+            // The system took them: memory is short on this Mac, and the glyphs are to be
+            // rasterized again.
+            return;
+        }
         let after = draw(&mut r);
         assert!(before != after, "the glyphs were rasterized again after a rest");
     }
@@ -967,10 +975,14 @@ mod tests {
         let mut r = Renderer::new("Menlo", 13.0, 1.0).expect("a Metal device and the Menlo font");
         let before = draw(&mut r);
         r.rest(None);
-        let snapshot = r.render_to_rgba().expect("a snapshot");
-        assert!(before == snapshot, "the snapshot shows the last frame");
+        // None when the system took the glyphs: memory is short on this Mac.
+        let snapshot = r.render_to_rgba();
+        assert!(snapshot.is_some() || r.stale, "a snapshot");
+        assert!(snapshot.is_none_or(|s| s == before), "the snapshot shows the last frame");
         assert!(r.resting);
-        assert_eq!((state(&r.mask), state(&r.color)), (MTLPurgeableState::Volatile, MTLPurgeableState::Volatile));
+        for t in [&r.mask, &r.color] {
+            assert_ne!(state(t), MTLPurgeableState::NonVolatile);
+        }
     }
 
     #[test]
