@@ -54,6 +54,8 @@ The browser engine is not needed: CHANGELOG has only headings, lists, bold, code
 
 - The window decides nothing: scrolling, copying, links, Cmd+W and Esc are its own, and a button pressed it tells to whoever opened
   it. What comes next is theirs to decide.
+- **The theme is that of Ferma's window**, not of the system: ground, text, links. The theme changes, and the open window with it
+  (decided by the owner on 2026-12-16).
 - What it shows can be replaced while it is open: “Loading…” → text → an error.
 - One purpose, one window: the second call brings it to the front. Different purposes open side by side.
 - Short questions (“close the tab?”) stay messages of the system. The window has no fields, lists to choose from or pictures.
@@ -65,7 +67,7 @@ The browser engine is not needed: CHANGELOG has only headings, lists, bold, code
 
 ### 4.2 The What's New window
 
-- The title is “What's New in Ferma — since 0.1.22”, with no header. New versions come first. The theme is the system's.
+- The title is “What's New in Ferma — since 0.1.22”, with no header. New versions come first.
 - It opens at once with “Loading…” while the file is downloaded.
 - **Language:** CHANGELOG.ru.md on a Mac in Russian, CHANGELOG.md otherwise. The buttons are in English, as all of Ferma.
 - **Numbers of requirements** such as “(FR-TAB-15, FR-SES-12)” are not shown: they are for developers.
@@ -112,6 +114,8 @@ The browser engine is not needed: CHANGELOG has only headings, lists, bold, code
 ← closed                                  the window was closed
 ```
 
+- `theme dark 1e1e1e d4d4d4 949494 86c4f7` are the colours: the kind of the buttons (`dark` or `light`), ground, text, small text,
+  links. Not given, they are the system's.
 - Four more lines: `header <large line>` and `note <text under it>` make the header; `front` brings the window to the front; `clear`
   takes the buttons and the link away, to give others (after an error Try Again is needed in place of Update).
 - stdin closed: the window closes and the program exits: Ferma has quit or updates.

@@ -1463,9 +1463,11 @@ impl App {
             std::process::exit(1)
         });
         let layout = Layout::new(800.0, 600.0, renderer.cell_size(), scale);
+        let theme = Theme::from_config(&config.resolved(system_is_dark(mtm)));
+        super::text_window::theme(crate::theme::text_window(&theme));
         App {
             mtm,
-            theme: Theme::from_config(&config.resolved(system_is_dark(mtm))),
+            theme,
             font_size: config.font_size,
             config,
             blink_off: false,
@@ -3448,6 +3450,7 @@ impl App {
         }
         self.system_dark = dark;
         self.theme = Theme::from_config(&self.config.resolved(dark));
+        super::text_window::theme(crate::theme::text_window(&self.theme));
         // fermad answers programs asking for colours (OSC 10/11/12) with the same theme.
         self.send(&Msg::Appearance { dark });
         // ADR-0019: the cards in the colours of the new appearance.
@@ -3710,6 +3713,7 @@ impl App {
             self.send(&Msg::ReloadSettings);
         }
         self.theme = Theme::from_config(&c.resolved(self.system_dark));
+        super::text_window::theme(crate::theme::text_window(&self.theme));
         let line = c.status_line != self.config.status_line;
         self.config = c;
         // FR-WIN-6: the line on or off takes rows from the grid or gives them back.

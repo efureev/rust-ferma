@@ -20,6 +20,8 @@ struct Open {
 }
 
 thread_local! {
+    /// The colours of Ferma's windows, for the next one opened.
+    static THEME: Cell<Option<ferma_text::Theme>> = const { Cell::new(None) };
     static OPEN: RefCell<Vec<Open>> = const { RefCell::new(Vec::new()) };
     static OPENED: Cell<u64> = const { Cell::new(0) };
 }
@@ -84,6 +86,9 @@ pub fn open(purpose: &'static str, says: Vec<Say>, on: fn(Told)) -> Result<(), S
     });
     writer.and(reader).map_err(|e| e.to_string())?;
     close(purpose);
+    if let Some(t) = THEME.with(Cell::get) {
+        let _ = tx.send(Say::Theme(t));
+    }
     says.into_iter().for_each(|s| drop(tx.send(s)));
     OPEN.with(|o| o.borrow_mut().push(Open { purpose, number, says: tx }));
     Ok(())
@@ -100,6 +105,14 @@ pub fn say(purpose: &str, says: Vec<Say>) -> bool {
         let Some(w) = o.iter().find(|w| w.purpose == purpose) else { return false };
         says.into_iter().all(|s| w.says.send(s).is_ok())
     })
+}
+
+/// Ferma's windows have these colours now: so do the windows for text, those open already too.
+pub fn theme(t: ferma_text::Theme) {
+    if THEME.with(|o| o.replace(Some(t))) == Some(t) {
+        return;
+    }
+    OPEN.with(|o| o.borrow().iter().for_each(|w| drop(w.says.send(Say::Theme(t)))));
 }
 
 /// The window of `purpose` goes.

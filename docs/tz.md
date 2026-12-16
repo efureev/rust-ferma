@@ -135,11 +135,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   Install Agent Hooks… (FR-AG-3). It stays until closed (its ×, Cmd+.); Esc stays the program's. Once shown it is not
   shown again for this user (an update from a version before it shows it once too: it brings the palette). Any other message goes in
   front of it, and it comes back after. Nothing runs for it after: no timer, nothing checked at start but one flag.
-- **FR-WIN-10 (S).** The shared window for text (docs/design/whats-new.md): a program of its own, `ferma-text`. A title, a
-  header if wanted, text with simple markup that scrolls, and at the bottom, if wanted, up to three buttons and a link.
-  Whoever opens it gives what it shows as lines in stdin, and may replace it while it is open; the window tells the button
-  pressed and that it was closed. It uses no network and reads no files; stdin closed, it exits. It takes neither memory nor
-  frames of the window of Ferma.
+- **FR-WIN-10 (S).** The shared window for text (docs/design/whats-new.md): a program of its own, `ferma-text`. A
+  title, a header if wanted, text with simple markup that scrolls, and at the bottom, if wanted, up to three buttons
+  and a link. Whoever opens it gives what it shows as lines in stdin, and may replace it while it is open; its theme
+  is that of Ferma's window and changes with it; the window tells the button pressed and that it was closed. It uses
+  no network and reads no files; stdin closed, it exits. It takes neither memory nor frames of the window of Ferma.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from

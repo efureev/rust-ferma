@@ -185,6 +185,23 @@ fn tab_lift(t: &Theme) -> Rgba {
         .unwrap_or(if reads(black) >= reads(white) { black } else { white })
 }
 
+/// FR-WIN-10: the window for text in the colours of the terminal. Its small text and its links read
+/// on the ground as text does (WCAG 1.4.3, 4.5:1), or as well as the theme's own text.
+pub fn text_window(t: &Theme) -> ferma_text::Theme {
+    let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+    let reads = |c: &Rgba| contrast(c3(*c), c3(t.background)) >= 4.5;
+    let toward_text = |from: Rgba, start: i32| {
+        (start..=100).map(|k| mix(t.foreground, from, k as f32 / 100.0)).find(reads).unwrap_or(t.foreground)
+    };
+    ferma_text::Theme {
+        dark: t.dark,
+        ground: c3(t.background),
+        text: c3(t.foreground),
+        quiet: c3(toward_text(t.background, 60)),
+        link: c3(toward_text(t.notice_kinds[crate::draw::Kind::Offer as usize], 0)),
+    }
+}
+
 /// `a` weighted by `t`, `b` by 1 - t.
 pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let m = |x: u8, y: u8| (x as f32 * t + y as f32 * (1.0 - t)).round() as u8;
@@ -224,6 +241,24 @@ mod tests {
                 assert!(read >= 3.0, "{}: {read:.2}", e.id);
             }
             assert!(contrast(c3(t.pin), c3(t.bar)) < contrast(c3(t.bar_text), c3(t.bar)), "{}", e.id);
+        }
+    }
+
+    #[test]
+    fn the_window_for_text_reads_in_every_theme() {
+        // FR-WIN-10, the owner: the colours of the window it was opened from.
+        for e in ferma_config::themes::list() {
+            let c =
+                ferma_config::Config { theme: ferma_config::ThemeName::parse_id(&e.id).unwrap(), ..Default::default() };
+            let t = Theme::from_config(&c);
+            let w = text_window(&t);
+            assert_eq!((w.ground, w.text, w.dark), (c.theme_colors().background, c.theme_colors().foreground, t.dark));
+            let text = contrast(w.text, w.ground);
+            for (what, color) in [("quiet", w.quiet), ("link", w.link)] {
+                let read = contrast(color, w.ground);
+                assert!(read >= text.min(4.5) - 0.01, "{} {what}: {read:.2}, its text {text:.2}", e.id);
+            }
+            assert!(w.link != w.text || text < 4.6, "{}: a link is seen", e.id);
         }
     }
 

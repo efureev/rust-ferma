@@ -4,20 +4,22 @@
 use std::cell::RefCell;
 
 use ferma_text::markup::{self, Block};
-use ferma_text::{MAX_BUTTONS, Say, Told};
+use ferma_text::{MAX_BUTTONS, Say, Theme, Told};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackgroundColorAttributeName,
-    NSBackingStoreType, NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName,
-    NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSLinkAttributeName,
-    NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment,
-    NSTextField, NSTextTab, NSTextView, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
+    NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
+    NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackgroundColorAttributeName, NSBackingStoreType,
+    NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightRegular,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSLinkAttributeName, NSMenu, NSMenuItem,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment, NSTextField, NSTextTab,
+    NSTextView, NSTitlebarSeparatorStyle, NSUnderlineStyle, NSUnderlineStyleAttributeName, NSView, NSWindow,
+    NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
-    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSObject, NSObjectProtocol, NSPoint, NSRange,
-    NSRect, NSSize, NSString, NSURL,
+    NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol,
+    NSPoint, NSRange, NSRect, NSSize, NSString, NSURL,
 };
 
 const WIDTH: f64 = 620.0;
@@ -34,6 +36,7 @@ const BOTTOM: f64 = 52.0;
 /// What was said so far.
 #[derive(Default)]
 struct Shown {
+    theme: Option<Theme>,
     title: String,
     header: String,
     note: String,
@@ -41,6 +44,32 @@ struct Shown {
     text: String,
     link: Option<(String, String)>,
     buttons: Vec<(String, String, bool)>,
+}
+
+/// The colours of the theme, or the system's when none was said.
+struct Colors {
+    ground: Retained<NSColor>,
+    text: Retained<NSColor>,
+    quiet: Retained<NSColor>,
+    link: Retained<NSColor>,
+}
+
+impl Colors {
+    fn of(theme: Option<Theme>) -> Colors {
+        let Some(t) = theme else {
+            return Colors {
+                ground: NSColor::windowBackgroundColor(),
+                text: NSColor::labelColor(),
+                quiet: NSColor::secondaryLabelColor(),
+                link: NSColor::linkColor(),
+            };
+        };
+        let color = |c: [u8; 3]| {
+            let [r, g, b] = c.map(|v| f64::from(v) / 255.0);
+            NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+        };
+        Colors { ground: color(t.ground), text: color(t.text), quiet: color(t.quiet), link: color(t.link) }
+    }
 }
 
 struct Views {
@@ -182,12 +211,13 @@ pub fn run(mtm: MainThreadMarker) {
 /// One line from whoever opened the window.
 pub fn heard(say: Say) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let (mut show, mut front, mut text) = (false, false, false);
+    let (mut show, mut front, mut text, mut theme) = (false, false, false, false);
     #[cfg(debug_assertions)]
     let mut press = None;
     SHOWN.with(|s| {
         let mut s = s.borrow_mut();
         match say {
+            Say::Theme(t) => (s.theme, theme) = (Some(t), true),
             Say::Title(t) => s.title = t,
             Say::Header(t) => s.header = t,
             Say::Note(t) => s.note = t,
@@ -219,13 +249,16 @@ pub fn heard(say: Say) {
     let there = VIEWS.with(|v| v.borrow().is_some());
     if show && !there {
         open(mtm);
-        (front, text) = (true, true);
+        (front, text, theme) = (true, true, true);
     }
     if !there && !show {
         return;
     }
-    if text {
-        fill(mtm);
+    if theme {
+        paint();
+    }
+    if text || theme {
+        fill(text);
     }
     around(mtm);
     if front {
@@ -304,21 +337,46 @@ fn label(mtm: MainThreadMarker, text: &str, font: &NSFont, color: &NSColor) -> R
     l
 }
 
-/// The text, or the status in its place.
-fn fill(mtm: MainThreadMarker) {
-    let _ = mtm;
-    let (text, status) = SHOWN.with(|s| {
+/// The window in the colours of the theme; its title bar is of one piece with it.
+fn paint() {
+    let theme = SHOWN.with(|s| s.borrow().theme);
+    VIEWS.with(|v| {
+        let v = v.borrow();
+        let (Some(v), Some(t)) = (&*v, theme) else { return };
+        // SAFETY: constants of AppKit.
+        let name = unsafe { if t.dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+        v.window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+        v.window.setTitlebarAppearsTransparent(true);
+        v.window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::Line);
+        v.window.setBackgroundColor(Some(&Colors::of(theme).ground));
+    });
+}
+
+/// The text, or the status in its place. `new`: from its beginning; the same text in other colours
+/// stays where it was scrolled to.
+fn fill(new: bool) {
+    let (text, status, colors) = SHOWN.with(|s| {
         let s = s.borrow();
-        (s.text.clone(), s.status.clone())
+        (s.text.clone(), s.status.clone(), Colors::of(s.theme))
     });
     VIEWS.with(|v| {
         let v = v.borrow();
         let Some(v) = &*v else { return };
         // SAFETY: the text storage of a text view on the main thread.
         if let Some(storage) = unsafe { v.text.textStorage() } {
-            storage.setAttributedString(&drawn(&text));
+            storage.setAttributedString(&drawn(&text, &colors));
         }
-        v.text.scrollRangeToVisible(NSRange::new(0, 0));
+        // SAFETY: the names are constants of AppKit, the values of the types they expect.
+        unsafe {
+            let line = NSNumber::new_isize(NSUnderlineStyle::Single.0);
+            let values: [&AnyObject; 2] = [&colors.link, &line];
+            let names = [NSForegroundColorAttributeName, NSUnderlineStyleAttributeName];
+            v.text.setLinkTextAttributes(Some(&NSDictionary::from_slices(&names, &values)));
+        }
+        if new {
+            v.text.scrollRangeToVisible(NSRange::new(0, 0));
+        }
+        v.status.setTextColor(Some(&colors.quiet));
         v.status.setStringValue(&NSString::from_str(&status));
         v.status.setHidden(status.is_empty());
         v.scroll.setHidden(!status.is_empty());
@@ -331,6 +389,7 @@ fn around(mtm: MainThreadMarker) {
     let Some(mut views) = views else { return };
     SHOWN.with(|s| {
         let s = s.borrow();
+        let colors = Colors::of(s.theme);
         views.window.setTitle(&NSString::from_str(&s.title));
         for v in views.around.drain(..) {
             v.removeFromSuperview();
@@ -345,20 +404,15 @@ fn around(mtm: MainThreadMarker) {
         };
         let wide = NSAutoresizingMaskOptions::ViewWidthSizable;
         let heads = [
-            (&s.header, NSFont::systemFontOfSize_weight(20.0, bold()), NSColor::labelColor(), 18.0),
-            (
-                &s.note,
-                NSFont::systemFontOfSize(13.0),
-                NSColor::secondaryLabelColor(),
-                if s.header.is_empty() { 18.0 } else { 4.0 },
-            ),
+            (&s.header, NSFont::systemFontOfSize_weight(20.0, bold()), &colors.text, 18.0),
+            (&s.note, NSFont::systemFontOfSize(13.0), &colors.quiet, if s.header.is_empty() { 18.0 } else { 4.0 }),
         ];
         let headed = heads.iter().any(|h| !h.0.is_empty());
         for (text, font, color, gap) in heads {
             if text.is_empty() {
                 continue;
             }
-            let l = label(mtm, text, &font, &color);
+            let l = label(mtm, text, &font, color);
             let room = size.width - 2.0 * SIDE;
             l.setPreferredMaxLayoutWidth(room);
             let h = l.sizeThatFits(NSSize::new(room, f64::MAX)).height.ceil();
@@ -411,7 +465,7 @@ fn around(mtm: MainThreadMarker) {
                     )
                 };
                 b.setBordered(false);
-                b.setContentTintColor(Some(&NSColor::linkColor()));
+                b.setContentTintColor(Some(&colors.link));
                 b.sizeToFit();
                 let h = b.frame().size.height;
                 let room = right - SIDE - 6.0;
@@ -444,12 +498,12 @@ fn bold() -> f64 {
 }
 
 /// The markup as AppKit draws it.
-fn drawn(text: &str) -> Retained<NSMutableAttributedString> {
+fn drawn(text: &str, colors: &Colors) -> Retained<NSMutableAttributedString> {
     let out = NSMutableAttributedString::new();
     for (i, line) in markup::parse(text).iter().enumerate() {
         let style = NSMutableParagraphStyle::new();
         style.setLineSpacing(2.0);
-        let (mut size, mut heavy, mut color) = (13.0, false, NSColor::labelColor());
+        let (mut size, mut heavy, mut color) = (13.0, false, &colors.text);
         let mut mark = String::new();
         match line.block {
             Block::Heading(n @ 1..=2) => {
@@ -459,7 +513,7 @@ fn drawn(text: &str) -> Retained<NSMutableAttributedString> {
                 style.setParagraphSpacing(4.0);
             }
             Block::Heading(_) => {
-                (size, heavy, color) = (11.0, true, NSColor::secondaryLabelColor());
+                (size, heavy, color) = (11.0, true, &colors.quiet);
                 style.setParagraphSpacingBefore(10.0);
                 style.setParagraphSpacing(5.0);
             }
@@ -495,17 +549,17 @@ fn drawn(text: &str) -> Retained<NSMutableAttributedString> {
             } else {
                 NSFont::systemFontOfSize(size)
             };
-            let color = if light { NSColor::secondaryLabelColor() } else { color.clone() };
+            let color = if light { &colors.quiet } else { color };
             let piece = NSMutableAttributedString::from_nsstring(&NSString::from_str(text));
             let all = NSRange::new(0, piece.length());
             // SAFETY: the names are constants of AppKit and every value has the type its name
             // expects (NSFont, NSColor, NSParagraphStyle, NSURL); the range is the whole piece.
             unsafe {
                 piece.addAttribute_value_range(NSFontAttributeName, &font, all);
-                piece.addAttribute_value_range(NSForegroundColorAttributeName, &color, all);
+                piece.addAttribute_value_range(NSForegroundColorAttributeName, color, all);
                 piece.addAttribute_value_range(NSParagraphStyleAttributeName, &style, all);
                 if span.code {
-                    let ground = NSColor::labelColor().colorWithAlphaComponent(0.08);
+                    let ground = colors.text.colorWithAlphaComponent(0.1);
                     piece.addAttribute_value_range(NSBackgroundColorAttributeName, &ground, all);
                 }
                 if let Some(url) = span.link.as_ref().and_then(|u| NSURL::URLWithString(&NSString::from_str(u))) {

@@ -226,6 +226,11 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: whats_new_shows_the_changes_and_updates,
     },
+    Scenario {
+        name: "whats_new_has_the_colours_of_the_window",
+        config: "theme = \"system\"\ndark_theme = \"nord\"\nlight_theme = \"solarized-light\"\n",
+        steps: whats_new_has_the_colours_of_the_window,
+    },
     Scenario { name: "whats_new_without_an_answer_says_so", config: "", steps: whats_new_without_an_answer_says_so },
     Scenario {
         name: "a_failed_swap_is_told_at_the_next_start",
@@ -2346,7 +2351,11 @@ fn whats_new_shows_the_changes_and_updates() -> Vec<Step> {
                 env!("CARGO_PKG_VERSION"),
                 "...v9.9.9 "
             );
-            said.starts_with(title) && said.contains(code) && said.contains("status Loading…\nshow\ntext ")
+            // Ferma's own dark theme, whatever the system has.
+            said.starts_with("theme dark 1e1e1e ")
+                && said.lines().nth(1) == Some(title.trim_end())
+                && said.contains(code)
+                && said.contains("status Loading…\nshow\ntext ")
         }),
         check("asked for this version to that one", || {
             updater_calls().contains(concat!("notes --from ", env!("CARGO_PKG_VERSION"), " --to 9.9.9 --lang "))
@@ -2368,6 +2377,33 @@ fn whats_new_shows_the_changes_and_updates() -> Vec<Step> {
         until("installed as from the card", || updater_calls().contains("install --version 9.9.9")),
         until("the window is gone", || !text_open() && text_programs() == 0),
         until("the card says how it went", said("Ferma 9.9.9 could not be installed")),
+    ]);
+    steps
+}
+
+fn whats_new_has_the_colours_of_the_window() -> Vec<Step> {
+    // FR-WIN-10, the owner: the theme of Ferma's window, not of the system; open, it changes with it.
+    let mut steps = offered();
+    steps.extend([
+        act("the system goes dark", || start::set_appearance(true)),
+        until("Nord, and the card in it", || {
+            shown().first().is_some_and(|w| w.background == [0x2e, 0x34, 0x40, 255])
+                && banner_button("What's New").is_some()
+        }),
+        act("What's New", card("What's New")),
+        until("in the colours of Nord", || text_said().starts_with("theme dark 2e3440 d8dee9 ")),
+        until("with its text", || text_said().contains("- **One** change")),
+        act("the system goes light", || start::set_appearance(false)),
+        // Right after the text, which has no line end of its own.
+        until("the open window too", || text_said().contains("- **One** changetheme light fdf6e3 ")),
+        act("another theme in the settings file", || {
+            std::fs::write(config_file(), config_text().replace("theme = \"system\"", "theme = \"nord\"")).unwrap();
+            app::later_all(|a| a.check_settings_file());
+        }),
+        until("and that one", || text_said().matches("theme dark 2e3440 ").count() == 2),
+        check("the same window", || text_programs() == 1 && text_said().matches("title ").count() == 1),
+        act("it is closed", || text_press("esc")),
+        until("it is gone", || text_programs() == 0),
     ]);
     steps
 }

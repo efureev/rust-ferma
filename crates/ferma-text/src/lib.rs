@@ -13,9 +13,42 @@ pub const MAX_TEXT: usize = 1 << 20;
 /// More buttons are left out.
 pub const MAX_BUTTONS: usize = 3;
 
+/// The colours of the window of whoever opened this one; without them it has the system's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Theme {
+    /// What AppKit draws itself (buttons, the scroll bar) is of the dark kind.
+    pub dark: bool,
+    pub ground: [u8; 3],
+    pub text: [u8; 3],
+    /// Dates, small headings, notes, the status.
+    pub quiet: [u8; 3],
+    pub link: [u8; 3],
+}
+
+impl Theme {
+    fn to_words(self) -> String {
+        let hex = |c: [u8; 3]| format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+        let kind = if self.dark { "dark" } else { "light" };
+        format!("{kind} {} {} {} {}", hex(self.ground), hex(self.text), hex(self.quiet), hex(self.link))
+    }
+
+    fn from_words(s: &str) -> Option<Theme> {
+        let color = |w: &str| {
+            let n = u32::from_str_radix(w, 16).ok().filter(|_| w.len() == 6 && !w.starts_with('+'))?;
+            Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
+        };
+        let words: Vec<&str> = s.split_whitespace().collect();
+        let [kind @ ("dark" | "light"), ground, text, quiet, link] = words[..] else { return None };
+        let dark = kind == "dark";
+        Some(Theme { dark, ground: color(ground)?, text: color(text)?, quiet: color(quiet)?, link: color(link)? })
+    }
+}
+
 /// One line to the window.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Say {
+    /// The colours, also of a window that is open already.
+    Theme(Theme),
     /// The title of the window.
     Title(String),
     /// A large line above the text, and a note under it.
@@ -62,6 +95,7 @@ fn one_line(s: &str) -> String {
 impl Say {
     pub fn write(&self, out: &mut impl Write) -> std::io::Result<()> {
         match self {
+            Say::Theme(t) => writeln!(out, "theme {}", t.to_words()),
             Say::Title(s) => writeln!(out, "title {}", one_line(s)),
             Say::Header(s) => writeln!(out, "header {}", one_line(s)),
             Say::Note(s) => writeln!(out, "note {}", one_line(s)),
@@ -88,6 +122,7 @@ impl Say {
         let rest = rest.trim();
         let pair = || rest.split_once(' ').map(|(a, b)| (a.to_string(), b.trim().to_string()));
         Some(match word {
+            "theme" => Say::Theme(Theme::from_words(rest)?),
             "title" => Say::Title(rest.into()),
             "header" => Say::Header(rest.into()),
             "note" => Say::Note(rest.into()),
@@ -193,7 +228,10 @@ mod tests {
     #[test]
     fn everything_said_is_heard() {
         // FR-WIN-10: the contract both ways, and a text with lines that look like commands.
+        let theme = Theme { dark: true, ground: [0x1e; 3], text: [212, 0, 9], quiet: [1, 2, 3], link: [0, 255, 0] };
         let says = vec![
+            Say::Theme(theme),
+            Say::Theme(Theme { dark: false, ..theme }),
             Say::Title("What's New in Ferma — since 0.1.22".into()),
             Say::Header("A large line".into()),
             Say::Note("and a note".into()),
@@ -222,6 +260,17 @@ mod tests {
         // Only pages of the web: no files, no programs, nothing hidden in the address.
         for url in ["http://a.b", "file:///etc/passwd", "ferma://x", "https://", "javascript:1"] {
             assert_eq!(heard(format!("link {url} Page\n").as_bytes()), [], "{url}");
+        }
+        // Colours that are none leave those there are.
+        for t in [
+            "",
+            "dark",
+            "dim 1e1e1e 1e1e1e 1e1e1e 1e1e1e",
+            "dark 1e1e1e 1e1e1e 1e1e1e",
+            "dark 1e1e1e 1e1e1e 1e1e1e +1e1e",
+            "dark #1e1e1e 0 0 0",
+        ] {
+            assert_eq!(heard(format!("theme {t}\n").as_bytes()), [], "{t}");
         }
         // Nothing said to it makes two lines of one.
         let two = Say::Title("a\nbutton x! Update".into());
