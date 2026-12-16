@@ -5446,7 +5446,9 @@ fn a_bell_flashes_its_tab() -> Vec<Step> {
     }
     thread_local! {
         static MARK: std::cell::Cell<(u64, usize)> = const { std::cell::Cell::new((0, 0)) };
+        static PIPE: std::cell::RefCell<Option<std::fs::File>> = const { std::cell::RefCell::new(None) };
     }
+    let pipe = || config_file().with_file_name("pipe");
     let mut steps = vec![
         until("the prompt", prompt),
         act("a BEL", || type_text("printf '\\a'\n")),
@@ -5462,18 +5464,32 @@ fn a_bell_flashes_its_tab() -> Vec<Step> {
         pause(400),
         check("one sound for all of them", || beeps() == MARK.get().1 + 1),
         until("the light goes out again", || flashing().is_empty()),
-        act("a BEL in a second, and the window closed", || {
-            type_text("sleep 1; printf '\\a'\n");
-            app::request_close(wid());
+        // The next BEL may sound again.
+        pause(1100),
+        act("a program that waits, and a BEL after it", move || {
+            assert!(Command::new("/usr/bin/mkfifo").arg(pipe()).status().unwrap().success());
+            type_text(&format!("/bin/cat '{}'; printf '\\a'\n", pipe().display()));
         }),
-        // FR-WIN-3: the sleep is work, so the window asks; the BEL comes to a window kept in
+        // A pipe opens for writing without waiting (O_NONBLOCK) only when somebody reads it: the
+        // program runs. Closed before the shell had started it, the window did not ask.
+        until("the program", move || {
+            use std::os::unix::fs::OpenOptionsExt;
+            let file = std::fs::OpenOptions::new().write(true).custom_flags(4).open(pipe());
+            PIPE.set(file.ok());
+            PIPE.with_borrow(Option::is_some)
+        }),
+        act("the window closed", || app::request_close(wid())),
+        // FR-WIN-3: the program is work, so the window asks; the BEL comes to a window kept in
         // the background.
         until("the question", modal_open),
         act("Keep in Background", || answer_modal_button(1)),
         until("no window shown", || shown().is_empty()),
-        act("note the frames", || MARK.set((frames(), beeps()))),
+        act("note the frames, and the program ends", || {
+            MARK.set((frames(), beeps()));
+            PIPE.set(None);
+        }),
     ];
-    // Watched all through the second and after: nothing lights up, not even for a moment.
+    // Watched for two seconds: nothing lights up, not even for a moment.
     for _ in 0..18 {
         steps.push(pause(100));
         steps.push(check("nothing lit while nobody sees the window", || flashing().is_empty()));
