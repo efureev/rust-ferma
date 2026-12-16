@@ -409,7 +409,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   threshold → "idle"). The heuristic does not override an explicit status until the next explicit status or until the
   process exits.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: Notification →
-  "waiting for input", UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle".
+  "waiting for input", UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle". The number of the
+  conversation comes with them (FR-AG-11).
   `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
   - **Install** (`fermactl hooks install [--file FILE] [--yes] [--dry-run]`, `~/.claude/settings.json` by default): prints
     which hooks it adds and asks; without a terminal and without `--yes` it only prints and exits with code 1;
@@ -445,8 +446,18 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-10 (S).** A tab without notifications: Mute Tab in the palette (FR-WIN-7) — Unmute Tab brings them back. Such
   a tab posts no macOS notifications, plays no bell sound (the flash stays), and is not counted in the Dock badge or the
   menu bar; 🔕 stands before its title in the tab bar. Its status, Cmd+J and the Dock menu are as for the others.
-  `fermad` keeps the flag (the same in every window, it stays when the tab moves); an update of Ferma that keeps the
-  sessions resets it. Ferma's notifications follow the macOS Focus mode by themselves.
+  `fermad` keeps the flag (the same in every window, it stays when the tab moves and through an update of Ferma).
+  Ferma's notifications follow the macOS Focus mode by themselves.
+- **FR-AG-11 (S).** Continuing a conversation (docs/design/agent-resume.md). A tab remembers the number of the conversation
+  with Claude Code that was cut short in it: the hooks name it (FR-AG-3). Ended by the user (`/exit`, `/clear`), it is
+  forgotten.
+  - A pinned tab that comes back (FR-SES-12) with a shell types `claude --resume <number>` onto its line without Enter; one
+    with the command `claude` of its own runs it on Enter, with the flags it had and without the first prompt. Nothing
+    starts by itself.
+  - Continue Conversation in the menu of a tab (FR-TAB-16) and in the palette (FR-WIN-7), while no agent runs in it.
+  - The number is a UUID and nothing else, from the same user only, through the socket of `fermad`. One tab remembers a
+    conversation.
+  - An agent started inside an agent changes neither the conversation of the tab nor its status.
 
 ### 5.7 fermactl command line
 
@@ -628,6 +639,10 @@ measurement output.
   1 GB of `cat`. After Cmd+Q, after `kill -9` of `fermad` and after a restart of the Mac the order, names, folders and
   screens are as before, scrolling reaches the start within the budget, Cmd+F finds what is old; NFR-PERF-12…16, NFR-MEM-10,
   NFR-IDLE-5 and NFR-REL-8 are met.
+- **AT-12. Continuing a conversation.** Three pinned tabs: `claude` typed into a shell; `claude "the first prompt" --add-dir
+  ~/lib` as a command of its own; a `claude` left with `/exit`. The first two have had a turn at least. After a restart of the
+  Mac the command is on the line in the first and Enter goes on with the same conversation; in the second Enter goes on with
+  it, with `--add-dir` and without the first prompt again; the third opens an ordinary shell.
 
 ## 8. Stages
 
@@ -639,7 +654,7 @@ measurement output.
 | 3. Window | `ferma-render` (Metal, CoreText), `ferma`: one tab, input, IME, selection, clipboard; `verify` skill | AT-5, NFR-MEM-5, NFR-PERF-3 |
 | 4. Tabs and agents | Tab bar, statuses, hooks, notifications, Dock, Cmd+J | AT-1, AT-4, AT-9 |
 | 5. History | Warm and cold tiers, budgets, memory pressure | AT-3, AT-6 |
-| 6. Compatibility and release | kitty protocol, synchronized output, OSC, vttest, esctest, Ferma.app, signing | AT-2, AT-10; all of AT-1…AT-11 |
+| 6. Compatibility and release | kitty protocol, synchronized output, OSC, vttest, esctest, Ferma.app, signing | AT-2, AT-10; all of AT-1…AT-12 |
 
 ## 9. Constraints and assumptions
 
