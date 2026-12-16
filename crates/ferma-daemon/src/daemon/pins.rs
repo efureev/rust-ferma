@@ -845,6 +845,10 @@ impl Daemon {
         if let Some(p) = s.pin.as_mut() {
             p.told = true;
         }
+        if s.pin.as_ref().is_some_and(|p| p.hinted) {
+            // Its program ended a moment ago, and the tab has not left memory yet.
+            guarded(s, Session::unhint);
+        }
         let when = if saved > 0 { format!("saved {} ", moment(saved)) } else { String::new() };
         if !s.default_shell {
             guarded(s, |s| {
@@ -1066,18 +1070,23 @@ impl Daemon {
         }
         self.pins.hold_until = None;
         for slot in 0..self.sessions.len() {
-            let Some(s) = self.sessions[slot].as_ref().filter(|s| s.rests()) else { continue };
-            let id = s.id;
-            let Some(p) = s.pin.as_ref() else { continue };
-            // One that ended badly says so until Ferma quits.
-            // Nor is one on disk that is not saved (`history.disk = false`).
-            let keep = !s.asleep || !p.saves || p.unsaved() || s.history.pending_writes() > 0;
+            let Some(id) = self.sessions[slot].as_ref().filter(|s| s.rests()).map(|s| s.id) else { continue };
             let seen = self
                 .clients
                 .iter()
                 .flatten()
                 .any(|c| c.view == Some(id) || c.save.as_ref().is_some_and(|x| x.session == id));
-            if keep || seen {
+            if seen {
+                continue;
+            }
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
+            let Some(p) = s.pin.as_mut() else { continue };
+            // Shown again it wakes as any tab asleep, whether the disk has it already or not.
+            p.told = false;
+            let Some((s, p)) = self.sessions[slot].as_ref().and_then(|s| Some((s, s.pin.as_ref()?))) else { continue };
+            // One that ended badly says so until Ferma quits.
+            // Nor is one on disk that is not saved (`history.disk = false`).
+            if !s.asleep || !p.saves || p.unsaved() || s.history.pending_writes() > 0 {
                 continue;
             }
             let meta = s.meta(p);
