@@ -466,6 +466,7 @@ Ferma — эмулятор терминала для macOS, рассчитанн
   `fermad`, который отвечает ошибкой (другая версия), — это ошибка, а не пустой список.
 - **FR-CLI-2 (M).** `fermactl new [--cwd DIR] [--name NAME] [-- КОМАНДА…]` — новая сессия во вкладке, если окно
   открыто, иначе в фоне. Пока `fermad` останавливается, команда ждёт и запускает сессию в следующем.
+  `fermactl shutdown` возвращается, когда `fermad` ушёл.
 - **FR-CLI-3 (M).** `fermactl status STATE [--message TEXT] [--session ID]`.
 - **FR-CLI-4 (M).** `fermactl kill ID`, `rename ID NAME`, `focus ID`, `pin ID`, `unpin ID` (FR-TAB-15).
 - **FR-CLI-5 (M).** `fermactl stats`: память по уровням и сессиям, пропускная способность, число кадров,

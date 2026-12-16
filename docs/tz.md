@@ -471,6 +471,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   empty; a `fermad` that answers with an error (another version) is an error, not an empty list.
 - **FR-CLI-2 (M).** `fermactl new [--cwd DIR] [--name NAME] [-- COMMAND…]` — a new session in a tab if the window
   is open, otherwise in the background. While `fermad` stops, the command waits and starts the session in the next one.
+  `fermactl shutdown` comes back when `fermad` has left.
 - **FR-CLI-3 (M).** `fermactl status STATE [--message TEXT] [--session ID]`.
 - **FR-CLI-4 (M).** `fermactl kill ID`, `rename ID NAME`, `focus ID`, `pin ID`, `unpin ID` (FR-TAB-15).
 - **FR-CLI-5 (M).** `fermactl stats`: memory by tier and session, throughput, frame count,

@@ -37,7 +37,8 @@ const USAGE: &str = "usage: fermactl <command>
                                         own tabs gets them by itself
   upgrade                               hand every session to the fermad next to
                                         fermactl, without stopping them
-  shutdown                              stop fermad and every session
+  shutdown                              stop fermad and every session; waits until it
+                                        has left
   version";
 
 fn socket() -> PathBuf {
@@ -508,7 +509,11 @@ fn run(args: &[String]) -> io::Result<()> {
         "shutdown" => match running()? {
             Some(mut c) => {
                 c.send(&Msg::Shutdown)?;
-                expect_done(&mut c)
+                expect_done(&mut c)?;
+                // That was "I will": its programs have a few seconds to end. It closes the
+                // connection as it leaves, and what comes after this command finds none running.
+                while c.recv().is_ok() {}
+                Ok(())
             }
             None => Ok(()),
         },

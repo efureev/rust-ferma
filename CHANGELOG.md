@@ -14,7 +14,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 ### Fixed
 
 - `fermactl new` right after `fermactl shutdown` (FR-CLI-2): the new tab went to the fermad that was stopping and ended with it
-  a few seconds later. Now the command waits until that one has left and starts the tab in the next.
+  a few seconds later. Now `shutdown` comes back when fermad has left: at once, or up to 7 seconds later when a program does not
+  want to end. While somebody else's `shutdown` is on its way, `new` waits and starts the tab in the next fermad.
 - `fermactl list` and `fermactl shutdown` next to a fermad of another version, as right after an update (FR-CLI-1): `list` said
   that fermad is not running and `shutdown` did nothing without a word. Now both say what is wrong and end with an error.
 - Ferma opened right after `fermactl shutdown` (FR-SES-7): its tab ended a few seconds later together with the fermad that was

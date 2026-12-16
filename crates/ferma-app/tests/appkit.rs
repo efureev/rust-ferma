@@ -4361,9 +4361,15 @@ fn new_window_and_new_tab_while_fermad_stops_say_so() -> Vec<Step> {
             let script = format!("trap '' HUP TERM; touch '{}'; sleep 30; sleep 30", ready.display());
             fermactl(&["new", "--", "/bin/sh", "-c", &script]);
         }),
-        until("the program", || home().join("ready").exists()),
-        act("fermactl shutdown, then New Window", || {
-            fermactl(&["shutdown"]);
+        until("the program, in a tab of its own", || home().join("ready").exists() && tabs().len() == 2),
+        act("fermactl shutdown, which waits until fermad has left", || {
+            let program = std::env::var_os("FERMA_FERMACTL").unwrap();
+            let mut c = Command::new(program);
+            c.arg("shutdown").stdout(Stdio::null()).stderr(Stdio::null());
+            std::thread::spawn(move || c.status());
+        }),
+        until("the stop has begun", || tabs().len() == 1),
+        act("New Window", || {
             ASKED.set(Some(Instant::now()));
             app::open_new_window(0);
         }),

@@ -174,7 +174,8 @@ fn a_pinned_session_is_there_after_a_shutdown() {
 #[test]
 fn new_right_after_a_shutdown_starts_in_the_next_fermad() {
     // FR-CLI-2: a fermad that stops waits for its programs (here one that ignores SIGHUP and
-    // SIGTERM). It took the new session meanwhile and ended it a moment later with itself.
+    // SIGTERM). It took the new session meanwhile and ended it a moment later with itself. The
+    // `shutdown` is somebody else's: one's own comes back when fermad has left.
     let c = Ctl::new();
     let ready = c.dir.join("ready");
     let script = format!("trap '' HUP TERM; touch '{}'; sleep 30; sleep 30", ready.display());
@@ -184,11 +185,27 @@ fn new_right_after_a_shutdown_starts_in_the_next_fermad() {
         assert!(Instant::now() < end, "the program did not start");
         std::thread::sleep(Duration::from_millis(20));
     }
-    c.ok(&["shutdown"]);
+    let mut shutdown = c.command(&["shutdown"]).spawn().unwrap();
+    c.until(&["list"], "the stop to begin", |l| !l.contains("stubborn"));
+    assert!(shutdown.try_wait().unwrap().is_none(), "it is still stopping");
     // The next fermad numbers its sessions anew.
     assert_eq!(c.ok(&["new", "--name", "after", "--", "sleep", "30"]).trim(), "1");
     let list = c.ok(&["list"]);
     assert!(list.contains("after") && !list.contains("stubborn") && !list.contains("exited"), "{list}");
+    assert!(shutdown.wait().unwrap().success());
+}
+
+#[test]
+fn shutdown_comes_back_when_fermad_has_left() {
+    // FR-CLI-2: it came back at once, and what followed it in a script met the fermad that was
+    // still stopping.
+    let c = Ctl::new();
+    for _ in 0..5 {
+        c.ok(&["new", "--", "/bin/sh", "-c", "trap '' HUP; sleep 30; sleep 30"]);
+        c.ok(&["shutdown"]);
+        assert!(!c.socket.exists() || std::os::unix::net::UnixStream::connect(&c.socket).is_err(), "still there");
+        assert_eq!(c.ok(&["list"]).trim(), "no sessions (fermad is not running)");
+    }
 }
 
 #[test]
