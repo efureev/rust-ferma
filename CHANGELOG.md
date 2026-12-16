@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.25] — 2026-12-16
+
 ### Added
 
 - **A conversation with an agent goes on** (FR-AG-11): a pinned tab remembers the conversation with Claude Code that a quit, a
@@ -16,10 +18,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   all that is left; a tab opened with `claude` goes on with Enter, with its flags and without its first prompt. Nothing starts
   by itself. A conversation ended with `/exit` or `/clear` is not offered. Continue Conversation is in the menu of the tab and
   in the palette (Cmd+/). It needs the agent's hooks. The ones installed will do; for a conversation cut short in its first
-  answer, choose Install Agent Hooks… once more.
+  answer, or by an agent that was killed in a tab that lives on, choose Install Agent Hooks… once more.
 - **What's New in the offer to update** (FR-UPD-3, FR-WIN-10): the button opens a window with the changes of every version after
   the installed one, in Russian on a Mac in Russian. From it you can update at once or open the difference in the code on GitHub.
-  The window has the theme of Ferma. The changes are downloaded only when you press the button. It will be there in the offer of the next version.
+  The window has the theme of Ferma. The changes are downloaded only when you press the button. It will be there in the offer of
+  the next version.
 
 ### Fixed
 
@@ -429,7 +432,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.24...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.25...HEAD
+[0.1.25]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.25
 [0.1.24]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.24
 [0.1.23]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.23
 [0.1.22]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.22
