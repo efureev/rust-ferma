@@ -45,6 +45,8 @@ struct Part {
 pub struct Source {
     dirs: crate::keep::Dirs,
     parts: Vec<Part>,
+    /// Which numbers the rows have here (`History::numbered_anew`).
+    pub numbering: u32,
 }
 
 /// How a write of the history as text ended (FR-HIS-7).
@@ -129,7 +131,7 @@ impl crate::History {
         // Rows older than the first still kept are gone.
         parts.retain(|p| p.first + p.rows as u64 > self.first);
         parts.sort_by_key(|p| p.first);
-        Source { dirs: self.dirs.clone(), parts }
+        Source { dirs: self.dirs.clone(), parts, numbering: self.numbering() }
     }
 }
 

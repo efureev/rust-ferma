@@ -183,6 +183,14 @@ impl Pty {
         }
     }
 
+    /// The program wrote something that was not read yet.
+    pub fn has_output(&self) -> bool {
+        let mut p = libc::pollfd { fd: self.fd(), events: libc::POLLIN, revents: 0 };
+        // SAFETY: poll reads and writes the one pollfd on the stack and does not wait; a
+        // negative descriptor (closed) is passed over.
+        unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 }
+    }
+
     pub fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match &mut self.master {
             Some(m) => m.write(buf),

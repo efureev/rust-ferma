@@ -23,31 +23,66 @@ impl Conn {
         Ok(Conn { stream: UnixStream::connect(path)?, reader: FrameReader::default(), out: Vec::new() })
     }
 
-    /// Connects, starting `fermad` when nobody listens (docs/architecture.md, section 2).
-    pub fn connect_or_spawn(path: &Path, daemon: &Path) -> io::Result<Conn> {
+    /// Connects, starting `fermad` when nobody listens (docs/architecture.md, section 2), and says
+    /// hello; what it answers comes as it is. A fermad that leaves (Cmd+Q a moment ago, its pinned
+    /// tabs still being saved) takes the connection and closes it: then another is started.
+    pub fn open(path: &Path, daemon: &Path, kind: ClientKind) -> io::Result<(Conn, io::Result<(String, String)>)> {
+        use io::ErrorKind::{BrokenPipe, ConnectionReset, TimedOut, UnexpectedEof, WouldBlock};
+        let mut tries = 3;
+        loop {
+            let mut c = Conn::connect_or_spawn(path, daemon)?;
+            // macOS: a connection made in the microseconds in which the listener closes may stay
+            // open with nobody at the other end. The limit is far above what fermad takes to save
+            // its tabs and leave. Not set: the other end is closed, and that is read at once.
+            let _ = c.set_read_timeout(Some(Duration::from_secs(10)));
+            let hello = c.hello_build(kind);
+            if hello.is_ok() {
+                c.set_read_timeout(None)?;
+            }
+            tries -= 1;
+            let gone = |e: &io::Error| {
+                matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe | WouldBlock | TimedOut)
+            };
+            if tries == 0 || !hello.as_ref().is_err_and(gone) {
+                return Ok((c, hello));
+            }
+            // Its listener closes about now as well.
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn connect_or_spawn(path: &Path, daemon: &Path) -> io::Result<Conn> {
         if let Ok(c) = Conn::connect(path) {
             return Ok(c);
         }
-        let mut child = Command::new(daemon)
-            .arg("--socket")
-            .arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| io::Error::new(e.kind(), format!("cannot start {}: {e}", daemon.display())))?;
+        let start = || {
+            Command::new(daemon)
+                .arg("--socket")
+                .arg(path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| io::Error::new(e.kind(), format!("cannot start {}: {e}", daemon.display())))
+        };
+        let mut child = start()?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let conn = loop {
+            match Conn::connect(path) {
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+                done => break done,
+            }
+            // It found the lock held by one that is about to leave, and left itself.
+            if child.try_wait().is_ok_and(|s| s.is_some_and(|s| s.success())) {
+                std::thread::sleep(Duration::from_millis(50));
+                child = start()?;
+            }
+        };
         // fermad stays our child after setsid: wait for it so that it does not
         // remain a zombie if it exits first (it outlives fermactl, then launchd reaps it).
         let _ =
             std::thread::Builder::new().name("fermad-reaper".into()).stack_size(64 * 1024).spawn(move || child.wait());
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            match Conn::connect(path) {
-                Ok(c) => return Ok(c),
-                Err(e) if Instant::now() >= deadline => return Err(e),
-                Err(_) => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
+        conn
     }
 
     /// Sends `Hello` and waits for `Welcome`.

@@ -295,9 +295,9 @@ impl History {
         self.regroup = !self.moving.is_empty();
     }
 
-    /// Rows dropped from memory (the disk was full, or off) put everything before them out of
-    /// reach, on disk as it is: back it comes, up to one row in their place.
-    fn reach_back(&mut self) {
+    /// Rows dropped from memory (the disk was full, behind, or off) put everything before them out
+    /// of reach, on disk as it is: back it comes, up to one row in their place.
+    pub(crate) fn reach_back(&mut self) {
         self.take_results();
         let here = self.moving.iter().chain(&self.warm).map(|b| b.first).min();
         let here = here.unwrap_or_else(|| self.building_first_or_end());
@@ -305,10 +305,21 @@ impl History {
         let first = self.first;
         self.prompts.retain(|&p| p >= first);
         close_gaps(&mut self.cold, here);
-        if let Some(c) = self.cold.front() {
+        if let Some(c) = self.cold.front().filter(|c| c.first < first) {
             self.first = c.first;
+            self.numbered = (self.numbered.0.wrapping_add(1), self.numbered.1.max(first));
         }
         self.cache.clear();
+    }
+
+    /// Which numbers the rows have: they change when older ones come back.
+    pub fn numbering(&self) -> u32 {
+        self.numbered.0
+    }
+
+    /// What was known of rows before this one when `numbering` said `then` is of others now.
+    pub fn numbered_anew(&self, then: u32) -> u64 {
+        if then == self.numbered.0 { 0 } else { self.numbered.1 }
     }
 
     /// After a panic while a row was taken in (ADR-0007): the block being filled may hold half

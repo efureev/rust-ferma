@@ -478,6 +478,7 @@ impl Daemon {
             }
             self.read_sessions();
             self.after_output(Instant::now());
+            test_hold();
             self.maintenance(Instant::now());
             self.save_due(Instant::now());
             self.unload();
@@ -772,10 +773,13 @@ impl Daemon {
             self.reply(slot, &none);
             return;
         };
+        let numbering = self.client(slot).and_then(|c| c.search.as_ref()).map_or(0, |x| x.numbering);
         let Some(s) = self.session(session) else { return };
         let bottom = s.term.first_abs_row() + s.term.history_len() as u64;
         let above = s.rows_above();
-        let oldest = s.oldest_row();
+        // Rows that came back have other numbers than when they were searched: a new search
+        // finds them.
+        let oldest = s.oldest_row().max(s.history.numbered_anew(numbering));
         // The offset counts from the bottom of the last frame sent (as in PromptJump).
         let offset = if offset > 0 { offset + bottom.saturating_sub(seen) as usize } else { 0 }.min(above);
         let top = bottom - offset as u64;
@@ -2889,6 +2893,14 @@ fn history_view(s: &mut Session, offset: usize) -> Terminal {
     t.drain_events().for_each(drop);
     t.clear_responses();
     t
+}
+
+/// Debug builds only: the loop is held up here at every turn, as by a busy disk or processor.
+fn test_hold() {
+    #[cfg(debug_assertions)]
+    if let Some(ms) = std::env::var("FERMA_TEST_HOLD_MS").ok().and_then(|v| v.parse().ok()) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }
 
 /// Runs per-session work inside the panic boundary (ADR-0007). On a panic the

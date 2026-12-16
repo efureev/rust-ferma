@@ -736,6 +736,9 @@ pub struct History {
     pub warning: Option<Warning>,
     /// The disk is off because a write failed, not by choice: a retry may turn it on.
     disk_failed: bool,
+    /// How many times older rows came back under other numbers, and the row before which that
+    /// was (`reach_back`).
+    numbered: (u32, u64),
 }
 
 impl History {
@@ -779,6 +782,7 @@ impl History {
             erased: false,
             warning: None,
             disk_failed: false,
+            numbered: (0, 0),
         }
     }
 
@@ -1183,6 +1187,12 @@ impl History {
         if self.kept {
             // The thread took some: those that waited go now.
             self.enforce();
+            // The disk was behind and rows were dropped: what is on it from before them is in
+            // reach again once nothing waits.
+            let hidden = self.cold.front().is_some_and(|c| c.first < self.first);
+            if hidden && self.warm.is_empty() && self.disk_enabled() {
+                self.reach_back();
+            }
         }
     }
 

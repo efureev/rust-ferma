@@ -2245,3 +2245,106 @@ fn a_tab_asleep_says_so_to_fermactl_and_once_to_who_comes_back() {
     let text = w.shows("Enter");
     assert_eq!((text.matches("── saved").count(), text.matches("Enter").count()), (1, 1), "{text}");
 }
+
+// ---- found by the sixth review ----
+
+#[test]
+fn a_match_found_before_older_rows_came_back_is_no_other_row() {
+    // FR-HIS-6, NFR-REL-5: rows dropped while the disk took nothing leave one row when the older
+    // ones are in reach again, and those have other numbers then.
+    let h = Home::new("[history]\nwarm_mb = 1\n");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    let print = |name: &str, rows: u32, needle: u32| {
+        let path = h.dir.join(name);
+        let row = "printf \"%08x%08x%08x%08x%08x\\n\", rand()*2^32, rand()*2^32, rand()*2^32, rand()*2^32, rand()*2^32";
+        let text = format!(
+            "awk 'BEGIN {{ for (i = 0; i < {rows}; i++) if (i == {needle}) print \"needle\"; else {row} }}'\necho {name} is done\n"
+        );
+        std::fs::write(&path, text).unwrap();
+        format!("sh {}\r", path.display())
+    };
+    w.type_in(&print("first", 60_000, 50_000));
+    w.shows("first is done");
+    let mut c = h.conn(ClientKind::Ctl);
+    wait_for("it on disk", || counter(&mut c, &format!("session.{id}.cold_bytes")) > 1 << 20);
+    w.send(&Msg::Search { session: id, id: 1, query: "needle" });
+    let found = |w: &mut Window| loop {
+        match w.c.recv().unwrap() {
+            Msg::SearchFound { total, done: true, .. } => return (total, 0),
+            Msg::SearchHit { row, len, .. } => return (row, len),
+            Msg::Screen(u) => {
+                w.m.apply(&u).unwrap();
+                w.c.send(&Msg::FrameReady).unwrap();
+            }
+            _ => {}
+        }
+    };
+    assert_eq!(found(&mut w).0, 1);
+    for disk in ["disk = false\n", ""] {
+        std::fs::write(h.dir.join("config.toml"), format!("[history]\nwarm_mb = 1\n{disk}")).unwrap();
+        w.send(&Msg::ReloadSettings);
+        if !disk.is_empty() {
+            w.type_in(&print("second", 60_000, 60_001));
+            w.shows("second is done");
+        }
+    }
+    // The older rows are in reach, with one that says what is missing.
+    wait_for("the older rows", || counter(&mut c, &format!("session.{id}.rows_above")) > 60_000);
+    w.send(&Msg::SearchStep { session: id, id: 1, up: true });
+    let (row, len) = found(&mut w);
+    assert!(len == 0 || w.rows(row, row).contains("needle"), "row {row}: {}", w.rows(row, row));
+    // Searched again it is there.
+    w.send(&Msg::Search { session: id, id: 2, query: "needle" });
+    assert_eq!(found(&mut w).0, 1);
+    w.send(&Msg::SearchStep { session: id, id: 2, up: true });
+    let (row, len) = found(&mut w);
+    assert!(len == 6 && w.rows(row, row).contains("needle"), "row {row}: {}", w.rows(row, row));
+}
+
+#[test]
+fn fermad_held_up_is_no_pause_of_the_program() {
+    // FR-TAB-15: a save waits for the end of a frame and takes silence for it. fermad that was
+    // held up itself (a busy Mac) has not listened: the rest of the frame waits in the PTY.
+    let mut h = Home::new("");
+    let script = h.dir.join("agent.sh");
+    std::fs::write(
+        &script,
+        "while :; do awk 'BEGIN { printf \"\\033[2J\\033[3J\\033[H\"; for (i = 0; i < 3000; i++) print \"answer\", i }'; \
+         sleep 0.1; done",
+    )
+    .unwrap();
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into()), ("FERMA_TEST_HOLD_MS".into(), "30".into())];
+    for k in 0..4 {
+        h.start();
+        let mut w = Window::open(&h);
+        w.prompt();
+        w.type_in(&format!("sh {}\r", script.display()));
+        w.shows("answer 2999");
+        std::thread::sleep(Duration::from_millis(100 + 17 * k));
+        w.quit();
+        drop(w);
+        h.shut_down();
+        h.start();
+        let mut w = Window::open(&h);
+        w.shows("new shell");
+        let from = w.m.first_abs;
+        let text = w.rows(from, from + 3100);
+        assert!(
+            text.starts_with("answer 0\nanswer 1\n") && text.contains("answer 2998\nanswer 2999\n"),
+            "quit {k}: {} rows",
+            text.lines().count()
+        );
+        w.quit();
+        drop(w);
+        h.shut_down();
+    }
+}

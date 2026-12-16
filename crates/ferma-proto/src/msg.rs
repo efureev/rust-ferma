@@ -361,7 +361,7 @@ pub enum Notice {
     HistoryDiskFailed = 1,
     /// The same because the disk is full.
     HistoryDiskFull = 2,
-    /// The disk could not keep up: the oldest history was dropped.
+    /// The disk could not keep up: a part of the history was dropped.
     HistoryDropped = 3,
     /// A disk failure was answered (a retry, or the disk turned off): what windows show
     /// about it goes.

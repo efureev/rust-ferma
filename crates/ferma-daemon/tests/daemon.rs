@@ -5081,3 +5081,47 @@ fn a_tab_is_muted_and_unmuted() {
     w.send(&Msg::SetMuted { session: tab, muted: false }).unwrap();
     wait_for("unmuted", Duration::from_secs(5), || !muted(&mut c));
 }
+
+#[test]
+fn a_fermad_that_leaves_is_followed_by_another() {
+    // FR-SES-7, FR-TAB-15: Ferma opened right after Cmd+Q, while the last fermad still saves the
+    // pinned tabs: it takes the connection, never answers, and closes it as it ends.
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("fermad-test-{}-{}", std::process::id(), rand()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("fermad.sock");
+    // A home of its own for the one that is started.
+    let fermad = dir.join("fermad.sh");
+    let script = format!(
+        "#!/bin/sh\nHOME='{0}' FERMA_CONFIG='{0}/config.toml' exec '{1}' \"$@\"\n",
+        dir.display(),
+        env!("CARGO_BIN_EXE_fermad")
+    );
+    std::fs::write(&fermad, script).unwrap();
+    std::fs::set_permissions(&fermad, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let lock = std::fs::File::create(socket.with_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    let leaving = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let old = std::thread::spawn({
+        let socket = socket.clone();
+        move || {
+            let client = leaving.accept().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            // In the order of `run`: the connections, the socket, the lock a moment later.
+            drop((client, leaving));
+            std::fs::remove_file(socket).unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+            drop(lock);
+        }
+    });
+    let (mut c, hello) = Conn::open(&socket, &fermad, ClientKind::Window).expect("a connection");
+    old.join().unwrap();
+    assert!(hello.is_ok(), "{hello:?}");
+    c.send(&Msg::Shutdown).unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while socket.exists() {
+        assert!(Instant::now() < end, "it did not stop");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

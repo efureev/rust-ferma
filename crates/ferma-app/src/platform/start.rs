@@ -321,10 +321,7 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
         let (socket, daemon) = (socket.clone(), daemon.clone());
         std::thread::spawn(move || {
             let (config, warnings) = ferma_config::load();
-            let conn = Conn::connect_or_spawn(&socket, &daemon).map(|mut c| {
-                let hello = c.hello_build(ClientKind::Window);
-                (c, hello)
-            });
+            let conn = Conn::open(&socket, &daemon, ClientKind::Window);
             (config, warnings, conn)
         })
     };

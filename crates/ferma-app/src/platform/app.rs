@@ -2545,7 +2545,7 @@ impl App {
                 &[BannerAction::RetryDisk],
             ),
             Notice::HistoryDropped => {
-                Banner::text(format!("The disk is too slow for this output: {who} lost its oldest history."))
+                Banner::text(format!("The disk is too slow for this output: {who} lost a part of its history."))
             }
             // Answered above.
             Notice::HistoryDiskRetried | Notice::FolderGone | Notice::PinnedNearLimit => return,
@@ -2567,13 +2567,10 @@ impl App {
                 let wid = self.wid;
                 let _ = std::thread::Builder::new().name("ferma-start".into()).spawn(move || {
                     let (socket, daemon) = (ferma_client::socket_path(), ferma_client::daemon_path());
-                    let conn = match ferma_client::Conn::connect_or_spawn(&socket, &daemon) {
-                        Ok(mut c) => match c.hello(ferma_proto::ClientKind::Window) {
-                            Ok(_) => Ok(c),
-                            Err(e) if e.kind() == std::io::ErrorKind::Other => Err(Some(e.to_string())),
-                            Err(_) => Err(None),
-                        },
-                        Err(_) => Err(None),
+                    let conn = match ferma_client::Conn::open(&socket, &daemon, ferma_proto::ClientKind::Window) {
+                        Ok((c, Ok(_))) => Ok(c),
+                        Ok((_, Err(e))) if e.kind() == std::io::ErrorKind::Other => Err(Some(e.to_string())),
+                        _ => Err(None),
                     };
                     dispatch2::DispatchQueue::main().exec_async(move || {
                         with_window(wid, |a| a.reconnected(conn));

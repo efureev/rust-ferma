@@ -45,11 +45,11 @@ fn socket() -> PathBuf {
 
 fn connect(spawn: bool) -> io::Result<Conn> {
     let path = socket();
-    let mut c = if spawn {
-        Conn::connect_or_spawn(&path, &ferma_client::daemon_path())?
-    } else {
-        Conn::connect(&path).map_err(|e| io::Error::new(e.kind(), format!("fermad is not running ({e})")))?
-    };
+    if spawn {
+        let (c, hello) = Conn::open(&path, &ferma_client::daemon_path(), ClientKind::Ctl)?;
+        return hello.map(|_| c);
+    }
+    let mut c = Conn::connect(&path).map_err(|e| io::Error::new(e.kind(), format!("fermad is not running ({e})")))?;
     c.hello(ClientKind::Ctl)?;
     Ok(c)
 }

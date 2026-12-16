@@ -1167,11 +1167,17 @@ impl Daemon {
         for slot in 0..self.sessions.len() {
             let Some(s) = self.sessions[slot].as_ref() else { continue };
             let Some(p) = s.pin.as_ref() else { continue };
+            let is_due = |last_output| p.due(last_output, idle_after).is_some_and(|t| now >= t);
             // A state is made only for a thread that takes it: it costs milliseconds, and a
             // flood comes by here at every turn of the loop.
-            if p.due(s.last_output, idle_after).is_some_and(|t| now >= t) && self.worker.has_room() {
-                self.save(slot, now);
+            if !is_due(s.last_output) || !self.worker.has_room() {
+                continue;
             }
+            // The loop was held up since it read last: the rest of a frame is no silence.
+            if p.settling && !s.eof && s.pty.has_output() && !is_due(now) {
+                continue;
+            }
+            self.save(slot, now);
         }
         let due = self.pins.list_sent.is_none() && self.pins.list_due.is_some_and(|t| now >= t);
         if due && self.worker.has_room() {

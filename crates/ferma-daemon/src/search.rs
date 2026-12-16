@@ -29,6 +29,8 @@ pub struct Search {
     rx: mpsc::Receiver<Batch>,
     /// Newest first.
     pub hits: Vec<Hit>,
+    /// Which numbers the rows of `hits` are (`History::numbered_anew`).
+    pub numbering: u32,
     pub total: u64,
     pub done: bool,
     /// The match the window shows as current, an index into `hits`.
@@ -42,6 +44,7 @@ pub struct Search {
 impl Search {
     pub fn start(session: u32, id: u32, source: Source, needle: Needle, wake: Arc<dyn Fn() + Send + Sync>) -> Search {
         let stop = Arc::new(AtomicBool::new(false));
+        let numbering = source.numbering;
         let (tx, rx) = mpsc::channel();
         let flag = stop.clone();
         let spawned = std::thread::Builder::new().name("ferma-search".into()).spawn(move || {
@@ -72,6 +75,7 @@ impl Search {
             stop,
             rx,
             hits: Vec::new(),
+            numbering,
             total: 0,
             done,
             current: None,
@@ -156,6 +160,7 @@ mod tests {
             stop: Arc::new(AtomicBool::new(false)),
             rx,
             hits,
+            numbering: 0,
             total: rows.len() as u64,
             done: true,
             current: None,

@@ -226,7 +226,7 @@ move, and until it is done reading looks for a file in the old place too. From t
 - **A program that erases the history with every frame** (ED 3, as agents draw). The first time the files go at once; while it
   erases more often than once a minute only memory is cleared (`clear_later`) and the files wait for a new state: once that is
   written, `Job::Save` deletes the segments before `first_segment`, and opening does not read them. Else a crash would find an
-  empty folder nearly always. The state is taken in the pause between two frames.
+  empty folder nearly always. The state is taken in the pause between two frames; output that waits in the PTY is no pause.
 - **Order.** Blocks are in a file in the order of their rows, and opening relies on it. When the disk refuses one, the history
   thread refuses all behind it too (`attempt`), and writing starts again with the refused one once all are back (`regroup`): a
   nearly full disk often takes the next block.
@@ -234,8 +234,10 @@ move, and until it is done reading looks for a file in the old place too. From t
   (`Limit`), the rest is not read, and new blocks go into a new segment.
 - **Half a block** (the disk filled up) is cut off before the next write to that file (`cut_back`): blocks after it would not
   be found. Pinning takes the index from memory, and from the file only the blocks after it.
-- **A gap.** Rows that found room neither in memory nor on a full disk take one “unavailable” row: the blocks before the gap
-  move up to it (`close_gaps`). The files keep the old numbers, and opening comes to the same.
+- **A gap.** Rows that found room neither in memory nor on a disk that is full, or too slow for the output, take one
+  “unavailable” row: the blocks before the gap move up to it (`close_gaps`) — with Try Again, or as soon as nothing waits for
+  the slow disk. The files keep the old numbers, and opening comes to the same. A search made before it skips the rows that
+  have other numbers since (`numbered_anew`).
 - **The limit.** `fullness` is the larger of the share of bytes and the share of blocks. Once an old segment was deleted the
   history starts with a line “older lines removed”: one more row before the first, not in the files.
 

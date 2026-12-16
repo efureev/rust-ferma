@@ -44,7 +44,13 @@ pub(crate) fn uncuttable(path: &Path) -> bool {
     UNCUTTABLE.lock().unwrap().iter().any(|d| path.starts_with(d))
 }
 
+/// Folders on a disk that takes nothing until they go from here.
+static STALLED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
 pub(crate) fn fail_here(path: &Path, first: u64) -> std::io::Result<()> {
+    while STALLED.lock().unwrap().iter().any(|d| path.starts_with(d)) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
     let mut one = ONE_FAILS.lock().unwrap();
     let hit = one.iter().position(|(d, row)| path.starts_with(d) && first >= *row);
     if hit.map(|i| one.swap_remove(i)).is_some() || FULL.lock().unwrap().iter().any(|d| path.starts_with(d)) {
@@ -1180,4 +1186,50 @@ fn writing_starts_again_only_when_every_block_is_back() {
     let again = hand.given();
     assert!(again.starts_with(&given) && again.len() > given.len(), "{again:?}");
     assert!(again.is_sorted() && tab.h.disk_enabled());
+}
+
+// ---- found by the sixth review ----
+
+#[test]
+fn a_disk_that_fell_behind_hides_nothing_that_is_on_it() {
+    // NFR-REL-5: what the disk could not take in time is lost, and what was there before it is
+    // not: it was out of reach until the next start of fermad.
+    let dir = temp_dir("behind").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    tab.idle();
+    let mut holes = 0;
+    for from in [20_000, 1_020_000] {
+        let before = tab.h.numbering();
+        STALLED.lock().unwrap().push(dir.clone());
+        tab.feed(from..from + 900_000);
+        assert!(matches!(tab.h.warning.take(), Some(Warning::DiskBehind)));
+        let first = tab.h.range().0;
+        assert!(!tab.rows().iter().any(|r| r == "line 000000"));
+        STALLED.lock().unwrap().retain(|d| *d != dir);
+        // The output goes on meanwhile.
+        tab.feed(from + 900_000..from + 1_000_000);
+        tab.idle();
+        let rows = tab.rows();
+        let (n, unavailable) = lines_and_holes(&rows);
+        assert!(unavailable > holes, "{unavailable}");
+        holes = unavailable;
+        assert_eq!(n.windows(2).filter(|p| p[1] != p[0] + 1).count(), holes);
+        assert!(n[..20_000].iter().enumerate().all(|(i, l)| i == *l) && n[n.len() - 1] > from + 999_000);
+        // A match found before it may be another row now; one found since is right.
+        assert_eq!(tab.h.numbered_anew(before), first);
+        assert_eq!(tab.h.numbered_anew(tab.h.numbering()), 0);
+        // The same in the next run.
+        let saved = tab.state();
+        tab.idle();
+        let other = dir.with_file_name("copy");
+        copy(&dir, &other);
+        let mut back = Tab::open(2, &other, &saved);
+        assert_eq!(back.h.range(), tab.h.range());
+        assert!(back.rows() == rows);
+        drop(back);
+        std::fs::remove_dir_all(other).unwrap();
+    }
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
