@@ -2363,16 +2363,31 @@ fn a_match_found_before_older_rows_came_back_is_no_other_row() {
 fn fermad_held_up_is_no_pause_of_the_program() {
     // FR-TAB-15: a save waits for the end of a frame and takes silence for it. fermad that was
     // held up itself (a busy Mac) has not listened: the rest of the frame waits in the PTY.
-    // A frame is 20 pieces, one every 20 ms or so, and fermad looks every 200 ms: a busy machine
-    // may hold the program up for 170 ms, and there is still something in the PTY. One program
-    // that sleeps by itself: a `sleep` started for every piece took longer than that at times.
+    // A frame is 20 pieces, one every 20 ms or so, and fermad looks every 200 ms. The machine may
+    // hold the program up as well, and macOS stretches the timers of what runs in the background:
+    // a frame that did pause says nothing of fermad. The program measures its pauses by itself,
+    // and such a try is made again.
     let mut h = Home::new("");
     let script = h.dir.join("agent.pl");
+    let paused = h.dir.join("paused");
     std::fs::write(
         &script,
-        "#!/usr/bin/perl\n$| = 1;\nwhile (1) {\n  print \"\\033[2J\\033[3J\\033[H\";\n  for my $i (0..99) {\n    \
-         print \"answer $i\\n\";\n    select(undef, undef, undef, 0.02) if $i % 5 == 4;\n  }\n  \
-         print \"the end of $ARGV[0]\\n\";\n  select(undef, undef, undef, 0.6);\n}\n",
+        r#"use Time::HiRes qw(time sleep);
+$| = 1;
+while (1) {
+  print "\033[2J\033[3J\033[H";
+  my $last = time;
+  for my $i (0..99) {
+    print "answer $i\n";
+    next if $i % 5 != 4;
+    sleep 0.02;
+    if (time - $last > 0.15) { open my $f, '>>', $ARGV[1]; print $f "$i\n"; close $f }
+    $last = time;
+  }
+  print "the end of $ARGV[0]\n";
+  sleep 0.6;
+}
+"#,
     )
     .unwrap();
     let mut w = Window::open(&h);
@@ -2387,15 +2402,20 @@ fn fermad_held_up_is_no_pause_of_the_program() {
         ("FERMA_TEST_FRAME_PAUSE_MS".into(), "120".into()),
         ("FERMA_TEST_HOLD_MS".into(), "200".into()),
     ];
-    for k in 0..2 {
+    let (mut whole, mut tries) = (0, 0);
+    while whole < 2 {
+        assert!(tries < 12, "the program paused in nearly every frame: {whole} tries of {tries} count");
+        let run = tries;
+        tries += 1;
         h.start();
         let mut w = Window::open(&h);
         w.prompt();
-        w.type_in(&format!("/usr/bin/perl {} {k}\r", script.display()));
-        w.shows(&format!("the end of {k}"));
+        w.type_in(&format!("/usr/bin/perl {} {run} {}\r", script.display(), paused.display()));
+        w.shows(&format!("the end of {run}"));
+        let _ = std::fs::remove_file(&paused);
         // Into the middle of the next frame: it begins 200 to 400 ms after this one is shown, and
         // takes half a second.
-        std::thread::sleep(Duration::from_millis(450 + 80 * k));
+        std::thread::sleep(Duration::from_millis(450 + 80 * whole));
         w.quit();
         drop(w);
         h.shut_down();
@@ -2404,11 +2424,12 @@ fn fermad_held_up_is_no_pause_of_the_program() {
         w.shows("new shell");
         let from = w.m.first_abs;
         let text = w.rows(from, from + 200);
-        assert!(
-            text.starts_with("answer 0\nanswer 1\n")
-                && text.contains(&format!("answer 98\nanswer 99\nthe end of {k}\n")),
-            "quit {k}: {text}"
-        );
+        let end = format!("answer 98\nanswer 99\nthe end of {run}\n");
+        if text.starts_with("answer 0\nanswer 1\n") && text.contains(&end) {
+            whole += 1;
+        } else {
+            assert!(paused.exists(), "quit {run}, and the program did not pause: {text}");
+        }
         w.quit();
         drop(w);
         h.shut_down();
