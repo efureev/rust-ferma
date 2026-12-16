@@ -2118,6 +2118,11 @@ fn a_tab_left_after_exit_wakes_when_it_is_shown_again_however_slow_the_disk_is()
 fn quitting_in_the_middle_of_a_frame_keeps_a_whole_one() {
     // Review, round 4: a long answer drawn anew, Cmd+Q meanwhile.
     let mut h = Home::new("");
+    h.shut_down();
+    // The real pause between two saves: one shorter than a frame takes every erasing for the
+    // first, and on a slow disk none of the saves ends before the next erasing.
+    h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into())];
+    h.start();
     let script = h.dir.join("agent.sh");
     std::fs::write(
         &script,
