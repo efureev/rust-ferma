@@ -126,6 +126,8 @@ enum Job {
     Remove(PathBuf),
     /// A session's folder goes to another place (`History::keep`, `unkeep`).
     Move { owner: u64, generation: u32, from: PathBuf, to: PathBuf, index: bool, known: Vec<Cold> },
+    /// What was erased goes without waiting for a state to take its place (`History::erase_now`).
+    Erase { dir: PathBuf, before: u32 },
     /// The state of a pinned tab (`Worker::save`).
     Save { ticket: Ticket, dir: PathBuf, state: Vec<u8> },
     /// A file of fermad's own (`Worker::put`).
@@ -408,6 +410,7 @@ fn run_worker(
                 cuts.retain(|c| !c.0.starts_with(&path));
                 delete(&path);
             }
+            Job::Erase { dir, before } => keep::erase(&dir, before),
             Job::Move { owner, generation, from, to, index, known } => {
                 if open.as_ref().is_some_and(|o| o.path.starts_with(&from)) {
                     open = None;

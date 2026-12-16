@@ -1573,7 +1573,11 @@ impl Daemon {
         for slot in 0..self.sessions.len() {
             let waits = |s: &Session| s.pin.as_ref().is_some_and(|p| p.saves) && s.history.erase_waits();
             if !disk && self.sessions[slot].as_ref().is_some_and(waits) {
-                // What is on disk was erased and waits for a state to take its place: the last.
+                // What is on disk was erased and waits for a state to take its place. It goes in
+                // any case; the last state follows when the disk takes it.
+                if let Some(s) = self.sessions[slot].as_mut() {
+                    s.history.erase_now();
+                }
                 self.save(slot, now);
             }
             let Some(s) = self.sessions[slot].as_mut() else { continue };
@@ -1743,7 +1747,7 @@ impl Daemon {
             if let Some(p) = &s.pin {
                 o.str(&p.key);
                 let dirty = p.dirty.is_some() || p.saving.is_some();
-                for v in [p.warned, p.saves, p.fresh, p.told, p.hinted, dirty] {
+                for v in [p.warned, p.saves, p.fresh, p.told, p.hinted, dirty, s.history.erase_waits()] {
                     o.u8(u8::from(v));
                 }
                 o.u64(p.saved);
@@ -1783,9 +1787,10 @@ impl Daemon {
                 if r.u8()? != 0 {
                     p.touch(now);
                 }
+                let erased = r.u8()? != 0;
                 (p.saved, p.shown) = (r.u64()?, r.u64()?);
                 let (at, state) = (r.u64()?, r.bytes()?);
-                Some((p, at, state))
+                Some((p, at, state, erased))
             } else {
                 None
             };
@@ -1793,7 +1798,7 @@ impl Daemon {
             (s.muted, s.asleep) = (muted, asleep);
             // Whether the prompt is an empty one is not known any more: it is kept.
             s.typed = true;
-            if let Some((mut p, at, state)) = pin {
+            if let Some((mut p, at, state, erased)) = pin {
                 if !state.is_empty() {
                     let life = s.history.ticket(0);
                     p.unsent = Some(Unsent { due: now, at, life, state: state.to_vec() });
@@ -1802,6 +1807,7 @@ impl Daemon {
                 if p.saves || root.as_ref().is_some_and(|r| s.history.dir().starts_with(r)) {
                     s.history.still_kept();
                     s.history.set_trimmed(trimmed);
+                    s.history.set_erase_waits(erased);
                 }
                 s.term.hold_scrollback(p.fresh && s.exit_code.is_none());
                 s.pin = Some(p);

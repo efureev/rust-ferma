@@ -1998,7 +1998,7 @@ fn a_tab_whose_folder_was_being_emptied_stays() {
 fn the_erased_does_not_stay_on_disk_when_saving_is_turned_off() {
     // FR-IN-9, FR-HIS-4: erased again within a minute, the old state waits for the new one; with
     // `history.disk = false` none comes.
-    for erased_first in [true, false] {
+    for (erased_first, updated) in [(true, false), (true, true), (false, false)] {
         let mut h = Home::new("");
         h.shut_down();
         h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into())];
@@ -2027,6 +2027,11 @@ fn the_erased_does_not_stay_on_disk_when_saving_is_turned_off() {
         w.until("erased it", |w| w.text().contains("goes on\ngoes on") && !w.text().contains("SECRET"));
         if erased_first {
             assert!(holds(&h), "it waits");
+            if updated {
+                ferma_client::upgrade(&h.socket(), Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+                w = Window::open(&h);
+                assert!(holds(&h), "it waits in the next fermad");
+            }
             off(&mut w);
         }
         wait_for("the erased to leave the disk", || !holds(&h));

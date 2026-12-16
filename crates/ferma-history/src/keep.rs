@@ -252,6 +252,19 @@ impl History {
         self.erased
     }
 
+    /// Told by the fermad before this one.
+    pub fn set_erase_waits(&mut self, on: bool) {
+        self.erased = on && self.kept;
+    }
+
+    /// No state comes any more (`history.disk = false`): what waits for one goes now, after
+    /// whatever is queued before. The thread is sure to do it: its place is waited for.
+    pub fn erase_now(&mut self) {
+        if let Some(w) = self.worker.as_ref().filter(|_| std::mem::take(&mut self.erased)) {
+            w.insist(Job::Erase { dir: self.dirs.dir.to_path_buf(), before: self.first_segment });
+        }
+    }
+
     /// That state could not be written: it waits for another.
     pub fn not_saved(&mut self, ticket: &Ticket) {
         self.erased |= ticket.erased && self.is_current(ticket);
@@ -687,14 +700,19 @@ pub(crate) fn replace_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
     written
 }
 
+/// Deletes a state that was erased, with its segments: those before `before`.
+pub(crate) fn erase(dir: &Path, before: u32) {
+    let _ = std::fs::remove_file(dir.join(SCREEN_FILE));
+    remove_segments(dir, before);
+}
+
 /// The state of a tab takes the place of the one before it. On a full disk one that was erased
 /// goes first, with its segments: it was to go anyway, and leaves room.
 pub(crate) fn put_state(dir: &Path, ticket: &Ticket, bytes: &[u8]) -> io::Result<()> {
     let file = dir.join(SCREEN_FILE);
     match replace_file(&file, bytes) {
         Err(e) if ticket.erased && crate::disk_full(&e) => {
-            let _ = std::fs::remove_file(&file);
-            remove_segments(dir, ticket.before);
+            erase(dir, ticket.before);
             replace_file(&file, bytes)
         }
         r => r,

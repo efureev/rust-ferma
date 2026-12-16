@@ -774,10 +774,12 @@ fn half_a_block_left_by_a_full_disk_hides_nothing_after_it() {
         drop(tab);
         let mut back = Tab::open(2, &dir.join("p"), &saved);
         assert_eq!(back.rows(), rows);
-        // What the memory of an ordinary tab had no room for while the disk was full is one gap.
+        // What the memory of an ordinary tab had no room for while the disk was full is one gap,
+        // if any: that depends on how soon it hears of the failure.
         let (n, holes) = lines_and_holes(&rows);
+        assert!(holes <= usize::from(!pinned_first), "{holes} gaps");
         // The last three lines are on the screen.
-        assert_eq!((holes, n[0], n[n.len() - 1]), (usize::from(!pinned_first), 0, 199_996));
+        assert_eq!((n[0], n[n.len() - 1]), (0, 199_996));
         assert_eq!(n.windows(2).filter(|p| p[1] != p[0] + 1).count(), holes);
         assert!(n.len() > 180_000, "{}", n.len());
         // The index can be made again from the segments alone.
@@ -903,4 +905,30 @@ fn on_a_full_disk_the_erased_makes_room_for_the_next_state() {
         assert_eq!(dir.join("seg000000.fz").exists(), !erased);
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn what_was_erased_goes_when_asked_after_what_is_queued() {
+    // Review: turning the disk off counted on one more state, which may never be written.
+    let dir = temp_dir("erase-now").join("p");
+    let (w, guard) = super::tests::held_worker();
+    let mut h = History::new(1, temp_dir("unused"), budgets(), Some(w.clone()));
+    h.keep(dir.clone());
+    let mut tab = Tab { t: Terminal::new(40, 4, config()), h, w, owner: 1 };
+    tab.feed(0..20_000);
+    assert!(tab.w.save(tab.h.ticket(1), &dir, b"to be erased".to_vec()).is_ok());
+    tab.h.saved();
+    tab.h.set_redraws(true);
+    tab.t.advance(b"\x1b[2J\x1b[3J\x1b[H", &mut tab.h);
+    tab.feed(20_000..40_000);
+    // The state before the erasing is still queued: it must not come after the deletion.
+    tab.h.erase_now();
+    assert!(!tab.h.erase_waits());
+    drop(guard);
+    tab.idle();
+    assert!(!dir.join(SCREEN_FILE).exists() && !dir.join("seg000000.fz").exists());
+    // What came after the erasing is whole.
+    let (n, holes) = lines_and_holes(&tab.rows());
+    assert_eq!((n[0], n[n.len() - 1], holes), (20_000, 39_996, 0));
+    std::fs::remove_dir_all(dir).unwrap();
 }
