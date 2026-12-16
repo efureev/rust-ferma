@@ -14,7 +14,7 @@ use objc2_quartz_core::{
     CABasicAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CATransaction, CATransform3D,
 };
 
-use crate::draw::{Banner, Kind, Topic};
+use crate::draw::{Banner, BannerAction, Kind, Topic};
 use ferma_render::Rgba;
 use ferma_render::notice::{NoticeIcon, NoticePicture, NoticeSpec, notice_picture, spinner_picture};
 
@@ -286,6 +286,7 @@ impl Notices {
                     text_color: place.text,
                     buttons: b.actions.iter().map(|a| a.label().to_string()).collect(),
                     primary: !b.actions.is_empty(),
+                    spare: b.actions.iter().position(|a| *a == BannerAction::WhatsNew),
                     close: !stops_all(b),
                     width,
                     scale: place.scale,
@@ -587,6 +588,7 @@ impl Notices {
             .actions
             .iter()
             .zip(&g.buttons)
+            .filter(|(_, r)| r.size.width > 0.0)
             .map(|(a, r)| (a.label().to_string(), mid(*r).0, mid(*r).1))
             .collect();
         if let Some(r) = g.close {

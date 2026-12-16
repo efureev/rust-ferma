@@ -42,6 +42,8 @@ pub struct NoticeSpec {
     /// Labels; the first one is the main button when `primary`.
     pub buttons: Vec<String>,
     pub primary: bool,
+    /// The button that goes first when they do not all fit; otherwise the last ones go.
+    pub spare: Option<usize>,
     pub close: bool,
     /// Width in points, and pixels a point.
     pub width: f64,
@@ -247,8 +249,16 @@ pub fn notice_picture(spec: &NoticeSpec) -> Option<NoticePicture> {
     if !labels.is_empty() {
         y += 10.0;
         let mut x = text_x;
+        let wide = |l: &CFRetained<CTLine>| (width_of(l) + 2.0 * BUTTON_PAD).ceil();
+        let all = labels.iter().map(wide).sum::<f64>() + BUTTON_GAP * (labels.len() - 1) as f64;
+        let spare = spec.spare.filter(|_| x + all > w - PAD);
         for (i, label) in labels.iter().enumerate() {
-            let bw = (width_of(label) + 2.0 * BUTTON_PAD).ceil();
+            let bw = wide(label);
+            if spare == Some(i) {
+                // Nowhere, so that the others keep their numbers.
+                buttons.push(rect(0.0, 0.0, 0.0, 0.0));
+                continue;
+            }
             // A button that would go past the card is left out (the first one always shows).
             if i > 0 && x + bw > w - PAD {
                 break;
@@ -429,6 +439,24 @@ pub fn rgba_over(image: &CGImage, ground: [u8; 3]) -> Option<(usize, usize, Vec<
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_spare_button_gives_its_room_first() {
+        // FR-UPD-3, review: in a narrow window What's New took the place of Skip This Version.
+        let offer = |width: f64, spare: Option<usize>| {
+            let mut s = spec("Ferma 0.1.25 is out", "This is 0.1.24.", &["Update", "What's New", "Skip This Version"]);
+            (s.width, s.spare) = (width, spare);
+            let p = notice_picture(&s).unwrap();
+            p.buttons.iter().map(|b| b.size.width > 0.0).collect::<Vec<_>>()
+        };
+        assert_eq!(offer(380.0, Some(1)), [true, true, true]);
+        assert_eq!(offer(300.0, Some(1)), [true, false, true]);
+        assert_eq!(offer(300.0, None), [true, true], "without it the last one goes");
+        let mut s = spec("t", "", &["Update", "What's New", "Skip This Version"]);
+        (s.width, s.spare) = (300.0, Some(1));
+        let b = notice_picture(&s).unwrap().buttons;
+        assert!((b[2].origin.x - (b[0].origin.x + b[0].size.width + BUTTON_GAP)).abs() < 0.01, "no hole in the row");
+    }
+
     fn spec(title: &str, body: &str, buttons: &[&str]) -> NoticeSpec {
         NoticeSpec {
             title: title.into(),
@@ -441,6 +469,7 @@ mod tests {
             text_color: Rgba::rgb(0xa6, 0xa6, 0xa6),
             buttons: buttons.iter().map(|b| b.to_string()).collect(),
             primary: true,
+            spare: None,
             close: true,
             width: 380.0,
             scale: 2.0,

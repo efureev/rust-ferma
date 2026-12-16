@@ -52,7 +52,13 @@ install)
   echo '{"status":"progress","step":"verify"}'
   echo "{\"status\":\"ready\",\"staged\":\"$HOME/.Ferma-$v.app\"}" ;;
 notes)
-  if [ -f "$HOME/no-network" ]; then
+  if [ -f "$HOME/slow-notes" ]; then
+    # Answers when the scenario says, and not well.
+    rm "$HOME/slow-notes"
+    while [ ! -f "$HOME/go-notes" ]; do [ -d "$HOME" ] || exit 1; sleep 0.05; done
+    echo '{"status":"error","error":"timed out"}'
+    touch "$HOME/notes-sent"
+  elif [ -f "$HOME/no-network" ]; then
     echo '{"status":"error","error":"could not resolve the host"}'
   elif [ -f "$HOME/no-notes" ]; then
     echo '{"status":"notes","text":""}'
@@ -230,6 +236,12 @@ const SCENARIOS: &[Scenario] = &[
         name: "whats_new_has_the_colours_of_the_window",
         config: "theme = \"system\"\ndark_theme = \"nord\"\nlight_theme = \"solarized-light\"\n",
         steps: whats_new_has_the_colours_of_the_window,
+    },
+    Scenario { name: "whats_new_takes_the_last_answer_only", config: "", steps: whats_new_takes_the_last_answer_only },
+    Scenario {
+        name: "whats_new_goes_with_the_offer_and_not_while_read",
+        config: "",
+        steps: whats_new_goes_with_the_offer_and_not_while_read,
     },
     Scenario { name: "whats_new_without_an_answer_says_so", config: "", steps: whats_new_without_an_answer_says_so },
     Scenario {
@@ -2081,6 +2093,8 @@ fn updates_turn_off_in_the_file() -> Vec<Step> {
             update::check();
         }),
         until("the offer", || buttons().contains(&"Update".to_string())),
+        act("What's New", card("What's New")),
+        until("its window", || text_said().contains("- **One** change")),
         act("updates.check = false written by hand, Ferma in front", || {
             let text = config_text();
             // At the top: below a [table] the line would belong to it.
@@ -2088,6 +2102,8 @@ fn updates_turn_off_in_the_file() -> Vec<Step> {
             app::later_all(|a| a.check_settings_file());
         }),
         until("the offer goes", || banner().is_none()),
+        // Review: it stayed, and Update in it did nothing.
+        check("and the window of What's New", || !text_open()),
         act("a check", move || {
             c1.set(updater_calls().lines().count());
             update::check();
@@ -2355,7 +2371,7 @@ fn whats_new_shows_the_changes_and_updates() -> Vec<Step> {
             said.starts_with("theme dark 1e1e1e ")
                 && said.lines().nth(1) == Some(title.trim_end())
                 && said.contains(code)
-                && said.contains("status Loading…\nshow\ntext ")
+                && said.contains("status Loading…\nshow\nclear\nlink ")
         }),
         check("asked for this version to that one", || {
             updater_calls().contains(concat!("notes --from ", env!("CARGO_PKG_VERSION"), " --to 9.9.9 --lang "))
@@ -2404,6 +2420,69 @@ fn whats_new_has_the_colours_of_the_window() -> Vec<Step> {
         check("the same window", || text_programs() == 1 && text_said().matches("title ").count() == 1),
         act("it is closed", || text_press("esc")),
         until("it is gone", || text_programs() == 0),
+    ]);
+    steps
+}
+
+fn whats_new_takes_the_last_answer_only() -> Vec<Step> {
+    // Review: closed while it loaded and opened again, the window lost its text to the late error of
+    // the first load.
+    let mut steps = offered();
+    steps.extend([
+        act("a slow network; What's New", || {
+            std::fs::write(home_file("slow-notes"), "").unwrap();
+            card("What's New")();
+        }),
+        until("it loads", || text_said().contains("status Loading…\nshow\n") && !home_file("slow-notes").exists()),
+        act("Esc", || text_press("esc")),
+        until("it is gone", || !text_open()),
+        act("What's New again, the network is back", card("What's New")),
+        until("its text, over Close and Update", || {
+            text_said().ends_with("- **One** change")
+                && text_said().contains("button close Close\nbutton update! Update\ntext ")
+        }),
+        act("the first one answers", || std::fs::write(home_file("go-notes"), "").unwrap()),
+        until("it has", || home_file("notes-sent").exists()),
+        pause(500),
+        check("nothing of it is seen", || text_said().ends_with("- **One** change") && text_open()),
+    ]);
+    steps
+}
+
+fn whats_new_goes_with_the_offer_and_not_while_read() -> Vec<Step> {
+    // Review: with updates turned off the window stayed and its Update did nothing; a version skipped
+    // once, found again by hand and read about, lost its window to the next check of Ferma's own.
+    use ferma_app::platform::update;
+    let mut steps = offered();
+    steps.extend([
+        act("skipped, found again by hand", || {
+            update::skip();
+            update::check_now();
+        }),
+        until("offered again", || banner_button("What's New").is_some()),
+        act("What's New", card("What's New")),
+        until("its text", || text_said().contains("- **One** change")),
+        act("× on the card", card("×")),
+        until("the card is gone", || banner().is_none()),
+        act("a check of Ferma's own", || {
+            let _ = std::fs::remove_file(home_file("updater-calls"));
+            update::check();
+        }),
+        until("it ran", || updater_calls().contains("check")),
+        pause(500),
+        check("the window stays, and says nothing new", || text_open() && banner().is_none()),
+        act("updates are turned off in the settings file", || {
+            std::fs::write(config_file(), format!("{}\n[updates]\ncheck = false\n", config_text())).unwrap();
+            app::later_all(|a| a.check_settings_file());
+        }),
+        pause(500),
+        check("what was asked for stays", text_open),
+        act("Update in it", || {
+            updater_mode("broken");
+            text_press("Update");
+        }),
+        until("installed", || updater_calls().contains("install --version 9.9.9")),
+        until("the window is gone", || text_programs() == 0),
     ]);
     steps
 }

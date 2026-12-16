@@ -96,6 +96,33 @@ fn it_goes_with_the_one_who_opened_it() {
 }
 
 #[test]
+fn enter_is_the_main_button_wherever_the_keyboard_is() {
+    // Review: while it loads the window has the keyboard; the text took it over with its arrival
+    // never, and Enter stopped working once it had it.
+    let mut p = Program::start();
+    p.say(Say::Title("Enter".into())).say(Say::Status("Loading…".into()));
+    p.button("close", false).button("update", true).say(Say::Show).press("return");
+    assert_eq!(p.tells().unwrap(), "pressed update");
+    p.say(Say::Text("- one\n".repeat(200))).press("keyboard").press("return");
+    assert_eq!((p.tells().unwrap(), p.tells().unwrap()), ("pressed in the text".into(), "pressed update".into()));
+    // No main button: Enter is nobody's.
+    p.say(Say::Clear).button("close", false).press("return").press("CLOSE").press("esc");
+    assert_eq!(p.ended(), ["pressed close", "closed"]);
+}
+
+#[test]
+fn a_screen_smaller_than_the_window_is_no_trouble() {
+    // Review: AppKit makes a window that does not fit smaller while it shows it, and the program
+    // died of that (a MacBook Air with larger text).
+    let mut p = Program::start();
+    p.say(Say::Title("Tall".into())).button("close", false).say(Say::Text("- one".into())).say(Say::Show);
+    p.press("tall");
+    assert_eq!(p.tells(), Some("pressed fits".into()));
+    p.press("esc");
+    assert_eq!(p.ended(), ["closed"]);
+}
+
+#[test]
 fn everything_fits_in_a_narrow_window() {
     // The header wraps anew when the edge is dragged, and the link gives way to the buttons.
     let mut p = Program::start();

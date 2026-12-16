@@ -128,7 +128,8 @@ fn without_numbers(text: &str) -> String {
         out.push_str(&rest[..at]);
         rest = &rest[at + 1..];
         let mut closed = false;
-        while let Some(n) = rest.find([',', ')']).filter(|&n| number(&rest[..n])) {
+        // A number is short: a file of brackets only stays quick.
+        while let Some(n) = rest.bytes().take(40).position(|b| b == b',' || b == b')').filter(|&n| number(&rest[..n])) {
             closed = rest.as_bytes()[n] == b')';
             rest = &rest[n + 1..];
             if closed {
@@ -191,6 +192,10 @@ mod tests {
             "- **Pins** (FR-TAB-15,\n  FR-SES-12): a tab (of yours) stays (NFR-MEM-5, AT-9).\n- b (FR-)(FR-X) (3)";
         assert_eq!(without_numbers(one), "- **Pins**: a tab (of yours) stays.\n- b (FR-)(FR-X) (3)");
         assert_eq!(without_numbers("open ( and (FR-A-1"), "open ( and (FR-A-1");
+        // Review: 1 MB of brackets took minutes.
+        let start = std::time::Instant::now();
+        let many = "(".repeat(1 << 20);
+        assert!(without_numbers(&many) == many && start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
         assert_eq!(without_numbers("x (FR-IN-11,\n  [a](b)), (ADR-0016, why)"), "x ([a](b)), (why)");
     }
 

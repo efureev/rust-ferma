@@ -47,6 +47,8 @@ struct Offer {
     shown: Option<(String, Shown)>,
     /// FR-UPD-3: the version whose changes the window for text shows.
     news: Option<String>,
+    /// The loads of its text so far: only the answer of the last one counts.
+    loads: u64,
     /// Counts messages said and taken down: one that had to wait for busy windows is dropped
     /// when a later one overtook it.
     said: u64,
@@ -205,6 +207,7 @@ pub fn settings_applied(on: bool) {
     });
     if offered {
         OFFER.with(|o| o.borrow_mut().release = None);
+        close_news();
         take_down();
     }
 }
@@ -346,6 +349,8 @@ fn checked(r: Report) {
             }
             return;
         }
+        // Skipped once, then found by hand: its changes are being read, the window stays.
+        Report::Newer(r) if !asked && news_open(&r.version) => return,
         // Nothing newer any more (a release taken back), or the one offered was skipped.
         r => {
             let offered = OFFER.with(|o| o.borrow_mut().release.take().is_some());
@@ -473,6 +478,11 @@ pub fn whats_new() {
     news_load(version);
 }
 
+/// The window shows the changes of this version now.
+fn news_open(version: &str) -> bool {
+    OFFER.with(|o| o.borrow().news.as_deref() == Some(version)) && text_window::say(NEWS, Vec::new())
+}
+
 fn close_news() {
     OFFER.with(|o| o.borrow_mut().news = None);
     text_window::close(NEWS);
@@ -504,19 +514,29 @@ fn news_load(version: String) {
     let lang = languages.firstObject().map(|l| l.to_string()).unwrap_or_default();
     let lang = if lang == "ru" || lang.starts_with("ru-") { "ru" } else { "en" };
     let args = ["notes", "--from", VERSION, "--to", &version, "--lang", lang].map(String::from).to_vec();
-    run(args, false, move |r| news_loaded(&version, r));
+    let load = OFFER.with(|o| {
+        let mut o = o.borrow_mut();
+        o.loads += 1;
+        o.loads
+    });
+    run(args, false, move |r| news_loaded(&version, load, r));
 }
 
-fn news_loaded(version: &str, r: Report) {
-    let (shown, page) = OFFER.with(|o| {
+fn news_loaded(version: &str, load: u64, r: Report) {
+    let (last, page) = OFFER.with(|o| {
         let o = o.borrow();
-        (o.news.as_deref() == Some(version), o.release.as_ref().map(|r| r.page.clone()))
+        (o.loads == load, o.release.as_ref().map(|r| r.page.clone()))
     });
-    if !shown {
+    // The window closed and opened again, or Try Again pressed twice: an answer that came late.
+    if !last {
         return;
     }
     let says = match r {
-        Report::Notes(text) if !text.is_empty() => vec![Say::Text(text)],
+        Report::Notes(text) if !text.is_empty() => {
+            let mut says = news_bottom(code_changes(version), ("update", "Update"));
+            says.push(Say::Text(text));
+            says
+        }
         Report::Notes(_) => {
             let page = page.filter(|p| ferma_text::is_https(p)).unwrap_or_else(|| RELEASES.into());
             let mut says = news_bottom((page, "Release Page"), ("update", "Update"));

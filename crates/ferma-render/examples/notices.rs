@@ -79,6 +79,7 @@ fn main() {
                         text_color: if dark { Rgba::rgb(0xa6, 0xa6, 0xa6) } else { Rgba::rgb(0x73, 0x75, 0x7a) },
                         buttons: buttons.iter().map(|b| b.to_string()).collect(),
                         primary: true,
+                        spare: None,
                         close: true,
                         width: 380.0,
                         scale: 2.0,

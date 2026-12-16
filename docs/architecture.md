@@ -612,8 +612,9 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
 - **What's New** (FR-UPD-3, `whats_new`). Opens the window for text (6.10) with "Loading…" and runs `ferma-update notes --from
   <this one> --to <the one offered> --lang ru|en`: the CHANGELOG at the tag of the new version, cut out and without the numbers
   of requirements, comes as the report `notes`. An error gives Try Again in the same window; a file without these versions, a
-  link to the release page. Update in the window is the same `install`. The offer gone (Skip, a release taken back) or an
-  install begun, the window closes. Nothing is downloaded before the button is pressed.
+  link to the release page. Update in the window is the same `install`. The loads are numbered: a late answer of an earlier one leaves the window alone. The offer gone (Skip, a release taken
+  back, the check turned off) or an install begun, the window closes. In a narrow window of Ferma, where three buttons do not
+  fit, What's New gives its room to Skip This Version. Nothing is downloaded before the button is pressed.
 - **Tests.** `FERMA_UPDATER` names another program, `FERMA_UPDATE_API` another release address, `FERMA_UPDATE_NOTES` the CHANGELOG,
   `FERMA_UPDATE_NO_LAUNCH` leaves the new app not started; `FERMA_UPDATE_TEAM` (the expected team, `adhoc` for an ad
   hoc signature; skips Gatekeeper) works in a debug build only. Downloads go over https, or http to this machine.

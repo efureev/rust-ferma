@@ -11,11 +11,11 @@ use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, Message, define_class, 
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
     NSApplicationActivationPolicy, NSAutoresizingMaskOptions, NSBackgroundColorAttributeName, NSBackingStoreType,
-    NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightRegular,
-    NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSLinkAttributeName, NSMenu, NSMenuItem,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScrollView, NSTextAlignment, NSTextField, NSTextTab,
-    NSTextView, NSTitlebarSeparatorStyle, NSUnderlineStyle, NSUnderlineStyleAttributeName, NSView, NSWindow,
-    NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
+    NSBezelStyle, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSEventModifierFlags, NSEventType, NSFont,
+    NSFontAttributeName, NSFontWeightRegular, NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode,
+    NSLinkAttributeName, NSMenu, NSMenuItem, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSScreen,
+    NSScrollView, NSTextAlignment, NSTextField, NSTextTab, NSTextView, NSTitlebarSeparatorStyle, NSUnderlineStyle,
+    NSUnderlineStyleAttributeName, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNumber, NSObject, NSObjectProtocol,
@@ -72,18 +72,25 @@ impl Colors {
     }
 }
 
+#[derive(Clone)]
 struct Views {
     window: Retained<Window>,
     scroll: Retained<NSScrollView>,
     text: Retained<NSTextView>,
     status: Retained<NSTextField>,
-    /// Everything but the text: made anew when it changes.
-    around: Vec<Retained<NSView>>,
 }
 
 thread_local! {
     static SHOWN: RefCell<Shown> = RefCell::new(Shown::default());
     static VIEWS: RefCell<Option<Views>> = const { RefCell::new(None) };
+    /// Everything but the text: made anew when it changes.
+    static AROUND: RefCell<Vec<Retained<NSView>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The views, with nothing borrowed: AppKit calls back in the middle of its methods (a window that
+/// does not fit the screen is made smaller while it is shown).
+fn views() -> Option<Views> {
+    VIEWS.with(|v| v.borrow().clone())
 }
 
 define_class!(
@@ -94,20 +101,25 @@ define_class!(
     struct Window;
 
     impl Window {
-        /// Esc in the text.
-        #[unsafe(method(cancelOperation:))]
-        fn cancel(&self, _sender: Option<&AnyObject>) {
-            self.performClose(None);
-        }
-
-        /// Esc while there is no text: the window has the keyboard itself.
-        #[unsafe(method(keyDown:))]
-        fn key(&self, e: &NSEvent) {
-            if e.keyCode() == 53 {
-                self.performClose(None);
-            } else {
+        /// Esc closes and Enter is the main button, whoever has the keyboard: the text takes Enter
+        /// for itself, and the window alone does nothing on Esc.
+        #[unsafe(method(sendEvent:))]
+        fn event(&self, e: &NSEvent) {
+            let plain = e.r#type() == NSEventType::KeyDown
+                && !e.modifierFlags().intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control | NSEventModifierFlags::Option);
+            match plain.then(|| e.keyCode()) {
+                Some(53) => self.performClose(None),
+                // Return and Enter of the number pad; once a press.
+                Some(36 | 76) if self.defaultButtonCell().is_some() => {
+                    if !e.isARepeat()
+                        && let Some(main) = self.defaultButtonCell()
+                    {
+                        // SAFETY: the action of a button, on the main thread.
+                        unsafe { main.performClick(None) }
+                    }
+                }
                 // SAFETY: the method of NSWindow this one stands in for.
-                unsafe { msg_send![super(self), keyDown: e] }
+                _ => unsafe { msg_send![super(self), sendEvent: e] },
             }
         }
     }
@@ -246,7 +258,7 @@ pub fn heard(say: Say) {
     if let Some(id) = press {
         return debug::press(&id);
     }
-    let there = VIEWS.with(|v| v.borrow().is_some());
+    let there = views().is_some();
     if show && !there {
         open(mtm);
         (front, text, theme) = (true, true, true);
@@ -269,12 +281,10 @@ pub fn heard(say: Say) {
 }
 
 fn to_front(mtm: MainThreadMarker) {
-    VIEWS.with(|v| {
-        if let Some(v) = &*v.borrow() {
-            v.window.deminiaturize(None);
-            v.window.makeKeyAndOrderFront(None);
-        }
-    });
+    if let Some(v) = views() {
+        v.window.deminiaturize(None);
+        v.window.makeKeyAndOrderFront(None);
+    }
     NSApplication::sharedApplication(mtm).activate();
 }
 
@@ -283,7 +293,10 @@ fn open(mtm: MainThreadMarker) {
         | NSWindowStyleMask::Closable
         | NSWindowStyleMask::Miniaturizable
         | NSWindowStyleMask::Resizable;
-    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEIGHT));
+    // With larger text a small screen has less room than that.
+    let room = NSScreen::mainScreen(mtm)
+        .map_or(f64::MAX, |s| NSWindow::contentRectForFrameRect_styleMask(s.visibleFrame(), mask, mtm).size.height);
+    let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(WIDTH, HEIGHT.min(room)));
     // SAFETY: the designated initializer of NSWindow; the window is kept in VIEWS, so closing it
     // must not release it once more.
     let window: Retained<Window> = unsafe {
@@ -326,7 +339,7 @@ fn open(mtm: MainThreadMarker) {
         content.addSubview(&status);
     }
     window.makeFirstResponder(Some(&text));
-    VIEWS.with(|v| *v.borrow_mut() = Some(Views { window, scroll, text, status, around: Vec::new() }));
+    VIEWS.with(|v| *v.borrow_mut() = Some(Views { window, scroll, text, status }));
 }
 
 /// A text that wraps and can be selected.
@@ -340,16 +353,13 @@ fn label(mtm: MainThreadMarker, text: &str, font: &NSFont, color: &NSColor) -> R
 /// The window in the colours of the theme; its title bar is of one piece with it.
 fn paint() {
     let theme = SHOWN.with(|s| s.borrow().theme);
-    VIEWS.with(|v| {
-        let v = v.borrow();
-        let (Some(v), Some(t)) = (&*v, theme) else { return };
-        // SAFETY: constants of AppKit.
-        let name = unsafe { if t.dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
-        v.window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
-        v.window.setTitlebarAppearsTransparent(true);
-        v.window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::Line);
-        v.window.setBackgroundColor(Some(&Colors::of(theme).ground));
-    });
+    let (Some(v), Some(t)) = (views(), theme) else { return };
+    // SAFETY: constants of AppKit.
+    let name = unsafe { if t.dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+    v.window.setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+    v.window.setTitlebarAppearsTransparent(true);
+    v.window.setTitlebarSeparatorStyle(NSTitlebarSeparatorStyle::Line);
+    v.window.setBackgroundColor(Some(&Colors::of(theme).ground));
 }
 
 /// The text, or the status in its place. `new`: from its beginning; the same text in other colours
@@ -359,48 +369,49 @@ fn fill(new: bool) {
         let s = s.borrow();
         (s.text.clone(), s.status.clone(), Colors::of(s.theme))
     });
-    VIEWS.with(|v| {
-        let v = v.borrow();
-        let Some(v) = &*v else { return };
-        // SAFETY: the text storage of a text view on the main thread.
-        if let Some(storage) = unsafe { v.text.textStorage() } {
-            storage.setAttributedString(&drawn(&text, &colors));
-        }
-        // SAFETY: the names are constants of AppKit, the values of the types they expect.
-        unsafe {
-            let line = NSNumber::new_isize(NSUnderlineStyle::Single.0);
-            let values: [&AnyObject; 2] = [&colors.link, &line];
-            let names = [NSForegroundColorAttributeName, NSUnderlineStyleAttributeName];
-            v.text.setLinkTextAttributes(Some(&NSDictionary::from_slices(&names, &values)));
-        }
-        if new {
-            v.text.scrollRangeToVisible(NSRange::new(0, 0));
-        }
-        v.status.setTextColor(Some(&colors.quiet));
-        v.status.setStringValue(&NSString::from_str(&status));
-        v.status.setHidden(status.is_empty());
-        v.scroll.setHidden(!status.is_empty());
-    });
+    let Some(v) = views() else { return };
+    // SAFETY: the text storage of a text view on the main thread.
+    if let Some(storage) = unsafe { v.text.textStorage() } {
+        storage.setAttributedString(&drawn(&text, &colors));
+    }
+    // SAFETY: the names are constants of AppKit, the values of the types they expect.
+    unsafe {
+        let line = NSNumber::new_isize(NSUnderlineStyle::Single.0);
+        let values: [&AnyObject; 2] = [&colors.link, &line];
+        let names = [NSForegroundColorAttributeName, NSUnderlineStyleAttributeName];
+        v.text.setLinkTextAttributes(Some(&NSDictionary::from_slices(&names, &values)));
+    }
+    if new {
+        v.text.scrollRangeToVisible(NSRange::new(0, 0));
+    }
+    v.status.setTextColor(Some(&colors.quiet));
+    v.status.setStringValue(&NSString::from_str(&status));
+    v.status.setHidden(status.is_empty());
+    v.scroll.setHidden(!status.is_empty());
+    // Hidden, the text has lost the keyboard to the window: Page Down and Cmd+A are its own.
+    if status.is_empty() && v.window.firstResponder().is_none_or(|r| r.downcast::<Window>().is_ok()) {
+        v.window.makeFirstResponder(Some(&v.text));
+    }
 }
 
 /// The title, the header and the bottom, and the room they leave to the text.
 fn around(mtm: MainThreadMarker) {
-    let views = VIEWS.with(|v| v.borrow_mut().take());
-    let Some(mut views) = views else { return };
+    let Some(views) = views() else { return };
+    let mut made: Vec<Retained<NSView>> = Vec::new();
+    for v in AROUND.with(|a| a.take()) {
+        v.removeFromSuperview();
+    }
     SHOWN.with(|s| {
         let s = s.borrow();
         let colors = Colors::of(s.theme);
         views.window.setTitle(&NSString::from_str(&s.title));
-        for v in views.around.drain(..) {
-            v.removeFromSuperview();
-        }
         let Some(content) = views.window.contentView() else { return };
         let size = content.bounds().size;
         let mut top = size.height;
         let mut add = |view: &NSView, mask: NSAutoresizingMaskOptions| {
             view.setAutoresizingMask(mask);
             content.addSubview(view);
-            views.around.push(view.retain());
+            made.push(view.retain());
         };
         let wide = NSAutoresizingMaskOptions::ViewWidthSizable;
         let heads = [
@@ -483,7 +494,7 @@ fn around(mtm: MainThreadMarker) {
         let y = bottom + ((top - bottom - h) / 2.0).floor();
         views.status.setFrame(NSRect::new(NSPoint::new(SIDE, y), NSSize::new(wide, h)));
     });
-    VIEWS.with(|v| *v.borrow_mut() = Some(views));
+    AROUND.with(|a| a.replace(made));
 }
 
 fn rule(mtm: MainThreadMarker, y: f64, width: f64) -> Retained<NSBox> {
@@ -584,51 +595,70 @@ fn drawn(text: &str, colors: &Colors) -> Retained<NSMutableAttributedString> {
 /// What the tests and a look by eye need; not in a release.
 #[cfg(debug_assertions)]
 mod debug {
-    use super::{NSApplication, VIEWS, Views};
+    use super::{AROUND, NSApplication, NSTextView, views};
     use objc2_app_kit::{
         NSAppearance, NSAppearanceNameDarkAqua, NSBitmapImageFileType, NSButton, NSEvent, NSEventModifierFlags,
         NSEventType, NSView,
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-    /// The link or the button of this name, as a click presses it; "esc": the key, in the window;
-    /// "narrow": its edge is dragged.
+    /// The link or the button of this name, as a click presses it; "esc" and "return": the key, in
+    /// the window; "keyboard": who has it; "narrow": its edge is dragged; "tall": it opens taller
+    /// than the screen.
     pub fn press(name: &str) {
-        let found = VIEWS.with(|v| {
-            let v = v.borrow();
-            let Views { window, around, .. } = v.as_ref()?;
+        let found = views().map(|v| {
+            let around = AROUND.with(|a| a.borrow().clone());
             let buttons = around.iter().filter_map(|b| b.clone().downcast::<NSButton>().ok());
             let button = buttons.into_iter().find(|b| b.title().to_string().trim_end_matches(" ↗") == name);
-            Some((window.clone(), button))
+            (v.window, button)
         });
         // Not inside the borrow: a press may come back here.
         match found {
             // SAFETY: the action of a button, on the main thread.
             Some((_, Some(b))) => unsafe { b.performClick(None) },
-            Some((w, None)) if name == "esc" => {
-                let esc = NSString::from_str("\u{1b}");
-                let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                    NSEventType::KeyDown, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0, w.windowNumber(), None, &esc, &esc, false, 53,
-                );
-                if let Some(e) = event {
-                    w.sendEvent(&e);
+            Some((w, None)) if name == "esc" => key(&w, 53, "\u{1b}"),
+            Some((w, None)) if name == "return" => key(&w, 36, "\r"),
+            Some((w, None)) if name == "keyboard" => {
+                let text = w.firstResponder().is_some_and(|r| r.downcast::<NSTextView>().is_ok());
+                say(if text { "in the text" } else { "in the window" });
+            }
+            Some((w, None)) if name == "tall" => {
+                w.orderOut(None);
+                w.setContentSize(NSSize::new(super::WIDTH, 5000.0));
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    super::to_front(mtm);
                 }
+                say(if fits() && w.isVisible() { "fits" } else { "does not fit" });
             }
             Some((w, None)) if name == "narrow" => {
                 w.setContentSize(NSSize::new(super::NARROW, 360.0));
                 snapshot();
-                crate::tell(&ferma_text::Told::Pressed(if fits() { "fits" } else { "does not fit" }.into()));
+                say(if fits() { "fits" } else { "does not fit" });
             }
             _ => eprintln!("no button {name}"),
         }
     }
 
+    fn say(what: &str) {
+        crate::tell(&ferma_text::Told::Pressed(what.into()));
+    }
+
+    /// The key, as the system hands it to the window.
+    fn key(w: &super::Window, code: u16, chars: &str) {
+        let chars = NSString::from_str(chars);
+        let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0, w.windowNumber(), None, &chars, &chars, false, code,
+        );
+        if let Some(e) = event {
+            w.sendEvent(&e);
+        }
+    }
+
     /// Nothing lies over another, and no text of the header is cut off.
     fn fits() -> bool {
-        VIEWS.with(|v| {
-            let v = v.borrow();
-            let Some(v) = v.as_ref() else { return false };
-            let seen: Vec<_> = v.around.iter().filter(|b| !b.isHidden()).map(|b| b.frame()).collect();
+        {
+            let around = AROUND.with(|a| a.borrow().clone());
+            let seen: Vec<_> = around.iter().filter(|b| !b.isHidden()).map(|b| b.frame()).collect();
             let over = |a: &NSRect, b: &NSRect| {
                 a.origin.x < b.origin.x + b.size.width
                     && b.origin.x < a.origin.x + a.size.width
@@ -636,13 +666,13 @@ mod debug {
                     && b.origin.y < a.origin.y + a.size.height
             };
             let apart = seen.iter().enumerate().all(|(i, a)| seen[i + 1..].iter().all(|b| !over(a, b)));
-            let labels = v.around.iter().filter_map(|b| b.clone().downcast::<super::NSTextField>().ok());
+            let labels = around.iter().filter_map(|b| b.clone().downcast::<super::NSTextField>().ok());
             apart
                 && labels.into_iter().all(|l| {
                     let f = l.frame().size;
                     l.sizeThatFits(NSSize::new(f.width, f64::MAX)).height <= f.height + 1.0
                 })
-        })
+        }
     }
 
     /// FERMA_DEBUG_APPEARANCE=dark, as with `ferma`: not what the system has.
@@ -656,9 +686,8 @@ mod debug {
     /// FERMA_TEXT_SNAPSHOT: the window as it is now, with its title bar.
     pub fn snapshot() {
         let Some(path) = std::env::var_os("FERMA_TEXT_SNAPSHOT") else { return };
-        VIEWS.with(|v| {
-            let v = v.borrow();
-            let Some(v) = v.as_ref() else { return };
+        {
+            let Some(v) = views() else { return };
             v.window.displayIfNeeded();
             // SAFETY: the view above the content is the frame of the window, alive as long as it.
             let frame: Option<objc2::rc::Retained<NSView>> =
@@ -672,6 +701,6 @@ mod debug {
             if let Some(png) = png {
                 png.writeToFile_atomically(&NSString::from_str(&path.to_string_lossy()), true);
             }
-        });
+        }
     }
 }
