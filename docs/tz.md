@@ -135,6 +135,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   Install Agent Hooks… (FR-AG-3). It stays until closed (its ×, Cmd+.); Esc stays the program's. Once shown it is not
   shown again for this user (an update from a version before it shows it once too: it brings the palette). Any other message goes in
   front of it, and it comes back after. Nothing runs for it after: no timer, nothing checked at start but one flag.
+- **FR-WIN-10 (S).** The shared window for text (docs/design/whats-new.md): a program of its own, `ferma-text`. A title, a
+  header if wanted, text with simple markup that scrolls, and at the bottom, if wanted, up to three buttons and a link.
+  Whoever opens it gives what it shows as lines in stdin, and may replace it while it is open; the window tells the button
+  pressed and that it was closed. It uses no network and reads no files; stdin closed, it exits. It takes neither memory nor
+  frames of the window of Ferma.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from
@@ -508,6 +513,12 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   behind Settings comes in front. An offer asked for stays until it is answered; Ferma's own checks take it down only
   when the release was taken back. `updates.check = false` does not stop it: that is about the checks Ferma makes by
   itself. Asked while a check runs, it tells that one's outcome; asked during an install, it shows the install again.
+- **FR-UPD-3 (S).** What's New in the offer to update (docs/design/whats-new.md): a window for text (FR-WIN-10) with the changes
+  of every version after the installed one up to the one offered, from the CHANGELOG of the new version, in Russian on a Mac
+  in Russian, without the numbers of requirements. It opens at once with "Loading…"; Update in it does what it does in the
+  offer; a link leads to the comparison of the versions on GitHub. Not downloaded, it says why and offers Try Again. It never
+  opens by itself and downloads nothing beforehand; pressed again, the open window comes to the front; it closes when Ferma
+  quits.
 
 ## 6. Non-functional requirements
 
@@ -590,7 +601,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-SEC-2 | History files: directory 0700, files 0600, deleted together with the session; those of a pinned tab with the tab or by Cmd+K (FR-HIS-9), never in Time Machine |
 | NFR-SEC-3 | OSC 52: reading the clipboard is forbidden; writing is allowed, no more than 1 MB (in the first version about 48 KB), and is told every time: a copy within 2 s of the user's key, click or paste in that tab (not the wheel) with a word in the session line for 1.5 s; any other with a card that names the program and the tab and goes by itself 6 s after it is in front of a window that can be seen — a card waiting behind another, or in a hidden window, stays, with no timer meanwhile (copies in a row make one card; the program's and the tab's names lose control and direction marks). `clipboard_notice`: a card every time, or nothing |
 | NFR-SEC-4 | Terminal responses do not return output-controlled data to the PTY (the window title is not reported: CSI 21 t is not supported) |
-| NFR-SEC-5 | The only network requests of Ferma are the release check (FR-UPD-1, and FR-UPD-2 when asked for) and the download the user asked for with Update; no telemetry; `updates.check = false` leaves only the check asked for |
+| NFR-SEC-5 | The only network requests of Ferma are the release check (FR-UPD-1, and FR-UPD-2 when asked for), the CHANGELOG of the new version with the What's New button (FR-UPD-3) and the download the user asked for with Update; no telemetry; `updates.check = false` leaves only the check asked for |
 
 ### 6.7 Platform and distribution
 
