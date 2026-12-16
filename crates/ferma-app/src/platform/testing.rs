@@ -227,12 +227,21 @@ pub fn open_with_ferma(path: &std::path::Path) -> bool {
     true
 }
 
-/// Save on the save sheet of window `wid`, with the name and folder it shows (a scenario's
-/// folder: FERMA_TEST_SAVE_DIR); false when there is no save sheet.
+/// The file is in the scenario's folder (FERMA_TEST_SAVE_DIR). The save sheet is drawn by another
+/// process of the system, and once in a full run it gave the user's Documents instead.
+pub fn in_save_dir(file: &str) -> bool {
+    let real = |p: &std::path::Path| std::fs::canonicalize(p).ok();
+    let folder = std::env::var_os("FERMA_TEST_SAVE_DIR").and_then(|d| real(d.as_ref()));
+    folder.is_some() && std::path::Path::new(file).parent().and_then(real) == folder
+}
+
+/// Save on the save sheet of window `wid`, with the name it shows; false when there is no save
+/// sheet or it does not show the scenario's folder (yet).
 pub fn save_sheet(wid: usize) -> bool {
     let Some((window, _)) = app::window_point(wid, 0.0, 0.0) else { return false };
     let Some(sheet) = window.attachedSheet() else { return false };
-    if sheet.clone().downcast::<objc2_app_kit::NSSavePanel>().is_err() {
+    let Ok(panel) = sheet.clone().downcast::<objc2_app_kit::NSSavePanel>() else { return false };
+    if !panel.URL().and_then(|u| u.path()).is_some_and(|p| in_save_dir(&p.to_string())) {
         return false;
     }
     window.endSheet_returnCode(&sheet, objc2_app_kit::NSModalResponseOK);

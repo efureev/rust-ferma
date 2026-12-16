@@ -5002,9 +5002,7 @@ fn the_history_goes_into_a_file() -> Vec<Step> {
             app::later(|a| a.command("insertNewline:"));
         }),
         until("the save sheet", || app::seen().first().is_some_and(|w| w.sheet)),
-        act("Save", || {
-            assert!(ferma_app::platform::testing::save_sheet(wid()));
-        }),
+        until("Save, once it shows the scenario's folder", || ferma_app::platform::testing::save_sheet(wid())),
         until("it says so", || banner().is_some_and(|b| b.contains("History saved") && b.contains(" history.txt"))),
         check("every line, in order, the screen last", || {
             let text = std::fs::read_to_string(file()).unwrap_or_default();

@@ -4615,6 +4615,8 @@ impl App {
                 return;
             }
             let path = picked.URL().and_then(|u| u.path()).map(|p| p.to_string());
+            #[cfg(feature = "appkit-tests")]
+            let path = path.filter(|p| super::testing::in_save_dir(p));
             if let Some(path) = path {
                 later_window(wid, move |a| a.send(&Msg::SaveHistory { session, path: &path }));
             }
