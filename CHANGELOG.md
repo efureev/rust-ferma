@@ -32,6 +32,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 ### Fixed
 
 - **Mute Tab stays through an update of Ferma** (FR-AG-10, FR-SES-10): an update unmuted the tabs.
+- Ferma opened again right after Cmd+Q, while its background process was still leaving, could say “Ferma cannot start”
+  (FR-SES-7). Now it starts a new one.
 
 ## [0.1.23] — 2026-12-15
 

@@ -52,14 +52,15 @@ Measured on an Apple M5 Pro, macOS 27.2.1, 2026-12-16; the conditions and the sp
 |---|---|---|
 | Taking the state in the loop of `fermad` (a draft program, 2026-12-15) | 0.02–2.7 ms | ≤ 4 ms (NFR-PERF-14) |
 | Opening a tab with 1 GB on disk, 18 million rows (the same) | 1.1 ms from the SSD | — |
-| Opening a tab asleep with 20,000 rows, a command of its own | median 1.6–1.7 ms, worst 2.2 | ≤ 30 ms (NFR-PERF-13) |
-| Cmd+Q, 20 changed tabs | 187–193 ms, worst 205 | ≤ 500 ms (NFR-PERF-16) |
-| First frame of the window: 0 pinned / 20 | 127.1 / 129.7 ms | at most 5 ms later (NFR-PERF-12) |
-| 1 GB of output: an ordinary tab / a pinned one | 250 / 251 MB/s, base64 282 / 278 | within 5% (NFR-PERF-15) |
+| Opening a tab asleep with 20,000 rows, a command of its own | median 1.7–1.9 ms, worst 2.4 | ≤ 30 ms (NFR-PERF-13) |
+| Cmd+Q, 20 changed tabs | 188–191 ms, worst 195 | ≤ 500 ms (NFR-PERF-16) |
+| First frame of the window: 0 pinned / 20 | 166.0 / 167.1 ms | at most 5 ms later (NFR-PERF-12) |
+| 1 GB of output: an ordinary tab / a pinned one | 246 / 246 MB/s, base64 277 / 276 | within 5% (NFR-PERF-15) |
 | A tab asleep in the memory of `fermad` | 0.81 KiB | ≤ 2 KiB (NFR-MEM-10) |
 
 Quitting takes longer than it could: the segments of every tab are forced to disk before its state (3–4 ms a tab), so that a
-power cut leaves no hole in the history.
+power cut leaves no hole in the history. Beside programs that write to the disk all the time (one flush takes 60–200 ms
+instead of 4) it is seconds: 3–9 s for 20 tabs.
 
 ## Limits
 
