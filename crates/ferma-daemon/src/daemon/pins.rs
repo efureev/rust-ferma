@@ -1928,8 +1928,9 @@ impl Daemon {
             };
             let Some(s) = self.sessions.iter_mut().flatten().find(|s| s.id == id) else { continue };
             (s.muted, s.asleep) = (muted, asleep);
-            // Whether the prompt is an empty one is not known any more: it is kept.
-            s.typed = true;
+            // Whether the prompt is an empty one is not known any more: it is kept. Nor what was
+            // typed ahead for the next one (FR-AG-11).
+            (s.typed, s.ahead) = (true, true);
             if let Some((mut p, at, state, erased)) = pin {
                 if !state.is_empty() {
                     let life = s.history.ticket(0);

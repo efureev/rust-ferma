@@ -3477,6 +3477,84 @@ fn what_was_typed_ahead_is_not_the_start_of_the_command() {
 }
 
 #[test]
+fn what_was_typed_before_a_command_began_is_not_the_start_of_the_next() {
+    // Between Enter and the start of the command: a shell with hooks of its own, or a busy Mac,
+    // takes a moment. The text was taken for that of the line that had just gone, forgotten at the
+    // next prompt, and there the command came behind it: `git push claude --resume …`.
+    for (first, shown, then) in [
+        ("\x15true\r", "", "git push "),
+        // In one piece with the Enter.
+        ("\x15true\rgit push ", "", ""),
+        // Behind a line that was typed ahead and has its prompt now.
+        ("\x15sleep 1\rtrue\r", "\n$ true", "git push "),
+    ] {
+        let mut h = Home::cut_short("");
+        h.zshrc("preexec() { sleep 0.7 }");
+        h.start();
+        let mut w = Window::open(&h);
+        w.shows(&format!("$ claude --resume {TALK}"));
+        w.type_in(first);
+        if !shown.is_empty() {
+            w.until("the line before it", |w| w.text().trim_end().ends_with(shown));
+        }
+        if !then.is_empty() {
+            std::thread::sleep(Duration::from_millis(150));
+            w.type_in(then);
+        }
+        w.until("the prompt with it", |w| w.text().trim_end().ends_with("\n$ git push"));
+        w.catch_up();
+        w.go_on();
+        w.ends_with(&format!("\n$ claude --resume {TALK}"));
+    }
+}
+
+#[test]
+fn what_was_typed_ahead_is_remembered_across_an_update() {
+    // FR-SES-10: the fermad that took the tab over knew nothing of it.
+    let mut h = Home::cut_short("");
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows(&format!("$ claude --resume {TALK}"));
+    w.type_in("\x15sleep 3\r");
+    let mut c = h.conn(ClientKind::Ctl);
+    wait_for("the command to run", || list(&mut c)[0].title.ends_with("sleep"));
+    w.type_in("git push ");
+    w.catch_up();
+    let window = w.id;
+    drop((w, c));
+    ferma_client::upgrade(&h.socket(), Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut w = Window::blank(&h);
+    w.attach(window);
+    w.until("the prompt with it", |w| w.text().trim_end().ends_with("\n$ git push"));
+    w.catch_up();
+    w.go_on();
+    w.ends_with(&format!("\n$ claude --resume {TALK}"));
+}
+
+#[test]
+fn a_line_known_to_be_empty_gets_the_command_at_once() {
+    // Not behind an empty prompt more, which Ctrl+C would leave: the keys went to a program that
+    // reads them, or the user dropped the line.
+    for (keys, end) in [("\x15read -sk1\r", "x"), ("\x15git push", "\x03")] {
+        let mut h = Home::cut_short("");
+        h.start();
+        let mut w = Window::open(&h);
+        w.shows(&format!("$ claude --resume {TALK}"));
+        w.type_in(keys);
+        let mut c = h.conn(ClientKind::Ctl);
+        wait_for("it on the screen", || list(&mut c)[0].pid > 0);
+        w.catch_up();
+        w.type_in(end);
+        w.until("an empty prompt", |w| w.text().trim_end().ends_with("\n$"));
+        w.catch_up();
+        let before = w.text().matches("\n$").count();
+        w.go_on();
+        w.ends_with(&format!("\n$ claude --resume {TALK}"));
+        assert_eq!(w.text().matches("\n$").count(), before, "{}", w.text());
+    }
+}
+
+#[test]
 fn a_prompt_drawn_before_the_shell_is_ready_is_no_program() {
     // Review, round 4: powerlevel10k draws its prompt at once and reads keys one by one while the
     // rest of .zshrc runs. Continue Conversation refused, and the command came all the same.

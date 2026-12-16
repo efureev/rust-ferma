@@ -126,7 +126,8 @@ Ferma has quit: the next `fermad` numbers them anew.
 - **Continue Conversation** in the menu of a tab and in the palette, while the tab remembers a conversation and no agent runs in
   it. In a tab with a shell it types the command, when the shell waits for input; what was typed there before goes with Ctrl+C,
   and the command comes after the shell has answered that (within 150 ms): fish and bash joined it to the old line otherwise.
-  In one with a command of its own it runs it. It works in a tab that is not pinned too: the agent crashed and the conversation
+  What was typed counts as being on the line until it is known that it is not: a program read it, or Ctrl+C dropped it. A
+  mistake that way is an empty prompt too many. In one with a command of its own it runs it. It works in a tab that is not pinned too: the agent crashed and the conversation
   is whole.
 - `fermactl list --json`: the field `conversation`. The plain `list` does not change.
 

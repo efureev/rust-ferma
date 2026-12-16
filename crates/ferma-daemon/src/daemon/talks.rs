@@ -133,8 +133,14 @@ impl Daemon {
     pub(super) fn heard(&mut self, slot: usize, bytes: &[u8], paste: bool) {
         let Some(s) = self.sessions[slot].as_mut() else { return };
         let enter = !paste && bytes.contains(&b'\r');
-        s.touched = !enter;
-        s.ahead = !enter && (!s.prompted || s.line.running.is_some() && (s.ahead || !s.pty.takes_keys()));
+        // What came after the last Enter is on a line.
+        s.touched = !enter || bytes.last() != Some(&b'\r');
+        // On which one is not known: a shell takes a moment to start what Enter gave it, and the
+        // next prompt has what was typed meanwhile. Taken for one to come, unless a program in
+        // front has the keys or Ctrl+C has dropped the line: at worst the command comes behind an
+        // empty prompt, and not behind somebody's text.
+        let read = s.line.running.is_some() && s.pty.takes_keys() && !s.ahead;
+        s.ahead = s.touched && !read && bytes.last() != Some(&0x03);
         let Some(t) = s.talk.as_mut().filter(|_| s.offer != Offer::None) else { return };
         let empty = !paste && bytes.iter().all(|&b| b == b'\r');
         match s.offer {

@@ -141,8 +141,7 @@ pub struct Session {
     pub prompted: bool,
     /// Any key since the last line went to the program: its line may not be empty.
     pub touched: bool,
-    /// Typed before the first prompt, or while a command ran that does not read keys: a prompt to
-    /// come will have it.
+    /// The same, and no program in front read it: a prompt to come may have it.
     pub ahead: bool,
     /// An Enter that was no command while the conversation is due (FR-AG-11).
     pub entered: Option<Instant>,

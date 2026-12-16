@@ -9,6 +9,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- Continue Conversation no longer puts its command behind text that was typed ahead (FR-AG-11): typed right after Enter, before
+  the shell had started the command, it ended as `git push claude --resume …`. Nothing ran by itself, the line waited for Enter.
+  The same for text typed ahead while Ferma was updated.
+
 ## [0.1.26] — 2026-12-17
 
 ### Fixed
