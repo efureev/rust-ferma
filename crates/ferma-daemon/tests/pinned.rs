@@ -54,6 +54,8 @@ impl Home {
             .unwrap();
         self.child = Some(child);
         wait_for("fermad", || Conn::connect(&self.socket()).is_ok());
+        // It listens before it has read the pinned tabs: started is when it answers.
+        list(&mut self.conn(ClientKind::Ctl));
     }
 
     fn conn(&self, kind: ClientKind) -> Conn {
@@ -90,7 +92,9 @@ impl Home {
         let mut out = Vec::new();
         for hash in std::fs::read_dir(root).into_iter().flatten().flatten() {
             for e in std::fs::read_dir(hash.path()).into_iter().flatten().flatten() {
-                if e.path().is_dir() {
+                // One being emptied has another name for a moment.
+                let name = e.file_name().to_string_lossy().into_owned();
+                if e.path().is_dir() && !name.starts_with("wiped-") {
                     out.push(e.path());
                 }
             }
@@ -102,6 +106,10 @@ impl Home {
     fn list_exists(&self) -> bool {
         let root = self.dir.join("Library/Application Support/Ferma/pinned");
         std::fs::read_dir(root).into_iter().flatten().flatten().any(|h| h.path().join("tabs.state").exists())
+    }
+
+    fn root_of(&self, folder: &Path) -> PathBuf {
+        folder.parent().unwrap().to_path_buf()
     }
 
     fn list_file(&self) -> PathBuf {
@@ -664,7 +672,7 @@ fn clear_history_goes_to_the_disk_at_once() {
     w.send(&Msg::ClearHistory { session: id });
     w.until("was empty", |w| !w.text().contains("all done"));
     wait_for("the files to go", || !folder.join("seg000000.fz").exists());
-    std::thread::sleep(Duration::from_millis(200));
+    wait_for("the empty tab on disk", || folder.join("screen.state").exists());
     h.kill9();
     drop(w);
     h.start();
@@ -1139,7 +1147,10 @@ fn near_its_limit_a_pinned_tab_says_so_once() {
     w.shows("all done");
     w.type_in(noise);
     w.until("printed it twice", |w| w.m.offset == 0 && !w.text().is_empty());
-    std::thread::sleep(Duration::from_millis(500));
+    // However slow the disk is: the oldest go as the newest come there.
+    let mut c = h.conn(ClientKind::Ctl);
+    wait_for("the blocks on disk", || counter(&mut c, &format!("session.{id}.warm_bytes")) < 300_000);
+    drop(c);
     w.type_in("echo e$((1+1))nd\r");
     w.shows("e2nd");
     let told = |w: &Window| w.notices.iter().filter(|n| n.0 == id && n.1 == Notice::HistoryNearLimit).count();
@@ -1150,7 +1161,10 @@ fn near_its_limit_a_pinned_tab_says_so_once() {
     w.quit();
     drop(w);
     h.shut_down();
-    assert!(bytes_in(&h.folders()[0]) < 3 << 20, "{}", bytes_in(&h.folders()[0]));
+    // The limit is of the history; blocks a slow disk had not taken are in the state.
+    let files = stamps(&h.folders()[0]);
+    let history: u64 = files.iter().filter(|f| f.0.starts_with("seg")).map(|f| f.2).sum();
+    assert!(history <= 2 << 20, "{files:?}");
     // Not again after a start.
     h.start();
     let mut w = Window::open(&h);
@@ -1371,10 +1385,14 @@ fn text_that_looks_like_the_hint_is_not_taken_away() {
 
 /// The wakeups of fermad so far.
 fn wakeups(c: &mut Conn) -> u64 {
+    counter(c, "daemon.wakeups")
+}
+
+fn counter(c: &mut Conn, name: &str) -> u64 {
     c.send(&Msg::Stats).unwrap();
     loop {
         if let Msg::Counters(l) = c.recv().unwrap() {
-            return l.counters().map(|x| x.unwrap()).find(|x| x.0 == "daemon.wakeups").unwrap().1;
+            return l.counters().map(|x| x.unwrap()).find(|x| x.0 == name).unwrap_or_else(|| panic!("no {name}")).1;
         }
     }
 }
@@ -1474,7 +1492,14 @@ fn a_window_finds_its_pinned_tabs_again_after_fermad_was_killed() {
     b.pin(b.active, true).unwrap();
     b.type_in("echo in the second window\r");
     b.shows("\nin the second window");
-    std::thread::sleep(Duration::from_millis(1500));
+    // The tab and the list that names it, however slow the disk is.
+    let holds = |bytes: &[u8], what: &str| bytes.windows(what.len()).any(|w| w == what.as_bytes());
+    wait_for("both on disk", || {
+        let Some(folder) = h.folders().into_iter().next() else { return false };
+        let state = ferma_history::read_state(&folder).unwrap_or_default();
+        let list = std::fs::read(h.root_of(&folder).join("tabs.state")).unwrap_or_default();
+        holds(&state, "in the second window") && holds(&list, folder.file_name().unwrap().to_str().unwrap())
+    });
     let (first, second) = (a.id, b.id);
     assert_ne!(first, second);
     h.kill9();
@@ -1541,7 +1566,8 @@ fn turning_the_disk_off_stops_the_saving_and_loses_nothing() {
     w.tab();
     std::thread::sleep(Duration::from_millis(300));
     w.show(id);
-    assert!(w.shows("still here").contains("Enter"));
+    w.until("had a shell", |w| w.tabs[0].pid > 0);
+    w.shows("still here");
     w.quit();
     drop(w);
     h.shut_down();
@@ -1560,12 +1586,13 @@ fn after_exit_the_next_shell_starts_where_the_last_one_was() {
     let id = w.active;
     w.pin(id, true).unwrap();
     w.type_in("cd /private/var/tmp\r");
-    w.until("told the folder", |w| w.tabs[0].cwd == "/private/var/tmp");
+    // fermad looks where the process is when somebody asks (a shell without marks).
+    let mut c = h.conn(ClientKind::Ctl);
+    wait_for("it to be there", || list(&mut c)[0].cwd == "/private/var/tmp");
+    drop(c);
     w.type_in("exit\r");
     w.shows("Enter");
     w.tab();
-    wait_for("it to sleep on disk", || list(&mut h.conn(ClientKind::Ctl)).iter().any(|t| t.id == id && t.asleep));
-    std::thread::sleep(Duration::from_millis(300));
     w.show(id);
     w.until("had a shell", |w| w.tabs[0].pid > 0);
     w.prompt();
@@ -1866,8 +1893,9 @@ fn a_screen_redrawn_with_its_history_erased_is_not_saved_every_time() {
         state.map(|s| s.windows(6).any(|w| w == b"SECRET"))
     };
     wait_for("a saved state", || holds(&h) == Some(true));
-    wait_for("the erased to go", || holds(&h) != Some(true));
     let file = h.folders()[0].join("screen.state");
+    wait_for("the erased to go", || holds(&h) != Some(true));
+    wait_for("the next state", || file.exists());
     let (mut seen, mut last) = (0, None);
     let end = Instant::now() + Duration::from_secs(3);
     while Instant::now() < end {
@@ -2036,4 +2064,48 @@ fn the_erased_does_not_stay_on_disk_when_saving_is_turned_off() {
         }
         wait_for("the erased to leave the disk", || !holds(&h));
     }
+}
+
+#[test]
+fn a_tab_left_after_exit_wakes_when_it_is_shown_again_however_slow_the_disk_is() {
+    // FR-SES-12: what Enter did here depended on whether the state was on disk by then.
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let own = new_session(&mut c, &["sh", "-c", "echo serving; sleep 100"]);
+    pin(&mut c, own, true).unwrap();
+    let mut w = Window::open(&h);
+    let shell = w.tab();
+    w.pin(shell, true).unwrap();
+    wait_for("two saved states", || {
+        h.folders().len() == 2 && h.folders().iter().all(|f| f.join("screen.state").exists())
+    });
+    // The disk takes nothing more: both stay in memory.
+    let mode = |n: u32| {
+        h.folders().iter().for_each(|f| std::fs::set_permissions(f, std::fs::Permissions::from_mode(n)).unwrap());
+    };
+    mode(0o500);
+    w.type_in("echo the last words; exit\r");
+    // While it is in front nothing starts by itself.
+    w.shows("Enter");
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(w.tabs.iter().any(|t| t.id == shell && t.pid == 0));
+    w.show(own);
+    w.show(shell);
+    w.until("had a shell", |w| w.tabs.iter().any(|t| t.id == shell && t.pid > 0));
+    w.prompt();
+    let text = w.text();
+    assert!(text.contains("\nthe last words\n") && !text.contains("Enter"), "{text}");
+    // One with a command of its own still waits for Enter, and says so once.
+    c.send(&Msg::Kill { session: own }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Done) {}
+    w.show(own);
+    let text = w.shows("Enter");
+    assert!(text.contains("serving") && text.matches("Enter").count() == 1, "{text}");
+    assert!(w.tabs.iter().any(|t| t.id == own && t.pid == 0));
+    mode(0o700);
+    w.send(&Msg::RetryDisk);
+    w.quit();
+    drop((w, c));
+    h.shut_down();
 }
