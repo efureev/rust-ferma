@@ -9,7 +9,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
-## [0.1.26] — 2026-12-16
+## [0.1.26] — 2026-12-17
 
 ### Fixed
 
