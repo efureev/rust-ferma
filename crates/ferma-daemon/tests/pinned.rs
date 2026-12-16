@@ -1747,6 +1747,7 @@ fn two_windows_closed_at_once_both_hear_the_end() {
 #[test]
 fn a_window_that_left_while_its_tabs_were_saved_gets_no_answer_in_another_one() {
     let h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
     let mut a = Window::open(&h);
     a.prompt();
     a.pin(a.active, true).unwrap();
@@ -1754,7 +1755,8 @@ fn a_window_that_left_while_its_tabs_were_saved_gets_no_answer_in_another_one() 
     a.shows("all done");
     a.send(&Msg::End { all: true, how: EndHow::Force });
     drop(a);
-    // Takes the number the first one had.
+    // Takes the number the first one had, once fermad knows that it has left.
+    wait_for("the first one to leave", || counter(&mut c, "daemon.clients") == 1);
     let mut b = Window::open(&h);
     b.shows("all done");
     let end = Instant::now() + Duration::from_millis(500);
@@ -2612,6 +2614,10 @@ fn a_conversation_that_is_not_there_any_more_is_forgotten() {
     w.quit();
     drop((w, c));
     h.shut_down();
+    // The shell tells how its commands end (OSC 133). Written before it starts: a busy zsh read the
+    // file while it was being written, and found it empty.
+    let marks = "precmd() { print -n \"\\e]133;D;$?\\a\\e]133;A\\a\" }; preexec() { print -n '\\e]133;C\\a' }\n";
+    std::fs::write(h.dir.join(".zshrc"), format!("{NO_HISTORY}PS1='$ '; PATH=$HOME/bin:$PATH\n{marks}")).unwrap();
     h.start();
     let mut w = Window::open(&h);
     let of = |w: &Window, talk: &str| w.tabs.iter().find(|t| t.conversation == talk).unwrap().id;
@@ -2624,9 +2630,6 @@ fn a_conversation_that_is_not_there_any_more_is_forgotten() {
     std::fs::remove_file(h.dir.join("gone")).unwrap();
     w.type_in("\r");
     w.shows("agent: go.");
-    // Typed into a shell that tells how its commands end (OSC 133).
-    let marks = "precmd() { print -n \"\\e]133;D;$?\\a\\e]133;A\\a\" }; preexec() { print -n '\\e]133;C\\a' }\n";
-    std::fs::write(h.dir.join(".zshrc"), format!("{NO_HISTORY}PS1='$ '; PATH=$HOME/bin:$PATH\n{marks}")).unwrap();
     std::fs::write(h.dir.join("gone"), "").unwrap();
     w.show(shell);
     w.shows(&format!("$ claude --resume {OTHER}"));
