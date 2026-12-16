@@ -141,6 +141,8 @@ pub struct Session {
     pub prompted: bool,
     /// Any key since the last line went to the program: its line may not be empty.
     pub touched: bool,
+    /// `Offer::Again`: the shell has answered Ctrl+C by then, whatever it printed.
+    pub again_by: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -329,6 +331,7 @@ impl Session {
             marks: false,
             prompted: false,
             touched: false,
+            again_by: None,
         }
     }
 
@@ -344,12 +347,18 @@ impl Session {
         crate::talk::arguments(argv, &self.talk.as_ref().filter(|t| !t.lives())?.id)
     }
 
+    /// No command runs, as far as the marks of the shell tell. One that took the place of the shell
+    /// with a shell (`exec zsh`) never ends: its editor of a line says it then.
+    pub fn between_commands(&self) -> bool {
+        self.line.running.is_none() || self.term.modes().contains(ferma_core::Modes::BRACKETED_PASTE)
+    }
+
     /// It can go on now: the agent does not run, and the tab can take the command. `fg`: the
     /// program in the foreground.
     fn resumable(&self, fg: &str) -> bool {
         let ended = self.exit_code.is_some();
         match &self.talk {
-            Some(t) if self.default_shell => (ended || fg.is_empty() && self.line.running.is_none()) && !t.lives(),
+            Some(t) if self.default_shell => (ended || fg.is_empty() && self.between_commands()) && !t.lives(),
             Some(_) => ended && self.continues().is_some(),
             None => false,
         }

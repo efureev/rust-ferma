@@ -488,7 +488,11 @@ impl Session {
             shown: pin.shown,
             lines: self.lines(),
             bytes: self.history.cold_bytes(),
-            talk: self.talk.clone().map(|t| Talk { trying: false, ..t }),
+            // On disk only an agent that outlives the tab.
+            talk: self.talk.clone().map(|mut t| {
+                t.ends_with(self.pty.pid());
+                Talk { trying: false, ..t }
+            }),
         }
     }
 
@@ -840,6 +844,8 @@ impl Daemon {
         if saved.saved < meta.saved {
             (saved.saved, saved.cwd) = (meta.saved, meta.cwd.clone());
         }
+        // The conversation is told by the list at once, unless it was not written any more.
+        let talk = if saved.saved > meta.saved { saved.talk.take() } else { meta.talk.clone() };
         let mut s = Session {
             name: meta.name,
             title: meta.title,
@@ -849,7 +855,7 @@ impl Daemon {
             argv: meta.argv,
             default_shell: meta.default_shell,
             muted: meta.muted,
-            talk: meta.talk,
+            talk,
             status: Status::Exited,
             source: Source::Explicit,
             exit_code: Some(0),
@@ -1076,6 +1082,8 @@ impl Daemon {
             let _ = self.poll.registry().deregister(&mut SourceFd(&fd));
         }
         s.keep_folder();
+        let program = s.pty.pid();
+        s.talk.iter_mut().for_each(|t| t.ends_with(program));
         let code = s.exit_code;
         let waiters = std::mem::take(&mut s.paste_waiters);
         let session = s.id;

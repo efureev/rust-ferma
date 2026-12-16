@@ -495,6 +495,7 @@ impl Daemon {
             self.after_output(Instant::now());
             test_hold();
             self.maintenance(Instant::now());
+            self.offers_again(Instant::now());
             self.save_due(Instant::now());
             self.unload();
             self.limits();
@@ -582,6 +583,12 @@ impl Daemon {
         // FR-HIS-9: a pinned tab to save.
         if let Some(t) = self.next_save() {
             at(t);
+        }
+        // FR-AG-11: a shell that was sent Ctrl+C a moment ago.
+        for s in self.sessions.iter().flatten() {
+            if let Some(t) = s.again_by {
+                at(t);
+            }
         }
         if let Some(d) = self.stopping {
             at(d);

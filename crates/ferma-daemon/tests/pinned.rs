@@ -3047,3 +3047,134 @@ fn a_tab_asleep_goes_on_from_its_menu_in_any_shell() {
     w.show(sh);
     w.until("on the line", |w| w.text().replace('\n', "").trim_end().ends_with(&format!("$ claude --resume {TALK}")));
 }
+
+/// What the hook of a real agent says: its process too.
+fn talk_of(c: &mut Conn, session: u32, id: &str, pid: i32) {
+    let started = ferma_pty::process_started(pid).unwrap();
+    c.send(&Msg::Conversation { session, agent: "claude", id, pid, started }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Done) {}
+}
+
+#[test]
+fn an_agent_that_takes_its_time_to_end_is_no_living_one() {
+    // Second round of the review: while it still ended, the tab was told to begin anew, and Enter
+    // sent the first prompt a second time.
+    let mut h = Home::with_agent();
+    // Two hang-ups come, from fermad and from the terminal that closes: the second one is not to
+    // end its `sleep`.
+    let slow = "#!/bin/sh\ntrap \"trap '' HUP TERM; sleep 1.5; exit 0\" HUP TERM\necho \"agent: $*.\"\nwhile :; do sleep 0.1; done\n";
+    std::fs::write(h.agent(), slow).unwrap();
+    h.args = vec!["--idle-after".into(), "0.1".into(), "--kill-grace".into(), "3".into()];
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.prompt();
+    let shell = w.active;
+    w.pin(shell, true).unwrap();
+    let mut c = h.conn(ClientKind::Ctl);
+    let agent = h.agent().display().to_string();
+    let own = new_session(&mut c, &[&agent, "go"]);
+    pin(&mut c, own, true).unwrap();
+    let pid_of = |c: &mut Conn, id: u32| list(c).into_iter().find(|t| t.id == id).unwrap().pid;
+    w.show(own);
+    w.shows("agent: go.");
+    let pid = pid_of(&mut c, own);
+    talk_of(&mut c, own, TALK, pid);
+    c.send(&Msg::Kill { session: own }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Done) {}
+    w.shows("to continue:");
+    assert!(alive(pid) && list(&mut c).iter().any(|t| t.id == own && t.resumable));
+    w.type_in("\r");
+    w.until("went on", |w| w.text().replace('\n', "").contains(&format!("agent: --resume {TALK}.")));
+    // Cmd+Q and Ferma again at once, with the agent of the shell as slow.
+    w.show(shell);
+    w.type_in("claude\r");
+    w.shows("agent: .");
+    let group = || list(&mut h.conn(ClientKind::Ctl)).into_iter().find(|t| t.id == shell).unwrap();
+    let inner =
+        ferma_pty::session_members(group().pid).into_iter().find(|m| m.1 == m.0 && m.0 != group().pid).unwrap().0;
+    talk_of(&mut c, shell, OTHER, inner);
+    let outer = pid_of(&mut c, own);
+    talk_of(&mut c, own, TALK, outer);
+    w.quit();
+    drop((w, c));
+    let mut w = Window::open(&h);
+    assert!(alive(inner) && alive(outer), "both still end");
+    w.show(own);
+    w.shows("to continue:");
+    w.show(shell);
+    w.ends_with(&format!("$ claude --resume {OTHER}"));
+    assert!(!w.text().contains("still runs"));
+}
+
+#[test]
+fn asked_for_at_a_silent_prompt_the_command_comes_at_once() {
+    // Second round: the shell waits already and prints nothing more. A background job of the
+    // start-up files is in the group of bash for good; `exec zsh` takes the marks away.
+    let mut h = Home::cut_short("");
+    h.zshrc("precmd_functions=()");
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("new shell");
+    w.prompt();
+    w.catch_up();
+    assert!(w.text().trim_end().ends_with("\n$"), "by itself only at a sure prompt: {}", w.text());
+    w.go_on();
+    w.ends_with(&format!("$ claude --resume {TALK}"));
+    w.quit();
+    drop(w);
+    h.shut_down();
+    std::fs::write(h.dir.join(".bash_profile"), "PS1='$ '; sleep 300 &\n").unwrap();
+    h.env.push(("SHELL".into(), "/bin/bash".into()));
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("To continue:");
+    w.prompt();
+    w.catch_up();
+    w.go_on();
+    w.ends_with(&format!("$ claude --resume {TALK}"));
+    w.type_in("\x15exec /bin/zsh -f\r");
+    w.until("another shell", |w| w.text().trim_end().ends_with('%'));
+    w.go_on();
+    w.until("on its line", |w| w.text().replace('\n', "").ends_with(&format!("% claude --resume {TALK}")));
+}
+
+#[test]
+fn a_shell_replaced_in_a_live_tab_still_takes_the_command() {
+    // `exec zsh` after a change of .zshrc: the command that took the place of the shell never ends
+    // by its marks.
+    let h = Home::with_agent();
+    let mut w = Window::open(&h);
+    w.prompt();
+    talk(&mut h.conn(ClientKind::Ctl), w.active, TALK);
+    w.type_in("exec zsh\r");
+    w.until("a new prompt", |w| w.text().matches('$').count() >= 2);
+    w.catch_up();
+    w.go_on();
+    w.ends_with(&format!("$ claude --resume {TALK}"));
+    w.type_in("x\x1b[D");
+    w.catch_up();
+    w.go_on();
+    w.ends_with(&format!("\n$ claude --resume {TALK}"));
+}
+
+#[test]
+fn the_state_of_a_tab_tells_its_conversation_when_the_list_is_older() {
+    // NFR-REL-8: fermad is killed after a tab was saved and before the list of tabs was.
+    let mut h = Home::with_agent();
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    wait_for("the list", || h.list_exists());
+    std::thread::sleep(Duration::from_millis(1500));
+    let list = std::fs::read(h.list_file()).unwrap();
+    talk(&mut h.conn(ClientKind::Ctl), w.active, TALK);
+    w.type_in("echo hi\r");
+    w.shows("\nhi");
+    w.quit();
+    drop(w);
+    h.kill9();
+    std::fs::write(h.list_file(), list).unwrap();
+    h.start();
+    Window::open(&h).ends_with(&format!("$ claude --resume {TALK}"));
+}

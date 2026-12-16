@@ -290,7 +290,10 @@ fn status(args: &[String]) -> io::Result<()> {
     }
     c.send(&Msg::SetStatus { session, status, message: &message })?;
     expect_done(&mut c)?;
-    let conversation = agent.and_then(|a| conversation(a, hook.as_ref(), status));
+    // A tmux that Ferma 0.1.24 started has no `FERMA_RUN` to tell the tab by: only an agent under
+    // fermad is known to be of this tab.
+    let ours = std::env::var_os("FERMA_RUN").is_some() || above.iter().any(|p| p.path.ends_with("fermad"));
+    let conversation = agent.filter(|_| ours || named).and_then(|a| conversation(a, hook.as_ref(), status));
     if let Some(mut text) = hook.and_then(|h| h.answer).filter(|t| !t.trim().is_empty()) {
         // fermad keeps 256 KiB of it (its start): no more goes.
         let mut end = text.len().min(256 * 1024);
@@ -387,13 +390,18 @@ fn caller(above: &[Program]) -> (Caller, Option<&Program>) {
     let shell = |p: &&Program| matches!(name(p).as_str(), "sh" | "bash" | "zsh" | "dash" | "fish");
     // Its own installer names the file by the version, in …/claude/versions/; npm runs a script.
     let script = |a: &String| Path::new(a).ends_with("claude") || a.contains("/claude-code/");
-    let agent = |p: &&Program| {
-        name(p) == "claude"
-            || p.path.parent().is_some_and(|d| d.ends_with("claude/versions"))
-            || matches!(name(p).as_str(), "node" | "bun") && p.args.get(1).is_some_and(script)
+    // One that gave itself a title has no arguments left.
+    let in_node = |p: &Program| {
+        let titled = p.args.first().is_some_and(|a| a == "claude");
+        matches!(name(p).as_str(), "node" | "bun") && (titled || p.args.get(1).is_some_and(script))
     };
-    let mut rest = above.iter().take_while(|p| name(p) != "fermad").skip_while(shell);
+    let agent = |p: &&Program| {
+        name(p) == "claude" || p.path.parent().is_some_and(|d| d.ends_with("claude/versions")) || in_node(p)
+    };
+    let mut rest = above.iter().take_while(|p| name(p) != "fermad").skip_while(shell).peekable();
     let Some(first) = rest.next().filter(agent) else { return (Caller::Other, None) };
+    // The script of the npm package that starts the program of the same package: one agent.
+    rest.next_if(|p| in_node(p));
     let nested = rest.any(|p| agent(&p));
     (if nested { Caller::Nested } else { Caller::Agent }, Some(first))
 }
@@ -673,6 +681,14 @@ mod tests {
         let cli = "/usr/bin/node /x/node_modules/@anthropic-ai/claude-code/cli.js";
         assert_eq!(chain(&[cli, "/bin/zsh", cli]), Caller::Nested);
         assert_eq!(chain(&["/bin/sh", "/usr/bin/node /opt/homebrew/bin/gemini"]), Caller::Other);
+        // The npm package that runs its own program: one agent. With a title: no arguments left.
+        let wrapper = "/usr/bin/node /x/@anthropic-ai/claude-code/cli-wrapper.cjs";
+        let program = "/x/@anthropic-ai/claude-code-darwin-arm64/claude";
+        assert_eq!(chain(&["/bin/sh", program, wrapper, "/bin/zsh"]), Caller::Agent);
+        assert_eq!(chain(&[program, wrapper, "/bin/zsh", program, wrapper, "/bin/zsh"]), Caller::Nested);
+        assert_eq!(chain(&[program, program, "/bin/zsh"]), Caller::Nested);
+        let titled = Program { pid: 7, path: "/usr/bin/node".into(), args: vec!["claude".into(), String::new()] };
+        assert_eq!(caller(&[titled]).0, Caller::Agent);
     }
 
     #[test]

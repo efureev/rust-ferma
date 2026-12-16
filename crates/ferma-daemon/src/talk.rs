@@ -28,6 +28,14 @@ impl Talk {
     pub fn lives(&self) -> bool {
         self.started != 0 && ferma_pty::process_started(self.pid) == Some(self.started)
     }
+
+    /// The program `pid` of the tab ends, and its agent with it: it may take a while to die, and
+    /// nobody waits for that. One in tmux or screen is in another terminal session and lives on.
+    pub fn ends_with(&mut self, pid: i32) {
+        if pid > 0 && ferma_pty::session_of(self.pid) == Some(pid) {
+            (self.pid, self.started) = (0, 0);
+        }
+    }
 }
 
 /// What a shell was given of the conversation of its tab.
@@ -39,6 +47,8 @@ pub enum Offer {
     Due,
     /// The same, and the user has asked for it.
     Asked,
+    /// Asked for while something was on the line: Ctrl+C was sent first.
+    Again,
     /// On the line, as it was typed.
     Made,
     /// A line of text above the prompt.
@@ -50,7 +60,7 @@ pub enum Offer {
 impl Offer {
     const ALL: [Offer; 6] = [Offer::None, Offer::Due, Offer::Asked, Offer::Made, Offer::Shown, Offer::Edited];
 
-    /// In a hand-over (FR-SES-10).
+    /// In a hand-over (FR-SES-10). What lasts a moment only (`Again`) is none.
     pub fn byte(self) -> u8 {
         Offer::ALL.iter().position(|o| *o == self).map_or(0, |i| i as u8)
     }

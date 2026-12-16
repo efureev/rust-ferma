@@ -85,7 +85,8 @@ tab “idle” while the main agent still works. The foreground of the terminal 
 Nor does `claude -p` typed into a shell count: it answers once, and there is nothing to go on with.
 
 While the agent of a tab lives, its conversation is not offered. It does in tmux and screen, where it outlives Ferma, and after
-Ctrl+Z. The tab that came back says “The agent of this tab still runs outside Ferma”. Its hooks are of no tab any more once
+Ctrl+Z. The tab that came back says “The agent of this tab still runs outside Ferma”. The agent of the tab itself, still ending after
+Cmd+Q or `fermactl kill`, is no living one: it is in the terminal session of the tab (`getsid`), tmux and screen in their own. Its hooks are of no tab any more once
 Ferma has quit: the next `fermad` numbers them anew.
 
 ### 4.2 A tab with a shell
@@ -119,7 +120,8 @@ Ferma has quit: the next `fermad` numbers them anew.
 ### 4.4 The menu and `fermactl`
 
 - **Continue Conversation** in the menu of a tab and in the palette, while the tab remembers a conversation and no agent runs in
-  it. In a tab with a shell it types the command, when the shell waits for input; what was typed there before goes with Ctrl+C.
+  it. In a tab with a shell it types the command, when the shell waits for input; what was typed there before goes with Ctrl+C,
+  and the command comes after the shell has answered that (within 150 ms): fish and bash joined it to the old line otherwise.
   In one with a command of its own it runs it. It works in a tab that is not pinned too: the agent crashed and the conversation
   is whole.
 - `fermactl list --json`: the field `conversation`. The plain `list` does not change.

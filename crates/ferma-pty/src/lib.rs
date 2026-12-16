@@ -603,6 +603,12 @@ fn process_info(pid: i32) -> Option<libc::proc_bsdinfo> {
     }
 }
 
+/// The terminal session of process `pid` (the pid of its leader); None when it is gone.
+pub fn session_of(pid: i32) -> Option<i32> {
+    // SAFETY: getsid only reads kernel state of the given pid.
+    Some(unsafe { libc::getsid(pid) }).filter(|&s| pid > 0 && s > 0)
+}
+
 /// When process `pid` started, in microseconds (Unix): with the number it names one process for
 /// good. None when there is no such process.
 pub fn process_started(pid: i32) -> Option<u64> {

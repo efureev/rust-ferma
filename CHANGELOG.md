@@ -22,6 +22,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 - An agent started inside an agent (`claude -p` in one of its commands) no longer changes the status of the tab (FR-AG-11): its
   end made the tab “idle” while the main agent still worked.
+- An agent in tmux or screen that outlived a quit of Ferma no longer changes the status of another tab (FR-AG-11): after the next
+  start that tab had its number. There are no statuses from such a tmux until its server is started anew.
 
 ## [0.1.24] — 2026-12-16
 

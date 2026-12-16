@@ -1,6 +1,6 @@
 //! FR-AG-11: which tab has which conversation, and how it goes on there.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ferma_core::Modes;
 
@@ -9,10 +9,24 @@ use super::bytes::{In, Out};
 use crate::session::Session;
 use crate::talk::{AGENT, Offer, Talk, command, has_editor, is_id, is_shell, takes_a_line};
 
+/// Ctrl+C is answered within this long, also by a shell that prints nothing for it.
+const ANSWER: Duration = Duration::from_millis(150);
+
+/// How sure it has to be that the shell takes a line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sure {
+    /// Nobody has asked: it must be its prompt and nothing else.
+    ByItself,
+    /// Asked for, and the shell is starting: not a program of its start-up files.
+    Starting,
+    /// The user sees the line.
+    Seen,
+}
+
 impl Session {
     /// The shell waits for a line: nothing runs in front of it, and it reads keys with the editor
-    /// of its line. `asked`: the user sees that it does.
-    fn takes_a_line(&self, asked: bool) -> bool {
+    /// of its line.
+    fn takes_a_line(&self, sure: Sure) -> bool {
         let pid = self.pty.pid();
         if self.exit_code.is_some()
             || self.pty.foreground_group() != Some(pid)
@@ -23,16 +37,21 @@ impl Session {
         // Not a program its start-up files put in its place (`exec tmux`).
         let Some(name) = ferma_pty::process_name(pid).filter(|n| is_shell(n)) else { return false };
         // `read` of a shell takes lines, as does a shell with no editor: then only the user knows.
-        if !self.pty.takes_keys() && (has_editor(&name) || !asked) {
+        if !self.pty.takes_keys() && (has_editor(&name) || sure == Sure::ByItself) {
             return false;
         }
         if self.prompted {
             // Its marks tell it: no command has started since the last prompt.
-            return self.line.running.is_none();
+            return self.line.running.is_none() || sure == Sure::Seen && self.between_commands();
         }
-        // zsh that has not come to its first prompt runs its start-up files: what reads there is
-        // not its line.
-        (asked || !self.marks || name != "zsh") && self.alone_in_front(pid)
+        match sure {
+            // zsh that has not come to its first prompt runs its start-up files: what reads there
+            // is not its line.
+            Sure::ByItself => !(self.marks && name == "zsh") && self.alone_in_front(pid),
+            Sure::Starting => self.alone_in_front(pid),
+            // Something its start-up files left in the background may be in its group for good.
+            Sure::Seen => true,
+        }
     }
 
     /// No other program in the group of the shell: one of its start-up files runs there.
@@ -46,7 +65,17 @@ impl Session {
     /// Looked at after each output of the shell while it is due: it draws its prompt with the
     /// editor on.
     pub(super) fn make_offer(&mut self, now: Instant) {
-        if matches!(self.offer, Offer::Due | Offer::Asked) && self.takes_a_line(self.offer == Offer::Asked) {
+        let ready = match self.offer {
+            Offer::Due => self.takes_a_line(Sure::ByItself),
+            Offer::Asked => self.takes_a_line(Sure::Starting),
+            // The line before Ctrl+C is gone when the next prompt is there.
+            Offer::Again => {
+                let late = self.again_by.is_none_or(|t| now >= t);
+                (late || self.prompted || !self.marks) && self.takes_a_line(Sure::Seen)
+            }
+            _ => return,
+        };
+        if ready {
             self.type_command(now);
         }
     }
@@ -54,7 +83,7 @@ impl Session {
     fn type_command(&mut self, now: Instant) {
         let Some(t) = &self.talk else { return };
         self.writeq.extend(command(&t.id).as_bytes());
-        self.offer = Offer::Made;
+        (self.offer, self.again_by) = (Offer::Made, None);
         // What the shell draws of it is no work.
         self.last_input = now;
     }
@@ -108,7 +137,7 @@ impl Daemon {
             // Enter on the line as it was typed.
             Offer::Made if empty => (t.trying, s.offer) = (true, Offer::None),
             // An empty line is no other command.
-            Offer::Due | Offer::Asked | Offer::Shown if empty => return,
+            Offer::Due | Offer::Asked | Offer::Again | Offer::Shown if empty => return,
             _ if enter => (t.declined, s.offer) = (true, Offer::None),
             _ => s.offer = Offer::Edited,
         }
@@ -156,26 +185,48 @@ impl Daemon {
             }
             return Ok(());
         }
+        let now = Instant::now();
         match s.offer {
-            Offer::Due | Offer::Asked => s.offer = Offer::Asked,
-            Offer::Made => {}
+            // It may wait at its prompt already, and print nothing more.
+            Offer::Due | Offer::Asked => {
+                s.offer = Offer::Asked;
+                if s.takes_a_line(Sure::Seen) && (s.prompted || s.alone_in_front(s.pty.pid())) {
+                    s.type_command(now);
+                }
+            }
+            Offer::Made | Offer::Again => {}
             // Its shell has just started.
             _ if rests && s.default_shell => s.offer = Offer::Asked,
-            _ if !s.default_shell || !s.takes_a_line(true) => {
+            _ if !s.default_shell || !s.takes_a_line(Sure::Seen) => {
                 return Err("Can't continue: a program runs in this tab".into());
             }
-            _ => {
-                if s.typed || s.touched {
-                    // Ctrl+C: whatever is on the line, in any mode of its editor, goes as it does
-                    // under the user's own fingers.
-                    s.writeq.push_back(0x03);
-                }
-                s.type_command(Instant::now());
-                self.pty_write(slot);
+            _ if s.typed || s.touched => {
+                // Ctrl+C: whatever is on the line, in any mode of its editor, goes as it does under
+                // the user's own fingers. The command comes after the shell has answered: some
+                // read what follows a signal before the signal.
+                s.writeq.push_back(0x03);
+                (s.offer, s.again_by, s.prompted) = (Offer::Again, Some(now + ANSWER), false);
             }
+            _ => s.type_command(now),
         }
+        self.pty_write(slot);
         self.list_soon();
         Ok(())
+    }
+
+    /// Shells that printed nothing for Ctrl+C get their command now.
+    pub(super) fn offers_again(&mut self, now: Instant) {
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_mut().filter(|s| s.again_by.is_some_and(|t| now >= t)) else {
+                continue;
+            };
+            s.make_offer(now);
+            if s.offer == Offer::Again {
+                s.offer = Offer::None;
+            }
+            s.again_by = None;
+            self.pty_write(slot);
+        }
     }
 
     // ---- the hand-over (FR-SES-10) ----
