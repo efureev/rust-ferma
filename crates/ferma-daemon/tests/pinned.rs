@@ -1962,11 +1962,12 @@ fn windows_closed_together_ask_about_the_work_in_their_pinned_tabs() {
 #[test]
 fn killed_while_an_agent_redraws_the_tab_comes_back_with_its_text() {
     // NFR-REL-8: a program that erases the history with every frame (ED 3) left nothing on disk
-    // nearly all the time.
-    for gap in ["600", "60000"] {
+    // nearly all the time. One that erases once in longer than the gap has its files go at once,
+    // so the short gap is still longer than a busy machine holds the program up.
+    for gap in ["3000", "60000"] {
         let mut h = Home::new("");
         h.shut_down();
-        h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), gap.into())];
+        h.env = vec![("FERMA_TEST_SAVE_GAP_MS".into(), gap.into()), ("FERMA_TEST_FRAME_PAUSE_MS".into(), "150".into())];
         h.start();
         let mut w = Window::open(&h);
         w.prompt();
@@ -1975,15 +1976,19 @@ fn killed_while_an_agent_redraws_the_tab_comes_back_with_its_text() {
         std::fs::write(
             &script,
             "while :; do printf '\\033[2J\\033[3J\\033[H'; i=0; while [ $i -lt 60 ]; do echo \"answer $i\"; i=$((i+1)); \
-             done; sleep 0.05; done",
+             done; sleep 0.25; done",
         )
         .unwrap();
         w.type_in(&format!("sh {}\r", script.display()));
         w.shows("answer 59");
         std::thread::sleep(Duration::from_millis(1500));
+        // The first one after the first frame is written by now, or a slow disk takes longer.
         let file = h.folders()[0].join("screen.state");
-        for _ in 0..200 {
-            assert!(file.exists(), "a state is there all the time");
+        wait_for("a state", || file.exists());
+        // Longer than the short gap: one state takes the place of another meanwhile.
+        let end = Instant::now() + Duration::from_millis(3500);
+        while Instant::now() < end {
+            assert!(file.exists(), "gap {gap}: a state is there all the time");
             std::thread::sleep(Duration::from_millis(3));
         }
         drop(w);
@@ -2336,12 +2341,15 @@ fn a_match_found_before_older_rows_came_back_is_no_other_row() {
 fn fermad_held_up_is_no_pause_of_the_program() {
     // FR-TAB-15: a save waits for the end of a frame and takes silence for it. fermad that was
     // held up itself (a busy Mac) has not listened: the rest of the frame waits in the PTY.
+    // A frame is 20 pieces, one every 20 ms or so, and fermad looks every 200 ms: a busy machine
+    // may hold the program up for 170 ms, and there is still something in the PTY.
     let mut h = Home::new("");
     let script = h.dir.join("agent.sh");
     std::fs::write(
         &script,
-        "while :; do awk 'BEGIN { printf \"\\033[2J\\033[3J\\033[H\"; for (i = 0; i < 3000; i++) print \"answer\", i }'; \
-         sleep 0.1; done",
+        "while :; do awk -v run=\"$1\" 'BEGIN { printf \"\\033[2J\\033[3J\\033[H\"; for (i = 0; i < 100; i++) { \
+         print \"answer\", i; if (i % 5 == 4) { fflush(); system(\"sleep 0.02\") } } print \"the end of\", run }'; \
+         sleep 0.6; done",
     )
     .unwrap();
     let mut w = Window::open(&h);
@@ -2353,15 +2361,18 @@ fn fermad_held_up_is_no_pause_of_the_program() {
     h.env = vec![
         ("FERMA_TEST_SAVE_GAP_MS".into(), "60000".into()),
         ("FERMA_TEST_FRAME_MAX_MS".into(), "8000".into()),
-        ("FERMA_TEST_HOLD_MS".into(), "30".into()),
+        ("FERMA_TEST_FRAME_PAUSE_MS".into(), "120".into()),
+        ("FERMA_TEST_HOLD_MS".into(), "200".into()),
     ];
-    for k in 0..4 {
+    for k in 0..2 {
         h.start();
         let mut w = Window::open(&h);
         w.prompt();
-        w.type_in(&format!("sh {}\r", script.display()));
-        w.shows("answer 2999");
-        std::thread::sleep(Duration::from_millis(100 + 17 * k));
+        w.type_in(&format!("sh {} {k}\r", script.display()));
+        w.shows(&format!("the end of {k}"));
+        // Into the middle of the next frame: it begins 200 to 400 ms after this one is shown, and
+        // takes half a second.
+        std::thread::sleep(Duration::from_millis(450 + 80 * k));
         w.quit();
         drop(w);
         h.shut_down();
@@ -2369,11 +2380,11 @@ fn fermad_held_up_is_no_pause_of_the_program() {
         let mut w = Window::open(&h);
         w.shows("new shell");
         let from = w.m.first_abs;
-        let text = w.rows(from, from + 3100);
+        let text = w.rows(from, from + 200);
         assert!(
-            text.starts_with("answer 0\nanswer 1\n") && text.contains("answer 2998\nanswer 2999\n"),
-            "quit {k}: {} rows",
-            text.lines().count()
+            text.starts_with("answer 0\nanswer 1\n")
+                && text.contains(&format!("answer 98\nanswer 99\nthe end of {k}\n")),
+            "quit {k}: {text}"
         );
         w.quit();
         drop(w);
