@@ -2364,3 +2364,32 @@ fn fermad_held_up_is_no_pause_of_the_program() {
         h.shut_down();
     }
 }
+
+#[test]
+fn a_folder_another_computer_named_is_not_where_the_tab_wakes() {
+    // FR-TAB-14, FR-TAB-15: the tab of `ssh` says where its shell is, there. A folder of the same
+    // name here is not it, also when the connection ends right after.
+    let h = Home::new("");
+    let folder = h.dir.join("same-name");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap();
+    let mut c = h.conn(ClientKind::Ctl);
+    let mut tabs = |host: &str| -> Vec<u32> {
+        let script = format!("sleep 0.5; printf '\\033]7;file://{host}{}\\007'", folder.display());
+        (0..6)
+            .map(|_| {
+                let id = new_session(&mut c, &["sh", "-c", &script]);
+                pin(&mut c, id, true).unwrap();
+                id
+            })
+            .collect()
+    };
+    let (there, here) = (tabs("elsewhere.invalid"), tabs(""));
+    // Nobody asks meanwhile: an answer looks at the folders again.
+    std::thread::sleep(Duration::from_millis(1500));
+    for t in list(&mut c) {
+        assert_eq!(t.pid, 0);
+        assert!(there.contains(&t.id) || here.contains(&t.id));
+        assert_eq!(Path::new(&t.cwd) == folder, here.contains(&t.id), "{}", t.cwd);
+    }
+}

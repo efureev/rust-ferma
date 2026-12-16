@@ -554,11 +554,11 @@ impl Session {
 
     /// Where the program was, for the next one: the process tells it while it runs; of one that
     /// ended, the last look at it, when that folder is on a local disk (FR-TAB-14: a program
-    /// may have named it). Before the last save, which keeps it.
+    /// may have named it) and this computer named it. Before the last save, which keeps it.
     pub fn keep_folder(&mut self) {
         let dir = self.new_tab_dir();
         let last = &self.line.place.dir;
-        let trusted = last.is_absolute() && ferma_pty::local_path(last).is_some();
+        let trusted = !self.cwd_foreign && last.is_absolute() && ferma_pty::local_path(last).is_some();
         self.start_cwd = if dir == self.start_cwd && trusted { last.clone() } else { dir };
     }
 
