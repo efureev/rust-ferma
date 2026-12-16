@@ -2147,3 +2147,101 @@ fn quitting_in_the_middle_of_a_frame_keeps_a_whole_one() {
         assert!(text.contains("answer 39998\nanswer 39999\n"), "quit {k}: {text}");
     }
 }
+
+// ---- found by the fifth review ----
+
+#[test]
+fn room_on_the_disk_again_is_enough_for_the_history_to_go_on() {
+    // NFR-REL-5: the message went away with the next save, and the blocks were not written any
+    // more: what had no room in memory was lost without a word.
+    use std::os::unix::fs::PermissionsExt;
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    wait_for("a saved state", || h.folders().first().is_some_and(|f| f.join("screen.state").exists()));
+    let folder = h.folders()[0].clone();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    w.type_in(&format!("{}\r", COUNT.replace("4000", "12000")));
+    w.until("heard of it", |w| w.notices.iter().any(|n| n.1 == Notice::HistoryDiskFailed));
+    w.until("printed it", |w| w.text().contains("all done"));
+    let mut c = h.conn(ClientKind::Ctl);
+    let name = format!("session.{id}.cold_bytes");
+    assert_eq!(counter(&mut c, &name), 0);
+    // Nobody presses Try Again.
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    w.until("heard that it works", |w| w.notices.last().is_some_and(|n| n.1 == Notice::HistoryDiskRetried));
+    wait_for("the history on disk", || counter(&mut c, &name) > 0);
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("new shell");
+    let all = w.rows(0, 13_000);
+    assert!((0..12_000).all(|i| all.contains(&format!("row {i} of the output\n"))));
+}
+
+#[test]
+fn turning_the_disk_on_saves_what_a_tab_said_last_while_it_was_off() {
+    let mut h = Home::new("[history]\ndisk = false\n");
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.pin(w.active, true).unwrap();
+    w.type_in("echo the last words; exit\r");
+    w.shows("Enter");
+    std::fs::write(h.dir.join("config.toml"), "").unwrap();
+    w.send(&Msg::ReloadSettings);
+    wait_for("it on disk", || h.folders().first().is_some_and(|f| f.join("screen.state").exists()));
+    // It still says what Enter does, and nothing started.
+    assert!(w.shows("Enter").contains("the last words") && w.tabs[0].pid == 0);
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    let text = w.shows("new shell");
+    assert!(text.contains("\nthe last words\n") && !text.contains("Press Enter"), "{text}");
+}
+
+#[test]
+fn a_tab_asleep_says_so_to_fermactl_and_once_to_who_comes_back() {
+    let mut h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let own = new_session(&mut c, &["sh", "-c", "echo serving; sleep 100"]);
+    pin(&mut c, own, true).unwrap();
+    let mut w = Window::open(&h);
+    w.tab();
+    w.show(own);
+    w.shows("serving");
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    // With the disk off it stays in memory once it was shown.
+    std::fs::write(h.dir.join("config.toml"), "[history]\ndisk = false\n").unwrap();
+    h.start();
+    let mut c = h.conn(ClientKind::Ctl);
+    let own = list(&mut c)[0].id;
+    c.send(&Msg::Input { session: own, bytes: b"x" }).unwrap();
+    loop {
+        match c.recv().unwrap() {
+            Msg::Error { text } => {
+                assert!(text.contains("asleep"), "{text}");
+                break;
+            }
+            Msg::Done => panic!("typed into a tab asleep"),
+            _ => {}
+        }
+    }
+    let mut w = Window::open(&h);
+    w.shows("Enter");
+    let other = w.tab();
+    for _ in 0..3 {
+        w.show(own);
+        w.show(other);
+    }
+    w.show(own);
+    let text = w.shows("Enter");
+    assert_eq!((text.matches("── saved").count(), text.matches("Enter").count()), (1, 1), "{text}");
+}

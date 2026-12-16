@@ -820,6 +820,15 @@ impl Daemon {
         self.reply(slot, &Msg::Error { text });
     }
 
+    /// What was asked of session `id` cannot be done: there is none, or it only sleeps.
+    fn no_session(&mut self, slot: usize, id: u32) {
+        let text = match self.asleep(id) {
+            Some(_) => format!("tab {id} is asleep: it starts when it is shown (`fermactl focus {id}`)"),
+            None => format!("no session {id}"),
+        };
+        self.reply_error(slot, &text);
+    }
+
     fn slot_of(&self, id: u32) -> Option<usize> {
         self.sessions.iter().position(|s| s.as_ref().is_some_and(|s| s.id == id))
     }
@@ -890,7 +899,7 @@ impl Daemon {
                 if self.close_session(session) {
                     self.reply(slot, &Msg::Done);
                 } else {
-                    self.reply_error(slot, &format!("no session {session}"));
+                    self.no_session(slot, session);
                 }
             }
             Msg::Rename { session, name } => match self.session(session) {
@@ -907,7 +916,7 @@ impl Daemon {
                         self.list_soon();
                         self.reply(slot, &Msg::Done);
                     }
-                    None => self.reply_error(slot, &format!("no session {session}")),
+                    None => self.no_session(slot, session),
                 },
             },
             Msg::SetPinned { session, pinned } => match self.set_pinned(session, pinned) {
@@ -940,7 +949,7 @@ impl Daemon {
                         self.reply(slot, &Msg::Done);
                     }
                     Some(false) => self.reply(slot, &Msg::Done),
-                    None => self.reply_error(slot, &format!("no session {session}")),
+                    None => self.no_session(slot, session),
                 }
             }
             // FR-HIS-8: the agent's last answer, at most TURN_BYTES (its start).
@@ -956,7 +965,7 @@ impl Daemon {
                     s.last_turn = Some((clean, s.term.command_starts()));
                     self.reply(slot, &Msg::Done);
                 }
-                None => self.reply_error(slot, &format!("no session {session}")),
+                None => self.no_session(slot, session),
             },
             Msg::Focus { session } => {
                 if (self.slot_of(session).is_some() || self.asleep(session).is_some())
@@ -984,7 +993,7 @@ impl Daemon {
                     }
                     self.reply(slot, &Msg::Done);
                 } else {
-                    self.reply_error(slot, &format!("no session {session}"));
+                    self.no_session(slot, session);
                 }
             }
             Msg::Stats => {
@@ -995,7 +1004,7 @@ impl Daemon {
             Msg::Attach { session, cols, rows } => {
                 self.wake(session, Some((cols, rows)));
                 if self.slot_of(session).is_none() {
-                    self.reply_error(slot, &format!("no session {session}"));
+                    self.no_session(slot, session);
                     return;
                 }
                 self.resize_session(session, cols, rows);
@@ -1039,7 +1048,7 @@ impl Daemon {
                     c.need_full = true;
                 }
                 let Some(sl) = self.slot_of(session) else {
-                    self.reply_error(slot, &format!("no session {session}"));
+                    self.no_session(slot, session);
                     return;
                 };
                 // FR-SES-12: a pinned tab without a program: Enter starts it.
@@ -1133,7 +1142,7 @@ impl Daemon {
                     s.changed = true;
                     if s.rests() {
                         // FR-TAB-15: saved empty, and it still says what Enter does.
-                        self.clear_at_rest(sl);
+                        self.save_at_rest(sl);
                     } else {
                         // Ask the program to redraw its screen (Ctrl+L).
                         s.writeq.push_back(0x0c);

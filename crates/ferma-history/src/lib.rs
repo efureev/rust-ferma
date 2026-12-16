@@ -39,8 +39,8 @@ const POOL_CLASSES: usize = 5;
 /// report at once (its queue holds 32 blocks), so a steady stream allocates no
 /// block buffers. Spare memory is not history: the warm budgets do not count it.
 const POOL_BYTES: usize = 33 * POOL_CLASSES * PAGE;
-/// Jobs the history thread has waiting at most, and how many of them the blocks of a pinned
-/// tab leave free.
+/// Blocks and deletions the history thread has waiting at most, and the places after them that
+/// only states take: a flood in any tab would never let one in.
 const QUEUE: usize = 32;
 const RESERVE: usize = 4;
 /// What the name of a folder being deleted starts with.
@@ -189,7 +189,7 @@ impl Worker {
     /// Starts the thread. `wake` is called after each finished write so the I/O
     /// loop can collect results (a mio Waker in fermad).
     pub fn start(wake: Box<dyn Fn() + Send>) -> Worker {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(QUEUE);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Job>(QUEUE + 1 + RESERVE);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let out = Arc::clone(&shared);
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -209,6 +209,11 @@ impl Worker {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// No place for a block or a deletion: `QUEUE` wait, and one is being done.
+    fn is_full(&self) -> bool {
+        self.pending.load(std::sync::atomic::Ordering::Acquire) > QUEUE
     }
 
     fn take(&self, owner: u64) -> Vec<Written> {
@@ -236,7 +241,8 @@ impl Worker {
     /// Deletes files on the history thread, after the write it is busy with. When
     /// its queue is full the deletion waits in `removals` (never blocks the I/O thread).
     fn remove(&self, path: PathBuf) {
-        match self.tx.try_send(Job::Remove(path)) {
+        let job = Job::Remove(path);
+        match if self.is_full() { Err(TrySendError::Full(job)) } else { self.tx.try_send(job) } {
             Ok(()) => {
                 self.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             }
@@ -320,7 +326,7 @@ struct JobDone<'a>(&'a std::sync::atomic::AtomicUsize, &'a (dyn Fn() + Send));
 
 impl Drop for JobDone<'_> {
     fn drop(&mut self) {
-        if self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) >= QUEUE {
+        if self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) > QUEUE + RESERVE {
             (self.1)();
         }
     }
@@ -1002,9 +1008,10 @@ impl History {
 
     /// After a disk failure (NFR-REL-5): blocks go to disk again, the user having freed space
     /// or fixed the folder. Only when the history has a history thread at all.
-    /// A history whose disk is off by choice (FR-HIS-4) stays off.
-    pub fn retry_disk(&mut self) {
-        if self.worker.is_some() && std::mem::take(&mut self.disk_failed) {
+    /// A history whose disk is off by choice (FR-HIS-4) stays off. True when it had failed.
+    pub fn retry_disk(&mut self) -> bool {
+        let failed = self.worker.is_some() && std::mem::take(&mut self.disk_failed);
+        if failed {
             if self.kept {
                 self.set_disk(true);
             } else {
@@ -1012,6 +1019,7 @@ impl History {
                 self.next_attempt();
             }
         }
+        failed
     }
 
     /// History may go to disk (FR-HIS-4) and the disk has not failed.
@@ -1146,14 +1154,7 @@ impl History {
             index: self.kept,
             attempt: self.attempt,
         };
-        // A pinned tab gives its blocks away as fast as the thread takes them: room is left for
-        // its state, which a flood would never let in.
-        let waiting = worker.pending.load(std::sync::atomic::Ordering::Acquire);
-        let sent = if self.kept && waiting >= QUEUE - RESERVE {
-            Err(TrySendError::Full(job))
-        } else {
-            worker.tx.try_send(job)
-        };
+        let sent = if worker.is_full() { Err(TrySendError::Full(job)) } else { worker.tx.try_send(job) };
         match sent {
             Ok(()) => {
                 worker.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);

@@ -72,6 +72,8 @@ pub struct Pin {
     failed: Option<String>,
     /// The windows were told of it.
     noticed: bool,
+    /// Its program ended while nothing was saved (`history.disk = false`).
+    missed: bool,
 }
 
 struct Unsent {
@@ -104,6 +106,7 @@ impl Pin {
             last_save: None,
             failed: None,
             noticed: false,
+            missed: false,
         }
     }
 
@@ -836,6 +839,7 @@ impl Daemon {
         if self.pins.quiet || self.session(id).is_some_and(|s| !asleep(s)) {
             return;
         }
+        let here = self.slot_of(id).is_some();
         let Some(slot) = self.load(id) else { return };
         if let Some((cols, rows)) = size {
             self.resize_session(id, cols, rows);
@@ -847,6 +851,10 @@ impl Daemon {
         }
         if s.pin.as_ref().is_some_and(|p| p.hinted) {
             // Its program ended a moment ago, and the tab has not left memory yet.
+            if here && !s.default_shell {
+                // It still says what Enter does.
+                return;
+            }
             guarded(s, Session::unhint);
         }
         let when = if saved > 0 { format!("saved {} ", moment(saved)) } else { String::new() };
@@ -981,8 +989,9 @@ impl Daemon {
         }
     }
 
-    /// Cmd+K in a tab without a program: saved as it is now, then its last line comes back.
-    pub(super) fn clear_at_rest(&mut self, slot: usize) {
+    /// A tab without a program is saved as it is now, then its last line comes back: after
+    /// Cmd+K, and when `history.disk` is turned on.
+    pub(super) fn save_at_rest(&mut self, slot: usize) {
         let Some(s) = self.sessions[slot].as_ref() else { return };
         self.save_now(s.id);
         let Some(s) = self.sessions[slot].as_mut() else { return };
@@ -1045,6 +1054,7 @@ impl Daemon {
             s.hint();
         });
         if let Some(p) = s.pin.as_mut() {
+            p.missed = !p.saves;
             // What follows on the screen is only for who looks at it now.
             p.fresh = true;
             p.told = true;
@@ -1217,7 +1227,9 @@ impl Daemon {
                 Outcome::Done => {
                     p.saved = at;
                     p.failed = None;
-                    if std::mem::take(&mut p.noticed) && s.disk_notice.take().is_some() {
+                    // The disk takes it again: the blocks of the history too, without Try Again.
+                    let again = s.history.retry_disk();
+                    if (std::mem::take(&mut p.noticed) || again) && s.disk_notice.take().is_some() {
                         let retried = Event::Notice { kind: Notice::HistoryDiskRetried, detail: "" };
                         self.broadcast_event(id, retried);
                     }
@@ -1611,8 +1623,18 @@ impl Daemon {
                         s.history.keep(root.join(&p.key));
                     }
                     p.hurry(now);
+                    if std::mem::take(&mut p.missed) && s.rests() {
+                        // Its last words, without the line that says what Enter does.
+                        guarded(s, Session::unhint);
+                        if let Some(p) = s.pin.as_mut() {
+                            p.fresh = false;
+                        }
+                        self.save_at_rest(slot);
+                    }
                 }
             }
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
+            let Some(p) = s.pin.as_mut() else { continue };
             s.history.set_cold_budget(cold);
             p.warned &= s.history.fullness() >= NEAR;
         }

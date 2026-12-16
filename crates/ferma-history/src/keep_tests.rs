@@ -619,23 +619,35 @@ fn a_block_written_twice_costs_nothing_after_it() {
 #[test]
 fn a_save_has_room_in_the_queue_during_a_flood() {
     // Review, NFR-PERF-15: blocks filled the queue, and the state was made again and again.
-    let dir = temp_dir("room").join("p");
-    let (w, guard) = super::tests::held_worker();
-    let mut h = History::new(1, temp_dir("unused"), budgets(), Some(w.clone()));
-    h.keep(dir.clone());
-    let mut tab = Tab { t: Terminal::new(40, 4, config()), h, w, owner: 1 };
-    // The disk is slow: the queue is as full as the blocks make it.
-    for i in 0..300_000 {
-        tab.t.advance(format!("line {i:06}\r\n").as_bytes(), &mut tab.h);
+    // Round 5, NFR-PERF-16: those of an ordinary tab beside it as well, and Cmd+Q never ended.
+    for pinned in [true, false] {
+        let dir = temp_dir("room").join("p");
+        let (w, guard) = super::tests::held_worker();
+        let mut h = History::new(1, temp_dir("ordinary"), budgets(), Some(w.clone()));
+        if pinned {
+            h.keep(dir.clone());
+        }
+        let mut tab = Tab { t: Terminal::new(40, 4, config()), h, w, owner: 1 };
+        // The disk is slow: the queue is as full as the blocks make it.
+        for i in 0..400_000 {
+            tab.t.advance(format!("line {i:06}\r\n").as_bytes(), &mut tab.h);
+        }
+        assert!(tab.h.pending_writes() > QUEUE && tab.h.warm_only_bytes() > 0, "blocks wait for room");
+        let states = History::new(2, dir.clone(), budgets(), Some(tab.w.clone()));
+        for k in 0..RESERVE as u64 - 1 {
+            assert!(tab.w.has_room());
+            assert!(tab.w.save(states.ticket(k), &dir, b"state".to_vec()).is_ok());
+        }
+        assert!(tab.w.has_room() && tab.w.put(9, &dir.join("list"), b"list".to_vec()));
+        // As many as it says, and then it says no.
+        assert!(!tab.w.has_room());
+        drop(guard);
+        tab.idle();
+        assert!(tab.w.has_room() && tab.w.results().iter().all(|r| r.outcome == Outcome::Done));
+        expect_lines(&tab.rows(), 0..400_000);
+        drop((states, tab));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
-    assert!(tab.h.warm_only_bytes() > 0, "blocks wait for room");
-    assert!(tab.w.has_room());
-    assert!(tab.w.save(tab.h.ticket(1), &dir, b"state".to_vec()).is_ok());
-    assert!(tab.w.put(2, &dir.join("list"), b"list".to_vec()));
-    drop(guard);
-    tab.idle();
-    expect_lines(&tab.rows(), 0..300_000);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

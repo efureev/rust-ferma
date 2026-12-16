@@ -108,7 +108,7 @@ impl Worker {
 
     /// `save` and `put` would be taken now. When not, the thread wakes the loop once they are.
     pub fn has_room(&self) -> bool {
-        self.pending.load(std::sync::atomic::Ordering::Acquire) < crate::QUEUE
+        self.pending.load(std::sync::atomic::Ordering::Acquire) <= crate::QUEUE + crate::RESERVE
     }
 
     /// The state of a pinned tab into its folder: compressed and written on the history

@@ -204,8 +204,9 @@ style tables.
 `History::keep` moves the folder of the session into the one of pinned tabs; blocks already queued are written before the
 move, and until it is done reading looks for a file in the old place too. From then on:
 
-- **A full block goes to disk at once**; the warm budget is the room blocks wait in while the history thread is behind. Of the
-  32 places in its queue the blocks of pinned tabs leave 4 free: a state gets in during a flood too. The picture of the screen
+- **A full block goes to disk at once**; the warm budget is the room blocks wait in while the history thread is behind. After
+  the 32 places for blocks and deletions its queue has 4 more for states only: no tab, an ordinary one neither, holds up a save
+  or quitting. The picture of the screen
   is taken only when there is room (`Worker::has_room`); the history thread wakes the loop when there is some again.
 - **The index of a segment** (`seg000000.ix`): 32 bytes a block — first row, rows, raw length, segment, offset, length.
   Written after the block, deleted with the segment. One that does not fit its segment, or is gone, is made again from the
