@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.26] — 2026-12-16
+
 ### Исправлено
 
 - `fermactl new` сразу после `fermactl shutdown` (FR-CLI-2): новая вкладка попадала в `fermad`, который останавливается, и через
@@ -445,7 +447,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.25...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.26...HEAD
+[0.1.26]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.26
 [0.1.25]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.25
 [0.1.24]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.24
 [0.1.23]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.23

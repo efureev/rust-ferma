@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.26] — 2026-12-16
+
 ### Fixed
 
 - `fermactl new` right after `fermactl shutdown` (FR-CLI-2): the new tab went to the fermad that was stopping and ended with it
@@ -442,7 +444,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.25...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.26...HEAD
+[0.1.26]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.26
 [0.1.25]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.25
 [0.1.24]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.24
 [0.1.23]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.23
