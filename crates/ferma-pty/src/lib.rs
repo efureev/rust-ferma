@@ -603,6 +603,26 @@ fn process_info(pid: i32) -> Option<libc::proc_bsdinfo> {
     }
 }
 
+/// Process `pid` is given no input (/dev/null): what a shell without job control starts in the
+/// background, in its own group (POSIX). One that waits for the user has the terminal there.
+pub fn has_no_input(pid: i32) -> bool {
+    /// `vnode_fdinfowithpath` of <sys/proc_info.h>: `proc_fileinfo` first.
+    #[repr(C)]
+    struct FdPath {
+        file: [u64; 3],
+        vnode: libc::vnode_info_path,
+    }
+    const PROC_PIDFDVNODEPATHINFO: libc::c_int = 2;
+    // SAFETY: the struct is plain data of the layout the kernel fills; proc_pidfdinfo writes at
+    // most its size and tells how much it wrote.
+    unsafe {
+        let mut info: FdPath = std::mem::zeroed();
+        let size = std::mem::size_of::<FdPath>() as libc::c_int;
+        let n = libc::proc_pidfdinfo(pid, 0, PROC_PIDFDVNODEPATHINFO, (&mut info as *mut FdPath).cast(), size);
+        n == size && CStr::from_ptr(info.vnode.vip_path.as_ptr().cast()).to_bytes() == b"/dev/null"
+    }
+}
+
 /// The terminal session of process `pid` (the pid of its leader); None when it is gone.
 pub fn session_of(pid: i32) -> Option<i32> {
     // SAFETY: getsid only reads kernel state of the given pid.
@@ -1288,5 +1308,21 @@ mod tests {
         assert!(user_temp_dir().is_absolute());
         assert!(user_shell().is_absolute());
         assert!(self_footprint() > 0);
+    }
+
+    #[test]
+    fn a_program_in_the_background_has_no_input() {
+        // FR-AG-11: started by a shell without job control; the one in front waits on what it got.
+        use std::process::{Command, Stdio};
+        let run = |stdin: Stdio| Command::new("/bin/sleep").arg("60").stdin(stdin).spawn().unwrap();
+        for (stdin, none) in
+            [(Stdio::null(), true), (Stdio::piped(), false), (std::fs::File::open("/dev/zero").unwrap().into(), false)]
+        {
+            let mut child = run(stdin);
+            assert_eq!(super::has_no_input(child.id() as i32), none);
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        assert!(!super::has_no_input(0) && !super::has_no_input(-1));
     }
 }

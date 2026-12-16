@@ -97,8 +97,8 @@ pub fn is_shell(name: &str) -> bool {
     KNOWN.contains(&name) || ferma_pty::user_shell().file_name().is_some_and(|s| s.to_string_lossy() == name)
 }
 
-/// Whether a shell says when it takes a line (it turns the paste mode on, DECSET 2004). The bash
-/// of macOS (3.2) does not.
+/// Whether the command is typed into a shell by itself. Into the others, the bash of macOS (3.2)
+/// among them, it is typed when the user asks: a line above the prompt shows it.
 pub fn takes_a_line(shell: &Path) -> bool {
     match shell.file_name().and_then(|n| n.to_str()) {
         Some("zsh" | "fish") => true,

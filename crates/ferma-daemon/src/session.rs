@@ -141,8 +141,8 @@ pub struct Session {
     pub prompted: bool,
     /// Any key since the last line went to the program: its line may not be empty.
     pub touched: bool,
-    /// `Offer::Again`: the shell has answered Ctrl+C by then, whatever it printed.
-    pub again_by: Option<Instant>,
+    /// The shell is looked at once more then, for the conversation it is due (FR-AG-11).
+    pub look_again: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -331,7 +331,7 @@ impl Session {
             marks: false,
             prompted: false,
             touched: false,
-            again_by: None,
+            look_again: None,
         }
     }
 

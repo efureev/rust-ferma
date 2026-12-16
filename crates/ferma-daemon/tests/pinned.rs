@@ -2810,6 +2810,24 @@ impl Home {
     }
 }
 
+impl Home {
+    /// A bash that is not the one of macOS is given the command by itself. The same program here:
+    /// a copy of it would not run.
+    fn another_bash(&mut self) {
+        let path = self.dir.join("bin/bash");
+        std::os::unix::fs::symlink("/bin/bash", &path).unwrap();
+        self.env.push(("SHELL".into(), path.display().to_string()));
+    }
+
+    /// Continue Conversation in the menu of the only tab, still asleep.
+    fn go_on_asleep(&self) {
+        let mut c = self.conn(ClientKind::Ctl);
+        let session = list(&mut c)[0].id;
+        c.send(&Msg::TabContinue { session, cols: 60, rows: 10 }).unwrap();
+        assert!(!list(&mut c)[0].asleep);
+    }
+}
+
 impl Window {
     fn go_on(&mut self) {
         let session = self.active;
@@ -2884,22 +2902,28 @@ fn a_program_of_the_start_up_files_is_given_nothing() {
         ("/bin/zsh", ".zshrc", "pick"),
         ("/bin/zsh", ".zshrc", "vared -p 'pick one: ' -c x; echo \"got [$x]\""),
         ("/bin/bash", ".bash_profile", "pick"),
+        ("another bash", ".bash_profile", "pick"),
     ] {
         let mut h = Home::cut_short("");
         std::fs::write(h.dir.join("bin/pick"), pick).unwrap();
         std::fs::set_permissions(h.dir.join("bin/pick"), std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(h.dir.join(file), format!("{NO_HISTORY}PS1='$ '; PATH=$HOME/bin:$PATH\n{line}\n")).unwrap();
-        h.env.push(("SHELL".into(), shell.into()));
+        match shell {
+            "another bash" => h.another_bash(),
+            _ => h.env.push(("SHELL".into(), shell.into())),
+        }
         h.start();
         if shell == "/bin/bash" {
             // Only asked for is it typed there: from the menu of the tab, still asleep.
-            let mut c = h.conn(ClientKind::Ctl);
-            let session = list(&mut c)[0].id;
-            c.send(&Msg::TabContinue { session, cols: 60, rows: 10 }).unwrap();
-            assert!(!list(&mut c)[0].asleep);
+            h.go_on_asleep();
         }
         let mut w = Window::open(&h);
         w.ends_with("pick one:");
+        if shell == "/bin/bash" {
+            // Asked once more.
+            w.go_on();
+            w.ends_with("pick one:");
+        }
         // Enter is not another command: the shell has not come to its prompt.
         w.type_in("\r");
         let text = w.shows("got [");
@@ -3093,9 +3117,11 @@ fn an_agent_that_takes_its_time_to_end_is_no_living_one() {
     w.show(shell);
     w.type_in("claude\r");
     w.shows("agent: .");
-    let group = || list(&mut h.conn(ClientKind::Ctl)).into_iter().find(|t| t.id == shell).unwrap();
-    let inner =
-        ferma_pty::session_members(group().pid).into_iter().find(|m| m.1 == m.0 && m.0 != group().pid).unwrap().0;
+    let in_front = |h: &Home| {
+        let shell = list(&mut h.conn(ClientKind::Ctl)).into_iter().find(|t| t.id == shell).unwrap().pid;
+        ferma_pty::session_members(shell).into_iter().find(|m| m.1 == m.0 && m.0 != shell).unwrap().0
+    };
+    let inner = in_front(&h);
     talk_of(&mut c, shell, OTHER, inner);
     let outer = pid_of(&mut c, own);
     talk_of(&mut c, own, TALK, outer);
@@ -3108,6 +3134,22 @@ fn an_agent_that_takes_its_time_to_end_is_no_living_one() {
     w.show(shell);
     w.ends_with(&format!("$ claude --resume {OTHER}"));
     assert!(!w.text().contains("still runs"));
+    // fermad is killed: its tabs hang up, and the next one is there before they have ended.
+    w.type_in("\r");
+    w.shows(&format!("agent: --resume {OTHER}."));
+    let inner = in_front(&h);
+    talk_of(&mut h.conn(ClientKind::Ctl), shell, OTHER, inner);
+    // The list of tabs is on disk by then, with whatever it says of the agent.
+    std::thread::sleep(Duration::from_millis(1500));
+    drop(w);
+    h.kill9();
+    h.start();
+    let mut w = Window::open(&h);
+    let shell = w.tabs.iter().find(|t| t.conversation == OTHER).unwrap().id;
+    w.show(shell);
+    w.shows("new shell");
+    assert!(alive(inner), "it still ends");
+    w.ends_with(&format!("$ claude --resume {OTHER}"));
 }
 
 #[test]
@@ -3180,4 +3222,56 @@ fn the_state_of_a_tab_tells_its_conversation_when_the_list_is_older() {
     std::fs::write(h.list_file(), list).unwrap();
     h.start();
     Window::open(&h).ends_with(&format!("$ claude --resume {TALK}"));
+}
+
+#[test]
+fn a_background_job_of_the_start_up_files_holds_nothing_up() {
+    // Second round: it stays in the group of bash for good, and the command never came, asked for
+    // or not. It is given no input (/dev/null), as a program that waits for the user is.
+    for another in [false, true] {
+        let mut h = Home::cut_short("");
+        std::fs::write(h.dir.join(".bash_profile"), "PS1='$ '; sleep 300 &\n(sleep 300 &)\n").unwrap();
+        h.env.push(("SHELL".into(), "/bin/bash".into()));
+        if another {
+            h.another_bash();
+        }
+        h.start();
+        if !another {
+            h.go_on_asleep();
+        }
+        Window::open(&h).ends_with(&format!("$ claude --resume {TALK}"));
+    }
+}
+
+#[test]
+fn a_program_gone_without_a_word_holds_nothing_up() {
+    // A job that was just put in the background still has the terminal for a moment. The prompt came
+    // within it and nothing after: the command never did.
+    let mut h = Home::cut_short("");
+    std::fs::write(h.dir.join(".bash_profile"), "exec 3<&0; PS1='$ '; sleep 0.5 <&3 &\n").unwrap();
+    h.another_bash();
+    h.env.push(("FERMA_TEST_ANSWER_MS".into(), "1500".into()));
+    h.start();
+    let mut w = Window::open(&h);
+    w.prompt();
+    w.ends_with(&format!("$ claude --resume {TALK}"));
+}
+
+#[test]
+fn a_shell_without_marks_has_the_time_to_drop_its_line() {
+    // Second round: what it still printed of the last keys was taken for its answer to Ctrl+C, and
+    // fish read the command before the signal: `echo abcclaude --resume …`.
+    let mut h = Home::cut_short("");
+    h.env.push(("SHELL".into(), "/bin/bash".into()));
+    std::fs::write(h.dir.join(".bash_profile"), "PS1='$ '\n").unwrap();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("To continue:");
+    w.prompt();
+    w.type_in("echo abc");
+    let asked = Instant::now();
+    w.go_on();
+    w.until("on the line", |w| w.text().trim_end().ends_with(&format!("$ claude --resume {TALK}")));
+    assert!(asked.elapsed() >= Duration::from_millis(150), "{:?}", asked.elapsed());
+    assert!(!w.text().contains("abcclaude"), "{}", w.text());
 }

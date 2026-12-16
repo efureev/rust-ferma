@@ -186,7 +186,8 @@ agent), it exits without a word: the tab is not its own. So it does when `FERMA_
 A conversation (`talk.rs`, `daemon/talks.rs`) is a field of a session and of a tab asleep. A shell that starts under a saved
 screen is given `claude --resume <number>` once it is at its prompt: the mark OSC 133;A has come (when the shell gives them), the
 terminal gives keys and not lines (`tcgetattr` on the master, `ICANON`), and nobody else is in the group of the shell. The first
-key of the user calls that off. It is looked at only after output of the session itself, with no timer. While the process of the
+key of the user calls that off. It is looked at after output of the session itself and once more after 150 ms of silence,
+while the command is due. While the process of the
 agent lives (its pid and start time) and is not in the terminal session of the ended program of the tab, the conversation is
 not offered.
 

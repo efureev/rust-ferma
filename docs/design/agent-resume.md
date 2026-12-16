@@ -93,7 +93,9 @@ Ferma has quit: the next `fermad` numbers them anew.
 
 - The shell starts as now. Once it is ready to take a line, Ferma types the command **without Enter**. Ready: it has come to its
   prompt (the mark OSC 133, when the shell gives them), reads keys with the editor of its line and not with `read`, and nobody is
-  in front of it. That is looked at only after output of the shell itself, with no timer.
+  in front of it. A program its start-up files left in the background does not count: it has `/dev/null` for its
+  input. That is looked at after output of the shell itself and once more after 150 ms of silence, while the command is due;
+  there are no other timers.
 - A program of the start-up files of the shell (`fzf`, `vared`) is not given the command: it appears at the first prompt.
 - The user began to type before that: nothing is typed. An empty Enter does not count.
 - The bash 3.2 of macOS and sh: the command is not typed by itself, a line under the rule shows all of it,

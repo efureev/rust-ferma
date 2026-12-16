@@ -215,7 +215,7 @@ fn save_gap() -> Duration {
 
 /// Debug builds only: tests do not wait a minute between two saves, and a busy machine may take
 /// its time over their frames.
-fn test_ms(_name: &str, real: Duration) -> Duration {
+pub(super) fn test_ms(_name: &str, real: Duration) -> Duration {
     #[cfg(debug_assertions)]
     if let Some(ms) = std::env::var(_name).ok().and_then(|v| v.parse().ok()) {
         return Duration::from_millis(ms);

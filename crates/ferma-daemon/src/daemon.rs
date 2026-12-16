@@ -495,7 +495,7 @@ impl Daemon {
             self.after_output(Instant::now());
             test_hold();
             self.maintenance(Instant::now());
-            self.offers_again(Instant::now());
+            self.look_again(Instant::now());
             self.save_due(Instant::now());
             self.unload();
             self.limits();
@@ -584,9 +584,9 @@ impl Daemon {
         if let Some(t) = self.next_save() {
             at(t);
         }
-        // FR-AG-11: a shell that was sent Ctrl+C a moment ago.
+        // FR-AG-11: a shell that may have printed its prompt too early.
         for s in self.sessions.iter().flatten() {
-            if let Some(t) = s.again_by {
+            if let Some(t) = s.look_again {
                 at(t);
             }
         }
@@ -2579,7 +2579,7 @@ impl Daemon {
                     }
                 }
             }
-            s.make_offer(now);
+            s.make_offer(now, false);
             if !s.writeq.is_empty() {
                 self.pty_write(slot);
             }
