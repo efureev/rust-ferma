@@ -3393,17 +3393,46 @@ fn enter_pressed_twice_runs_nothing() {
 
 #[test]
 fn what_was_typed_ahead_is_not_the_start_of_the_command() {
+    // While a command runs; behind another line typed ahead, which is on the prompt before
+    // (review, round 4); while the start-up files run.
+    for (rc, first, ahead) in [
+        ("", "\x15sleep 1\r", &["git push "][..]),
+        ("", "\x15sleep 1\r", &["true\r", "git push "]),
+        ("sleep 1", "", &["git push "]),
+    ] {
+        let mut h = Home::cut_short("");
+        h.zshrc(rc);
+        h.start();
+        let mut w = Window::open(&h);
+        if !first.is_empty() {
+            w.shows(&format!("$ claude --resume {TALK}"));
+            w.type_in(first);
+            w.catch_up();
+        }
+        ahead.iter().for_each(|a| w.type_in(a));
+        w.until("the prompt with it", |w| w.text().trim_end().ends_with("$ git push"));
+        w.catch_up();
+        w.go_on();
+        w.ends_with(&format!("\n$ claude --resume {TALK}"));
+    }
+}
+
+#[test]
+fn a_prompt_drawn_before_the_shell_is_ready_is_no_program() {
+    // Review, round 4: powerlevel10k draws its prompt at once and reads keys one by one while the
+    // rest of .zshrc runs. Continue Conversation refused, and the command came all the same.
     let mut h = Home::cut_short("");
+    h.zshrc("stty -icanon; print -n 'instant> '; sleep 1; stty icanon; print");
     h.start();
     let mut w = Window::open(&h);
-    w.shows(&format!("$ claude --resume {TALK}"));
-    w.type_in("\x15sleep 1\r");
-    w.catch_up();
-    w.type_in("git push ");
-    w.until("the prompt with it", |w| w.text().contains("$ git push"));
+    w.shows("instant>");
     w.catch_up();
     w.go_on();
-    w.ends_with(&format!("\n$ claude --resume {TALK}"));
+    while !w.text().trim_end().ends_with(&format!("$ claude --resume {TALK}")) {
+        if let Got::Error(e) = w.next() {
+            panic!("refused: {e}");
+        }
+    }
 }
 
 #[test]

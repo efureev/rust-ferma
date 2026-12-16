@@ -134,7 +134,7 @@ impl Daemon {
         let Some(s) = self.sessions[slot].as_mut() else { return };
         let enter = !paste && bytes.contains(&b'\r');
         s.touched = !enter;
-        s.ahead = !enter && s.line.running.is_some() && (s.ahead || !s.pty.takes_keys());
+        s.ahead = !enter && (!s.prompted || s.line.running.is_some() && (s.ahead || !s.pty.takes_keys()));
         let Some(t) = s.talk.as_mut().filter(|_| s.offer != Offer::None) else { return };
         let empty = !paste && bytes.iter().all(|&b| b == b'\r');
         match s.offer {
@@ -198,8 +198,9 @@ impl Daemon {
             Offer::Due | Offer::Asked => {
                 if s.takes_a_line(true) {
                     s.type_command(now);
-                } else if s.look_again.is_none() && s.pty.takes_keys() {
-                    // Something reads keys there, and it is not known to be the prompt.
+                } else if s.look_again.is_none() && s.pty.takes_keys() && (s.prompted || !s.marks) {
+                    // Something reads keys there, and it is not known to be the prompt. A shell that
+                    // will tell of its prompt is still starting: the command waits for that.
                     return Err("Can't continue: a program runs in this tab".into());
                 } else {
                     s.offer = Offer::Asked;

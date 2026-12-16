@@ -2538,8 +2538,9 @@ impl Daemon {
                     // FR-HIS-8: what the command after each prompt did, for its mark.
                     CoreEvent::Prompt => {
                         s.commands.push_back(crate::session::CommandRec::default());
-                        // What was typed ahead of it is on its line.
-                        (s.typed, s.touched, s.prompted) = (false, std::mem::take(&mut s.ahead), true);
+                        // What was typed ahead is on its line, or on the next one: a line before it
+                        // may have been typed ahead too.
+                        (s.typed, s.touched, s.prompted) = (false, s.ahead, true);
                         prompted = true;
                         // FR-WIN-6: a prompt with no end before it (exec zsh, a lost D): what ran
                         // is over, its end unknown; the line shows none running.
