@@ -2364,14 +2364,15 @@ fn fermad_held_up_is_no_pause_of_the_program() {
     // FR-TAB-15: a save waits for the end of a frame and takes silence for it. fermad that was
     // held up itself (a busy Mac) has not listened: the rest of the frame waits in the PTY.
     // A frame is 20 pieces, one every 20 ms or so, and fermad looks every 200 ms: a busy machine
-    // may hold the program up for 170 ms, and there is still something in the PTY.
+    // may hold the program up for 170 ms, and there is still something in the PTY. One program
+    // that sleeps by itself: a `sleep` started for every piece took longer than that at times.
     let mut h = Home::new("");
-    let script = h.dir.join("agent.sh");
+    let script = h.dir.join("agent.pl");
     std::fs::write(
         &script,
-        "while :; do awk -v run=\"$1\" 'BEGIN { printf \"\\033[2J\\033[3J\\033[H\"; for (i = 0; i < 100; i++) { \
-         print \"answer\", i; if (i % 5 == 4) { fflush(); system(\"sleep 0.02\") } } print \"the end of\", run }'; \
-         sleep 0.6; done",
+        "#!/usr/bin/perl\n$| = 1;\nwhile (1) {\n  print \"\\033[2J\\033[3J\\033[H\";\n  for my $i (0..99) {\n    \
+         print \"answer $i\\n\";\n    select(undef, undef, undef, 0.02) if $i % 5 == 4;\n  }\n  \
+         print \"the end of $ARGV[0]\\n\";\n  select(undef, undef, undef, 0.6);\n}\n",
     )
     .unwrap();
     let mut w = Window::open(&h);
@@ -2390,7 +2391,7 @@ fn fermad_held_up_is_no_pause_of_the_program() {
         h.start();
         let mut w = Window::open(&h);
         w.prompt();
-        w.type_in(&format!("sh {} {k}\r", script.display()));
+        w.type_in(&format!("/usr/bin/perl {} {k}\r", script.display()));
         w.shows(&format!("the end of {k}"));
         // Into the middle of the next frame: it begins 200 to 400 ms after this one is shown, and
         // takes half a second.
@@ -3429,8 +3430,8 @@ fn what_was_typed_ahead_is_not_the_start_of_the_command() {
     // While a command runs; behind another line typed ahead, which is on the prompt before
     // (review, round 4); while the start-up files run.
     for (rc, first, ahead) in [
-        ("", "\x15sleep 1\r", &["git push "][..]),
-        ("", "\x15sleep 1\r", &["true\r", "git push "]),
+        ("", "\x15sleep 2\r", &["git push "][..]),
+        ("", "\x15sleep 2\r", &["true\r", "git push "]),
         ("sleep 1", "", &["git push "]),
     ] {
         let mut h = Home::cut_short("");
@@ -3440,6 +3441,10 @@ fn what_was_typed_ahead_is_not_the_start_of_the_command() {
         if !first.is_empty() {
             w.shows(&format!("$ claude --resume {TALK}"));
             w.type_in(first);
+            // Typed ahead is what comes while the command runs: the shell of a busy machine takes
+            // its time to start it.
+            let mut c = h.conn(ClientKind::Ctl);
+            wait_for("the command to run", || list(&mut c)[0].title.ends_with("sleep"));
             w.catch_up();
         }
         ahead.iter().for_each(|a| w.type_in(a));
