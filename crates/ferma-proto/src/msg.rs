@@ -628,12 +628,15 @@ pub enum Msg<'a> {
         text: &'a str,
     },
     /// FR-AG-11: the conversation the agent named in a hook is the one of this tab; an empty
-    /// `id` forgets it, whichever it is. Answered by `Done`; what is no conversation of an agent
-    /// we know is dropped.
+    /// `id` forgets it, whichever it is. `pid` and `started` are the agent's process
+    /// (`ferma_pty::process_started`): while it lives nobody else goes on with it. Answered by
+    /// `Done`; what is no conversation of an agent we know is dropped.
     Conversation {
         session: u32,
         agent: &'a str,
         id: &'a str,
+        pid: i32,
+        started: u64,
     },
     /// FR-AG-11, Continue Conversation: a shell gets the command on its line, a command of the
     /// tab's own runs.
@@ -720,6 +723,9 @@ pub enum Msg<'a> {
         /// What fermad runs: the inode, modification time and size of its program file.
         /// A client whose own fermad differs asks for an `Upgrade`.
         build: &'a str,
+        /// The run of fermad its sessions belong to (`FERMA_RUN` in their environment): the same
+        /// after a hand-over, another after a quit, when their numbers begin anew.
+        run: &'a str,
     },
     Error {
         text: &'a str,
@@ -1089,10 +1095,12 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 put_str(out, text);
             }
-            Msg::Conversation { session, agent, id } => {
+            Msg::Conversation { session, agent, id, pid, started } => {
                 put_u32(out, session);
                 put_str(out, agent);
                 put_str(out, id);
+                put_i32(out, pid);
+                put_u64(out, started);
             }
             Msg::TabContinue { session, cols, rows } => {
                 put_u32(out, session);
@@ -1171,10 +1179,11 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 put_u32(out, index);
             }
-            Msg::Welcome { version, daemon, build } => {
+            Msg::Welcome { version, daemon, build, run } => {
                 put_u16(out, version);
                 put_str(out, daemon);
                 put_str(out, build);
+                put_str(out, run);
             }
             Msg::Upgrade { path } => put_str(out, path),
             Msg::Error { text } => put_str(out, text),
@@ -1307,7 +1316,9 @@ impl<'a> Msg<'a> {
             TAB_REOPEN => Msg::TabReopen { cols: d.u16()?, rows: d.u16()? },
             COPY_LAST_OUTPUT => Msg::CopyLastOutput { request: d.u32()?, session: d.u32()? },
             TURN_TEXT => Msg::TurnText { session: d.u32()?, text: d.str()? },
-            CONVERSATION => Msg::Conversation { session: d.u32()?, agent: d.str()?, id: d.str()? },
+            CONVERSATION => {
+                Msg::Conversation { session: d.u32()?, agent: d.str()?, id: d.str()?, pid: d.i32()?, started: d.u64()? }
+            }
             TAB_CONTINUE => Msg::TabContinue { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             CLOSE_OTHERS => Msg::CloseOthers { session: d.u32()?, force: d.bool()?, asked: List::decode(d)? },
             CONFIRM_OTHERS => Msg::ConfirmOthers { session: d.u32()?, what: List::decode(d)?, asked: List::decode(d)? },
@@ -1326,7 +1337,7 @@ impl<'a> Msg<'a> {
             WINDOW_FRAME => Msg::WindowFrame { frame: Frame::decode(d)? },
             TAB_CLOSE => Msg::TabClose { session: d.u32()?, force: d.bool()? },
             TAB_MOVE => Msg::TabMove { session: d.u32()?, index: d.u32()? },
-            WELCOME => Msg::Welcome { version: d.u16()?, daemon: d.str()?, build: d.str()? },
+            WELCOME => Msg::Welcome { version: d.u16()?, daemon: d.str()?, build: d.str()?, run: d.str()? },
             UPGRADE => Msg::Upgrade { path: d.str()? },
             ERROR => Msg::Error { text: d.str()? },
             SESSIONS => Msg::Sessions(List::decode(d)?),

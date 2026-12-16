@@ -310,6 +310,8 @@ pub struct Daemon {
     stopping: Option<Instant>,
     /// Memory pressure: warm history still has to go to disk.
     pressure: bool,
+    /// This run: its sessions have it in their environment, a hand-over keeps it.
+    run_id: String,
     /// What this fermad runs (see `ferma_client::build_of`), sent in `Welcome`.
     build: String,
     /// A client asked for a hand-over to this program; done once replies are out.
@@ -341,6 +343,16 @@ fn log(msg: std::fmt::Arguments<'_>) {
 
 macro_rules! log {
     ($($a:tt)*) => { log(format_args!($($a)*)) };
+}
+
+/// How the agent ends when it has no such conversation (`claude --resume`, 2.1.346). A signal, a
+/// stop (Ctrl+Z) or a command that is not found leave the conversation as it is.
+const NO_SUCH_TALK: i32 = 1;
+
+/// A name no other run of fermad has.
+fn new_run() -> String {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_micros());
+    format!("{at:x}-{:x}", std::process::id())
 }
 
 mod bytes;
@@ -408,6 +420,7 @@ impl Daemon {
             quit: false,
             stopping: None,
             pressure: false,
+            run_id: new_run(),
             build: std::env::current_exe().map(|p| ferma_client::build_of(&p)).unwrap_or_default(),
             upgrade_to: None,
             folders: crate::folder::Folders::default(),
@@ -861,9 +874,11 @@ impl Daemon {
                     return;
                 }
                 let build = std::mem::take(&mut self.build);
+                let run = self.run_id.clone();
                 if let Some(c) = self.client(slot) {
                     c.kind = Some(kind);
-                    c.send(&Msg::Welcome { version: VERSION, daemon: &ferma_client::release(), build: &build });
+                    let daemon = ferma_client::release();
+                    c.send(&Msg::Welcome { version: VERSION, daemon: &daemon, build: &build, run: &run });
                 }
                 self.build = build;
             }
@@ -958,12 +973,13 @@ impl Daemon {
                     None => self.no_session(slot, session),
                 }
             }
-            Msg::Conversation { session, agent, id } => {
+            Msg::Conversation { session, agent, id, pid, started } => {
                 if self.pinned(session).is_none() {
                     return self.no_session(slot, session);
                 }
                 if agent == crate::talk::AGENT && (id.is_empty() || crate::talk::is_id(id)) {
-                    self.set_talk(session, id);
+                    let talk = Talk { id: id.to_string(), pid, started, ..Talk::default() };
+                    self.set_talk(session, Some(talk).filter(|t| !t.id.is_empty()));
                 }
                 self.reply(slot, &Msg::Done);
             }
@@ -2006,6 +2022,7 @@ impl Daemon {
             worker: Some(self.worker.clone()),
             config: self.term_config(),
             integration: if self.settings.shell_integration { crate::shell::dir() } else { None },
+            run: self.run_id.clone(),
         };
         // A folder that went, or that it may not enter, between the look and the start: the
         // home folder (FR-TAB-14).
@@ -2140,7 +2157,7 @@ impl Daemon {
             if let Some(talk) = talk {
                 // The tab is still that of its own command.
                 (s.argv, s.command) = (Some(argv), command);
-                s.offer = if s.default_shell { Offer::Due } else { Offer::None };
+                s.offer = if s.default_shell { Offer::Asked } else { Offer::None };
                 s.talk = Some(Talk { trying: !s.default_shell, declined: false, ..talk });
             }
         }
@@ -2514,7 +2531,7 @@ impl Daemon {
                     // FR-HIS-8: what the command after each prompt did, for its mark.
                     CoreEvent::Prompt => {
                         s.commands.push_back(crate::session::CommandRec::default());
-                        s.typed = false;
+                        (s.typed, s.touched, s.prompted) = (false, false, true);
                         prompted = true;
                         // FR-WIN-6: a prompt with no end before it (exec zsh, a lost D): what ran
                         // is over, its end unknown; the line shows none running.
@@ -2548,7 +2565,7 @@ impl Daemon {
                             line_changed = true;
                         }
                         // FR-AG-11: no such conversation any more.
-                        if code.is_some_and(|c| c != 0) && s.talk.as_ref().is_some_and(|t| t.trying) {
+                        if code == Some(NO_SUCH_TALK) && s.talk.as_ref().is_some_and(|t| t.trying) {
                             s.talk = None;
                             line_changed = true;
                         }
@@ -2738,7 +2755,7 @@ impl Daemon {
             self.broadcast_event(id, Event::Exited(code));
             let s = self.sessions[slot].as_mut().unwrap();
             // FR-AG-11: it was asked to go on with a conversation that is not there any more.
-            if code != 0 && s.talk.as_ref().is_some_and(|t| t.trying) {
+            if code == NO_SUCH_TALK && s.talk.as_ref().is_some_and(|t| t.trying) {
                 s.talk = None;
             }
             if s.pin.is_some() {

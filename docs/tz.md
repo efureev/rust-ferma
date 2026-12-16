@@ -236,7 +236,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-SES-2 (M).** The default command is the user's login shell (`$SHELL`, `argv[0]` prefixed with "-").
   Another command (for example, `claude`) can be set in the settings or in `fermactl new`.
 - **FR-SES-3 (M).** Session environment: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Ferma`,
-  `TERM_PROGRAM_VERSION`, `FERMA_SESSION=<id>`, `FERMA_SOCKET=<path>`; `PATH` ends with the folder of `fermad`
+  `TERM_PROGRAM_VERSION`, `FERMA_SESSION=<id>`, `FERMA_RUN=<run of fermad>`, `FERMA_SOCKET=<path>`; `PATH` ends with the folder of `fermad`
   (in Ferma.app, the one of `fermactl` too), so `fermactl` is called by name. The rest of the environment is set up by
   the login shell.
 - **FR-SES-4 (M).** Session termination: close the PTY (SIGHUP to the foreground group), after 3 s SIGTERM to all
@@ -457,7 +457,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - Continue Conversation in the menu of a tab (FR-TAB-16) and in the palette (FR-WIN-7), while no agent runs in it.
   - The number is a UUID and nothing else, from the same user only, through the socket of `fermad`. One tab remembers a
     conversation.
-  - An agent started inside an agent changes neither the conversation of the tab nor its status.
+  - An agent started inside an agent changes neither the conversation of the tab nor its status. While the agent of a tab
+    lives (tmux, screen, Ctrl+Z) its conversation is not offered; one that outlived Ferma does not touch another tab.
 
 ### 5.7 fermactl command line
 

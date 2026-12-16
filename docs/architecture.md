@@ -180,11 +180,14 @@ the "working" status. The silence threshold (5 s by default) is counted by a loo
 message and exits. Without the variables it exits immediately with code 0 (FR-AG-4). With `--hook` it reads the JSON of the
 event and tells the number of the conversation (`Conversation`, FR-AG-11) and the agent's answer (`TurnText`, FR-HIS-8) too.
 Called by an agent with another agent above it in the chain of processes up to `fermad` (`claude -p` in a command of the
-agent), it exits without a word: the tab is not its own.
+agent), it exits without a word: the tab is not its own. So it does when `FERMA_RUN` in its environment is not of the run of
+`fermad` that answers (`Welcome`): an agent in tmux has outlived Ferma, and its number is another tab's now.
 
 A conversation (`talk.rs`, `daemon/talks.rs`) is a field of a session and of a tab asleep. A shell that starts under a saved
-screen is given `claude --resume <number>` once it has turned the paste mode on (DECSET 2004) and is in the foreground; the
-first key of the user calls that off. It is looked at only after output of the session itself, with no timer.
+screen is given `claude --resume <number>` once it is at its prompt: the mark OSC 133;A has come (when the shell gives them), the
+terminal gives keys and not lines (`tcgetattr` on the master, `ICANON`), and nobody else is in the group of the shell. The first
+key of the user calls that off. It is looked at only after output of the session itself, with no timer. While the process of the
+agent lives (its pid and start time), the conversation is not offered.
 
 ### 4.8 Updating without stopping sessions (FR-SES-10)
 
@@ -255,7 +258,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `WindowAttachIn { window, adopt, cols, rows, cwd }` | As `WindowAttach`, and a new window's first tab starts in `cwd` instead of the folder of the settings (New Tab in Folder… with Option); a folder that is not usable: the settings' folder, and `Error` |
 | `SetMuted { session, muted }` | The tab posts no notifications and is not counted on the Dock, or does again (FR-AG-10); fermad keeps the flag and every window hears it as bit 2 of the flags of `SessionInfo` |
 | `SetPinned { session, pinned }` | Pin the tab or make it an ordinary one again (FR-TAB-15); answered by `Done`, or `Error` saying why not; windows hear of the pin and of sleep as bits 3 and 4 of the flags of `SessionInfo` (protocol 26) |
-| `Conversation { session, agent, id }` | The agent named its conversation in a hook (FR-AG-11); an empty `id` ends it. Answered by `Done`; anything but a UUID of an agent we know is dropped. One tab has a conversation: the last one that named it (protocol 27) |
+| `Conversation { session, agent, id, pid, started }` | The agent named its conversation in a hook (FR-AG-11); an empty `id` ends it. Answered by `Done`; anything but a UUID of an agent we know is dropped. One tab has a conversation: the last one that named it (protocol 27) |
 | `TabContinue { session, cols, rows }` | FR-AG-11, Continue Conversation: a shell gets the command on its line, a command of the tab's own runs with `--resume`; `Error` says why not. `SessionInfo` has the number, and bit 5 of its flags when it can go on now |
 | `WindowFrame { frame }` | Where the window is on the screen, once it has come to rest: one with pinned tabs opens there again |
 | `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |

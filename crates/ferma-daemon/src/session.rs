@@ -133,8 +133,14 @@ pub struct Session {
     pub husk: bool,
     /// FR-AG-11: the conversation with an agent that can go on here.
     pub talk: Option<Talk>,
-    /// What the shell under a saved screen was given of it.
+    /// What the shell was given of it.
     pub offer: Offer,
+    /// This shell prints marks (FR-HIS-8): until the first one it has not come to its prompt.
+    pub marks: bool,
+    /// It has come to a prompt since it started, by its mark.
+    pub prompted: bool,
+    /// Any key since the last line went to the program: its line may not be empty.
+    pub touched: bool,
 }
 
 #[derive(Clone)]
@@ -152,13 +158,15 @@ pub struct NewSession {
     pub config: Config,
     /// The scripts of shell integration, when it is on (FR-HIS-8).
     pub integration: Option<std::path::PathBuf>,
+    /// The run of fermad (`Daemon::run_id`), for the environment.
+    pub run: String,
 }
 
 /// Environment variables passed through from the daemon; the login shell builds the rest (FR-SES-3).
 const PASS_ENV: &[&str] =
     &["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "SSH_AUTH_SOCK", "__CF_USER_TEXT_ENCODING"];
 
-fn environment(id: u32, socket: &std::path::Path) -> Vec<(OsString, OsString)> {
+fn environment(id: u32, socket: &std::path::Path, run: &str) -> Vec<(OsString, OsString)> {
     let mut env: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(k, _)| {
             let k = k.to_string_lossy();
@@ -182,6 +190,8 @@ fn environment(id: u32, socket: &std::path::Path) -> Vec<(OsString, OsString)> {
     set("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION").into());
     set("FERMA_SESSION", id.to_string().into());
     set("FERMA_SOCKET", socket.as_os_str().to_owned());
+    // The numbers begin anew when Ferma has quit, and a program in tmux or screen lives on.
+    set("FERMA_RUN", run.into());
     env
 }
 
@@ -212,6 +222,10 @@ fn path_with(path: &OsStr, dir: Option<&Path>) -> OsString {
 /// their name (powerlevel10k runs `gitstatusd-darwin-arm64`).
 const PROMPT_HELPERS: &[&str] = &["gitstatusd"];
 
+pub fn prompt_helper(name: &str) -> bool {
+    PROMPT_HELPERS.iter().any(|h| name.starts_with(h))
+}
+
 impl Session {
     /// Starts the program of a session: its terminal and the command as it is shown.
     pub fn launch(n: &NewSession) -> std::io::Result<(Pty, String)> {
@@ -219,7 +233,7 @@ impl Session {
         let shell_name = shell.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "sh".into());
         let mut spec = SpawnSpec {
             program: shell.clone(),
-            env: environment(n.id, &n.socket),
+            env: environment(n.id, &n.socket, &n.run),
             cwd: Some(n.cwd.clone()),
             cols: n.cols,
             rows: n.rows,
@@ -249,8 +263,10 @@ impl Session {
     pub fn spawn(n: NewSession) -> std::io::Result<Session> {
         let (pty, command) = Session::launch(&n)?;
         let term = Terminal::new(n.cols as usize, n.rows as usize, n.config.clone());
+        let marks = Session::prints_marks(&n);
         let history = History::new(n.id as u64, n.history_dir, n.budgets, n.worker);
         Ok(Session {
+            marks,
             name: n.name,
             start_cwd: n.cwd,
             command,
@@ -310,14 +326,22 @@ impl Session {
             husk: false,
             talk: None,
             offer: Offer::None,
+            marks: false,
+            prompted: false,
+            touched: false,
         }
+    }
+
+    /// Whether the program a session starts with prints the marks by itself (`launch`).
+    pub fn prints_marks(n: &NewSession) -> bool {
+        n.argv.is_empty() && n.integration.is_some() && ferma_pty::user_shell().ends_with("zsh")
     }
 
     /// FR-AG-11: the arguments that go on with the conversation in a tab with a command of its
     /// own; None when there is none or the command is not the agent.
     pub fn continues(&self) -> Option<Vec<String>> {
         let argv = self.argv.as_ref().filter(|_| !self.default_shell)?;
-        crate::talk::arguments(argv, &self.talk.as_ref()?.id)
+        crate::talk::arguments(argv, &self.talk.as_ref().filter(|t| !t.lives())?.id)
     }
 
     /// It can go on now: the agent does not run, and the tab can take the command. `fg`: the
@@ -325,7 +349,7 @@ impl Session {
     fn resumable(&self, fg: &str) -> bool {
         let ended = self.exit_code.is_some();
         match &self.talk {
-            Some(_) if self.default_shell => ended || fg.is_empty(),
+            Some(t) if self.default_shell => (ended || fg.is_empty() && self.line.running.is_none()) && !t.lives(),
             Some(_) => ended && self.continues().is_some(),
             None => false,
         }
@@ -391,7 +415,7 @@ impl Session {
             .filter(|&(pid, _)| pid != shell)
             .filter_map(|(pid, _)| ferma_pty::process_name(pid))
             // A prompt's own helper (powerlevel10k) lives as long as the shell: it is not work.
-            .find(|name| !PROMPT_HELPERS.iter().any(|h| name.starts_with(h)))
+            .find(|name| !prompt_helper(name))
             .map(|name| format!("{name} (in the background)"))
     }
 

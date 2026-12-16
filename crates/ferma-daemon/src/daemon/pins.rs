@@ -542,13 +542,16 @@ impl Session {
         } else {
             // FR-AG-11: the very command that will run.
             let on = self.continues().zip(self.talk.as_ref());
-            let on = on.map(|(a, t)| crate::talk::shown(&a, &t.id, &ferma_pty::home_dir()));
+            let on = on.map(|(a, t)| crate::talk::shown(&a, &t.id, &ferma_pty::home_dir(), 60));
             let (to, again) = if on.is_some() { ("continue:", "") } else { ("run", " again") };
-            let argv = on.unwrap_or_else(|| self.argv.as_ref().map_or(self.command.clone(), |a| a.join(" ")));
-            let mut command = printable(&argv, 60);
-            if argv.chars().count() > 60 {
-                command.push('…');
-            }
+            let command = on.map(|on| printable(&on, 400)).unwrap_or_else(|| {
+                let argv = self.argv.as_ref().map_or(self.command.clone(), |a| a.join(" "));
+                let mut command = printable(&argv, 60);
+                if argv.chars().count() > 60 {
+                    command.push('…');
+                }
+                command
+            });
             let dir = home_short(&self.new_tab_dir());
             format!("\x1b[0;2mPress \x1b[0;1mEnter\x1b[0;2m to {to} \x1b[0;1m{command}\x1b[0;2m{again} in {dir}\x1b[0m")
         };
@@ -679,7 +682,8 @@ impl Daemon {
             asleep: true,
             conversation: m.talk.as_ref().map_or("", |t| t.id.as_str()),
             resumable: m.talk.as_ref().is_some_and(|t| {
-                m.default_shell || m.argv.as_ref().is_some_and(|a| crate::talk::arguments(a, &t.id).is_some())
+                let argv = m.argv.as_ref();
+                !t.lives() && (m.default_shell || argv.is_some_and(|a| crate::talk::arguments(a, &t.id).is_some()))
             }),
             ..SessionInfo::default()
         }
@@ -977,7 +981,9 @@ impl Daemon {
             worker: None,
             config: self.term_config(),
             integration: if self.settings.shell_integration { crate::shell::dir() } else { None },
+            run: self.run_id.clone(),
         };
+        let marks = Session::prints_marks(&new);
         let started = match Session::launch(&new) {
             Err(_) if shell && new.cwd != home => Session::launch(&NewSession { cwd: home, ..new.clone() }),
             r => r,
@@ -987,12 +993,12 @@ impl Daemon {
         guarded(s, |s| s.unhint());
         let now = Instant::now();
         s.pty = pty;
-        if goes_on {
-            // The tab is still that of its own command.
-            s.talk.iter_mut().for_each(|t| t.trying = true);
-        } else {
+        // The tab is still that of its own command.
+        if !goes_on {
             s.command = command;
         }
+        s.talk.iter_mut().for_each(|t| t.trying = goes_on);
+        (s.marks, s.prompted, s.touched) = (marks, false, false);
         s.start_cwd = new.cwd;
         s.cwd.clear();
         s.cwd_foreign = false;
@@ -2012,7 +2018,8 @@ mod tests {
     #[test]
     fn the_conversations_are_after_all_that_an_older_ferma_reads() {
         // FR-AG-11: 0.1.24 reads this list and ours reads its one.
-        let talk = Some(Talk::new("3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55"));
+        let id = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55".to_string();
+        let talk = Some(Talk { id, pid: 4711, started: 1_797_364_440_123_456, ..Talk::default() });
         let tabs = vec![meta("p1-1"), Meta { talk: talk.clone(), ..meta("p2-1") }];
         let one = |tabs| SavedWindow { id: 7, frame: Frame::default(), front: String::new(), tabs };
         let bytes = pack_list(&[one(tabs.clone())], false);

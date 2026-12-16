@@ -4961,7 +4961,9 @@ fn a_conversation_cut_short_goes_on_from_the_palette() -> Vec<Step> {
         act("the agent's hook names its conversation", || {
             let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
             c.hello(ferma_proto::ClientKind::Ctl).unwrap();
-            c.send(&ferma_proto::Msg::Conversation { session: tabs()[0], agent: "claude", id: TALK }).unwrap();
+            let m =
+                ferma_proto::Msg::Conversation { session: tabs()[0], agent: "claude", id: TALK, pid: 0, started: 0 };
+            c.send(&m).unwrap();
             assert!(matches!(c.recv().unwrap(), ferma_proto::Msg::Done));
         }),
         pause(400),

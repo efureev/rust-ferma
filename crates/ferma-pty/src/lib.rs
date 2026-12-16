@@ -183,6 +183,16 @@ impl Pty {
         }
     }
 
+    /// The program takes keys one by one, not lines: the editor of a shell, not its `read`.
+    pub fn takes_keys(&self) -> bool {
+        // SAFETY: termios is plain data filled by tcgetattr before use; a closed descriptor (-1)
+        // is refused.
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            libc::tcgetattr(self.fd(), &mut t) == 0 && t.c_lflag & libc::ICANON == 0
+        }
+    }
+
     /// The program wrote something that was not read yet.
     pub fn has_output(&self) -> bool {
         let mut p = libc::pollfd { fd: self.fd(), events: libc::POLLIN, revents: 0 };
@@ -535,30 +545,68 @@ pub fn process_name(pid: i32) -> Option<String> {
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
 }
 
-/// The program files of the processes above this one, nearest first, without `launchd`.
-pub fn programs_above() -> Vec<std::path::PathBuf> {
+/// A process above this one (`programs_above`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Program {
+    pub pid: i32,
+    /// The file it was started from; it may be gone (an update of it).
+    pub path: std::path::PathBuf,
+    pub args: Vec<String>,
+}
+
+/// The processes above this one, nearest first, without `launchd`.
+pub fn programs_above() -> Vec<Program> {
     let mut out = Vec::new();
     // SAFETY: getppid has no arguments and cannot fail.
     let mut pid = unsafe { libc::getppid() };
     // A chain is short; a parent that ended and whose number was taken cannot make it endless.
     while pid > 1 && out.len() < 64 {
-        let mut path = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: proc_pidpath writes at most the given size; proc_bsdshortinfo is plain data,
-        // written at most its size.
-        let (n, parent) = unsafe {
-            let n = libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32);
-            let mut info: libc::proc_bsdshortinfo = std::mem::zeroed();
-            let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
-            let p = (&mut info as *mut libc::proc_bsdshortinfo).cast();
-            let told = libc::proc_pidinfo(pid, libc::PROC_PIDT_SHORTBSDINFO, 0, p, size) == size;
-            (n, if told { info.pbsi_ppid as i32 } else { 0 })
-        };
-        if n > 0 {
-            out.push(std::path::PathBuf::from(std::ffi::OsStr::from_bytes(&path[..n as usize])));
-        }
-        pid = parent;
+        let (path, args) = started_as(pid).unwrap_or_default();
+        out.push(Program { pid, path, args });
+        pid = process_info(pid).map_or(0, |i| i.pbi_ppid as i32);
     }
     out
+}
+
+/// The file and the arguments process `pid` was started with (`KERN_PROCARGS2`): the kernel keeps
+/// them, also when the file is gone.
+fn started_as(pid: i32) -> Option<(std::path::PathBuf, Vec<String>)> {
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut len = 0usize;
+    // SAFETY: with a null buffer sysctl tells the size; then it writes at most `len` bytes.
+    let buf = unsafe {
+        if libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) != 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len];
+        if libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) != 0 {
+            return None;
+        }
+        buf.truncate(len);
+        buf
+    };
+    // The number of arguments, the file, zeros up to the arguments, each ended by a zero.
+    let count = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?);
+    let mut words = buf[4..].split(|&b| b == 0);
+    let path = std::path::PathBuf::from(OsStr::from_bytes(words.next()?));
+    let args = words.skip_while(|w| w.is_empty()).take(usize::try_from(count).unwrap_or(0));
+    Some((path, args.map(|w| String::from_utf8_lossy(w).into_owned()).collect()))
+}
+
+fn process_info(pid: i32) -> Option<libc::proc_bsdinfo> {
+    // SAFETY: proc_bsdinfo is plain data; proc_pidinfo writes at most the given size.
+    unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        let p = (&mut info as *mut libc::proc_bsdinfo).cast();
+        (libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, p, size) == size).then_some(info)
+    }
+}
+
+/// When process `pid` started, in microseconds (Unix): with the number it names one process for
+/// good. None when there is no such process.
+pub fn process_started(pid: i32) -> Option<u64> {
+    process_info(pid).map(|i| i.pbi_start_tvsec * 1_000_000 + i.pbi_start_tvusec)
 }
 
 /// Per-user temporary directory (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), not `$TMPDIR`.
@@ -926,6 +974,25 @@ pub fn self_footprint() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_processes_above_say_how_they_were_started() {
+        // FR-AG-11: cargo, or whatever runs the tests.
+        let above = super::programs_above();
+        assert!(!above.is_empty() && above[0].pid > 1 && above[0].path.is_absolute(), "{above:?}");
+        assert!(!above[0].args.is_empty() && !above[0].args[0].is_empty(), "{above:?}");
+        let me = std::process::id() as i32;
+        let (path, args) = super::started_as(me).unwrap();
+        assert_eq!(args, std::env::args().collect::<Vec<_>>());
+        assert_eq!(path.file_name(), std::env::current_exe().unwrap().file_name());
+        let at = super::process_started(me).unwrap();
+        assert_eq!(super::process_started(me), Some(at));
+        let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
+        assert!(super::process_started(child.id() as i32).unwrap() >= at);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(super::process_started(child.id() as i32), None);
+    }
+
     #[test]
     fn no_program_is_waited_for_without_taking_another_child() {
         // FR-SES-12: a tab asleep has pid 0, which waitpid reads as "any child of the group".

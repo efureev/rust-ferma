@@ -17,26 +17,47 @@ pub struct Talk {
     /// It was asked to go on and the agent has said nothing since: an error now means that there
     /// is no such conversation.
     pub trying: bool,
+    /// The process of the agent that named it, and when that started (`process_started`).
+    pub pid: i32,
+    pub started: u64,
 }
 
 impl Talk {
-    /// One the agent has just named.
-    pub fn new(id: &str) -> Talk {
-        Talk { id: id.to_string(), ..Talk::default() }
+    /// Its agent still runs: in tmux or screen it outlives the tab, or it is stopped (Ctrl+Z).
+    /// A second one in the same conversation would lose messages.
+    pub fn lives(&self) -> bool {
+        self.started != 0 && ferma_pty::process_started(self.pid) == Some(self.started)
     }
 }
 
-/// What a shell that began under a saved screen has heard of its conversation.
+/// What a shell was given of the conversation of its tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Offer {
     #[default]
     None,
-    /// To be typed once the shell takes a line.
+    /// To be typed once the shell that began under the saved screen takes a line.
     Due,
+    /// The same, and the user has asked for it.
+    Asked,
     /// On the line, as it was typed.
     Made,
-    /// The user typed something, or sees it only as text.
+    /// A line of text above the prompt.
+    Shown,
+    /// The user typed something.
     Edited,
+}
+
+impl Offer {
+    const ALL: [Offer; 6] = [Offer::None, Offer::Due, Offer::Asked, Offer::Made, Offer::Shown, Offer::Edited];
+
+    /// In a hand-over (FR-SES-10).
+    pub fn byte(self) -> u8 {
+        Offer::ALL.iter().position(|o| *o == self).map_or(0, |i| i as u8)
+    }
+
+    pub fn of(b: u8) -> Offer {
+        Offer::ALL.get(usize::from(b)).copied().unwrap_or_default()
+    }
 }
 
 /// A UUID, and nothing else: it goes onto the line of a shell.
@@ -51,6 +72,12 @@ pub fn is_id(s: &str) -> bool {
 /// What is typed into a shell.
 pub fn command(id: &str) -> String {
     format!("{AGENT} --resume {id}")
+}
+
+/// Whether a shell of this name reads its line with an editor, key by key. /bin/sh of macOS has that
+/// name for a moment only, then it is bash.
+pub fn has_editor(name: &str) -> bool {
+    !matches!(name, "dash" | "csh")
 }
 
 /// Whether a process of this name is a shell: the user's own by its name too, but /bin/sh of macOS
@@ -70,11 +97,13 @@ pub fn takes_a_line(shell: &Path) -> bool {
     }
 }
 
+/// What the agent may do without asking: right after the number, so that the hint never cuts it
+/// off.
+const RIGHTS: &[&str] = &["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"];
+const RIGHTS_WITH_ONE: &[&str] = &["--permission-mode"];
 /// Flags that are passed again, by the number of their values: those a conversation that goes on
 /// does not remember. The model it does.
 const ALONE: &[&str] = &[
-    "--dangerously-skip-permissions",
-    "--allow-dangerously-skip-permissions",
     "--strict-mcp-config",
     "--verbose",
     "--ide",
@@ -89,7 +118,6 @@ const ALONE: &[&str] = &[
 const WITH_ONE: &[&str] = &[
     "--settings",
     "--setting-sources",
-    "--permission-mode",
     "--plugin-dir",
     "--plugin-url",
     "--fallback-model",
@@ -111,16 +139,16 @@ const WITH_MANY: &[&str] = &[
     "--betas",
 ];
 /// No conversation in this terminal.
-const ELSEWHERE: &[&str] = &["-p", "--print", "--bg", "--background", "--cloud", "--desktop"];
+const ELSEWHERE: &[&str] = &["--bg", "--background", "--cloud", "--desktop"];
 
 /// The arguments that go on with conversation `id` in a tab started with `argv`; None when its
 /// program is not the agent. The first prompt stays behind: it would be sent a second time.
 pub fn arguments(argv: &[String], id: &str) -> Option<Vec<String>> {
     let program = argv.first()?;
-    if Path::new(program).file_name()?.to_str()? != AGENT {
+    if Path::new(program).file_name()?.to_str()? != AGENT || ferma_client::answers_once(argv) {
         return None;
     }
-    let mut out = vec![program.clone(), "--resume".into(), id.to_string()];
+    let (mut rights, mut out) = (Vec::new(), Vec::new());
     let mut rest = argv[1..].iter().peekable();
     while let Some(a) = rest.next() {
         let name = a.split_once('=').map_or(a.as_str(), |(n, _)| n);
@@ -130,31 +158,32 @@ pub fn arguments(argv: &[String], id: &str) -> Option<Vec<String>> {
         if ELSEWHERE.contains(&name) {
             return None;
         }
-        if ALONE.contains(&name) {
-            out.push(a.clone());
-            continue;
-        }
-        let (one, many) = (WITH_ONE.contains(&name), WITH_MANY.contains(&name));
-        if !one && !many {
+        let right = RIGHTS.contains(&name) || RIGHTS_WITH_ONE.contains(&name);
+        let one = WITH_ONE.contains(&name) || RIGHTS_WITH_ONE.contains(&name);
+        let many = WITH_MANY.contains(&name);
+        if !right && !one && !many && !ALONE.contains(&name) {
             // A flag we do not know goes without its value: that is a word like any other.
             continue;
         }
-        out.push(a.clone());
+        let to = if right { &mut rights } else { &mut out };
+        to.push(a.clone());
         if name.len() < a.len() {
             continue;
         }
         if one {
-            out.extend(rest.next().cloned());
+            to.extend(rest.next().cloned());
         }
         while many && let Some(v) = rest.next_if(|v| !v.starts_with('-')) {
-            out.push(v.clone());
+            to.push(v.clone());
         }
     }
-    Some(out)
+    let head = [program.clone(), "--resume".into(), id.to_string()];
+    Some(head.into_iter().chain(rights).chain(out).collect())
 }
 
-/// The command for the eye: the number by its start, the home folder as "~".
-pub fn shown(argv: &[String], id: &str, home: &Path) -> String {
+/// The command for the eye: the number by its start, the home folder as "~", at most about
+/// `width` characters. What the agent may do without asking is there whatever the width.
+pub fn shown(argv: &[String], id: &str, home: &Path, width: usize) -> String {
     let home = home.to_string_lossy();
     let word = |a: &String| match a {
         a if a == id => format!("{}…", &id[..8]),
@@ -163,7 +192,29 @@ pub fn shown(argv: &[String], id: &str, home: &Path) -> String {
             _ => a.clone(),
         },
     };
-    argv.iter().map(word).collect::<Vec<_>>().join(" ")
+    // The first word that may be cut: after the number, and after the last of the rights.
+    let after = |(i, a): (usize, &String)| match a.as_str() {
+        a if RIGHTS_WITH_ONE.contains(&a) => Some(i + 2),
+        a if RIGHTS.iter().chain(RIGHTS_WITH_ONE).any(|r| a.starts_with(r)) => Some(i + 1),
+        _ => None,
+    };
+    let must = argv.iter().enumerate().filter_map(after).max().unwrap_or(3);
+    let mut out = String::new();
+    for (i, a) in argv.iter().enumerate() {
+        let w = word(a);
+        let room = width.saturating_sub(out.chars().count() + 1);
+        if i >= must && w.chars().count() > room {
+            out.push(' ');
+            out.extend(w.chars().take(room));
+            out.push('…');
+            break;
+        }
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push_str(&w);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -209,7 +260,11 @@ mod tests {
             (&["claude", "--settings=s.json", "fix it"], "--settings=s.json"),
             (&["claude", "--allowedTools", "Bash(git *)", "Edit", "--ide"], "--allowedTools Bash(git *) Edit --ide"),
             (&["claude", "--permission-mode", "plan"], "--permission-mode plan"),
-            (&["claude", "--dangerously-skip-permissions", "go"], "--dangerously-skip-permissions"),
+            // What it may do without asking comes first, where the hint shows it.
+            (
+                &["claude", "--add-dir", "/a", "--dangerously-skip-permissions", "--permission-mode=plan", "go"],
+                "--dangerously-skip-permissions --permission-mode=plan --add-dir /a",
+            ),
             // The conversation knows its model; another one is not looked for.
             (&["claude", "--model", "opus"], ""),
             (&["claude", "--continue"], ""),
@@ -227,6 +282,7 @@ mod tests {
             &["sh", "-c", "claude"],
             &["claude-wrapper"],
             &["claude", "-p", "say hi"],
+            &["claude", "-cp", "say hi"],
             &["claude", "--print"],
             &["claude", "--bg", "go"],
         ] {
@@ -235,10 +291,20 @@ mod tests {
     }
 
     #[test]
-    fn the_hint_is_short() {
-        let a = arguments(&argv(&["claude", "--add-dir", "/Users/me/lib", "/Users/menu"]), ID).unwrap();
-        let s = shown(&a, ID, Path::new("/Users/me"));
+    fn the_hint_is_short_and_hides_no_rights() {
+        let of = |s: &[&str], width| {
+            let a = arguments(&argv(s), ID).unwrap();
+            shown(&a, ID, Path::new("/Users/me"), width)
+        };
+        let s = of(&["claude", "--add-dir", "/Users/me/lib", "/Users/menu"], 60);
         assert_eq!(s, "claude --resume 3f2a9c1e… --add-dir ~/lib /Users/menu");
+        let long = ["/Users/me/some/where/bin/claude", "--add-dir", "/private/tmp", "--dangerously-skip-permissions"];
+        let s = of(&long, 60);
+        assert_eq!(s, "~/some/where/bin/claude --resume 3f2a9c1e… --dangerously-skip-permissions …");
+        let s = of(&["claude", "--settings", "/private/tmp/a/very/long/name.json", "--permission-mode", "plan"], 60);
+        assert_eq!(s, "claude --resume 3f2a9c1e… --permission-mode plan --settings …");
+        let s = of(&["claude", "--settings", "/private/tmp/a/very/long/name.json"], 60);
+        assert_eq!(s, "claude --resume 3f2a9c1e… --settings /private/tmp/a/very/lon…");
         assert_eq!(command(ID), format!("claude --resume {ID}"));
     }
 

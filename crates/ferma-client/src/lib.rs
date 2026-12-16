@@ -90,6 +90,16 @@ impl Conn {
         self.hello_build(kind).map(|(daemon, _)| daemon)
     }
 
+    /// The same; the run of fermad its sessions belong to.
+    pub fn hello_run(&mut self, kind: ClientKind) -> io::Result<String> {
+        self.send(&Msg::Hello { version: VERSION, kind })?;
+        match self.recv()? {
+            Msg::Welcome { run, .. } => Ok(run.to_string()),
+            Msg::Error { text } => Err(io::Error::other(text.to_string())),
+            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        }
+    }
+
     /// `Hello`: the version of fermad and what program it runs (see [`build_of`]).
     pub fn hello_build(&mut self, kind: ClientKind) -> io::Result<(String, String)> {
         self.send(&Msg::Hello { version: VERSION, kind })?;
@@ -249,9 +259,27 @@ pub fn daemon_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("fermad"))
 }
 
+/// FR-AG-11: the arguments of an agent that answers one prompt and ends (`claude -p`, also written
+/// together with other letters, `-cp`): not a conversation somebody would go on with.
+pub fn answers_once(args: &[String]) -> bool {
+    let letters = |a: &str| a.starts_with('-') && a.len() > 1 && a[1..].bytes().all(|b| b.is_ascii_alphabetic());
+    args.iter().take_while(|a| *a != "--").any(|a| a == "--print" || letters(a) && a.contains('p'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_answer_is_no_conversation() {
+        let of = |s: &str| answers_once(&s.split(' ').map(str::to_string).collect::<Vec<_>>());
+        for once in ["claude -p hi", "claude --print", "claude -cp hi", "claude --model opus -p hi"] {
+            assert!(of(once), "{once}");
+        }
+        for not in ["claude", "claude -c", "claude --permission-mode plan", "claude -- -p", "claude --plugin-dir p"] {
+            assert!(!of(not), "{not}");
+        }
+    }
 
     #[test]
     fn only_an_older_fermad_is_asked_to_hand_over() {

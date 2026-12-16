@@ -4,12 +4,13 @@ mod attach;
 mod hooks;
 
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ferma_client::Conn;
 use ferma_proto::{ClientKind, ListBuf, Msg, SessionInfo, Status};
+use ferma_pty::Program;
 
 const USAGE: &str = "usage: fermactl <command>
 
@@ -243,7 +244,8 @@ fn status(args: &[String]) -> io::Result<()> {
     let mut message = String::new();
     let mut hook: Option<Hook> = None;
     let mut session = std::env::var("FERMA_SESSION").ok().and_then(|s| s.parse().ok());
-    let caller = caller(&ferma_pty::programs_above());
+    let above = ferma_pty::programs_above();
+    let (caller, agent) = caller(&above);
     let mut named = false;
     let mut i = 1;
     while i < args.len() {
@@ -280,14 +282,15 @@ fn status(args: &[String]) -> io::Result<()> {
     let mut c = Conn::connect(&socket())?;
     // A hook must never hang the agent.
     c.set_read_timeout(Some(Duration::from_secs(2)))?;
-    c.hello(ClientKind::Ctl)?;
+    let run = c.hello_run(ClientKind::Ctl)?;
+    // Ferma has quit since and begins to number its tabs anew; an agent in tmux or screen lives
+    // on. The tab of this number is somebody else's.
+    if !named && std::env::var("FERMA_RUN").is_ok_and(|r| r != run) {
+        return Ok(());
+    }
     c.send(&Msg::SetStatus { session, status, message: &message })?;
     expect_done(&mut c)?;
-    let conversation = match &hook {
-        Some(h) => h.conversation(),
-        // The SessionEnd hook as Ferma wrote it before: with no word of why.
-        None => (caller == Caller::Agent && status == Status::Idle).then(String::new),
-    };
+    let conversation = agent.and_then(|a| conversation(a, hook.as_ref(), status));
     if let Some(mut text) = hook.and_then(|h| h.answer).filter(|t| !t.trim().is_empty()) {
         // fermad keeps 256 KiB of it (its start): no more goes.
         let mut end = text.len().min(256 * 1024);
@@ -299,7 +302,9 @@ fn status(args: &[String]) -> io::Result<()> {
         expect_done(&mut c)?;
     }
     if let Some(id) = conversation {
-        c.send(&Msg::Conversation { session, agent: "claude", id: &id })?;
+        let pid = agent.map_or(0, |a| a.pid);
+        let started = ferma_pty::process_started(pid).unwrap_or(0);
+        c.send(&Msg::Conversation { session, agent: "claude", id: &id, pid, started })?;
         expect_done(&mut c)?;
     }
     Ok(())
@@ -352,6 +357,18 @@ impl Hook {
     }
 }
 
+/// FR-AG-11: the conversation of the tab after what `agent` did: "" for none, None when that says
+/// nothing of it. The hooks of other agents may be given to fermactl too: those have no say.
+fn conversation(agent: &Program, hook: Option<&Hook>, status: Status) -> Option<String> {
+    match hook {
+        // It says one thing and ends; nobody goes on with it.
+        _ if ferma_client::answers_once(&agent.args) => None,
+        Some(h) => h.conversation(),
+        // The SessionEnd hook as Ferma wrote it before: with no word of why.
+        None => (status == Status::Idle).then(String::new),
+    }
+}
+
 /// Who runs this `fermactl`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Caller {
@@ -364,17 +381,21 @@ enum Caller {
 
 /// By the programs above it, nearest first: a hook is a child of the agent, with a shell
 /// between them or without. What is above fermad is no business of the tab: Ferma itself may
-/// have been started by an agent of another terminal.
-fn caller(above: &[PathBuf]) -> Caller {
-    let name = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let shell = |p: &&PathBuf| matches!(name(p).as_str(), "sh" | "bash" | "zsh" | "dash" | "fish");
-    // Its own installer names the file by the version, in …/claude/versions/.
-    let agent = |p: &PathBuf| name(p) == "claude" || p.parent().is_some_and(|d| d.ends_with("claude/versions"));
+/// have been started by an agent of another terminal. The agent as well, when there is one.
+fn caller(above: &[Program]) -> (Caller, Option<&Program>) {
+    let name = |p: &Program| p.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let shell = |p: &&Program| matches!(name(p).as_str(), "sh" | "bash" | "zsh" | "dash" | "fish");
+    // Its own installer names the file by the version, in …/claude/versions/; npm runs a script.
+    let script = |a: &String| Path::new(a).ends_with("claude") || a.contains("/claude-code/");
+    let agent = |p: &&Program| {
+        name(p) == "claude"
+            || p.path.parent().is_some_and(|d| d.ends_with("claude/versions"))
+            || matches!(name(p).as_str(), "node" | "bun") && p.args.get(1).is_some_and(script)
+    };
     let mut rest = above.iter().take_while(|p| name(p) != "fermad").skip_while(shell);
-    if !rest.next().is_some_and(agent) {
-        return Caller::Other;
-    }
-    if rest.any(agent) { Caller::Nested } else { Caller::Agent }
+    let Some(first) = rest.next().filter(agent) else { return (Caller::Other, None) };
+    let nested = rest.any(|p| agent(&p));
+    (if nested { Caller::Nested } else { Caller::Agent }, Some(first))
 }
 
 const HOOKS: &str = r#"{
@@ -608,9 +629,27 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_that_answers_once_has_no_conversation() {
+        // FR-AG-11: `claude -p` typed into a shell ends with "other", as one that is cut short.
+        let agent = |line: &str| Program { args: line.split(' ').map(str::to_string).collect(), ..Program::default() };
+        let hook = Hook::read(r#"{"hook_event_name":"UserPromptSubmit","session_id":"x"}"#);
+        assert_eq!(conversation(&agent("claude"), Some(&hook), Status::Working).as_deref(), Some("x"));
+        assert_eq!(conversation(&agent("claude"), None, Status::Idle).as_deref(), Some(""));
+        assert_eq!(conversation(&agent("claude"), None, Status::Working), None);
+        for once in ["claude -p hi", "claude --print hi", "claude -cp hi"] {
+            assert_eq!(conversation(&agent(once), Some(&hook), Status::Working), None, "{once}");
+            assert_eq!(conversation(&agent(once), None, Status::Idle), None, "{once}");
+        }
+    }
+
+    #[test]
     fn an_agent_inside_an_agent_is_known_by_the_one_above_it() {
         // FR-AG-11: the chain of a hook, nearest first, as `ps` showed it.
-        let chain = |names: &[&str]| caller(&names.iter().map(PathBuf::from).collect::<Vec<_>>());
+        let program = |n: &&str| {
+            let args: Vec<String> = n.split(' ').map(str::to_string).collect();
+            Program { pid: 7, path: PathBuf::from(&args[0]), args }
+        };
+        let chain = |names: &[&str]| caller(&names.iter().map(program).collect::<Vec<_>>()).0;
         assert_eq!(chain(&["/opt/homebrew/bin/claude", "/bin/zsh", "/App/fermad"]), Caller::Agent);
         assert_eq!(chain(&["/bin/sh", "/usr/local/bin/claude", "/bin/zsh"]), Caller::Agent);
         // As the installer of Claude Code names its program.
@@ -629,6 +668,11 @@ mod tests {
         assert_eq!(chain(&["/bin/zsh", "/App/fermad"]), Caller::Other);
         assert_eq!(chain(&["/usr/bin/make", "/bin/zsh", "/a/claude"]), Caller::Other);
         assert_eq!(chain(&[]), Caller::Other);
+        // From npm, and another agent that runs in node as well.
+        assert_eq!(chain(&["/bin/sh", "/usr/bin/node /opt/homebrew/bin/claude --ide"]), Caller::Agent);
+        let cli = "/usr/bin/node /x/node_modules/@anthropic-ai/claude-code/cli.js";
+        assert_eq!(chain(&[cli, "/bin/zsh", cli]), Caller::Nested);
+        assert_eq!(chain(&["/bin/sh", "/usr/bin/node /opt/homebrew/bin/gemini"]), Caller::Other);
     }
 
     #[test]

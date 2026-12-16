@@ -7,26 +7,48 @@ use ferma_core::Modes;
 use super::Daemon;
 use super::bytes::{In, Out};
 use crate::session::Session;
-use crate::talk::{AGENT, Offer, Talk, command, is_id, is_shell, takes_a_line};
+use crate::talk::{AGENT, Offer, Talk, command, has_editor, is_id, is_shell, takes_a_line};
 
 impl Session {
-    /// The shell waits for a line, and nothing runs in front of it.
-    fn at_its_line(&self) -> bool {
+    /// The shell waits for a line: nothing runs in front of it, and it reads keys with the editor
+    /// of its line. `asked`: the user sees that it does.
+    fn takes_a_line(&self, asked: bool) -> bool {
         let pid = self.pty.pid();
-        self.exit_code.is_none()
-            && self.pty.foreground_group() == Some(pid)
-            // Not a program its start-up files put in its place (`exec tmux`).
-            && ferma_pty::process_name(pid).is_some_and(|n| is_shell(&n))
-            && !self.term.modes().contains(Modes::ALT_SCREEN)
+        if self.exit_code.is_some()
+            || self.pty.foreground_group() != Some(pid)
+            || self.term.modes().contains(Modes::ALT_SCREEN)
+        {
+            return false;
+        }
+        // Not a program its start-up files put in its place (`exec tmux`).
+        let Some(name) = ferma_pty::process_name(pid).filter(|n| is_shell(n)) else { return false };
+        // `read` of a shell takes lines, as does a shell with no editor: then only the user knows.
+        if !self.pty.takes_keys() && (has_editor(&name) || !asked) {
+            return false;
+        }
+        if self.prompted {
+            // Its marks tell it: no command has started since the last prompt.
+            return self.line.running.is_none();
+        }
+        // zsh that has not come to its first prompt runs its start-up files: what reads there is
+        // not its line.
+        (asked || !self.marks || name != "zsh") && self.alone_in_front(pid)
     }
 
-    /// The command is typed as soon as the shell takes a line: it has just turned the paste mode
-    /// on. Nobody presses Enter for the user.
+    /// No other program in the group of the shell: one of its start-up files runs there.
+    fn alone_in_front(&self, shell: i32) -> bool {
+        let others =
+            ferma_pty::session_members(shell).into_iter().filter(|&(pid, group)| group == shell && pid != shell);
+        others.filter_map(|(pid, _)| ferma_pty::process_name(pid)).all(|n| crate::session::prompt_helper(&n))
+    }
+
+    /// The command is typed as soon as the shell takes a line. Nobody presses Enter for the user.
+    /// Looked at after each output of the shell while it is due: it draws its prompt with the
+    /// editor on.
     pub(super) fn make_offer(&mut self, now: Instant) {
-        if self.offer != Offer::Due || !self.term.modes().contains(Modes::BRACKETED_PASTE) || !self.at_its_line() {
-            return;
+        if matches!(self.offer, Offer::Due | Offer::Asked) && self.takes_a_line(self.offer == Offer::Asked) {
+            self.type_command(now);
         }
-        self.type_command(now);
     }
 
     fn type_command(&mut self, now: Instant) {
@@ -38,34 +60,34 @@ impl Session {
     }
 
     /// Under the line "saved": the shell that starts now will be given the conversation, or it is
-    /// told here (`takes_a_line`).
+    /// told here.
     pub(super) fn offer(&mut self, program_is_shell: bool) {
         let Some(t) = self.talk.as_ref().filter(|t| !t.declined) else { return };
-        if program_is_shell && takes_a_line(&ferma_pty::user_shell()) {
+        if t.lives() {
+            self.say("\x1b[0;2mThe agent of this tab still runs outside Ferma.\x1b[0m\r\n");
+        } else if program_is_shell && takes_a_line(&ferma_pty::user_shell()) {
             self.offer = Offer::Due;
         } else {
             let text = format!("\x1b[0;2mTo continue:\x1b[0m {}\r\n", command(&t.id));
-            self.offer = Offer::Edited;
+            self.offer = Offer::Shown;
             self.say(&text);
         }
     }
 }
 
 impl Daemon {
-    /// The agent of tab `id` named its conversation; "" is the end of it.
-    pub(super) fn set_talk(&mut self, id: u32, talk: &str) {
+    /// The agent of tab `id` named its conversation, or has ended it.
+    pub(super) fn set_talk(&mut self, id: u32, new: Option<Talk>) {
         // What an agent says as it is ended is said of a tab that keeps the conversation.
         let Some(s) = self.session(id).filter(|s| s.kill.is_none() && s.exit_code.is_none()) else { return };
-        let new = (!talk.is_empty()).then(|| Talk::new(talk));
         s.offer = Offer::None;
         if s.talk == new {
             return;
         }
-        let moved = new.is_some() && s.talk.as_ref().is_none_or(|t| t.id != talk);
-        s.talk = new;
-        if moved {
+        s.talk = new.clone();
+        if let Some(new) = new {
             // Two programs in one conversation lose messages: it is of the last one only.
-            let of = |t: &Option<Talk>| t.as_ref().is_some_and(|t| t.id == talk);
+            let of = |t: &Option<Talk>| t.as_ref().is_some_and(|t| t.id == new.id);
             for s in self.sessions.iter_mut().flatten().filter(|s| s.id != id && of(&s.talk)) {
                 (s.talk, s.offer) = (None, Offer::None);
             }
@@ -75,49 +97,54 @@ impl Daemon {
         self.list_soon();
     }
 
-    /// The user typed into the shell that was given the conversation.
+    /// The user typed into a session that was given its conversation.
     pub(super) fn heard(&mut self, slot: usize, bytes: &[u8], paste: bool) {
-        let Some(s) = self.sessions[slot].as_mut().filter(|s| s.offer != Offer::None) else { return };
-        let Some(t) = s.talk.as_mut() else { return };
-        if paste || !bytes.contains(&b'\r') {
-            s.offer = Offer::Edited;
-            return;
+        let Some(s) = self.sessions[slot].as_mut() else { return };
+        let enter = !paste && bytes.contains(&b'\r');
+        s.touched = !enter;
+        let Some(t) = s.talk.as_mut().filter(|_| s.offer != Offer::None) else { return };
+        let empty = !paste && bytes.iter().all(|&b| b == b'\r');
+        match s.offer {
+            // Enter on the line as it was typed.
+            Offer::Made if empty => (t.trying, s.offer) = (true, Offer::None),
+            // An empty line is no other command.
+            Offer::Due | Offer::Asked | Offer::Shown if empty => return,
+            _ if enter => (t.declined, s.offer) = (true, Offer::None),
+            _ => s.offer = Offer::Edited,
         }
-        // Enter on the line as it was typed, or another command in its place.
-        if s.offer == Offer::Made && bytes == b"\r" {
-            t.trying = true;
-        } else {
-            t.declined = true;
-        }
-        s.offer = Offer::None;
         self.list_soon();
     }
 
     /// Continue Conversation. The error is for the user.
     pub(super) fn go_on(&mut self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
-        let size = Some((cols, rows));
-        let pinned = self.pinned(id).ok_or("Can't continue: no such tab")?;
-        if let Some(a) = self.asleep(id)
-            && let Some(t) = a.meta.talk.as_mut()
-        {
+        let none = || "Can't continue: no such tab".to_string();
+        let pinned = self.pinned(id).ok_or_else(none)?;
+        if let Some(t) = self.asleep(id).and_then(|a| a.meta.talk.as_mut()) {
             t.declined = false;
         }
         // FR-SES-12: one nobody has looked at yet gets its line with the time first; a shell
         // starts with it.
+        let rests = self.session(id).is_none_or(|s| s.rests());
         if pinned {
-            self.wake(id, size);
+            self.wake(id, Some((cols, rows)));
         }
-        let now = Instant::now();
-        let Some(slot) = self.slot_of(id) else { return Err("Can't continue: no such tab".into()) };
-        let Some(s) = self.sessions[slot].as_mut() else { return Err("Can't continue: no such tab".into()) };
+        let shell_is_shell = self.settings.default_command.is_empty();
+        let slot = self.slot_of(id).ok_or_else(none)?;
+        let s = self.sessions[slot].as_mut().ok_or_else(none)?;
         let Some(t) = s.talk.as_mut() else {
             return Err("Can't continue: no conversation was cut short in this tab".into());
         };
+        if t.lives() {
+            return Err("Can't continue: the agent of this tab still runs".into());
+        }
         t.declined = false;
         if !s.default_shell && s.continues().is_none() {
             return Err("Can't continue: this tab runs another command".into());
         }
         if s.exit_code.is_some() {
+            if s.default_shell && !shell_is_shell {
+                return Err("Can't continue: new shells start with a command of yours (Settings → Shell)".into());
+            }
             if !pinned {
                 return self.restart(id, cols, rows, true);
             }
@@ -125,28 +152,27 @@ impl Daemon {
             self.start_program(id, true)?;
             self.touched(id);
             if let Some(s) = self.session(id).filter(|s| s.default_shell) {
-                // One that does not say when it takes a line reads what was typed before.
-                s.offer = Offer::Due;
-                if !takes_a_line(&ferma_pty::user_shell()) {
-                    s.type_command(now);
-                    self.pty_write(slot);
+                s.offer = Offer::Asked;
+            }
+            return Ok(());
+        }
+        match s.offer {
+            Offer::Due | Offer::Asked => s.offer = Offer::Asked,
+            Offer::Made => {}
+            // Its shell has just started.
+            _ if rests && s.default_shell => s.offer = Offer::Asked,
+            _ if !s.default_shell || !s.takes_a_line(true) => {
+                return Err("Can't continue: a program runs in this tab".into());
+            }
+            _ => {
+                if s.typed || s.touched {
+                    // Ctrl+C: whatever is on the line, in any mode of its editor, goes as it does
+                    // under the user's own fingers.
+                    s.writeq.push_back(0x03);
                 }
+                s.type_command(Instant::now());
+                self.pty_write(slot);
             }
-            return Ok(());
-        }
-        if s.offer == Offer::Due {
-            return Ok(());
-        }
-        if !s.default_shell || !s.at_its_line() {
-            return Err("Can't continue: a program runs in this tab".into());
-        }
-        if s.offer != Offer::Made {
-            if s.typed {
-                // Ctrl+U: the line is the command, not the end of another one.
-                s.writeq.push_back(0x15);
-            }
-            s.type_command(now);
-            self.pty_write(slot);
         }
         self.list_soon();
         Ok(())
@@ -154,27 +180,30 @@ impl Daemon {
 
     // ---- the hand-over (FR-SES-10) ----
 
-    /// Format 5: the conversations of the sessions and of the tabs asleep.
+    /// Format 5: this run, the conversations of the sessions and of the tabs asleep.
     pub(super) fn encode_talks(&self, o: &mut Out) {
-        let sessions = self.sessions.iter().flatten().filter_map(|s| Some((s.id, s.talk.as_ref()?)));
-        let asleep = self.pins.asleep.iter().filter_map(|a| Some((a.id, a.meta.talk.as_ref()?)));
-        let all: Vec<(u32, &Talk)> = sessions.chain(asleep).collect();
+        o.str(&self.run_id);
+        let sessions = self.sessions.iter().flatten().filter_map(|s| Some((s.id, s.talk.as_ref()?, s.offer)));
+        let asleep = self.pins.asleep.iter().filter_map(|a| Some((a.id, a.meta.talk.as_ref()?, Offer::None)));
+        let all: Vec<(u32, &Talk, Offer)> = sessions.chain(asleep).collect();
         o.u32(all.len() as u32);
-        for (id, t) in all {
+        for (id, t, offer) in all {
             o.u32(id);
             encode(Some(t), o);
             o.u8(u8::from(t.trying));
+            o.u8(offer.byte());
         }
     }
 
     pub(super) fn decode_talks(&mut self, r: &mut In<'_>) -> Option<()> {
+        self.run_id = r.str()?;
         for _ in 0..r.u32()? {
             let id = r.u32()?;
             let talk = decode(r)?;
-            let trying = r.u8()? != 0;
+            let (trying, offer) = (r.u8()? != 0, Offer::of(r.u8()?));
             let talk = talk.map(|t| Talk { trying, ..t });
             if let Some(s) = self.session(id) {
-                s.talk = talk;
+                (s.talk, s.offer) = (talk, offer);
             } else if let Some(a) = self.asleep(id) {
                 a.meta.talk = talk;
             }
@@ -190,6 +219,8 @@ pub(super) fn encode(t: Option<&Talk>, o: &mut Out) {
     if let Some(t) = t {
         o.str(&t.id);
         o.u8(u8::from(t.declined));
+        o.i32(t.pid);
+        o.u64(t.started);
     }
 }
 
@@ -199,8 +230,8 @@ pub(super) fn decode(r: &mut In<'_>) -> Option<Option<Talk>> {
     if agent.is_empty() {
         return Some(None);
     }
-    let (id, declined) = (r.str()?, r.u8()? != 0);
-    Some((agent == AGENT && is_id(&id)).then(|| Talk { declined, ..Talk::new(&id) }))
+    let t = Talk { id: r.str()?, declined: r.u8()? != 0, pid: r.i32()?, started: r.u64()?, trying: false };
+    Some((agent == AGENT && is_id(&t.id)).then_some(t))
 }
 
 #[cfg(test)]
@@ -209,7 +240,8 @@ mod tests {
 
     #[test]
     fn a_conversation_reads_as_it_was_written() {
-        let t = Talk { declined: true, ..Talk::new("3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55") };
+        let id = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55".into();
+        let t = Talk { id, declined: true, pid: 4711, started: 1_797_364_440_123_456, trying: false };
         for t in [None, Some(t)] {
             let mut o = Out(Vec::new());
             encode(t.as_ref(), &mut o);
@@ -223,6 +255,8 @@ mod tests {
         o.str(AGENT);
         o.str("; rm -rf ~ #");
         o.u8(0);
+        o.i32(0);
+        o.u64(0);
         assert_eq!(decode(&mut In(&o.0)), Some(None));
     }
 }

@@ -2413,7 +2413,7 @@ const OTHER: &str = "0b54d7aa-1111-4222-8333-123456789abc";
 
 /// What the agent's hook says: `id` is the conversation of `session`; "" for none.
 fn talk(c: &mut Conn, session: u32, id: &str) {
-    c.send(&Msg::Conversation { session, agent: "claude", id }).unwrap();
+    c.send(&Msg::Conversation { session, agent: "claude", id, pid: 0, started: 0 }).unwrap();
     while !matches!(c.recv().unwrap(), Msg::Done) {}
 }
 
@@ -2645,10 +2645,10 @@ fn only_a_number_the_agent_names_is_a_conversation_and_the_user_ends_it() {
         talk(&mut c, id, bad);
         assert_eq!(list(&mut c)[0].conversation, "", "{bad}");
     }
-    c.send(&Msg::Conversation { session: id, agent: "nobody", id: TALK }).unwrap();
+    c.send(&Msg::Conversation { session: id, agent: "nobody", id: TALK, pid: 0, started: 0 }).unwrap();
     while !matches!(c.recv().unwrap(), Msg::Done) {}
     assert_eq!(list(&mut c)[0].conversation, "");
-    c.send(&Msg::Conversation { session: 999, agent: "claude", id: TALK }).unwrap();
+    c.send(&Msg::Conversation { session: 999, agent: "claude", id: TALK, pid: 0, started: 0 }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Error { .. }));
     // Output cannot name one: there is no sequence for it. `/exit` and `/clear` end it.
     talk(&mut c, id, TALK);
@@ -2769,13 +2769,278 @@ fn the_command_is_typed_into_sh_when_the_user_asks() {
     w.send(&Msg::TabContinue { session: w.active, cols: 60, rows: 10 });
     w.until("on the line", |w| w.text().replace('\n', "").contains(&format!("$ claude --resume {TALK}")));
     // Not into a program.
-    w.type_in("\x15cat\r");
-    w.until("told again", |w| !w.tabs[0].resumable);
-    w.send(&Msg::TabContinue { session: w.active, cols: 60, rows: 10 });
-    loop {
-        if let Got::Error(e) = w.next() {
-            assert!(e.contains("a program runs"), "{e}");
-            break;
+    for program in ["cat", "sh -c 'stty -icanon; exec cat'"] {
+        w.type_in(&format!("\x15{program}\r"));
+        w.until("told again", |w| !w.tabs[0].resumable);
+        w.catch_up();
+        w.go_on();
+        w.refused("a program runs");
+        w.type_in("\x03");
+        wait_for("its prompt", || list(&mut c)[0].resumable);
+    }
+}
+
+// ---- found by the review of FR-AG-11 ----
+
+impl Home {
+    /// Its shell is pinned, has the conversation `TALK`, and Ferma has quit.
+    fn cut_short(config: &str) -> Home {
+        let mut h = Home::with_agent();
+        std::fs::write(h.dir.join("config.toml"), config).unwrap();
+        let mut w = Window::open(&h);
+        w.prompt();
+        w.pin(w.active, true).unwrap();
+        w.type_in("echo hi\r");
+        w.shows("\nhi");
+        talk(&mut h.conn(ClientKind::Ctl), w.active, TALK);
+        w.quit();
+        drop(w);
+        h.shut_down();
+        h
+    }
+
+    fn zshrc(&self, more: &str) {
+        std::fs::write(self.dir.join(".zshrc"), format!("PS1='$ '; PATH=$HOME/bin:$PATH\n{more}\n")).unwrap();
+    }
+}
+
+impl Window {
+    fn go_on(&mut self) {
+        let session = self.active;
+        self.send(&Msg::TabContinue { session, cols: 60, rows: 10 });
+    }
+
+    /// The last line of the screen is `line`, and stays it.
+    fn ends_with(&mut self, line: &str) {
+        self.until(&format!("ended with {line:?}"), |w| w.text().trim_end().ends_with(line));
+        self.catch_up();
+        assert!(self.text().trim_end().ends_with(line), "no more {line:?}:\n{}", self.text());
+    }
+
+    /// Every frame of the next moment is read.
+    fn catch_up(&mut self) {
+        for _ in 0..6 {
+            std::thread::sleep(Duration::from_millis(60));
+            self.rows(0, 0);
         }
     }
+
+    fn refused(&mut self, why: &str) {
+        loop {
+            if let Got::Error(e) = self.next() {
+                assert!(e.contains(why), "{e}");
+                return;
+            }
+        }
+    }
+}
+
+#[test]
+fn an_agent_that_outlives_ferma_keeps_its_conversation() {
+    // In tmux or screen it goes on: a second one in the same conversation would lose messages.
+    let mut h = Home::cut_short("");
+    let mut agent = Command::new("sleep").arg("60").spawn().unwrap();
+    let (pid, started) = (agent.id() as i32, ferma_pty::process_started(agent.id() as i32).unwrap());
+    h.start();
+    let mut w = Window::open(&h);
+    let id = w.active;
+    let mut c = h.conn(ClientKind::Ctl);
+    c.send(&Msg::Conversation { session: id, agent: "claude", id: TALK, pid, started }).unwrap();
+    while !matches!(c.recv().unwrap(), Msg::Done) {}
+    assert!(!list(&mut c)[0].resumable);
+    w.go_on();
+    w.refused("still runs");
+    w.type_in("\x15\r");
+    w.quit();
+    drop((w, c));
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("The agent of this tab still runs outside Ferma.");
+    w.prompt();
+    assert!(!w.tabs[0].resumable && w.tabs[0].conversation == TALK, "{:?}", w.tabs);
+    w.quit();
+    drop(w);
+    h.shut_down();
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+    h.start();
+    Window::open(&h).ends_with(&format!("$ claude --resume {TALK}"));
+}
+
+#[test]
+fn a_program_of_the_start_up_files_is_given_nothing() {
+    // It may turn the paste mode on and read keys, as the editor of a shell does. Bash runs it in
+    // its own group; what the shell itself asks for there is no line either.
+    use std::os::unix::fs::PermissionsExt;
+    let pick = "#!/bin/sh\nstty -icanon\nprintf '\\033[?2004hpick one: '\nread x\nstty icanon\necho \"got [$x]\"\n";
+    for (shell, file, line) in [
+        ("/bin/zsh", ".zshrc", "pick"),
+        ("/bin/zsh", ".zshrc", "vared -p 'pick one: ' -c x; echo \"got [$x]\""),
+        ("/bin/bash", ".bash_profile", "pick"),
+    ] {
+        let mut h = Home::cut_short("");
+        std::fs::write(h.dir.join("bin/pick"), pick).unwrap();
+        std::fs::set_permissions(h.dir.join("bin/pick"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(h.dir.join(file), format!("PS1='$ '; PATH=$HOME/bin:$PATH\n{line}\n")).unwrap();
+        h.env.push(("SHELL".into(), shell.into()));
+        h.start();
+        if shell == "/bin/bash" {
+            // Only asked for is it typed there: from the menu of the tab, still asleep.
+            let mut c = h.conn(ClientKind::Ctl);
+            let session = list(&mut c)[0].id;
+            c.send(&Msg::TabContinue { session, cols: 60, rows: 10 }).unwrap();
+            assert!(!list(&mut c)[0].asleep);
+        }
+        let mut w = Window::open(&h);
+        w.ends_with("pick one:");
+        // Enter is not another command: the shell has not come to its prompt.
+        w.type_in("\r");
+        let text = w.shows("got [");
+        assert!(text.contains("got []"), "{shell} {line}: {text}");
+        w.ends_with(&format!("$ claude --resume {TALK}"));
+    }
+}
+
+#[test]
+fn the_command_is_not_the_answer_to_a_question() {
+    // `read` of the shell itself: the same process, and no line of its own; with one key it reads
+    // as an editor does.
+    let mut h = Home::cut_short("");
+    h.zshrc("");
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows(&format!("$ claude --resume {TALK}"));
+    w.catch_up();
+    for read in ["read -r 'x?Really? '", "read -k 1 'x?Really? '"] {
+        w.type_in(&format!("\x15{read}; echo \"[$x]\"\r"));
+        w.ends_with("Really?");
+        w.until("told so", |w| !w.tabs[0].resumable);
+        w.go_on();
+        w.refused("a program runs");
+        w.ends_with("Really?");
+        w.type_in("\r");
+        w.ends_with("\n$");
+    }
+}
+
+#[test]
+fn what_is_on_the_line_is_not_the_start_of_the_command() {
+    // Keys that print nothing leave something there as well: history, a moved cursor, the command
+    // mode of vi, a string that is not closed.
+    let mut h = Home::cut_short("");
+    h.zshrc("bindkey -v");
+    h.start();
+    let mut w = Window::open(&h);
+    let line = format!("\n$ claude --resume {TALK}");
+    w.ends_with(&line);
+    for keys in ["\x1b[D", "\x1b[A", "git push\x1b", "\x15echo 'half\r"] {
+        w.type_in(keys);
+        std::thread::sleep(Duration::from_millis(700));
+        w.go_on();
+        w.ends_with(&line);
+        w.type_in("\x03");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+fn only_the_agents_own_answer_forgets_the_conversation() {
+    // `kill`, a crash: cut short once more. After Restart Tab Command as well.
+    let h = Home::with_agent();
+    let agent = h.agent().display().to_string();
+    let mut c = h.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[&agent, "go"]);
+    pin(&mut c, id, true).unwrap();
+    let mut w = Window::open(&h);
+    w.show(id);
+    talk(&mut c, id, TALK);
+    for (k, keys) in ["\r", "\r", ""].into_iter().enumerate() {
+        w.until("running", |w| w.tabs.iter().any(|t| t.id == id && t.pid > 0));
+        let pid = w.tabs.iter().find(|t| t.id == id).unwrap().pid;
+        Command::new("kill").args([["-TERM", "-9"][k % 2], &pid.to_string()]).status().unwrap();
+        w.until("ended", |w| w.tabs.iter().any(|t| t.id == id && t.pid == 0));
+        w.shows("to continue:");
+        assert_eq!(list(&mut c).iter().find(|t| t.id == id).unwrap().conversation, TALK);
+        if keys.is_empty() {
+            break;
+        }
+        match k {
+            0 => w.type_in(keys),
+            _ => w.send(&Msg::TabRestart { session: id, cols: 60, rows: 10 }),
+        }
+    }
+    // It was not asked to go on: its error says nothing of the conversation.
+    std::fs::write(h.dir.join("gone"), "").unwrap();
+    w.type_in("\r");
+    w.until("forgot it", |w| w.tabs.iter().any(|t| t.id == id && t.pid == 0 && t.conversation.is_empty()));
+    std::fs::remove_file(h.dir.join("gone")).unwrap();
+    talk_again(&mut w, &mut c, id);
+    std::fs::write(h.dir.join("gone"), "").unwrap();
+    w.send(&Msg::TabRestart { session: id, cols: 60, rows: 10 });
+    w.until("ended with an error", |w| w.text().matches("No conversation found").count() >= 2);
+    w.catch_up();
+    assert_eq!(list(&mut c).iter().find(|t| t.id == id).unwrap().conversation, TALK);
+}
+
+/// The tab of the agent runs, has the conversation, went on with it once and was cut short.
+fn talk_again(w: &mut Window, c: &mut Conn, id: u32) {
+    for k in 0..2 {
+        w.type_in("\r");
+        w.until("running", |w| w.tabs.iter().any(|t| t.id == id && t.pid > 0));
+        if k == 0 {
+            talk(c, id, TALK);
+        }
+        w.catch_up();
+        let pid = w.tabs.iter().find(|t| t.id == id).unwrap().pid;
+        Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
+        w.until("ended", |w| w.tabs.iter().any(|t| t.id == id && t.pid == 0));
+    }
+}
+
+#[test]
+fn an_update_keeps_what_the_shell_was_given_and_the_run() {
+    // Declined after the update it is declined; the programs of the tabs are told of this run.
+    let mut h = Home::cut_short("");
+    h.start();
+    let run = |h: &Home| Conn::connect(&h.socket()).unwrap().hello_run(ClientKind::Ctl).unwrap();
+    let before = run(&h);
+    Window::open(&h).ends_with(&format!("$ claude --resume {TALK}"));
+    ferma_client::upgrade(&h.socket(), Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    assert_eq!(run(&h), before);
+    let mut w = Window::open(&h);
+    w.type_in("\x15echo so$((1+1))mething $FERMA_RUN\r");
+    w.shows(&format!("\nso2mething {before}"));
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    assert_ne!(run(&h), before);
+    let mut w = Window::open(&h);
+    w.until("a prompt", |w| w.text().contains("so2mething") && w.text().trim_end().ends_with("\n$"));
+    w.ends_with("\n$");
+}
+
+#[test]
+fn a_tab_asleep_goes_on_from_its_menu_in_any_shell() {
+    // sh says nothing of when it takes a line: asked for, the command is typed all the same.
+    let mut h = Home::new("");
+    let mut w = Window::open(&h);
+    w.prompt();
+    let sh = w.active;
+    w.pin(sh, true).unwrap();
+    talk(&mut h.conn(ClientKind::Ctl), sh, TALK);
+    let other = w.tab();
+    w.pin(other, true).unwrap();
+    w.quit();
+    drop(w);
+    h.shut_down();
+    h.start();
+    let mut w = Window::open(&h);
+    let sh = w.tabs.iter().find(|t| t.conversation == TALK).unwrap().id;
+    assert!(w.active != sh && w.tabs.iter().any(|t| t.id == sh && t.asleep && t.resumable), "{:?}", w.tabs);
+    w.send(&Msg::TabContinue { session: sh, cols: 60, rows: 10 });
+    w.until("awake", |w| w.tabs.iter().any(|t| t.id == sh && t.pid > 0));
+    w.show(sh);
+    w.until("on the line", |w| w.text().replace('\n', "").trim_end().ends_with(&format!("$ claude --resume {TALK}")));
 }
