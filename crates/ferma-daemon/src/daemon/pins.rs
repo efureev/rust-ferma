@@ -1195,6 +1195,17 @@ impl Daemon {
             let Some(s) = self.sessions.iter_mut().flatten().find(mine) else { continue };
             let id = s.id;
             let Some(p) = s.pin.as_mut() else { continue };
+            // Also of a save nobody waits for any more (`stop_saving`): what is erased goes.
+            match &d.state {
+                Some((ticket, _)) => {
+                    s.history.not_saved(ticket);
+                    if !p.saves {
+                        s.history.erase_now();
+                    }
+                }
+                None if d.outcome == Outcome::Done => s.history.state_written(),
+                None => {}
+            }
             let Some((_, at)) = p.saving.filter(|x| x.0 == d.serial) else { continue };
             p.saving = None;
             match d.outcome {
@@ -1210,9 +1221,6 @@ impl Daemon {
                 // Erased meanwhile: the state after that is due already.
                 Outcome::Skipped => p.touch(now),
                 Outcome::Failed { error, full } => {
-                    if let Some((ticket, _)) = &d.state {
-                        s.history.not_saved(ticket);
-                    }
                     if !p.fresh {
                         p.dirty.get_or_insert(now);
                     } else if let Some((life, state)) = d.state {
@@ -1231,9 +1239,12 @@ impl Daemon {
         }
     }
 
-    /// A state that cannot be made again is on its way to the disk.
-    pub(super) fn saves_last_state(&self) -> bool {
-        self.sessions.iter().flatten().filter_map(|s| s.pin.as_ref()).any(|p| p.fresh && p.saving.is_some())
+    /// The history thread is busy with what the next fermad cannot do again: a state that cannot
+    /// be made once more, or taking away what was erased.
+    pub(super) fn must_finish(&self) -> bool {
+        let last = |s: &Session| s.pin.as_ref().is_some_and(|p| p.fresh && p.saving.is_some());
+        let busy = !self.worker.idle();
+        self.sessions.iter().flatten().any(|s| last(s) || busy && s.history.is_erasing())
     }
 
     /// Try Again (NFR-REL-5): what could not be saved is saved now, or its failure told again.

@@ -244,7 +244,17 @@ impl History {
     /// A state of this history was given to `Worker::save`: clearing it deletes that file too.
     pub fn saved(&mut self) {
         self.on_disk = true;
-        self.erased = false;
+        self.erasing |= std::mem::take(&mut self.erased);
+    }
+
+    /// That state is on disk: nothing erased is left there but what was erased since.
+    pub fn state_written(&mut self) {
+        self.erasing = false;
+    }
+
+    /// What was erased is perhaps still on disk, its deletion on the way.
+    pub fn is_erasing(&self) -> bool {
+        self.erasing
     }
 
     /// What is on disk was erased and only waits for the next state (`clear_later`).
@@ -262,6 +272,7 @@ impl History {
     pub fn erase_now(&mut self) {
         if let Some(w) = self.worker.as_ref().filter(|_| std::mem::take(&mut self.erased)) {
             w.insist(Job::Erase { dir: self.dirs.dir.to_path_buf(), before: self.first_segment });
+            self.erasing = true;
         }
     }
 

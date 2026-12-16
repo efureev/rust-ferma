@@ -105,9 +105,8 @@ impl Daemon {
             s.history.take_results();
         }
         self.take_saves(Instant::now());
-        // The thread still writes the last state of a tab whose program is gone: it would be cut
-        // off in the middle, and there is no other.
-        if self.saves_last_state() {
+        // It would be cut off in the middle.
+        if self.must_finish() {
             return io::Error::other("the disk is slow to take a pinned tab; try again in a moment");
         }
         #[allow(unused_mut)]

@@ -656,6 +656,8 @@ pub struct History {
     redraws: bool,
     /// The state on disk was erased (`clear_later`).
     erased: bool,
+    /// The history thread was asked to take it away and has not said that it did.
+    erasing: bool,
     /// The oldest lines of a kept history were removed for the limit.
     trimmed: bool,
     worker: Option<Worker>,
@@ -734,6 +736,7 @@ impl History {
             on_disk: false,
             redraws: false,
             erased: false,
+            erasing: false,
             warning: None,
             disk_failed: false,
         }

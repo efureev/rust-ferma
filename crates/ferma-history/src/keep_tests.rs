@@ -932,3 +932,42 @@ fn what_was_erased_goes_when_asked_after_what_is_queued() {
     assert_eq!((n[0], n[n.len() - 1], holes), (20_000, 39_996, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_erased_counts_as_there_until_the_thread_says_otherwise() {
+    // Review: a save on its way was taken for one that happened.
+    let dir = temp_dir("erasing").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    assert!(tab.w.save(tab.h.ticket(1), &dir, b"erased".to_vec()).is_ok());
+    tab.h.saved();
+    assert!(!tab.h.erase_waits() && !tab.h.is_erasing());
+    tab.h.set_redraws(true);
+    tab.t.advance(b"\x1b[2J\x1b[3J\x1b[H", &mut tab.h);
+    tab.idle();
+    tab.w.results();
+    // The next state cannot be written: a folder stands in its place.
+    std::fs::create_dir_all(dir.join("screen.tmp/x")).unwrap();
+    assert!(tab.w.save(tab.h.ticket(2), &dir, b"new".to_vec()).is_ok());
+    tab.h.saved();
+    assert!(!tab.h.erase_waits() && tab.h.is_erasing());
+    tab.idle();
+    let r = tab.w.results();
+    let Some((ticket, _)) = &r[0].state else { panic!("{r:?}") };
+    tab.h.not_saved(ticket);
+    assert!(tab.h.erase_waits() && read_state(&dir).unwrap() == b"erased");
+    // No other comes: it goes by itself, once.
+    tab.h.erase_now();
+    tab.idle();
+    assert!(read_state(&dir).is_none() && !tab.h.erase_waits() && tab.h.is_erasing());
+    // Cleared at once since: that result says nothing of the new life.
+    tab.h.clear();
+    tab.h.not_saved(ticket);
+    assert!(!tab.h.erase_waits());
+    tab.h.state_written();
+    assert!(!tab.h.is_erasing());
+    // The folder is being emptied under another name meanwhile.
+    tab.idle();
+    std::fs::remove_dir_all(dir).unwrap();
+}
