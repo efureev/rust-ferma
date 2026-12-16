@@ -61,9 +61,8 @@ impl Session {
         let ready = match self.offer {
             Offer::Due => self.takes_a_line(false),
             Offer::Asked => self.takes_a_line(true),
-            // The line before Ctrl+C is gone when the next prompt is there. With no marks nothing
-            // tells it from what the shell still prints of the last keys: then after a while.
-            Offer::Again => (late || self.marks && self.prompted) && self.takes_a_line(true),
+            // What comes first may be of the last keys, not the answer to Ctrl+C.
+            Offer::Again => late && self.takes_a_line(true),
             _ => return,
         };
         if ready {
@@ -198,7 +197,7 @@ impl Daemon {
                 // the user's own fingers. The command comes after the shell has answered: some
                 // read what follows a signal before the signal.
                 s.writeq.push_back(0x03);
-                (s.offer, s.look_again, s.prompted) = (Offer::Again, Some(now + answer()), false);
+                (s.offer, s.look_again) = (Offer::Again, Some(now + answer()));
             }
             _ => s.type_command(now),
         }

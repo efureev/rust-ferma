@@ -3261,6 +3261,25 @@ fn a_shell_slow_to_answer_ctrl_c_still_gets_the_command() {
 }
 
 #[test]
+fn a_shell_that_told_of_its_prompt_once_is_believed_after_ctrl_c() {
+    // As fish does: it says where its prompt is, and not again when Ctrl+C clears the line. On its
+    // first start a program of its own works beside it for a while.
+    let mut h = Home::cut_short("");
+    let once = "PROMPT_COMMAND='[ -n \"$M\" ] || { M=1; printf \"\\033]133;A\\007\"; }'";
+    let rc = format!("exec 3<&0; PS1='$ '; {once}; sleep 300 <&3 &\n");
+    std::fs::write(h.dir.join(".bash_profile"), rc).unwrap();
+    h.env.push(("SHELL".into(), "/bin/bash".into()));
+    h.start();
+    let mut w = Window::open(&h);
+    w.shows("To continue:");
+    w.prompt();
+    w.type_in("echo abc");
+    w.ends_with("$ echo abc");
+    w.go_on();
+    w.ends_with(&format!("$ claude --resume {TALK}"));
+}
+
+#[test]
 fn a_program_gone_without_a_word_holds_nothing_up() {
     // A job that was just put in the background still has the terminal for a moment. The prompt came
     // within it and nothing after: the command never did.
