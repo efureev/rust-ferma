@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.24] — 2026-12-16
+
 ### Добавлено
 
 - **Закреплённые вкладки** (FR-TAB-15, FR-SES-12, FR-HIS-9): закреплённая вкладка возвращается после Cmd+Q, перезагрузки
@@ -410,7 +412,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.23...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.24...HEAD
+[0.1.24]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.24
 [0.1.23]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.23
 [0.1.22]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.22
 [0.1.21]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.21

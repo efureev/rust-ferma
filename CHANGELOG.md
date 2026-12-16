@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.24] — 2026-12-16
+
 ### Added
 
 - **Pinned tabs** (FR-TAB-15, FR-SES-12, FR-HIS-9): a tab you pin comes back after Cmd+Q, a restart of the Mac or a crash,
@@ -408,7 +410,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.23...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.24...HEAD
+[0.1.24]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.24
 [0.1.23]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.23
 [0.1.22]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.22
 [0.1.21]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.21
