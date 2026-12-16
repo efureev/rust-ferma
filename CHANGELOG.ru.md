@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.27] — 2026-12-17
+
 ### Исправлено
 
 - Continue Conversation больше не приписывает свою команду к тексту, набранному наперёд (FR-AG-11): если набрать его сразу после
@@ -458,7 +460,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.26...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.27
 [0.1.26]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.26
 [0.1.25]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.25
 [0.1.24]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.24

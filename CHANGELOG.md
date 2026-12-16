@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.27] — 2026-12-17
+
 ### Fixed
 
 - Continue Conversation no longer puts its command behind text that was typed ahead (FR-AG-11): typed right after Enter, before
@@ -453,7 +455,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.26...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.27...HEAD
+[0.1.27]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.27
 [0.1.26]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.26
 [0.1.25]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.25
 [0.1.24]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.24
