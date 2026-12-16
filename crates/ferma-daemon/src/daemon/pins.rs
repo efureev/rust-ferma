@@ -1480,7 +1480,9 @@ impl Daemon {
             match self.slot_of(id) {
                 Some(slot) if self.pinned(id) == Some(true) => {
                     if self.sessions[slot].as_ref().is_some_and(|s| !s.rests()) {
-                        // One that draws all again was saved between two frames a moment ago.
+                        // One that draws all again was saved between two frames a moment ago: after
+                        // the user asked for the end, so whatever was erased before that is gone.
+                        // Once more would keep half of the next frame.
                         let now = Instant::now();
                         let drawing =
                             |s: &Session| s.pin.as_ref().is_some_and(|p| p.redraws(now) && p.last_save.is_some());

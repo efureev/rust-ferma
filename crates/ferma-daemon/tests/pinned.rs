@@ -629,7 +629,8 @@ fn the_shells_start_up_files_do_not_erase_what_was_saved() {
     h.start();
     let mut w = Window::open(&h);
     w.pin(w.active, true).unwrap();
-    w.type_in(&format!("{COUNT}\r"));
+    // Enough for blocks of it to be on disk.
+    w.type_in(&format!("{}\r", COUNT.replace("4000", "12000")));
     w.shows("all done");
     w.quit();
     drop(w);
@@ -643,9 +644,10 @@ fn the_shells_start_up_files_do_not_erase_what_was_saved() {
     h.start();
     let mut w = Window::open(&h);
     w.shows("cleared");
-    assert!(w.rows(0, 4100).contains("row 3999 of the output"), "the saved rows are above");
+    assert!(w.rows(0, 12_100).contains("row 11999 of the output"), "the saved rows are above");
     assert!(w.rows(0, 20).contains("row 3 of the output"));
     let folder = h.folders()[0].clone();
+    assert!(folder.join("seg000000.fz").exists());
     w.type_in("printf '\\033[H\\033[2J\\033[3J'; echo gone $((1+1))\r");
     w.shows("gone 2");
     wait_for("the files to go", || !folder.join("seg000000.fz").exists());
@@ -655,7 +657,7 @@ fn the_shells_start_up_files_do_not_erase_what_was_saved() {
     h.start();
     let mut w = Window::open(&h);
     w.shows("cleared");
-    assert!(!w.rows(0, 9000).contains("of the output"), "what was erased does not come back");
+    assert!(!w.rows(0, 15_000).contains("of the output"), "what was erased does not come back");
 }
 
 #[test]
@@ -665,10 +667,12 @@ fn clear_history_goes_to_the_disk_at_once() {
     let mut w = Window::open(&h);
     let id = w.active;
     w.pin(id, true).unwrap();
-    w.type_in(&format!("echo secret-token; {COUNT}\r"));
+    // Enough for blocks of it to be on disk.
+    w.type_in(&format!("echo secret-token; {}\r", COUNT.replace("4000", "12000")));
     w.shows("all done");
     let folder = h.folders()[0].clone();
-    wait_for("a saved state", || folder.join("screen.state").exists());
+    // Both are there before: what is not there yet cannot be seen to go.
+    wait_for("a saved state", || folder.join("screen.state").exists() && folder.join("seg000000.fz").exists());
     w.send(&Msg::ClearHistory { session: id });
     w.until("was empty", |w| !w.text().contains("all done"));
     wait_for("the files to go", || !folder.join("seg000000.fz").exists());
@@ -678,7 +682,7 @@ fn clear_history_goes_to_the_disk_at_once() {
     h.start();
     let mut w = Window::open(&h);
     w.shows("new shell");
-    let all = w.rows(0, 9000);
+    let all = w.rows(0, 15_000);
     assert!(!all.contains("secret-token") && !all.contains("of the output"), "{all}");
     assert!(w.tabs[0].pinned, "the tab stays pinned");
 }
