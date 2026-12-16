@@ -1615,6 +1615,28 @@ fn after_exit_the_next_shell_starts_where_the_last_one_was() {
 }
 
 #[test]
+fn a_look_at_a_shell_that_has_just_ended_does_not_lose_its_folder() {
+    // FR-TAB-15: between the end of the shell and the moment fermad heard of it, the list of tabs
+    // took the folder where the shell had started for the last one.
+    for _ in 0..3 {
+        let h = Home::new("");
+        let mut w = Window::open(&h);
+        w.prompt();
+        w.pin(w.active, true).unwrap();
+        w.type_in("cd /private/var/tmp\r");
+        let mut c = h.conn(ClientKind::Ctl);
+        wait_for("it to be there", || list(&mut c)[0].cwd == "/private/var/tmp");
+        w.type_in("exit\r");
+        // Asked without a pause while it ends (`wait_for` sleeps): one of them is in that moment.
+        let end = Instant::now() + Duration::from_secs(10);
+        while list(&mut c)[0].pid != 0 {
+            assert!(Instant::now() < end, "the shell did not end");
+        }
+        assert_eq!(list(&mut c)[0].cwd, "/private/var/tmp");
+    }
+}
+
+#[test]
 fn try_again_tells_when_it_fails_again() {
     use std::os::unix::fs::PermissionsExt;
     let h = Home::new("");

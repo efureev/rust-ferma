@@ -12,9 +12,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 # A build for others carries no local paths: the home folder (sources of crates under
-# ~/.cargo) becomes "~". Only then: other RUSTFLAGS would rebuild everything each time.
+# ~/.cargo) becomes "~", and the debug map, which names every object file of the build, goes.
+# Only then: other RUSTFLAGS would rebuild everything each time.
 if [ "${SIGN_ID:--}" != - ]; then
-  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~"
+  export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=~ -C strip=debuginfo"
 fi
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # CFBundleVersion is a number (the count of commits), as Apple wants; About Ferma shows
@@ -32,6 +33,17 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp target/release/ferma target/release/fermad target/release/fermactl target/release/ferma-update "$app/Contents/MacOS/"
 # A program with windows beside `ferma` is a second Ferma to macOS: the same bundle identifier.
 cp target/release/ferma-text "$app/Contents/Helpers/"
+# `strings` does not look everywhere in a program; grep -a does.
+if [ "${SIGN_ID:--}" != - ]; then
+  for program in "$app"/Contents/MacOS/* "$app"/Contents/Helpers/*; do
+    for path in "$HOME" "$PWD"; do
+      if LC_ALL=C grep -aqF "$path" "$program"; then
+        echo "$program carries the local path $path" >&2
+        exit 1
+      fi
+    done
+  done
+fi
 # The app icon, drawn by scripts/icon.py: the layered Icon Composer icon when Xcode's
 # actool is there (the system draws the glass, clear and tinted looks), else the flat icns.
 icon_name=''

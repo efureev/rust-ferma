@@ -20,6 +20,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - Ferma opened right after `fermactl shutdown` (FR-SES-7): its tab ended a few seconds later together with the fermad that was
   stopping. Now Ferma waits until that one has left, up to 7 seconds when a program does not want to end. New tabs and windows
   of a Ferma that is open say that fermad is stopping.
+- After `exit` in a pinned tab the next shell could start in the folder where the tab began, not where the last one was
+  (FR-TAB-15). It took a shell that does not name its folder, bash without Ferma's setup for one, and bad luck with the moment.
 
 ## [0.1.25] — 2026-12-16
 

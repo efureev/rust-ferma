@@ -376,13 +376,19 @@ impl Session {
         self.pin.is_some() && self.exit_code.is_some() && self.kill.is_none()
     }
 
-    /// Current directory: OSC 7 of this computer, else the foreground process, else where it
-    /// started.
+    /// Current directory: OSC 7 of this computer, else the foreground process, else where it was
+    /// at the last look, else where it started. A process that ended tells nothing, and fermad may
+    /// look once more before it hears of the end: the last look is not to be lost then, the next
+    /// shell of a pinned tab starts there (`keep_folder`).
     pub fn current_dir(&self) -> PathBuf {
         if !self.cwd.is_empty() && !self.cwd_foreign {
             return PathBuf::from(&self.cwd);
         }
-        self.process_dir().unwrap_or_else(|| self.start_cwd.clone())
+        self.process_dir().unwrap_or_else(|| {
+            // Not one that another computer named.
+            let last = Some(&self.line.place.dir).filter(|d| !self.cwd_foreign && d.is_absolute());
+            last.unwrap_or(&self.start_cwd).clone()
+        })
     }
 
     /// The folder of the foreground process, else of the shell.
