@@ -76,6 +76,8 @@ shell waiting for input is not work.
   the Dock with agent notifications and the icon badge. A click on the icon or Cmd+N brings the window back with these
   tabs.
 - The close button, with other windows open, closes only its window with its tabs.
+- A pinned tab (right click → Pin Tab, or ⌃⌘P) comes back at the next start after any of these, with its whole history.
+  After `exit` it stays and waits for Enter. Cmd+W on it asks first: its history is deleted with it.
 - A logout, restart or shut down asks nothing.
 - If Ferma crashes, the sessions go on in `fermad` and come back at the next start.
 - What runs in the background: `fermactl list`; to view a session from another terminal: `fermactl attach N`.
