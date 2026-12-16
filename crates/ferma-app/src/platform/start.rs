@@ -492,7 +492,8 @@ fn debug_hooks(mtm: MainThreadMarker) {
                     // FR-WIN-7: Cmd+/ and Cmd+P.
                     "palette" => app::later(|a| a.palette_toggle(crate::palette::Mode::Commands)),
                     "quick_open" => app::later(|a| a.palette_toggle(crate::palette::Mode::Tabs)),
-                    // FR-UPD-1 checks: a check now, Update, Skip This Version.
+                    // FR-UPD-1 checks: a check now, What's New, Update, Skip This Version.
+                    "whats_new" => super::update::whats_new(),
                     "update_check" => super::update::check(),
                     "check_for_updates" => super::update::check_now(),
                     "update_install" => super::update::install(),

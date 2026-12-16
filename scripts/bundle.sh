@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds target/Ferma.app: the window, fermad, fermactl and ferma-update in one signed bundle.
+# Builds target/Ferma.app: the window, fermad, fermactl, ferma-update and ferma-text in one signed bundle.
 # Notifications (FR-AG-5) need the bundle identifier; the Dock badge works either way.
 #
 #   scripts/bundle.sh            release build, ad-hoc signature
@@ -23,13 +23,15 @@ build=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 # The same number goes into the programs: a window hands sessions only to a newer
 # fermad (FR-SES-10).
 export FERMA_BUILD=$build
-cargo build --release -p ferma-app -p ferma-daemon -p fermactl -p ferma-update
+cargo build --release -p ferma-app -p ferma-daemon -p fermactl -p ferma-update -p ferma-text
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
 [ -z "$(git status --porcelain 2>/dev/null)" ] || commit="$commit+"
 app=target/Ferma.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
 cp target/release/ferma target/release/fermad target/release/fermactl target/release/ferma-update "$app/Contents/MacOS/"
+# A program with windows beside `ferma` is a second Ferma to macOS: the same bundle identifier.
+cp target/release/ferma-text "$app/Contents/Helpers/"
 # The app icon, drawn by scripts/icon.py: the layered Icon Composer icon when Xcode's
 # actool is there (the system draws the glass, clear and tinted looks), else the flat icns.
 icon_name=''
@@ -101,7 +103,7 @@ sign_id="${SIGN_ID:--}"
 timestamp=--timestamp=none
 [ "$sign_id" = - ] || timestamp=--timestamp
 codesign --force --sign "$sign_id" --options runtime "$timestamp" "$app/Contents/MacOS/fermactl" "$app/Contents/MacOS/fermad" \
-  "$app/Contents/MacOS/ferma-update"
+  "$app/Contents/MacOS/ferma-update" "$app/Contents/Helpers/ferma-text"
 codesign --force --sign "$sign_id" --options runtime "$timestamp" "$app"
 codesign --verify --deep --strict "$app"
 if [ -n "${NOTARY_PROFILE:-}" ]; then

@@ -292,6 +292,7 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 | Linter | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format | `cargo fmt --all --check` |
 | AppKit tests (windows open on screen) | `cargo test -p ferma-app --features appkit-tests --test appkit [name]` |
+| The window for text, the real program (windows open on screen) | `cargo test -p ferma-text --features window-tests --test window -- --test-threads 1` |
 | Coverage | `cargo llvm-cov --workspace --summary-only` (once: `rustup component add llvm-tools`, `cargo install cargo-llvm-cov --locked`) |
 | Record program output | `python3 scripts/record.py [name…]` |
 | vtebench in each terminal ([baseline.md](baseline.md)) | `scripts/bench-terminals/vtebench.py --vtebench <a built clone> ferma ghostty warp terminal` (and `--iterm-running iterm`) |

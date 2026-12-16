@@ -275,6 +275,8 @@ pub enum BannerAction {
     PinAgain(u32),
     /// A new release: download and install it (FR-UPD-1).
     Update,
+    /// A new release: what changed since this one, in a window (FR-UPD-3).
+    WhatsNew,
     /// A new release: say nothing about this version again.
     SkipUpdate,
     /// The update failed: the release page, to do it by hand.
@@ -297,6 +299,7 @@ impl BannerAction {
             BannerAction::SaveHistory(_) => "Save to File…",
             BannerAction::PinAgain(_) => "Pin Again",
             BannerAction::Update => "Update",
+            BannerAction::WhatsNew => "What's New",
             BannerAction::SkipUpdate => "Skip This Version",
             BannerAction::ReleasePage => "Release Page",
             BannerAction::Commands => "Commands…",

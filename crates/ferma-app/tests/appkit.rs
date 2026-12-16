@@ -51,8 +51,19 @@ install)
   if [ "$mode" = broken ]; then echo '{"status":"error","error":"the download does not match its checksum"}'; exit 1; fi
   echo '{"status":"progress","step":"verify"}'
   echo "{\"status\":\"ready\",\"staged\":\"$HOME/.Ferma-$v.app\"}" ;;
+notes)
+  if [ -f "$HOME/no-network" ]; then
+    echo '{"status":"error","error":"could not resolve the host"}'
+  elif [ -f "$HOME/no-notes" ]; then
+    echo '{"status":"notes","text":""}'
+  else
+    printf '{"status":"notes","text":"%s **Ferma %s** today\\n\\n- **One** change"}\n' '##' "$v"
+  fi ;;
 esac
 "#;
+
+/// The real window for text, and all that was said to it in $HOME/text-said.
+const TEXT_WINDOW: &str = "#!/bin/sh\ntee -a \"$HOME/text-said\" | \"$FERMA_TEXT_REAL\"\n";
 
 /// Settings of every scenario: a plain shell starts fast and prints nothing of the user.
 const BASE: &str = "command = [\"/bin/sh\"]\n\n[session]\nkill_grace = 0.2\n";
@@ -210,6 +221,12 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "update_works_while_a_check_runs", config: "", steps: update_works_while_a_check_runs },
     Scenario { name: "a_new_window_shows_the_offer", config: "", steps: a_new_window_shows_the_offer },
+    Scenario {
+        name: "whats_new_shows_the_changes_and_updates",
+        config: "",
+        steps: whats_new_shows_the_changes_and_updates,
+    },
+    Scenario { name: "whats_new_without_an_answer_says_so", config: "", steps: whats_new_without_an_answer_says_so },
     Scenario {
         name: "a_failed_swap_is_told_at_the_next_start",
         config: "",
@@ -1721,7 +1738,9 @@ fn a_new_release_is_offered_and_can_be_skipped() -> Vec<Step> {
             update::check();
         }),
         until("the offer", || banner().is_some_and(|b| b.contains("Ferma 9.9.9 is out"))),
-        check("with Update and Skip This Version", || buttons() == ["Skip This Version", "Update"]),
+        check("with Update, What's New and Skip This Version", || {
+            buttons() == ["Skip This Version", "Update", "What's New"]
+        }),
         act("Skip This Version", update::skip),
         until("the offer goes", || banner().is_none()),
         check("the skipped version is kept", || {
@@ -1804,7 +1823,9 @@ fn check_for_updates_in_the_menu_tells_every_outcome() -> Vec<Step> {
         until("the offer goes", || banner().is_none()),
         act("asked again", ask),
         until("the skipped version is offered", said("Ferma 9.9.9 is out")),
-        check("with Update and Skip This Version", || buttons() == ["Skip This Version", "Update"]),
+        check("with Update, What's New and Skip This Version", || {
+            buttons() == ["Skip This Version", "Update", "What's New"]
+        }),
         act("a build of one's own", move || {
             updater_mode("unsigned");
             ask();
@@ -1840,7 +1861,7 @@ fn an_offer_asked_for_stays_until_answered() -> Vec<Step> {
         act("Ferma's own check", own_check),
         until("it ran", ran),
         pause(500),
-        check("the offer stays", || buttons() == ["Skip This Version", "Update"]),
+        check("the offer stays", || buttons() == ["Skip This Version", "Update", "What's New"]),
         act("updates.check = false written by hand, Ferma in front", || {
             let text = config_text();
             std::fs::write(config_file(), format!("updates.check = false\n{text}")).unwrap();
@@ -2268,6 +2289,119 @@ fn a_new_window_shows_the_offer() -> Vec<Step> {
         pause(300),
         check("the new one has no message", || shown().iter().all(|w| w.banner.is_none())),
     ]
+}
+
+/// What was said to the window for text so far.
+fn text_said() -> String {
+    std::fs::read_to_string(home_file("text-said")).unwrap_or_default()
+}
+
+/// A click in the window for text, which is another program.
+fn text_press(what: &str) {
+    use ferma_app::platform::text_window::say;
+    assert!(say("what's new", vec![ferma_text::Say::Press(what.into())]), "the window is there");
+}
+
+fn text_open() -> bool {
+    ferma_app::platform::text_window::say("what's new", vec![])
+}
+
+/// The programs of the window for text of this scenario.
+fn text_programs() -> usize {
+    let out = Command::new("pgrep").args(["-g", "0", "ferma-text"]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).lines().count()
+}
+
+fn card(label: &'static str) -> impl Fn() {
+    move || {
+        let (x, y) = banner_button(label).unwrap();
+        click(wid(), x, y, 1);
+    }
+}
+
+fn offered() -> Vec<Step> {
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a newer release, a check", || {
+            updater_mode("newer");
+            ferma_app::platform::update::check();
+        }),
+        until("the offer, with What's New", || buttons() == ["Skip This Version", "Update", "What's New"]),
+    ]
+}
+
+fn whats_new_shows_the_changes_and_updates() -> Vec<Step> {
+    // FR-UPD-3, FR-WIN-10: the window of its own program; asked again, it comes to the front; closed
+    // by the user, it opens anew; Update in it is the Update of the card.
+    let mut steps = offered();
+    steps.extend([
+        check("nothing runs before it is asked for", || text_programs() == 0 && !updater_calls().contains("notes")),
+        act("What's New", card("What's New")),
+        until("the changes are in it", || text_said().contains("## **Ferma 9.9.9** today\n\n- **One** change")),
+        check("under its title, after Loading…", || {
+            let said = text_said();
+            let title = concat!("title What's New in Ferma — since ", env!("CARGO_PKG_VERSION"), "\n");
+            let code = concat!(
+                "link https://github.com/efureev/rust-ferma/compare/v",
+                env!("CARGO_PKG_VERSION"),
+                "...v9.9.9 "
+            );
+            said.starts_with(title) && said.contains(code) && said.contains("status Loading…\nshow\ntext ")
+        }),
+        check("asked for this version to that one", || {
+            updater_calls().contains(concat!("notes --from ", env!("CARGO_PKG_VERSION"), " --to 9.9.9 --lang "))
+        }),
+        check("the card stays", || buttons() == ["Skip This Version", "Update", "What's New"]),
+        until("one program", || text_programs() == 1),
+        act("What's New again", card("What's New")),
+        until("the same window, in front", || text_said().contains("- **One** changefront\n")),
+        pause(300),
+        check("and no other", || text_programs() == 1 && updater_calls().matches("notes").count() == 1),
+        act("Esc in it", || text_press("esc")),
+        until("it is gone", || !text_open() && text_programs() == 0),
+        act("What's New once more", card("What's New")),
+        until("a new one", || text_said().matches("title What's New").count() == 2 && text_programs() == 1),
+        act("no signature in time, then Update in it", || {
+            updater_mode("broken");
+            text_press("Update");
+        }),
+        until("installed as from the card", || updater_calls().contains("install --version 9.9.9")),
+        until("the window is gone", || !text_open() && text_programs() == 0),
+        until("the card says how it went", said("Ferma 9.9.9 could not be installed")),
+    ]);
+    steps
+}
+
+fn whats_new_without_an_answer_says_so() -> Vec<Step> {
+    // FR-UPD-3: no network, then a changelog without these versions, then the version is skipped.
+    let mut steps = offered();
+    steps.extend([
+        act("no network; What's New", || {
+            std::fs::write(home_file("no-network"), "").unwrap();
+            card("What's New")();
+        }),
+        until("it says why", || {
+            text_said().contains("status Could not load the changes: could not resolve the host.\n")
+        }),
+        check("with Try Again", || text_said().contains("button close Close\nbutton again! Try Again\n")),
+        act("nothing about these versions; Try Again", || {
+            std::fs::remove_file(home_file("no-network")).unwrap();
+            std::fs::write(home_file("no-notes"), "").unwrap();
+            text_press("Try Again");
+        }),
+        until("it names the release page", || {
+            let said = text_said();
+            said.contains("link https://example.com/p Release Page\n")
+                && said.contains("status What changed in Ferma 9.9.9 is on its release page.\n")
+        }),
+        check("in the same window", || text_programs() == 1 && text_said().matches("title").count() == 1),
+        act("Skip This Version", card("Skip This Version")),
+        until("the offer goes", || banner().is_none()),
+        // At once: the first check of Ferma's own, 10 s after the start, would close it too.
+        check("and the window with it", || !text_open()),
+        until("its program too", || text_programs() == 0),
+    ]);
+    steps
 }
 
 fn a_failed_swap_is_told_at_the_next_start() -> Vec<Step> {
@@ -5368,8 +5502,13 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
     let updater = dir.join("ferma-update");
     std::fs::write(&updater, FAKE_UPDATER).unwrap();
     std::fs::set_permissions(&updater, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let text = dir.join("text-window");
+    std::fs::write(&text, TEXT_WINDOW).unwrap();
+    std::fs::set_permissions(&text, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .env("FERMA_UPDATER", &updater)
+        .env("FERMA_TEXT", &text)
+        .env("FERMA_TEXT_REAL", daemon.with_file_name("ferma-text"))
         .env("FERMA_APPKIT_SCENARIO", s.name)
         .env("FERMA_SOCKET", &socket)
         .env("FERMA_CONFIG", &config)
@@ -5437,6 +5576,12 @@ fn fermad() -> PathBuf {
         // FR-AG-3: Install Agent Hooks… asks fermactl.
         && Command::new(&cargo)
             .args(["build", "-q", "-p", "fermactl", "--bin", "fermactl", "--target-dir"])
+            .arg(target)
+            .status()
+            .is_ok_and(|s| s.success())
+        // FR-WIN-10: What's New opens the window for text.
+        && Command::new(&cargo)
+            .args(["build", "-q", "-p", "ferma-text", "--bin", "ferma-text", "--target-dir"])
             .arg(target)
             .status()
             .is_ok_and(|s| s.success());

@@ -129,6 +129,14 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Cmd+. | Close the message in front (not "fermad has stopped") |
 | Click its ×, its button | Close it, do what the button says |
 
+## Window for text (What's New)
+
+| Shortcut | What it does |
+|---|---|
+| Esc, Cmd+W, Cmd+Q | Close this window; Ferma goes on |
+| Enter | The main button (Update; Try Again after an error) |
+| Cmd+C, Cmd+A | Copy the selection, select all the text |
+
 ## Session line
 
 | Action | What it does |

@@ -137,3 +137,4 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | `fermad` | The background process: PTYs, screen state, history, statuses |
 | `fermactl` | Command line: session management, statuses from agent hooks |
 | `ferma-update` | Looks for a new release at start and once a day, and installs it when you press Update ([ADR-0015](docs/adr/0015-own-updater.md)) |
+| `ferma-text` | The window for a long text: the changes of a new version, with the button What's New. Runs while the window is open |

@@ -3,6 +3,7 @@
 //! JSON on its stdout, one [`Report`] a line.
 
 pub mod json;
+pub mod notes;
 
 use json::Json;
 
@@ -75,6 +76,8 @@ pub enum Report {
     Progress(String),
     /// `install`: the new app is checked and waits next to the old one.
     Ready(String),
+    /// `notes`: the changes, in the markup of the window for text; empty when there are none.
+    Notes(String),
     Error(String),
 }
 
@@ -93,6 +96,7 @@ impl Report {
             Report::Unsigned => "{\"status\":\"unsigned\"}".to_string(),
             Report::Progress(s) => format!("{{\"status\":\"progress\",\"step\":{}}}", q(s)),
             Report::Ready(p) => format!("{{\"status\":\"ready\",\"staged\":{}}}", q(p)),
+            Report::Notes(t) => format!("{{\"status\":\"notes\",\"text\":{}}}", q(t)),
             Report::Error(e) => format!("{{\"status\":\"error\",\"error\":{}}}", q(e)),
         }
     }
@@ -111,6 +115,7 @@ impl Report {
             "unsigned" => Report::Unsigned,
             "progress" => Report::Progress(s("step")?),
             "ready" => Report::Ready(s("staged")?),
+            "notes" => Report::Notes(s("text")?),
             "error" => Report::Error(s("error")?),
             _ => return None,
         })
@@ -226,6 +231,7 @@ mod tests {
             Report::Unsigned,
             Report::Progress("download".into()),
             Report::Ready("/Applications/.Ferma-0.1.8.app".into()),
+            Report::Notes("## **Ferma 0.1.8**\n\n- a \"b\" \\ é\n".into()),
             Report::Error("cannot \"write\"\nhere \\ é".into()),
         ] {
             let line = rep.to_line();

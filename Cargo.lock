@@ -162,6 +162,7 @@ dependencies = [
  "ferma-proto",
  "ferma-pty",
  "ferma-render",
+ "ferma-text",
  "ferma-update",
  "objc2",
  "objc2-app-kit",
@@ -251,6 +252,16 @@ dependencies = [
  "objc2-io-surface",
  "objc2-metal",
  "objc2-quartz-core",
+]
+
+[[package]]
+name = "ferma-text"
+version = "0.1.24"
+dependencies = [
+ "dispatch2",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
 ]
 
 [[package]]

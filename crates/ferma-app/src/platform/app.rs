@@ -2606,6 +2606,7 @@ impl App {
                 self.send(&Msg::SetPinned { session, pinned: true });
             }
             BannerAction::Update => super::update::install(),
+            BannerAction::WhatsNew => super::update::whats_new(),
             BannerAction::SkipUpdate => super::update::skip(),
             BannerAction::ReleasePage => super::update::open_page(),
             BannerAction::Commands => {

@@ -13,6 +13,7 @@ pub mod start;
 mod tabbar;
 #[cfg(feature = "appkit-tests")]
 pub mod testing;
+pub mod text_window;
 pub mod timing;
 pub mod update;
 pub mod view;

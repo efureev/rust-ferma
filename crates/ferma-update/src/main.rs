@@ -5,9 +5,11 @@
 //!     ferma-update check   [--current X.Y.Z] [--app PATH]
 //!     ferma-update install --version X.Y.Z --zip URL --sha256 URL [--app PATH]
 //!     ferma-update swap    --staged PATH --wait-pid PID [--app PATH] [--no-launch]
+//!     ferma-update notes   --from X.Y.Z --to X.Y.Z [--lang ru]
 //!
 //! The network is one `GET` of the latest release on GitHub (FERMA_UPDATE_API overrides it)
-//! through the system's curl: no identifiers, no telemetry. A new app is taken only when it
+//! through the system's curl, and one of its changelog for What's New (FR-UPD-3;
+//! FERMA_UPDATE_NOTES): no identifiers, no telemetry. A new app is taken only when it
 //! matches its checksum, is signed by the same Developer ID team as this one and is
 //! notarized by Apple.
 
@@ -15,9 +17,14 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use ferma_update::notes::{self, Lang};
 use ferma_update::{Report, is_newer, release_from_github, sha256_of, team_of};
 
 const API: &str = "https://api.github.com/repos/efureev/rust-ferma/releases/latest";
+/// The changelog of a release, as it was when the release came out.
+const FILES: &str = "https://raw.githubusercontent.com/efureev/rust-ferma";
+/// Ours is tens of KB; a larger file is not ours.
+const MAX_NOTES: usize = 1 << 20;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const BUNDLE_ID: &str = "dev.ferma.Ferma";
 
@@ -41,6 +48,13 @@ fn main() {
     }
     let app = opts.get("app").map(PathBuf::from).or_else(own_app);
     let code = match (cmd, app) {
+        ("notes", _) => {
+            say(&match notes(&opts) {
+                Ok(text) => Report::Notes(text),
+                Err(e) => Report::Error(e),
+            });
+            0
+        }
         (_, None) => {
             say(&Report::Error("ferma-update is not inside Ferma.app".into()));
             1
@@ -75,7 +89,8 @@ fn main() {
         },
         _ => {
             eprintln!(
-                "usage: ferma-update check | install --version V --zip URL --sha256 URL | swap --staged P --wait-pid N"
+                "usage: ferma-update check | install --version V --zip URL --sha256 URL | swap --staged P --wait-pid N | \
+                 notes --from V --to V"
             );
             2
         }
@@ -144,6 +159,26 @@ fn check(app: &Path, current: &str) -> Report {
         Ok(r) => Report::Current(r.version),
         Err(e) => Report::Error(e),
     }
+}
+
+/// What's New (FR-UPD-3): the address is made of a version that is three numbers, nothing else.
+fn notes(opts: &HashMap<String, String>) -> Result<String, String> {
+    let version = |k: &str| {
+        let v = opts.get(k).and_then(|v| ferma_update::parse_version(v));
+        v.map(|(a, b, c)| format!("{a}.{b}.{c}")).ok_or_else(|| format!("--{k} is not a version"))
+    };
+    let (from, to) = (version("from")?, version("to")?);
+    let lang = Lang::named(opts.get("lang").map_or("", String::as_str));
+    let base = std::env::var("FERMA_UPDATE_NOTES").unwrap_or_else(|_| FILES.to_string());
+    let url = format!("{base}/v{to}/{}", lang.file());
+    if !allowed_url(&url) {
+        return Err(format!("not an address to download from: {url}"));
+    }
+    let file = curl(&["--max-time", "10", "--max-filesize", &MAX_NOTES.to_string(), &url])?;
+    if file.len() > MAX_NOTES {
+        return Err("the changelog is too large".into());
+    }
+    Ok(notes::between(&String::from_utf8_lossy(&file), &from, &to, lang))
 }
 
 fn run(cmd: &str, args: &[&str]) -> Result<String, String> {

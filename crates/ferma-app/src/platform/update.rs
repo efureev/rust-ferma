@@ -3,16 +3,18 @@
 //! program's. A check 10 s after the start and, when Ferma comes to the front, once a day:
 //! no timer, nothing while idle. A new release is offered at the bottom of every window (no
 //! notification of macOS); Skip This Version quiets it until a later one. Check for Updates…
-//! (FR-UPD-2) runs the same check at once and tells its outcome, whatever it is.
+//! (FR-UPD-2) runs the same check at once and tells its outcome, whatever it is. What's New
+//! (FR-UPD-3) shows what changed since this version, in the window for text.
 
 use std::cell::RefCell;
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use ferma_text::{Say, Told};
 use ferma_update::{Release, Report, should_offer};
 
-use super::app;
+use super::{app, text_window};
 use crate::draw::{Banner, BannerAction, Kind, Topic};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -20,6 +22,10 @@ const DAY: u64 = 24 * 60 * 60;
 
 /// Releases, for Release Page when the release itself is not known (a failed swap).
 const RELEASES: &str = "https://github.com/efureev/rust-ferma/releases";
+/// The difference in the code between two versions.
+const COMPARE: &str = "https://github.com/efureev/rust-ferma/compare";
+/// The purpose of the window What's New opens.
+const NEWS: &str = "what's new";
 
 #[derive(Default)]
 struct Offer {
@@ -39,6 +45,8 @@ struct Offer {
     step: String,
     /// What the message says now, for a window opened later.
     shown: Option<(String, Shown)>,
+    /// FR-UPD-3: the version whose changes the window for text shows.
+    news: Option<String>,
     /// Counts messages said and taken down: one that had to wait for busy windows is dropped
     /// when a later one overtook it.
     said: u64,
@@ -139,7 +147,7 @@ fn show(text: String, kind: Shown, asked: bool) {
 
 fn put(a: &mut app::App, text: &str, kind: Shown, asked: bool) {
     let actions: &[BannerAction] = match kind {
-        Shown::Offer => &[BannerAction::Update, BannerAction::SkipUpdate],
+        Shown::Offer => &[BannerAction::Update, BannerAction::WhatsNew, BannerAction::SkipUpdate],
         Shown::Progress | Shown::Checking | Shown::Latest => &[],
         Shown::Failed | Shown::CheckFailed | Shown::Note => &[BannerAction::ReleasePage],
     };
@@ -222,7 +230,7 @@ pub fn check_if_due() {
 /// Runs `ferma-update` with `args` off the main thread, at background priority when
 /// `background` (a check; a download the user asked for goes at the normal one); every
 /// report goes to `on` on the main thread.
-fn run(args: Vec<String>, background: bool, on: fn(Report)) {
+fn run(args: Vec<String>, background: bool, on: impl Fn(Report) + Clone + Send + 'static) {
     let Some(exe) = updater() else {
         on(Report::Error("ferma-update is not next to Ferma".into()));
         return;
@@ -251,6 +259,7 @@ fn run(args: Vec<String>, background: bool, on: fn(Report)) {
             for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                 if let Some(r) = Report::from_line(&line) {
                     ended = !matches!(r, Report::Progress(_));
+                    let on = on.clone();
                     dispatch2::DispatchQueue::main().exec_async(move || on(r));
                 }
             }
@@ -340,6 +349,7 @@ fn checked(r: Report) {
         // Nothing newer any more (a release taken back), or the one offered was skipped.
         r => {
             let offered = OFFER.with(|o| o.borrow_mut().release.take().is_some());
+            close_news();
             // The check works again: that it did not no longer holds.
             let failed = said == Some(Shown::CheckFailed) && r != Report::Unsigned;
             if asked && r == Report::Unsigned {
@@ -363,6 +373,7 @@ fn checked(r: Report) {
 
 /// Skip This Version: nothing more about it, a later one is offered again.
 pub fn skip() {
+    close_news();
     let version = OFFER.with(|o| o.borrow_mut().release.take().map(|r| r.version));
     if let Some(v) = version {
         write_state(&State { skipped: Some(v), ..read_state() });
@@ -383,6 +394,7 @@ pub fn install() {
         o.quiet_steps = false;
         o.step.clone_from(&step);
     });
+    close_news();
     show(step, Shown::Progress, false);
     let args =
         vec!["install".into(), "--version".into(), r.version, "--zip".into(), r.zip, "--sha256".into(), r.sha256];
@@ -439,6 +451,102 @@ fn installing(r: Report) {
     }
 }
 
+/// What's New (FR-UPD-3): the changes of every version after this one, up to the one offered. The
+/// window is there at once, the text when GitHub has answered. Asked again, it comes to the front.
+pub fn whats_new() {
+    let (version, shown) = OFFER.with(|o| {
+        let o = o.borrow();
+        (o.release.as_ref().map(|r| r.version.clone()), o.news.clone())
+    });
+    let Some(version) = version else { return };
+    if shown.as_ref() == Some(&version) && text_window::say(NEWS, vec![Say::Front]) {
+        return;
+    }
+    let mut says = vec![Say::Title(format!("What's New in Ferma — since {VERSION}"))];
+    says.extend(news_loading(&version));
+    says.push(Say::Show);
+    if text_window::open(NEWS, says, news_told).is_err() {
+        // No window, no changes: at least those of the last version.
+        return open_page();
+    }
+    OFFER.with(|o| o.borrow_mut().news = Some(version.clone()));
+    news_load(version);
+}
+
+fn close_news() {
+    OFFER.with(|o| o.borrow_mut().news = None);
+    text_window::close(NEWS);
+}
+
+/// The bottom of the window: the link, Close and the main button.
+fn news_bottom(link: (String, &str), main: (&str, &str)) -> Vec<Say> {
+    let button = |(id, label): (&str, &str), main| Say::Button { id: id.into(), label: label.into(), main };
+    vec![
+        Say::Clear,
+        Say::Link { url: link.0, label: link.1.into() },
+        button(("close", "Close"), false),
+        button(main, true),
+    ]
+}
+
+fn news_loading(version: &str) -> Vec<Say> {
+    let mut says = news_bottom(code_changes(version), ("update", "Update"));
+    says.push(Say::Status("Loading…".into()));
+    says
+}
+
+fn code_changes(version: &str) -> (String, &'static str) {
+    (format!("{COMPARE}/v{VERSION}...v{version}"), "Code Changes on GitHub")
+}
+
+fn news_load(version: String) {
+    let languages = objc2_foundation::NSLocale::preferredLanguages();
+    let lang = languages.firstObject().map(|l| l.to_string()).unwrap_or_default();
+    let lang = if lang == "ru" || lang.starts_with("ru-") { "ru" } else { "en" };
+    let args = ["notes", "--from", VERSION, "--to", &version, "--lang", lang].map(String::from).to_vec();
+    run(args, false, move |r| news_loaded(&version, r));
+}
+
+fn news_loaded(version: &str, r: Report) {
+    let (shown, page) = OFFER.with(|o| {
+        let o = o.borrow();
+        (o.news.as_deref() == Some(version), o.release.as_ref().map(|r| r.page.clone()))
+    });
+    if !shown {
+        return;
+    }
+    let says = match r {
+        Report::Notes(text) if !text.is_empty() => vec![Say::Text(text)],
+        Report::Notes(_) => {
+            let page = page.filter(|p| ferma_text::is_https(p)).unwrap_or_else(|| RELEASES.into());
+            let mut says = news_bottom((page, "Release Page"), ("update", "Update"));
+            says.push(Say::Status(format!("What changed in Ferma {version} is on its release page.")));
+            says
+        }
+        Report::Error(e) => {
+            let mut says = news_bottom(code_changes(version), ("again", "Try Again"));
+            says.push(Say::Status(format!("Could not load the changes: {e}.")));
+            says
+        }
+        _ => return,
+    };
+    text_window::say(NEWS, says);
+}
+
+fn news_told(t: Told) {
+    match t {
+        Told::Pressed(id) if id == "update" => install(),
+        Told::Pressed(id) if id == "again" => {
+            let Some(version) = OFFER.with(|o| o.borrow().news.clone()) else { return };
+            text_window::say(NEWS, news_loading(&version));
+            news_load(version);
+        }
+        Told::Pressed(_) => close_news(),
+        // Asked for again, it opens anew.
+        Told::Closed => {}
+    }
+}
+
 /// Release Page: the update by hand.
 pub fn open_page() {
     let page = OFFER.with(|o| o.borrow().release.as_ref().map(|r| r.page.clone()));
@@ -451,5 +559,6 @@ pub fn open_page() {
 
 /// For the AppKit tests: forget the run's state.
 pub fn reset() {
+    close_news();
     OFFER.with(|o| *o.borrow_mut() = Offer::default());
 }

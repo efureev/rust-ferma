@@ -338,3 +338,37 @@ fn install_clears_the_work_of_a_killed_one() {
     assert!(!old.exists(), "the killed one's folder goes");
     assert!(fresh.exists(), "a fresh one stays");
 }
+
+#[test]
+fn the_changes_between_two_versions_are_read_from_the_tag() {
+    // FR-UPD-3: the changelog of the version offered, in the language asked for; three numbers are
+    // all that gets into the address.
+    let file = |what: &str| format!("# C\n\n## [0.3.0] — 2026-12-16\n\n- {what} (FR-X-1)\n\n## [0.2.0]\n\n- old\n");
+    let base = serve(vec![
+        ("/v0.3.0/CHANGELOG.md".into(), file("new").into_bytes()),
+        ("/v0.3.0/CHANGELOG.ru.md".into(), file("новое").into_bytes()),
+        ("/v0.4.0/CHANGELOG.md".into(), vec![b'x'; (1 << 20) + 1]),
+    ]);
+    let notes = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ferma-update"))
+            .arg("notes")
+            .args(args)
+            .env("FERMA_UPDATE_NOTES", &base)
+            .output()
+            .unwrap();
+        Report::from_line(String::from_utf8(out.stdout).unwrap().trim()).unwrap()
+    };
+    let en = "## **Ferma 0.3.0** December 16, 2026\n\n- new";
+    assert_eq!(notes(&["--from", "0.2.0", "--to", "0.3.0"]), Report::Notes(en.into()));
+    let ru = "## **Ferma 0.3.0** 16 декабря 2026\n\n- новое";
+    assert_eq!(notes(&["--from", "0.2.0", "--to", "v0.3.0", "--lang", "ru"]), Report::Notes(ru.into()));
+    assert_eq!(notes(&["--from", "0.3.0", "--to", "0.3.0"]), Report::Notes(String::new()));
+    for bad in [
+        &["--from", "0.2.0", "--to", "0.9.0"][..],
+        &["--from", "0.2.0", "--to", "0.4.0"],
+        &["--from", "0.2.0", "--to", "0.3.0/../../x"],
+        &["--from", "0.2.0"],
+    ] {
+        assert!(matches!(notes(bad), Report::Error(_)), "{bad:?}: {:?}", notes(bad));
+    }
+}

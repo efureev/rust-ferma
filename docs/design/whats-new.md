@@ -25,7 +25,8 @@ long text needs no window of its own.
 
 ## 3. What to show it with: measured with a draft program
 
-Apple M5 Pro, macOS 27.2.1, the real CHANGELOG, 2–3 runs each. Memory is `footprint`.
+Apple M5 Pro, macOS 27.2.1, the real CHANGELOG, 2–3 runs each. Memory is `footprint`. The program as it is now: the window after
+150–170 ms (365–380 the first time after an install), 29–31 MB, 0.5 MB on disk; `ferma` with the window open and after, 47 → 48 MB.
 
 | Option | Window on the screen | Memory while open | After closing |
 |---|---|---|---|
@@ -91,6 +92,7 @@ The browser engine is not needed: CHANGELOG has only headings, lists, bold, code
 ## 6. How it is built
 
 - **`ferma-text`** is a new program, the window itself. It knows nothing of versions, GitHub or updates. It is not in the Dock.
+  In the bundle it is in `Contents/Helpers`: beside `ferma`, macOS would take it for a second Ferma.
 - **`ferma-update notes --from 0.1.22 --to 0.1.24 --lang ru`** is a new command: it downloads CHANGELOG, cuts the versions out and
   prints the text ready to show.
 - **`ferma`** joins them: it opens the window with “Loading…”, gets the text, hands it over, hears “update” and starts the install.
@@ -125,11 +127,11 @@ The browser engine is not needed: CHANGELOG has only headings, lists, bold, code
 | FR-UPD-3 | What's New: sections 4.1–4.3 | — |
 | NFR-MEM-5, NFR-IDLE-3 | The window of Ferma while the window for text is open and after | Memory and frames as without it |
 | NFR-PERF-8 | The start of Ferma | Does not change |
-| — | The window for text on the screen | ≤ 300 ms from the click, without waiting for the network |
+| — | The window for text on the screen | ≤ 300 ms from the click, without waiting for the network; ≤ 500 ms the first time after an install |
 | — | Size of the bundle | +1 MB at most |
 
-**To check before the code:** whether the window of another program comes to the front. macOS 14+ does not let a program take the
-focus until the one in front gives way (`yieldActivation`).
+**Checked before the code:** the window of the other program comes to the front and gets the keyboard by itself, without
+`yieldActivation`; closed, the focus goes back to Ferma (macOS 27.2.1).
 
 **Tests:**
 - the contract: no header, no bottom, empty text, 1 MB of text, an unknown line, text that comes in parts, stdin closed;

@@ -1,0 +1,32 @@
+[package]
+name = "ferma-text"
+description = "The shared window for a long text: its title, text and buttons come as lines on stdin (FR-WIN-10)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "ferma-text"
+path = "src/main.rs"
+
+[features]
+# These tests open windows on the screen of the Mac they run on: not in `cargo test --workspace` and
+# CI (docs/testing.md, section 1.4).
+window-tests = []
+
+[[test]]
+name = "window"
+required-features = ["window-tests"]
+
+# The versions of ferma-app: nothing new is built for this program.
+[dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+dispatch2 = "0.3"

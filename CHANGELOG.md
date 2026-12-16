@@ -17,6 +17,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   by itself. A conversation ended with `/exit` or `/clear` is not offered. Continue Conversation is in the menu of the tab and
   in the palette (Cmd+/). It needs the agent's hooks. The ones installed will do; for a conversation cut short in its first
   answer, choose Install Agent Hooks… once more.
+- **What's New in the offer to update** (FR-UPD-3, FR-WIN-10): the button opens a window with the changes of every version after
+  the installed one, in Russian on a Mac in Russian. From it you can update at once or open the difference in the code on GitHub.
+  The changes are downloaded only when you press the button. It will be there in the offer of the next version.
 
 ### Fixed
 

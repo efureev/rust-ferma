@@ -37,6 +37,7 @@ ferma ──► macOS Notification Center, Dock icon
 | `ferma` | Window, tab bar, rendering of the active session, input, selection, notifications, Dock | Until the user quits the application; there may be no window (FR-WIN-3) |
 | `fermactl` | Commands for scripts and hooks | One command — one short run |
 | `ferma-update` | The release check, the download and the swap of the app (FR-UPD-1, ADR-0015) | One command — one run, started by `ferma` |
+| `ferma-text` | The window for a long text: header, text, buttons (FR-WIN-10). Whoever opens it says what it shows | While the window is open; `ferma` gone, it closes |
 
 **Starting `fermad`.** The client connects to the socket. If it cannot connect, it starts `fermad`
 in a separate session (`setsid`), waits for the socket to be ready (up to 3 s) and connects again. Two simultaneous
@@ -63,6 +64,7 @@ loaded their drivers and font tables when the window makes its own (NFR-PERF-8; 
 | `ferma-config` | Settings file | — |
 | `fermactl` | Command line | `ferma-client`, `ferma-proto`, `signal-hook` (fast startup, small size) |
 | `ferma-update` | Updates: GitHub release, checks, swap; reports as lines of JSON | — (`curl`, `codesign` and others of macOS) |
+| `ferma-text` | Library: the contract of the window for text (`Say`, `Told`) and its markup, no I/O. Program: the window itself, a platform layer | `objc2-app-kit`, `dispatch2` in the versions of `ferma-app` |
 
 **Dependency direction:** `core → history → daemon`; `proto` and `client` are used by `daemon` (tests), `app`, `fermactl`;
 `render` is used only by `app`. No crate depends on `ferma-daemon` or `ferma-app`.
@@ -607,9 +609,27 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
   check that finds nothing newer and `updates.check = false` written in the file (read when Ferma comes to the front,
   before the daily check; Settings has no box for it) take down an offer nobody asked for; the message of an install (its steps, its
   error) stays until it is closed, whatever a check finds meanwhile.
-- **Tests.** `FERMA_UPDATER` names another program, `FERMA_UPDATE_API` another release address,
+- **What's New** (FR-UPD-3, `whats_new`). Opens the window for text (6.10) with "Loading…" and runs `ferma-update notes --from
+  <this one> --to <the one offered> --lang ru|en`: the CHANGELOG at the tag of the new version, cut out and without the numbers
+  of requirements, comes as the report `notes`. An error gives Try Again in the same window; a file without these versions, a
+  link to the release page. Update in the window is the same `install`. The offer gone (Skip, a release taken back) or an
+  install begun, the window closes. Nothing is downloaded before the button is pressed.
+- **Tests.** `FERMA_UPDATER` names another program, `FERMA_UPDATE_API` another release address, `FERMA_UPDATE_NOTES` the CHANGELOG,
   `FERMA_UPDATE_NO_LAUNCH` leaves the new app not started; `FERMA_UPDATE_TEAM` (the expected team, `adhoc` for an ad
   hoc signature; skips Gatekeeper) works in a debug build only. Downloads go over https, or http to this machine.
+
+### 6.10 The window for text (FR-WIN-10, design/whats-new.md)
+
+`ferma-text` is a program of its own: a long text takes neither memory nor frames of the window of `ferma`, and closed, it leaves
+nothing behind. It knows nothing of versions or the network. The contract is lines (`ferma_text::Say` on stdin, `Told` from
+stdout), the text by its length. A line over 4 KB and an unknown one are passed over, of a text over 1 MB the beginning is shown,
+links are `https` only.
+
+On the side of `ferma` it is `platform::text_window`: `open(purpose, …)`, `say`, `close`. One purpose, one window. The pipes are
+written and read on threads of their own: a text is larger than a pipe takes at once. Closing the window is a closed stdin, which
+happens by itself when `ferma` is gone. In the bundle the program is in `Contents/Helpers`: beside `ferma`, macOS would take it for
+a second Ferma with the same identifier. The window comes to the front by itself, and closed, gives the focus back to Ferma.
+`FERMA_TEXT` names another program; `FERMA_TEXT_SNAPSHOT=x.png` writes a picture of the window in a debug build.
 
 ## 7. Output pipeline
 
