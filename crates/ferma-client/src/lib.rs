@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ferma_proto::{ClientKind, FrameReader, Msg, VERSION};
+use ferma_proto::{ClientKind, FrameReader, Msg, STOPPING, VERSION};
 
 /// Socket file name inside the runtime directory.
 pub const SOCKET_NAME: &str = "fermad.sock";
@@ -25,7 +25,8 @@ impl Conn {
 
     /// Connects, starting `fermad` when nobody listens (docs/architecture.md, section 2), and says
     /// hello; what it answers comes as it is. A fermad that leaves (Cmd+Q a moment ago, its pinned
-    /// tabs still being saved) takes the connection and closes it: then another is started.
+    /// tabs still being saved) takes the connection and closes it: then another is started. So it
+    /// is with one that says it stops: its programs have a few seconds to end.
     pub fn open(path: &Path, daemon: &Path, kind: ClientKind) -> io::Result<(Conn, io::Result<(String, String)>)> {
         use io::ErrorKind::{TimedOut, WouldBlock};
         let mut tries = 3;
@@ -40,7 +41,11 @@ impl Conn {
                 c.set_read_timeout(None)?;
             }
             tries -= 1;
-            let gone = |e: &io::Error| closed(e) || matches!(e.kind(), WouldBlock | TimedOut);
+            if tries > 0 && hello.as_ref().is_err_and(stopping) {
+                // It closes the connection as it leaves.
+                while c.recv().is_ok() {}
+            }
+            let gone = |e: &io::Error| closed(e) || stopping(e) || matches!(e.kind(), WouldBlock | TimedOut);
             if tries == 0 || !hello.as_ref().is_err_and(gone) {
                 return Ok((c, hello));
             }
@@ -93,7 +98,7 @@ impl Conn {
         self.send(&Msg::Hello { version: VERSION, kind })?;
         match self.recv()? {
             Msg::Welcome { run, .. } => Ok(run.to_string()),
-            Msg::Error { text } => Err(io::Error::other(text.to_string())),
+            Msg::Error { text } => Err(refusal(text)),
             other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
         }
     }
@@ -103,7 +108,7 @@ impl Conn {
         self.send(&Msg::Hello { version: VERSION, kind })?;
         match self.recv()? {
             Msg::Welcome { daemon, build, .. } => Ok((daemon.to_string(), build.to_string())),
-            Msg::Error { text } => Err(io::Error::other(text.to_string())),
+            Msg::Error { text } => Err(refusal(text)),
             other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
         }
     }
@@ -142,6 +147,17 @@ impl Conn {
 pub fn closed(e: &io::Error) -> bool {
     use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
     matches!(e.kind(), UnexpectedEof | ConnectionReset | BrokenPipe)
+}
+
+/// What fermad answered to `Hello` instead of `Welcome`. One that stops is as good as gone, and
+/// not `Other`, which is a fermad that goes on and refuses this client (another version).
+fn refusal(text: &str) -> io::Error {
+    let kind = if text == STOPPING { io::ErrorKind::ConnectionRefused } else { io::ErrorKind::Other };
+    io::Error::new(kind, text.to_string())
+}
+
+fn stopping(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::ConnectionRefused
 }
 
 /// Write half of a connection.

@@ -63,8 +63,8 @@ impl Daemon {
         let Some(lock) = self.settings.lock_fd else {
             return io::Error::other("this fermad was started without its lock descriptor");
         };
-        if self.stopping.is_some() || self.quit {
-            return io::Error::other("fermad is stopping");
+        if self.stops() {
+            return io::Error::other(ferma_proto::STOPPING);
         }
         // Only a fermad that reads every format this one writes: anything else (another
         // program, an older fermad) would leave the sessions without an owner.

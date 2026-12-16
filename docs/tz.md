@@ -258,7 +258,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-SES-6 (M).** Sessions keep running with the window closed when the user keeps them in the background
   (FR-WIN-3), and after the client crashes.
 - **FR-SES-7 (M).** `fermad` is started by the client or `fermactl` on first access and exits on its own
-  when there are neither sessions nor connected clients left.
+  when there are neither sessions nor connected clients left. One that is stopping starts no sessions: they go to the next.
 - **FR-SES-8 (S).** Resource accounting for the session's process tree: CPU, memory, number of processes. The window
   computes it when the session overview asks (FR-TAB-12); descendants are found by parent process, and a process
   handed to launchd is not counted. CPU time is that of living processes and of children that ended (their time goes

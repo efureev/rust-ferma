@@ -5127,3 +5127,72 @@ fn a_fermad_that_leaves_is_followed_by_another() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Asks a fermad to stop that has a program which takes no SIGHUP and no SIGTERM: it waits for it.
+fn stop_with_a_stubborn_program(d: &Daemon) {
+    let mut c = d.conn(ClientKind::Ctl);
+    let ready = d.dir.join("ready");
+    let script = format!("trap '' HUP TERM; touch '{}'; sleep 30; sleep 30", ready.display());
+    new_session(&mut c, &["sh", "-c", &script]);
+    wait_for("the program", Duration::from_secs(10), || ready.exists());
+    c.send(&Msg::Shutdown).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+}
+
+#[test]
+fn a_window_opened_while_fermad_stops_gets_its_tab_in_the_next() {
+    // FR-SES-7: the window got a tab in the fermad that was stopping, and the tab ended with it.
+    use std::os::unix::fs::PermissionsExt;
+    let d = Daemon::start(&["--kill-grace", "0.5"]);
+    let next = d.dir.join("next.sh");
+    let script = format!(
+        "#!/bin/sh\nexport HOME='{0}' SHELL=/bin/sh FERMA_CONFIG='{0}/config.toml'\necho x >> '{0}/started'\nexec '{1}' \"$@\"\n",
+        d.dir.display(),
+        env!("CARGO_BIN_EXE_fermad")
+    );
+    std::fs::write(&next, script).unwrap();
+    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o700)).unwrap();
+    stop_with_a_stubborn_program(&d);
+    let (mut w, hello) = Conn::open(&d.socket, &next, ClientKind::Window).expect("a connection");
+    assert!(hello.is_ok(), "{hello:?}");
+    assert!(d.dir.join("started").exists(), "another fermad answered");
+    w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    assert_eq!(win_state(&mut w).3, vec![1], "its only tab, the first of that fermad");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Shutdown).unwrap();
+    wait_for("the next fermad to leave", Duration::from_secs(10), || !d.socket.exists());
+}
+
+#[test]
+fn a_fermad_that_stops_says_so_at_once_and_starts_no_tab() {
+    // FR-SES-7: New Window connects on the main thread of the app and may not wait for the stop;
+    // New Tab in a window that is there.
+    let d = Daemon::start(&["--kill-grace", "2"]);
+    let (mut w, (_, _, _, tabs)) = attach(&d, 0);
+    stop_with_a_stubborn_program(&d);
+    let asked = Instant::now();
+    let mut new = Conn::connect(&d.socket).unwrap();
+    new.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let e = new.hello(ClientKind::Window).unwrap_err();
+    assert!(e.to_string().contains("stopping"), "{e}");
+    assert!(asked.elapsed() < Duration::from_secs(1), "{:?}", asked.elapsed());
+    // The hooks of the agents that end still get through.
+    d.conn(ClientKind::Ctl);
+    w.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    loop {
+        match w.recv().unwrap() {
+            Msg::Error { text } => {
+                assert!(text.contains("stopping"), "{text}");
+                break;
+            }
+            Msg::WindowState { tabs: now, .. } => {
+                for s in now.sessions() {
+                    let id = s.unwrap().id;
+                    assert!(id <= tabs[0] + 1, "tab {id} started in a fermad that stops");
+                }
+            }
+            _ => {}
+        }
+    }
+}

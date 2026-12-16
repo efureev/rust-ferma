@@ -15,6 +15,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   a few seconds later. Now the command waits until that one has left and starts the tab in the next.
 - `fermactl list` and `fermactl shutdown` next to a fermad of another version, as right after an update (FR-CLI-1): `list` said
   that fermad is not running and `shutdown` did nothing without a word. Now both say what is wrong and end with an error.
+- Ferma opened right after `fermactl shutdown` (FR-SES-7): its tab ended a few seconds later together with the fermad that was
+  stopping. Now Ferma waits until that one has left, up to 7 seconds when a program does not want to end. New tabs and windows
+  of a Ferma that is open say that fermad is stopping.
 
 ## [0.1.25] — 2026-12-16
 

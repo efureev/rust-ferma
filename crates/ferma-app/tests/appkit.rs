@@ -461,6 +461,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_stopped_fermad_can_be_started_again,
     },
     Scenario {
+        name: "new_window_and_new_tab_while_fermad_stops_say_so",
+        config: "",
+        steps: new_window_and_new_tab_while_fermad_stops_say_so,
+    },
+    Scenario {
         name: "one_bell_one_sound_in_two_windows",
         config: "bell_sound = true\n",
         steps: one_bell_one_sound_in_two_windows,
@@ -4322,6 +4327,50 @@ fn a_stopped_fermad_can_be_started_again() -> Vec<Step> {
             Box::new(|| banner().is_none() && prompt()),
             Duration::from_secs(20),
         ),
+    ]
+}
+
+fn new_window_and_new_tab_while_fermad_stops_say_so() -> Vec<Step> {
+    // FR-SES-7: `fermactl shutdown` with a program that takes no SIGHUP: for some seconds fermad
+    // is still there, and a tab it starts ends with it. The window keeps its pinned tab.
+    fn home() -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").expect("HOME"))
+    }
+    fn fermactl(args: &[&str]) {
+        let program = std::env::var_os("FERMA_FERMACTL").unwrap();
+        assert!(Command::new(program).args(args).stdout(Stdio::null()).status().unwrap().success(), "{args:?}");
+    }
+    thread_local! {
+        static ASKED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let says = |what: &'static str| move || banner().is_some_and(|b| b.contains(what) && b.contains("is stopping"));
+    vec![
+        until("the prompt", prompt),
+        act("the stop takes as long as it does for the user", || {
+            std::fs::write(config_file(), config_text().replace("kill_grace = 0.2", "kill_grace = 3")).unwrap();
+            let mut c = ferma_client::Conn::connect(&ferma_client::socket_path()).unwrap();
+            c.hello(ferma_proto::ClientKind::Ctl).unwrap();
+            c.send(&ferma_proto::Msg::ReloadSettings).unwrap();
+        }),
+        act("the tab pinned, and a program that does not end", || {
+            fermactl(&["pin", &active().to_string()]);
+            let ready = home().join("ready");
+            let script = format!("trap '' HUP TERM; touch '{}'; sleep 30; sleep 30", ready.display());
+            fermactl(&["new", "--", "/bin/sh", "-c", &script]);
+        }),
+        until("the program", || home().join("ready").exists()),
+        act("fermactl shutdown, then New Window", || {
+            fermactl(&["shutdown"]);
+            ASKED.set(Some(Instant::now()));
+            app::open_new_window(0);
+        }),
+        until("the reason", says("A new window could not reach fermad")),
+        check("at once, and no second window", || {
+            ASKED.get().unwrap().elapsed() < Duration::from_secs(2) && shown().len() == 1
+        }),
+        act("New Tab", || app::later(|a| a.new_tab())),
+        until("the reason again", says("cannot start the shell")),
+        check("no tab that would end with fermad", || tabs().len() == 1),
     ]
 }
 

@@ -44,7 +44,10 @@ in a separate session (`setsid`), waits for the socket to be ready (up to 3 s) a
 starts are resolved by a lock file next to the socket: the second `fermad` sees the lock and exits.
 One that is leaving (Cmd+Q a moment ago, its pinned tabs still being saved) closes the connection without an answer: the
 client then starts another. One that is stopping (`Shutdown`, SIGTERM) still answers, so that the hooks of agents that end
-get through, but leaves `New` without an answer: `fermactl new` sees the connection close and goes to the next one.
+get through, but starts no session: it would end with it. `New` gets no answer: `fermactl new` sees the connection close and
+goes to the next one. A window's `Hello` gets `Error` with the text `STOPPING` at once: a Ferma that is starting waits until the
+connection closes and starts another `fermad`, while New Window, which connects on the main thread, says why and does not
+wait.
 `fermad` accepts connections only from processes of the same user (`getpeereid`), even if the directory
 permissions were changed. The window does this, and reads its settings, on a thread of its own while AppKit starts
 (`sharedApplication`, about 60 ms); a second thread makes a renderer and drops it, so Metal and Core Text have

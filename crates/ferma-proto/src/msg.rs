@@ -7,6 +7,10 @@ use crate::wire::*;
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
 pub const VERSION: u16 = 27;
 
+/// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
+/// window goes to the next one.
+pub const STOPPING: &str = "fermad is stopping";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
     Window = 1,

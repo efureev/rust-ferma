@@ -14,7 +14,7 @@ use signal_hook_mio::v1_0::Signals;
 use ferma_core::{Event as CoreEvent, Modes, NoScrollback, Terminal};
 use ferma_history::{Budgets, Worker};
 use ferma_proto::{
-    ClientKind, Event, FrameReader, ListBuf, Msg, Span, Status, TableMark, VERSION, ViewInfo, encode_screen,
+    ClientKind, Event, FrameReader, ListBuf, Msg, STOPPING, Span, Status, TableMark, VERSION, ViewInfo, encode_screen,
 };
 
 use crate::session::{NewSession, Session, Source};
@@ -533,6 +533,11 @@ impl Daemon {
         Ok(())
     }
 
+    /// Asked to stop: what would start now would end with this fermad.
+    fn stops(&self) -> bool {
+        self.stopping.is_some() || self.quit
+    }
+
     /// Shutdown: every session goes through the escalation of FR-SES-4 first.
     fn begin_stop(&mut self) {
         let grace = self.settings.kill_grace;
@@ -871,6 +876,9 @@ impl Daemon {
             return;
         }
         match m {
+            // FR-SES-7: the window would get a tab that ends with this fermad. Told at once: New
+            // Window asks on the main thread of the app.
+            Msg::Hello { kind: ClientKind::Window, .. } if self.stops() => self.reply_error(slot, STOPPING),
             Msg::Hello { version, kind } => {
                 if version != VERSION {
                     let text = format!(
@@ -896,7 +904,7 @@ impl Daemon {
             }
             // FR-CLI-2: a fermad that stops would end the session with itself. It does not answer:
             // the connection closes as it leaves, and `fermactl new` goes to the next one.
-            Msg::New { .. } if self.stopping.is_some() || self.quit => {}
+            Msg::New { .. } if self.stops() => {}
             Msg::New { cwd, name, argv, cols, rows } => {
                 if argv.count > 4096 {
                     self.reply_error(slot, "too many arguments");
@@ -1530,8 +1538,8 @@ impl Daemon {
                     self.reply_error(slot, &format!("{} is not a program", path.display()));
                     return;
                 }
-                if self.stopping.is_some() || self.quit {
-                    self.reply_error(slot, "fermad is stopping");
+                if self.stops() {
+                    self.reply_error(slot, STOPPING);
                     return;
                 }
                 log!("hand-over to {} requested", path.display());
@@ -2009,6 +2017,9 @@ impl Daemon {
         rows: u16,
         window: Option<u32>,
     ) -> io::Result<u32> {
+        if self.stops() {
+            return Err(io::Error::other(STOPPING));
+        }
         let id = self.next_id;
         let use_default = argv.is_empty();
         let argv = if use_default { self.settings.default_command.clone() } else { argv };
