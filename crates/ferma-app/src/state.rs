@@ -462,6 +462,12 @@ pub fn notification(
     if too_soon && !question {
         return None;
     }
+    if question {
+        // FR-AG-1, the owner: the tool alone. What it would run, or ask, stays in Ferma: a
+        // secret in it would be kept by the Notification Center.
+        let tool = detail.as_deref().and_then(|d| d.strip_prefix("Allow ")).map(|d| d.split(": ").next().unwrap_or(d));
+        return Some(tool.map_or_else(|| "needs your answer".to_string(), |t| format!("Allow {t}")));
+    }
     match (detail, tab.status) {
         (Some(d), _) => Some(d),
         (None, Status::Asking) => Some("needs your answer".into()),
@@ -792,9 +798,18 @@ mod tests {
         assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None, false), None);
         assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None, false).is_some());
         // An agent that asks stands still: a second question soon after the first is told too.
-        let asks = Some("Allow Bash: make".to_string());
+        let asks = Some("Allow Bash: curl -H 'Authorization: Bearer x' api".to_string());
         let asking = tab(1, Status::Asking);
-        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone(), true), asks);
+        // The owner: the tool alone, the command stays in Ferma (a secret in it would be kept by
+        // the Notification Center).
+        let told = |asks: &str| notification(&on, &asking, false, None, Some(asks.into()), true);
+        assert_eq!(
+            notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone(), true).as_deref(),
+            Some("Allow Bash")
+        );
+        assert_eq!(told("Allow github create_issue").as_deref(), Some("Allow github create_issue"));
+        assert_eq!(told("Tea or coffee? My password is x").as_deref(), Some("needs your answer"));
+        assert_eq!(told("The plan is ready for your answer").as_deref(), Some("needs your answer"));
         assert_eq!(notification(&on, &asking, true, None, asks, true), None, "seen");
         // Only the question: a program that rings or sends notices meanwhile keeps the limit.
         let notice = Some("a notice".to_string());

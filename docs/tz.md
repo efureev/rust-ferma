@@ -427,8 +427,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   "finished (code N)", "unknown". The status is shown as an icon on the tab.
   - **"Needs an answer" (`asking`, S).** The agent stands still until you answer: it asks for a permission, has a question
     with choices or a plan. Which it is, in one line of up to 200 characters ("Allow Bash: rm -rf node_modules"; invisible characters and those that turn text round show as "�"): in the
-    notification, in the palette and the overview before the folder, in the menus of the Dock and the menu bar, in
-    `fermactl list --json` (`message`). Such tabs come first wherever the waiting ones are listed.
+    palette and the overview before the folder, in the menus of the Dock and the menu bar, in
+    `fermactl list --json` (`message`). The notification names the tool alone ("Allow Bash"), a question and a plan as "needs
+    your answer": a command may hold a secret, and the Notification Center keeps it. Such tabs come first wherever the waiting ones are listed.
 - **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9,
   OSC 777, BEL → "waiting for input"); output heuristic (output in progress → "working", silence longer than a configurable
   threshold → "idle"). The heuristic does not override an explicit status until the next explicit status or until the
