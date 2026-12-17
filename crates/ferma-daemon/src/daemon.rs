@@ -1155,7 +1155,9 @@ impl Daemon {
                         s.source = Source::Heuristic;
                     }
                     // Pasted text is text typed for the agent: a digit after it is part of it.
-                    s.typing |= paste && s.status == Status::Asking;
+                    if paste && s.status == Status::Asking {
+                        s.typing = s.typing.saturating_add(bytes.len().min(usize::from(u16::MAX)) as u16);
+                    }
                     let answered = !paste && s.status == Status::Asking && s.answer(bytes);
                     if answered {
                         s.answered(Instant::now());

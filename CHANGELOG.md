@@ -12,11 +12,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 ### Added
 
 - **See which agent stands still and what it wants** (FR-AG-1): when Claude Code asks for a permission, has a question or shows
-  a plan, its tab gets an orange disc with a question mark and at once a notification "Allow Bash", not 6 seconds later as before.
+  a plan, its tab gets an orange disc with a question mark and a notification "Allow Bash" at once, not 6 seconds later and without the tool
+  as before.
   The command itself ("Allow Bash: rm -rf node_modules") is not in the notification, as it may hold a secret; it is in the
   palette and the overview. Cmd+J goes to such tabs first, and the palette
   and the overview have them on top with what they ask. Once you answer, the status goes at once, not at the end of the turn.
-  To see the command choose Install Agent Hooks… once more: it adds one hook, which only tells; you decide as before.
+  To have it at once and see the command, choose Install Agent Hooks… once more: it adds one hook, which only tells; you decide as before.
 - **A menu of the text** (FR-IN-13): a right click or Ctrl+click in the terminal: Copy, Paste, open or copy the link or the path
   under the pointer, find the word in the whole history, copy the output of the last command, Select All, Commands…. With
   nothing selected it takes the word under the pointer. In programs that read the mouse (vim, mc): Shift+right click.

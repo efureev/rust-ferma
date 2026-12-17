@@ -152,8 +152,8 @@ pub struct Session {
     /// FR-AG-1: the answers the question of the agent still takes. Not handed over: after an
     /// update the next answer is the last one.
     pub answers_left: u8,
-    /// Text is typed into the question (a digit there answers nothing).
-    pub typing: bool,
+    /// Characters typed into the question and not erased (a digit after them answers nothing).
+    pub typing: u16,
 }
 
 /// Whether keys answer a question of an agent (Claude Code's dialogs): Enter, the number of a
@@ -400,7 +400,7 @@ impl Session {
             look_again: None,
             progress: Progress::default(),
             answers_left: 1,
-            typing: false,
+            typing: 0,
         }
     }
 
@@ -583,7 +583,7 @@ impl Session {
     /// and one more for the Submit of a question in parts.
     pub fn asked(&mut self, parts: u8) {
         self.answers_left = if parts > 1 { parts.saturating_add(1) } else { 1 };
-        self.typing = false;
+        self.typing = 0;
     }
 
     /// Keys came while the agent asks: true when they answer all of it. Esc and Ctrl+C give up
@@ -594,15 +594,27 @@ impl Session {
         // Letters of any script, signs, a space; a digit only after them.
         let text = keys.first() != Some(&0x1b)
             && keys.iter().any(|&b| b >= 0x80 || b == b' ' || (b.is_ascii_graphic() && !b.is_ascii_digit()));
-        if !gives_up && !enter && (text || self.typing) {
-            self.typing |= text;
+        // Backspace erases one, Ctrl+U all of it.
+        let erased = keys.iter().filter(|&&b| b == 0x7f || b == 0x08).count();
+        if keys == b"\x15" {
+            self.typing = 0;
+            return false;
+        }
+        if erased > 0 && !text {
+            self.typing = self.typing.saturating_sub(erased as u16);
+            return false;
+        }
+        if !gives_up && !enter && (text || self.typing > 0) {
+            // Characters: a byte that starts one.
+            let typed = keys.iter().filter(|&&b| b & 0xC0 != 0x80).count();
+            self.typing = self.typing.saturating_add(typed as u16);
             return false;
         }
         if !gives_up && !answers(keys) {
             // Shift+Enter and the like: a new line of the text, no answer.
             return false;
         }
-        self.typing = false;
+        self.typing = 0;
         self.answers_left = if gives_up { 0 } else { self.answers_left.saturating_sub(1) };
         self.answers_left == 0
     }

@@ -5541,6 +5541,22 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
             assert_eq!(seen(&mut c).0, Status::Asking, "{k:?}");
         }
     }
+    // Review: text erased again leaves a digit to answer.
+    say(&mut c, Status::Asking, ask);
+    for keys in [&b"ab"[..], b"\x7f\x7f", b"1"] {
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    wait_for("erased, then 1", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
+    say(&mut c, Status::Asking, ask);
+    for keys in [&b"abc"[..], b"\x7f", b"1"] {
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    assert_eq!(seen(&mut c).0, Status::Asking, "some of it left");
+    c.send(&Msg::Input { session: id, bytes: b"\x15" }).unwrap();
+    c.send(&Msg::Input { session: id, bytes: b"2" }).unwrap();
+    wait_for("Ctrl+U erases the line", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
     say(&mut c, Status::Asking, ask);
     c.send(&Msg::Paste { session: id, bytes: b"use port" }).unwrap();
     c.send(&Msg::Input { session: id, bytes: b"8" }).unwrap();
