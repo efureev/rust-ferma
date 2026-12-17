@@ -2372,15 +2372,17 @@ impl App {
                     }
                 }
                 Note::Bell(session) => self.bell(session),
-                Note::Exited { session, code } => self.maybe_notify(session, Some(format!("exited with code {code}"))),
+                Note::Exited { session, code } => {
+                    self.maybe_notify(session, Some(format!("exited with code {code}")), false)
+                }
                 Note::StatusChanged { session, status, message } => {
                     if status.waits() || status == Status::TurnDone {
-                        self.maybe_notify(session, (!message.is_empty()).then_some(message));
+                        self.maybe_notify(session, (!message.is_empty()).then_some(message), status == Status::Asking);
                     }
                 }
                 Note::Notification { session, title, body } => {
                     let text = if title.is_empty() { body } else { format!("{title}: {body}") };
-                    self.maybe_notify(session, Some(text));
+                    self.maybe_notify(session, Some(text), false);
                 }
             }
         }
@@ -2680,7 +2682,7 @@ impl App {
     /// for a window nobody sees, or a tab scrolled out of the bar), the sound plays when the
     /// settings ask for it, and the notification goes out as for any wait (FR-AG-5).
     fn bell(&mut self, session: u32) {
-        self.maybe_notify(session, None);
+        self.maybe_notify(session, None, false);
         // Every window hears every BEL: the one with the tab answers it.
         if !self.has_tab(session) {
             return;
@@ -2720,7 +2722,8 @@ impl App {
     }
 
     /// FR-AG-5: notify when the session is not in front of the user, at most every N seconds.
-    fn maybe_notify(&mut self, session: u32, detail: Option<String>) {
+    /// `question`: an agent asks (FR-AG-1); it is told whenever it comes.
+    fn maybe_notify(&mut self, session: u32, detail: Option<String>, question: bool) {
         let (tab, active) = {
             let s = self.shared.lock().unwrap();
             (s.tabs.iter().find(|t| t.id == session).cloned(), s.active)
@@ -2729,7 +2732,7 @@ impl App {
         let seen = self.window_shown && self.focused && self.visible && active == session;
         let now = Instant::now();
         let since_last = self.last_notified.get(&session).map(|t| now.duration_since(*t));
-        let Some(body) = state::notification(&self.config, &tab, seen, since_last, detail) else { return };
+        let Some(body) = state::notification(&self.config, &tab, seen, since_last, detail, question) else { return };
         self.last_notified.insert(session, now);
         notify::post(session, &tab.title, &body);
     }

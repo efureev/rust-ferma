@@ -385,7 +385,7 @@ pub fn notification(
     // The limit is for a flood of bells. A question stands until it is answered, and a hook tells
     // it once: left out, it would leave the agent waiting for good.
     let too_soon = since_last.is_some_and(|d| d < Duration::from_secs_f64(config.notify_interval));
-    if too_soon && tab.status != Status::Asking {
+    if too_soon && !question {
         return None;
     }
     match (detail, tab.status) {
@@ -447,6 +447,7 @@ pub struct WindowInfo {
     pub window_id: u32,
 }
 
+    question: bool,
 /// The window that takes the tabs when window `wid` closes: another shown one that
 /// fermad has named. None: `wid` is the last window shown and hides (FR-WIN-3).
 pub fn close_target(windows: &[WindowInfo], wid: usize) -> Option<(usize, u32)> {
@@ -673,8 +674,8 @@ mod tests {
         let on = Config::default();
         let mut waiting = tab(1, Status::Waiting);
         waiting.muted = true;
-        assert_eq!(notification(&on, &waiting, false, None, None), None);
-        assert_eq!(notification(&on, &waiting, false, None, Some("needs input".into())), None);
+        assert_eq!(notification(&on, &waiting, false, None, None, false), None);
+        assert_eq!(notification(&on, &waiting, false, None, Some("needs input".into()), false), None);
     }
 
     #[test]
@@ -682,29 +683,35 @@ mod tests {
         // FR-AG-5.
         let on = Config { notifications: true, notify_interval: 10.0, ..Config::default() };
         let waiting = tab(1, Status::Waiting);
-        assert_eq!(notification(&on, &waiting, false, None, None).as_deref(), Some("waiting for input"));
+        assert_eq!(notification(&on, &waiting, false, None, None, false).as_deref(), Some("waiting for input"));
         assert_eq!(
-            notification(&on, &tab(1, Status::TurnDone), false, None, None).as_deref(),
+            notification(&on, &tab(1, Status::TurnDone), false, None, None, false).as_deref(),
             Some("finished its turn")
         );
-        assert_eq!(notification(&on, &tab(1, Status::Exited), false, None, None).as_deref(), Some("exited"));
-        assert_eq!(notification(&on, &tab(1, Status::Asking), false, None, None).as_deref(), Some("needs your answer"));
-        assert_eq!(notification(&on, &tab(1, Status::Working), false, None, None), None);
+        assert_eq!(notification(&on, &tab(1, Status::Exited), false, None, None, false).as_deref(), Some("exited"));
         assert_eq!(
-            notification(&on, &tab(1, Status::Working), false, None, Some("build done".into())).as_deref(),
+            notification(&on, &tab(1, Status::Asking), false, None, None, false).as_deref(),
+            Some("needs your answer")
+        );
+        assert_eq!(notification(&on, &tab(1, Status::Working), false, None, None, false), None);
+        assert_eq!(
+            notification(&on, &tab(1, Status::Working), false, None, Some("build done".into()), false).as_deref(),
             Some("build done"),
             "the text of the program wins"
         );
-        assert_eq!(notification(&on, &waiting, true, None, None), None, "the user is looking at it");
-        assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None), None);
-        assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None).is_some());
+        assert_eq!(notification(&on, &waiting, true, None, None, false), None, "the user is looking at it");
+        assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None, false), None);
+        assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None, false).is_some());
         // An agent that asks stands still: a second question soon after the first is told too.
         let asks = Some("Allow Bash: make".to_string());
         let asking = tab(1, Status::Asking);
-        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone()), asks);
-        assert_eq!(notification(&on, &asking, true, None, asks), None, "seen");
+        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone(), true), asks);
+        assert_eq!(notification(&on, &asking, true, None, asks, true), None, "seen");
+        // Only the question: a program that rings or sends notices meanwhile keeps the limit.
+        let notice = Some("a notice".to_string());
+        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), notice, false), None);
         let off = Config { notifications: false, ..on.clone() };
-        assert_eq!(notification(&off, &waiting, false, None, None), None);
+        assert_eq!(notification(&off, &waiting, false, None, None, false), None);
     }
 
     #[test]

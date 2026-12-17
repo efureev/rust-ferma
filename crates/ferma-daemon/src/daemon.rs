@@ -988,7 +988,7 @@ impl Daemon {
                     // FR-AG-1: a reminder that it asks does not know what: what is told stays.
                     Some(s) if status == Status::Asking && message.is_empty() && s.status == status => Some(false),
                     Some(s) => {
-                        let msg = printable(message, 512);
+                        let msg = plain(message, 512);
                         s.idle_armed = false;
                         Some(s.set_status(status, Source::Explicit, &msg))
                     }
@@ -3106,6 +3106,13 @@ fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {
 /// and names end up in other terminals (`fermactl list`) and in notifications.
 pub(crate) fn printable(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// Text the user decides by (what an agent asks): as [`printable`], and what would turn it round
+/// or hide in it shows as "�". The joiner of emoji stays.
+fn plain(s: &str, max: usize) -> String {
+    let hidden = |c: char| matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    printable(s, max).chars().map(|c| if hidden(c) { char::REPLACEMENT_CHARACTER } else { c }).collect()
 }
 
 /// After a panic the screen state is suspect: start over with an empty screen (ADR-0007).

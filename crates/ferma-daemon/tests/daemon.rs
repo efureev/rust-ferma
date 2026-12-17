@@ -5500,6 +5500,10 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
         std::thread::sleep(Duration::from_millis(120));
         assert_eq!(seen(&mut c), (Status::Asking, ask.to_string()), "{keys:?}");
     }
+    // What would turn the text round, or hide in it, shows: one decides by it.
+    say(&mut c, Status::Asking, "Allow Bash: ls \u{202E}fr mr\u{200B} \u{2066}x\n👩\u{200D}💻");
+    assert_eq!(seen(&mut c).1, "Allow Bash: ls \u{FFFD}fr mr\u{FFFD} \u{FFFD}x👩\u{200D}💻");
+    say(&mut c, Status::Asking, ask);
     // The reminder a few seconds later does not know what it is about.
     say(&mut c, Status::Asking, "");
     assert_eq!(seen(&mut c), (Status::Asking, ask.to_string()));
