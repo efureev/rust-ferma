@@ -46,6 +46,16 @@ impl Rgba {
     }
 }
 
+/// The shape of an underline (FR-VT-3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Underline {
+    Single,
+    Double,
+    Curly,
+    Dotted,
+    Dashed,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 struct Instance {
@@ -103,6 +113,7 @@ impl Shelf {
 type Device = ProtocolObject<dyn MTLDevice>;
 type Texture = ProtocolObject<dyn MTLTexture>;
 type Buffer = ProtocolObject<dyn MTLBuffer>;
+type Pipeline = ProtocolObject<dyn MTLRenderPipelineState>;
 type CommandBuffer = ProtocolObject<dyn MTLCommandBuffer>;
 
 /// The drawable size of a resting layer (`Renderer::rest`).
@@ -118,7 +129,10 @@ const MAX_CLUSTER_BYTES: usize = 64;
 pub struct Renderer {
     device: Retained<Device>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
-    pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    pipeline: Retained<Pipeline>,
+    /// Underlines of a shape (FR-VT-3): made with the first of them, None when that failed.
+    line_pipeline: Option<Option<Retained<Pipeline>>>,
+    library: Retained<ProtocolObject<dyn MTLLibrary>>,
     mask: Retained<Texture>,
     color: Retained<Texture>,
     mask_shelf: Shelf,
@@ -131,6 +145,8 @@ pub struct Renderer {
     scale: f32,
     backgrounds: Vec<Instance>,
     glyphs: Vec<Instance>,
+    /// Underlines of a shape, over the text and under the overlays.
+    lines: Vec<Instance>,
     overlays: Vec<Instance>,
     buffers: [Option<(Retained<Buffer>, usize)>; 2],
     in_flight: [Option<Retained<CommandBuffer>>; 2],
@@ -162,6 +178,31 @@ fn new_texture(device: &Device, format: MTLPixelFormat, size: usize) -> Option<R
     }
 }
 
+/// A pipeline of the vertex function and fragment function `fragment`: premultiplied colours
+/// blended over what is there.
+fn new_pipeline(
+    device: &Device,
+    library: &ProtocolObject<dyn MTLLibrary>,
+    fragment: &str,
+) -> Result<Retained<Pipeline>, String> {
+    let vs = library.newFunctionWithName(&NSString::from_str("vs")).ok_or("no vertex function")?;
+    let fs = library.newFunctionWithName(&NSString::from_str(fragment)).ok_or("no fragment function")?;
+    let desc = MTLRenderPipelineDescriptor::new();
+    desc.setVertexFunction(Some(&vs));
+    desc.setFragmentFunction(Some(&fs));
+    // SAFETY: index 0 always exists in the colour attachment array.
+    let att = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+    att.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+    att.setBlendingEnabled(true);
+    att.setSourceRGBBlendFactor(MTLBlendFactor::One);
+    att.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+    att.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    att.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+    device
+        .newRenderPipelineStateWithDescriptor_error(&desc)
+        .map_err(|e| format!("pipeline: {}", e.localizedDescription()))
+}
+
 fn region(x: usize, y: usize, w: usize, h: usize) -> MTLRegion {
     MTLRegion { origin: MTLOrigin { x, y, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } }
 }
@@ -176,28 +217,15 @@ impl Renderer {
             None => device.newLibraryWithSource_options_error(&NSString::from_str(SHADER), None),
         }
         .map_err(|e| format!("shader: {}", e.localizedDescription()))?;
-        let vs = library.newFunctionWithName(&NSString::from_str("vs")).ok_or("no vertex function")?;
-        let fs = library.newFunctionWithName(&NSString::from_str("fs")).ok_or("no fragment function")?;
-        let desc = MTLRenderPipelineDescriptor::new();
-        desc.setVertexFunction(Some(&vs));
-        desc.setFragmentFunction(Some(&fs));
-        // SAFETY: index 0 always exists in the colour attachment array.
-        let att = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
-        att.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        att.setBlendingEnabled(true);
-        att.setSourceRGBBlendFactor(MTLBlendFactor::One);
-        att.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-        att.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        att.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        let pipeline = device
-            .newRenderPipelineStateWithDescriptor_error(&desc)
-            .map_err(|e| format!("pipeline: {}", e.localizedDescription()))?;
+        let pipeline = new_pipeline(&device, &library, "fs")?;
         let mask = new_texture(&device, MTLPixelFormat::R8Unorm, MASK_START).ok_or("no texture")?;
         let color = new_texture(&device, MTLPixelFormat::BGRA8Unorm, COLOR_START).ok_or("no texture")?;
         Ok(Renderer {
             device,
             queue,
             pipeline,
+            line_pipeline: None,
+            library,
             mask,
             color,
             mask_shelf: Shelf::new(MASK_START),
@@ -210,6 +238,7 @@ impl Renderer {
             scale,
             backgrounds: Vec::new(),
             glyphs: Vec::new(),
+            lines: Vec::new(),
             overlays: Vec::new(),
             buffers: [None, None],
             in_flight: [None, None],
@@ -537,6 +566,7 @@ impl Renderer {
         self.clear = clear;
         self.backgrounds.clear();
         self.glyphs.clear();
+        self.lines.clear();
         self.overlays.clear();
     }
 
@@ -582,6 +612,38 @@ impl Renderer {
             color: c.0,
             mode: 0,
         });
+    }
+
+    /// Underline of a shape over `n` cells (FR-VT-3): one instance whatever the shape, its
+    /// shader draws it from the place of the pixel. Its period is a cell (or a whole
+    /// part of one), so a wave goes on from cell to cell without a seam.
+    pub fn underline_cells(&mut self, col: usize, row: usize, n: usize, shape: Underline, c: Rgba) {
+        if shape == Underline::Single {
+            return self.line_cells(col, row, n, false, c);
+        }
+        let (x, y) = self.cell_xy(col as f32, row as f32);
+        let (cell_w, cell_h) = (self.fonts.cell_w, self.fonts.cell_h);
+        // At least a point thick, as box lines: finer dots and waves are lost on Retina.
+        let t = self.fonts.underline_thickness.max(self.scale.round());
+        let h = if matches!(shape, Underline::Double | Underline::Curly) { 3.0 * t } else { t };
+        // Where the straight line is, or higher when the cell has no room for it there: the
+        // next row stays clean.
+        let top = self.fonts.underline_pos.min(cell_h - h).max(0.0);
+        let period = match shape {
+            // Dots with gaps of their own size, a whole number of them in a cell.
+            Underline::Dotted => cell_w / (cell_w / (2.0 * t)).round().max(1.0),
+            _ => cell_w,
+        };
+        let kind = match shape {
+            Underline::Single | Underline::Double => 0,
+            Underline::Curly => 1,
+            Underline::Dotted => 2,
+            Underline::Dashed => 3,
+        };
+        let w = n as f32 * cell_w;
+        // As shader.metal takes it apart: the shape, the thickness, the period in 1/64 px.
+        let mode = kind | (t.min(255.0) as u32) << 8 | ((period * 64.0).round().min(65535.0) as u32) << 16;
+        self.lines.push(Instance { rect: [x, y + top, w, h], uv: [0, 0, w as u16, h as u16], color: c.0, mode });
     }
 
     /// Text of one cell (a character or a cluster) in a font variant.
@@ -717,7 +779,7 @@ impl Renderer {
             // The GPU may still read this buffer from two frames ago.
             cb.waitUntilCompleted();
         }
-        let count = self.backgrounds.len() + self.glyphs.len() + self.overlays.len();
+        let count = self.backgrounds.len() + self.glyphs.len() + self.lines.len() + self.overlays.len();
         let bytes = (count.max(1) * 32).next_power_of_two();
         let fits = self.buffers[i].as_ref().is_some_and(|(_, cap)| *cap >= bytes && *cap <= bytes * 4);
         if !fits {
@@ -727,7 +789,7 @@ impl Renderer {
         let (buf, _) = self.buffers[i].clone()?;
         let dst = buf.contents().as_ptr().cast::<Instance>();
         let mut at = 0;
-        for list in [&self.backgrounds, &self.glyphs, &self.overlays] {
+        for list in [&self.backgrounds, &self.glyphs, &self.lines, &self.overlays] {
             // SAFETY: the buffer has room for `count` instances and is not used by the GPU (waited above).
             unsafe { std::ptr::copy_nonoverlapping(list.as_ptr(), dst.add(at), list.len()) };
             at += list.len();
@@ -736,6 +798,9 @@ impl Renderer {
     }
 
     fn encode(&mut self, target: &Texture, cb: &CommandBuffer) -> Option<()> {
+        if !self.lines.is_empty() && self.line_pipeline.is_none() {
+            self.line_pipeline = Some(new_pipeline(&self.device, &self.library, "fs_line").ok());
+        }
         let (buf, count) = self.fill_buffer()?;
         let pass = MTLRenderPassDescriptor::renderPassDescriptor();
         // SAFETY: index 0 always exists.
@@ -760,8 +825,24 @@ impl Renderer {
             enc.setVertexBytes_length_atIndex(NonNull::new_unchecked(viewport.as_ptr() as *mut _), 8, 1);
             enc.setFragmentTexture_atIndex(Some(&self.mask), 0);
             enc.setFragmentTexture_atIndex(Some(&self.color), 1);
-            if count > 0 {
-                enc.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, count);
+            // One draw, but for a frame with underlines of a shape: what is under them, they,
+            // and what is over them.
+            let before = self.backgrounds.len() + self.glyphs.len();
+            let lines = self.lines.len();
+            let runs = match lines {
+                0 => [(&self.pipeline, 0, count), (&self.pipeline, 0, 0), (&self.pipeline, 0, 0)],
+                _ => [
+                    (&self.pipeline, 0, before),
+                    (self.line_pipeline.as_ref()?.as_ref().unwrap_or(&self.pipeline), before, lines),
+                    (&self.pipeline, before + lines, count - before - lines),
+                ],
+            };
+            for (i, (pipeline, from, n)) in runs.into_iter().enumerate().filter(|(_, r)| r.2 > 0) {
+                if i > 0 {
+                    enc.setRenderPipelineState(pipeline);
+                    enc.setVertexBufferOffset_atIndex(from * std::mem::size_of::<Instance>(), 0);
+                }
+                enc.drawPrimitives_vertexStart_vertexCount_instanceCount(MTLPrimitiveType::TriangleStrip, 0, 4, n);
             }
         }
         enc.endEncoding();
@@ -1021,5 +1102,89 @@ mod tests {
         wipe(&r);
         let after = draw(&mut r);
         assert!(before == after, "glyphs are missing after the atlases were emptied");
+    }
+
+    #[test]
+    fn underlines_of_a_shape_are_drawn_apart_and_only_when_there_are_any() {
+        // FR-VT-3, NFR-PERF-7: their shader costs a frame without them nothing; what is under
+        // and over them stays so.
+        let mut r = Renderer::new("Menlo", 13.0, 1.0).expect("a Metal device and the Menlo font");
+        draw(&mut r);
+        assert!(r.line_pipeline.is_none(), "no pipeline for a frame without them");
+        let (cw, ch) = r.cell_size();
+        let w = cw as usize * 3;
+        let red = Rgba([200, 30, 40, 255]);
+        r.begin(w as f32, ch, CLEAR);
+        r.fill_cells(0, 0, 3, red);
+        r.text(0, 0, "M", 0, WHITE);
+        for x in 0..3 {
+            r.underline_cells(x, 0, 1, Underline::Double, WHITE);
+        }
+        r.overlay_px(cw * 2.0, 0.0, cw, ch, CLEAR);
+        let px = r.render_to_rgba().expect("a frame in memory");
+        assert!(matches!(r.line_pipeline, Some(Some(_))));
+        // The colours of a column of pixels, top to bottom.
+        let column =
+            |x: usize| (0..ch as usize).map(move |y| (y * w + x) * 4).map(|i| [px[i], px[i + 1], px[i + 2], px[i + 3]]);
+        let cell = cw as usize;
+        assert!((0..cell).any(|x| column(x).take(ch as usize / 2).any(|p| p == WHITE.0)), "the text");
+        assert_eq!(column(cell + 1).filter(|p| *p == WHITE.0).count(), 2, "two lines over the background");
+        assert_eq!(column(cell + 1).filter(|p| *p == red.0).count(), ch as usize - 2, "which shows around them");
+        assert!(column(2 * cell + 1).all(|p| p == CLEAR.0), "an overlay (the cursor) covers them");
+    }
+
+    /// Milliseconds the GPU took for the frame queued: the median of `n` runs.
+    fn gpu_ms(r: &mut Renderer, n: usize) -> f64 {
+        let (w, h) = (r.width as usize, r.height as usize);
+        // SAFETY: a plain render target descriptor.
+        let tex = unsafe {
+            let d = MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                w,
+                h,
+                false,
+            );
+            d.setUsage(MTLTextureUsage::RenderTarget);
+            d.setStorageMode(MTLStorageMode::Private);
+            r.device.newTextureWithDescriptor(&d).expect("a texture")
+        };
+        let mut ms: Vec<f64> = (0..n)
+            .map(|_| {
+                let cb = r.queue.commandBuffer().expect("a command buffer");
+                r.encode(&tex, &cb).expect("a frame");
+                cb.commit();
+                cb.waitUntilCompleted();
+                (cb.GPUEndTime() - cb.GPUStartTime()) * 1000.0
+            })
+            .collect();
+        ms.sort_by(f64::total_cmp);
+        ms[n / 2]
+    }
+
+    #[test]
+    #[ignore = "a measure: cargo test --release -p ferma-render underlines_on_the_gpu -- --ignored --nocapture"]
+    fn underlines_on_the_gpu() {
+        // FR-VT-3: a 5K screen full of underlined text, by shape; in turns, as the clock of
+        // the GPU follows the load.
+        let mut r = Renderer::new("Menlo", 13.0, 2.0).expect("a Metal device and the Menlo font");
+        let (cw, ch) = r.cell_size();
+        let (cols, rows) = ((5120.0 / cw) as usize, (2880.0 / ch) as usize);
+        let shapes = [None, Some(Underline::Single), Some(Underline::Curly), Some(Underline::Dotted)];
+        for round in 0..4 {
+            for shape in shapes {
+                r.begin(5120.0, 2880.0, CLEAR);
+                for (y, x) in (0..rows).flat_map(|y| (0..cols).map(move |x| (y, x))) {
+                    r.text(x, y, "a", 0, WHITE);
+                    if let Some(s) = shape {
+                        r.underline_cells(x, y, 1, s, WHITE);
+                    }
+                }
+                let ms = gpu_ms(&mut r, 200);
+                println!(
+                    "round {round} {shape:?}: {ms:.3} ms, {} instances",
+                    r.glyphs.len() + r.lines.len() + r.overlays.len()
+                );
+            }
+        }
     }
 }

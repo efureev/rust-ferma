@@ -9,6 +9,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- Double, curly, dotted and dashed underlines (FR-VT-3) are drawn as the program asks for them: vim, nvim and language servers
+  mark mistakes with a wave in a colour of its own. Until now every underline was a straight line.
+
 ## [0.1.27] — 2026-12-17
 
 ### Fixed

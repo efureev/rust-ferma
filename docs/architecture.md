@@ -392,7 +392,9 @@ one unless it is its window's only tab. With the last window hidden, Cmd+N shows
   instance buffers become volatile until the next frame; if the system took an atlas, its glyphs are rasterized
   again. One check per 5 s while frames go on, none in idle.
 - One render pass per frame: backgrounds (runs of cells of the same color), glyphs (instances from the atlas),
-  decorations (underline, strikethrough, selection, cursor).
+  decorations (underline, strikethrough, selection, cursor). Double, curly, dotted and dashed underlines
+  (FR-VT-3) are one instance a cell too, drawn by a shader and a pipeline of their own, made with the first of
+  them: one more branch in the common shader made every frame 15% dearer on the GPU.
 - The instance buffer lives across frames (`MTLStorageModeShared`). The frame is rebuilt entirely: on a
   screen of up to 1000×500 cells this is cheaper than tracking changed rows. Changed-row marks from `Screen`
   are used only by `fermactl attach`.

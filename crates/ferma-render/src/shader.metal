@@ -31,3 +31,37 @@ fragment float4 fs(VOut in [[stage_in]], texture2d<float> mask [[texture(0)]], t
     }
     return float4(in.color.rgb * in.color.a, in.color.a);
 }
+// Underlines of a shape (FR-VT-3), in a pipeline of their own: a branch for them in `fs` made
+// every frame of plain text 15% dearer on the GPU. The mode holds the shape, the thickness and
+// the period in 1/64 px (Renderer::underline_cells); `uv` is in pixels from the top left of the
+// run. How much of a pixel `d` from the middle of a line `t` thick the line covers:
+static float covered(float d, float t) {
+    return saturate(t * 0.5 - d + 0.5);
+}
+fragment float4 fs_line(VOut in [[stage_in]]) {
+    float2 p = in.uv;
+    float t = float((in.mode >> 8) & 0xff);
+    float period = float(in.mode >> 16) / 64.0;
+    float a = in.color.a;
+    switch (in.mode & 0xff) {
+        case 0: // double: a gap as thick as the lines
+            a *= p.y < t || p.y >= 2.0 * t ? 1.0 : 0.0;
+            break;
+        case 1: { // a wave, a cell long: two parabolas, which the eye takes for a sine
+            // The run is 3t high: the wave, t up and down, and its stroke fill it.
+            float u = fract(p.x / period) * 2.0 - 1.0;
+            float slope = t * 8.0 * (1.0 - 2.0 * abs(u)) / period;
+            float d = abs(p.y - 1.5 * t - t * 4.0 * u * (1.0 - abs(u))) * rsqrt(1.0 + slope * slope);
+            a *= covered(d, t);
+            break;
+        }
+        default: { // dots, and dashes three fifths of a cell long, the gap shared by its ends
+            bool dashes = (in.mode & 0xff) == 3;
+            float on = dashes ? round(period * 0.6) : t;
+            float from = dashes ? floor((period - on) * 0.5) : 0.0;
+            float d = abs(fmod(p.x, period) - from - on * 0.5);
+            a *= covered(min(d, period - d), on);
+        }
+    }
+    return float4(in.color.rgb * a, a);
+}

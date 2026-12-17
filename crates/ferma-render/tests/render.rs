@@ -2,7 +2,7 @@
 //! section 6.3). Pixels, not whole reference images: font smoothing differs a little
 //! from one Mac to another, the places of things do not.
 
-use ferma_render::{Renderer, Rgba, png};
+use ferma_render::{Renderer, Rgba, Underline, png};
 use objc2_core_graphics::{CGDataProvider, CGImage};
 
 const CLEAR: Rgba = Rgba([10, 20, 30, 255]);
@@ -143,4 +143,97 @@ fn a_full_glyph_atlas_starts_over_and_the_next_frame_is_right() {
     assert!(reset, "the atlas filled up");
     let (f, cell) = frame(&mut r, 4, 1, |r| r.text(1, 0, "M", 0, WHITE));
     assert!(cell_pixels(&f, cell, 1, 0).iter().any(|p| p[0] > 200), "glyphs draw after the reset");
+}
+
+const SHAPES: [Underline; 5] =
+    [Underline::Single, Underline::Double, Underline::Curly, Underline::Dotted, Underline::Dashed];
+
+/// FR-VT-3: the rows and columns of cells 1..4 of the middle row an underline puts ink on,
+/// as one string a pixel row: '#' full, '+' part, '.' none. Nothing else of the frame is inked.
+fn underlined(scale: f32, size: f32, shape: Underline) -> (Vec<String>, usize) {
+    let mut r = Renderer::new("Menlo", size, scale).expect("a Metal device and the Menlo font");
+    let (f, (cw, ch)) = frame(&mut r, 5, 3, |r| {
+        for col in 1..4 {
+            r.underline_cells(col, 1, 1, shape, WHITE);
+        }
+    });
+    for y in 0..3 * ch {
+        for x in 0..5 * cw {
+            if !(cw..4 * cw).contains(&x) || !(ch..2 * ch).contains(&y) {
+                assert_eq!(f.at(x, y), CLEAR.0, "{shape:?} at {scale}x: ({x}, {y}) is outside its cells");
+            }
+        }
+    }
+    let rows = (ch..2 * ch)
+        .map(|y| {
+            let mark = |x| match f.at(x, y) {
+                p if p == WHITE.0 => '#',
+                p if p == CLEAR.0 => '.',
+                _ => '+',
+            };
+            (cw..4 * cw).map(mark).collect::<String>()
+        })
+        .filter(|row: &String| row.contains(['#', '+']))
+        .collect();
+    (rows, cw)
+}
+
+#[test]
+fn every_underline_has_a_shape_of_its_own_that_goes_on_from_cell_to_cell() {
+    // FR-VT-3: nvim and language servers mark errors with a wave, warnings with dots.
+    for (scale, size) in [(1.0, 13.0), (2.0, 13.0), (1.0, 9.0), (2.0, 24.0)] {
+        let all: Vec<(Vec<String>, usize)> = SHAPES.iter().map(|s| underlined(scale, size, *s)).collect();
+        let at = format!("{scale}x, {size} pt");
+        for (i, (rows, cw)) in all.iter().enumerate() {
+            assert!(!rows.is_empty(), "{at}: {:?} draws something", SHAPES[i]);
+            for row in rows {
+                // The same in every cell: no seam between them.
+                assert_eq!(row[..*cw], row[*cw..2 * cw], "{at}: {:?} {rows:#?}", SHAPES[i]);
+                assert_eq!(row[..*cw], row[2 * cw..], "{at}: {:?} {rows:#?}", SHAPES[i]);
+            }
+            for (j, other) in all.iter().enumerate().take(i) {
+                assert_ne!(rows, &other.0, "{at}: {:?} looks like {:?}", SHAPES[i], SHAPES[j]);
+            }
+        }
+        let full = |row: &String| row.chars().all(|c| c == '#');
+        let [single, double, curly, dotted, dashed] = [0, 1, 2, 3, 4].map(|i| &all[i].0);
+        assert!(single.iter().all(full), "{at}: a straight line {single:#?}");
+        assert!(double.len() > single.len() && double.iter().all(full), "{at}: two straight lines {double:#?}");
+        // A wave: ink in every column, its height changes along the cell.
+        let cw = all[2].1;
+        let tops: Vec<usize> = (0..cw).filter_map(|x| curly.iter().position(|r| r.as_bytes()[x] != b'.')).collect();
+        assert_eq!(tops.len(), cw, "{at}: the wave has no gaps {curly:#?}");
+        assert!(tops.iter().any(|t| *t != tops[0]), "{at}: the wave goes up and down {curly:#?}");
+        // Dots and dashes: gaps in every row; a dash is longer than a dot.
+        let longest = |rows: &[String]| rows.iter().flat_map(|r| r.split('.')).map(str::len).max().unwrap_or(0);
+        for rows in [dotted, dashed] {
+            assert!(rows.iter().all(|r| r.contains('.')), "{at}: gaps {rows:#?}");
+        }
+        assert!(longest(dashed) > longest(dotted), "{at}: {dashed:#?} {dotted:#?}");
+    }
+}
+
+#[test]
+fn the_two_lines_of_a_double_underline_stay_apart() {
+    for scale in [1.0, 2.0] {
+        let mut r = Renderer::new("Menlo", 13.0, scale).expect("a Metal device and the Menlo font");
+        let (f, (_, ch)) = frame(&mut r, 1, 1, |r| r.underline_cells(0, 0, 1, Underline::Double, WHITE));
+        let inked: Vec<bool> = (0..ch).map(|y| f.at(0, y) != CLEAR.0).collect();
+        let lines = inked.iter().enumerate().filter(|(y, on)| **on && (*y == 0 || !inked[y - 1])).count();
+        assert_eq!(lines, 2, "{scale}x: {inked:?}");
+    }
+}
+
+#[test]
+fn an_underline_over_two_cells_is_that_of_each_of_them() {
+    // A wide character is underlined in one piece.
+    for shape in SHAPES {
+        let mut r = renderer();
+        let (one, _) = frame(&mut r, 2, 1, |r| r.underline_cells(0, 0, 2, shape, WHITE));
+        let (two, _) = frame(&mut r, 2, 1, |r| {
+            r.underline_cells(0, 0, 1, shape, WHITE);
+            r.underline_cells(1, 0, 1, shape, WHITE);
+        });
+        assert!(one.px == two.px, "{shape:?}");
+    }
 }

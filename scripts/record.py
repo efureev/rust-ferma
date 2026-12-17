@@ -75,6 +75,22 @@ for i in range(1, 37):
 time.sleep(1)
 """ % (ROWS, COLS)
 
+# The five underlines a program can ask for (SGR 4:1 to 4:5) in colours of their own (SGR 58),
+# by vim as spell checkers and language servers mark mistakes in it: a style a line.
+VIM_UNDERLINES = r"""
+set nocompatible noswapfile shortmess+=I laststatus=0 t_Co=256
+let &t_us = "\e[4m" | let &t_ue = "\e[24m"
+let &t_Us = "\e[4:2m" | let &t_Cs = "\e[4:3m" | let &t_ds = "\e[4:4m" | let &t_Ds = "\e[4:5m"
+let &t_Ce = "\e[4:0m" | let &t_AU = "\e[58;5;%dm"
+call setline(1, ["straight: the quick brown fox", "double: jumps over the lazy dog", "wave: teh mistake, \u6f22\u5b57 too",
+  \ "dots: a warning (here)", "dashes: some_unused_name", "no line at all"])
+let styles = ["underline", "underdouble", "undercurl", "underdotted", "underdashed"]
+for i in range(5)
+  execute "highlight Line" . i "cterm=" . styles[i] "ctermul=" . [15, 12, 9, 11, 10][i]
+  call matchadd("Line" . i, '\%' . (i + 1) . 'l: \zs.*')
+endfor
+"""
+
 # name -> (command, steps); a step is a pause in seconds or bytes to type.
 SCENARIOS = {
     "ls-colors": (["ls", "-laG", "/usr/bin"], [1.0]),
@@ -86,6 +102,8 @@ SCENARIOS = {
                   os.path.join(ROOT, "crates", "ferma-core", "src", "grid.rs")],
                  [1.5, b"40G", 0.5, b":vsplit\r", 0.8, b"\x17l", 0.3, b"Gzz", 0.5,
                   b"Onew line \xc3\xa9\xe6\xbc\xa2\xe5\xad\x97 text\x1b", 0.8]),
+    "vim-underlines": (["sh", "-c", 'f=$(mktemp) && printf %s "$0" > "$f" && vim -n -i NONE -u "$f"; rm -f "$f"',
+                        VIM_UNDERLINES], [1.5]),
     "top": (["sh", "-c", "exec top -s 30 -pid $$"], [2.5]),
     "unicode": (["sh", "-c", "printf 'cafe\\314\\201 \\346\\274\\242\\345\\255\\227 \\360\\237\\221\\251\\342\\200\\215\\360\\237\\222\\273 \\342\\224\\214\\342\\224\\200\\342\\224\\220\\n'; "
                  "printf '\\033(0lqqk\\nx  x\\nmqqj\\033(B\\n'; "

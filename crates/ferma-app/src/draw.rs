@@ -4,7 +4,7 @@
 
 use ferma_core::{Attrs, CellKind, CursorShape, RowFlags, UnderlineStyle};
 use ferma_proto::{Mirror, Status};
-use ferma_render::{BOLD, ITALIC, Renderer, Rgba};
+use ferma_render::{BOLD, ITALIC, Renderer, Rgba, Underline};
 
 use crate::theme::Theme;
 
@@ -736,8 +736,17 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
                 r.text(x, y, &text, v, fg);
             }
             let width = if cell.kind() == CellKind::Wide { 2 } else { 1 };
-            if st.attrs.underline() != UnderlineStyle::None || m.link(cell).is_some() {
-                r.line_cells(x, y, width, false, t.underline_color(&st, fg));
+            let shape = match st.attrs.underline() {
+                // A link of the program (OSC 8) without an underline of its own.
+                UnderlineStyle::None => m.link(cell).map(|_| Underline::Single),
+                UnderlineStyle::Single => Some(Underline::Single),
+                UnderlineStyle::Double => Some(Underline::Double),
+                UnderlineStyle::Curly => Some(Underline::Curly),
+                UnderlineStyle::Dotted => Some(Underline::Dotted),
+                UnderlineStyle::Dashed => Some(Underline::Dashed),
+            };
+            if let Some(shape) = shape {
+                r.underline_cells(x, y, width, shape, t.underline_color(&st, fg));
             }
             if st.attrs.contains(Attrs::STRIKE) {
                 r.line_cells(x, y, width, true, fg);

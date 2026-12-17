@@ -283,7 +283,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   ICH, DCH, ECH, IL, DL, SU, SD, DECSTBM, IND, NEL, RI, HTS, TBC, CHT, CBT, DECSC, DECRC, REP, RIS, DECSTR.
 - **FR-VT-3 (M).** SGR: bold, faint, italic, underline (single, double, curly, dotted,
   dashed), blink (without animation), inverse, hidden, strikethrough. Colors: 16, 256 and 24-bit, in both
-  ";" and ":" forms. Underline color (SGR 58/59).
+  ";" and ":" forms. Underline color (SGR 58/59). Each underline is drawn in its own shape; a wave runs on from
+  cell to cell without a seam and stays in its row.
 - **FR-VT-4 (M).** DECSET/DECRST modes: 1, 6, 7, 12, 25, 47, 1047, 1049, 1004, 2004, 2026; IRM mode (4).
 - **FR-VT-5 (M).** G0/G1 character sets with DEC Special Graphics (box drawing).
 - **FR-VT-6 (M).** Terminal responses: DA1, DA2, DSR 5 and 6, DECRQM for supported modes, XTVERSION,
