@@ -355,6 +355,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   (Ctrl+A and Ctrl+E; Home and End on the alternate screen); Option+← and Option+→, with either Option, go a word left
   and right (Meta+B and Meta+F; Alt+arrows on the alternate screen). The shell integration binds them to words parted
   by spaces in zsh, by the words of the shell in bash 4 and later, unless the user bound something else to them.
+- **FR-IN-13 (S).** The context menu of the text: a right click or Ctrl+click in the terminal, a system menu. On the
+  selection it acts on it; elsewhere the word under the pointer is selected, on a link or a path nothing is. Copy, Paste,
+  Open Link / Open File / Show in Finder and Copy Link / Copy Path (FR-IN-10, FR-IN-11), Find "…" (what is selected within
+  a line, FR-HIS-6), Copy Last Command Output (FR-HIS-8), Select All, Commands… (FR-WIN-7); items that do not apply are not
+  there. A program that reads the mouse gets the click itself; with Shift it is the menu's.
 
 ### 5.5 Scrollback history
 
@@ -420,7 +425,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-1 (M).** Each session has a status: "working", "needs an answer", "waiting for input", "turn finished", "idle",
   "finished (code N)", "unknown". The status is shown as an icon on the tab.
   - **"Needs an answer" (`asking`, S).** The agent stands still until you answer: it asks for a permission, has a question
-    with choices or a plan. Which it is, in one line of up to 200 characters ("Allow Bash: rm -rf node_modules"): in the
+    with choices or a plan. Which it is, in one line of up to 200 characters ("Allow Bash: rm -rf node_modules"; invisible characters and those that turn text round show as "�"): in the
     notification, in the palette and the overview before the folder, in the menus of the Dock and the menu bar, in
     `fermactl list --json` (`message`). Such tabs come first wherever the waiting ones are listed.
 - **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9,
@@ -458,7 +463,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   code 0.
 - **FR-AG-5 (M).** A macOS notification when a session moves to "needs an answer", "waiting for input", "turn finished" or "finished"
   while not visible to the user (the window is not in focus or the tab is not active). Clicking the notification opens
-  the tab. From one session — no more often than once every 30 seconds (configurable); "needs an answer" always.
+  the tab. From one session — no more often than once every 30 seconds (configurable); the question of an agent ("needs an answer") always.
 - **FR-AG-6 (M).** The Dock icon badge — the number of sessions with the statuses "needs an answer" and "waiting for input".
 - **FR-AG-7 (M).** Cmd+J jumps to the next session with status "needs an answer", with none of those "waiting for input", cyclically.
 - **FR-AG-8 (S).** A new session in a separate git worktree with one command.

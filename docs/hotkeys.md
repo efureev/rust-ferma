@@ -118,6 +118,7 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Option+drag | Select a rectangle |
 | Shift+click, Shift+drag | Select even when the program reads the mouse |
 | Cmd+click | Open a link or a path ([settings.md](settings.md), "Links and paths") |
+| Right click, Ctrl+click | A menu: Copy, Paste, the link or the path under the pointer, Find, Copy Last Command Output, Select All, Commands…; with nothing selected it takes the word under the pointer. When the program reads the mouse: Shift+right click |
 | Pointer on a bar in the left padding | The exit code and the time of the command |
 | A folder dropped on the Dock icon | A tab in it, in the window in front (Open With → Ferma too) |
 | Finder: right click → Services → New Ferma Tab Here / New Ferma Window Here | A tab or a window in that folder (a file: its folder); a shortcut for it in System Settings → Keyboard → Keyboard Shortcuts → Services |

@@ -133,6 +133,15 @@ define_class!(
             }
         }
 
+        /// FR-IN-13: an item of the menu of the terminal's text.
+        #[unsafe(method(textItem:))]
+        fn textItem(&self, sender: Option<&NSMenuItem>) {
+            let act = sender.and_then(|s| crate::state::TextAct::ALL.get(s.tag() as usize).copied());
+            if let Some(act) = act {
+                app::with_window(MENU_WID.with(Cell::get), |a| a.text_act(act));
+            }
+        }
+
         /// From the menu bar: Ferma in front, with a window.
         #[unsafe(method(showFerma:))]
         fn showFerma(&self, _sender: Option<&AnyObject>) {
@@ -399,6 +408,32 @@ pub fn pop_tab_menu(wid: usize, session: u32, at: objc2_foundation::NSPoint) {
     app::with_window(wid, |a| a.menu_open(Some(session)));
     let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
     app::with_window(wid, |a| a.menu_open(None));
+}
+
+/// FR-IN-13: the menu of the text of window `wid`, under the pointer (`at`, in points of the
+/// view), for what `App::text_pressed` found there.
+pub fn pop_text_menu(wid: usize, at: objc2_foundation::NSPoint) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let Some((items, view)) = app::text_menu(wid) else { return };
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
+    for it in items {
+        match it {
+            Some((act, title)) => {
+                let i = action(mtm, &title, sel!(textItem:));
+                i.setTag(crate::state::TextAct::ALL.iter().position(|a| *a == act).unwrap_or(0) as isize);
+                menu.addItem(&i);
+            }
+            None => menu.addItem(&NSMenuItem::separatorItem(mtm)),
+        }
+    }
+    MENU_WID.with(|w| w.set(wid));
+    if HOLD_MENUS.load(Ordering::Relaxed) {
+        hold(&menu);
+        return;
+    }
+    // Tracks the mouse until it closes: never called inside the app's borrow.
+    let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
 }
 
 /// ADR-0020: the menu beside "+": a new tab or a new window.

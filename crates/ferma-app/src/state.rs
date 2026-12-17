@@ -336,6 +336,79 @@ pub fn tab_menu(tabs: &[Tab], id: u32) -> Vec<TabItem> {
     out
 }
 
+// ---- the menu of the text (FR-IN-13) ----
+
+/// What an item of the menu of the terminal's text does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextAct {
+    Copy,
+    Paste,
+    OpenLink,
+    CopyLink,
+    Find,
+    CopyLastOutput,
+    SelectAll,
+    Commands,
+}
+
+impl TextAct {
+    pub const ALL: [TextAct; 8] = [
+        TextAct::Copy,
+        TextAct::Paste,
+        TextAct::OpenLink,
+        TextAct::CopyLink,
+        TextAct::Find,
+        TextAct::CopyLastOutput,
+        TextAct::SelectAll,
+        TextAct::Commands,
+    ];
+}
+
+/// An item of that menu: what it does and its title; None is a line between groups.
+pub type TextItem = Option<(TextAct, String)>;
+
+/// What the link under the pointer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkKind {
+    Url,
+    File,
+    Folder,
+}
+
+/// The items of the menu: `selected`, there is text to copy; `find`, that text when it is
+/// within a line (empty otherwise). An item that does not apply is not there.
+pub fn text_menu(selected: bool, link: Option<LinkKind>, find: &str) -> Vec<TextItem> {
+    let mut found: String = find.chars().take(30).collect();
+    if found.len() < find.len() {
+        found.push('…');
+    }
+    let item = |on: bool, act: TextAct, title: &str| on.then(|| (act, title.to_string()));
+    let (open, copy) = match link {
+        Some(LinkKind::File) => ("Open File", "Copy Path"),
+        Some(LinkKind::Folder) => ("Show in Finder", "Copy Path"),
+        _ => ("Open Link", "Copy Link"),
+    };
+    let groups = [
+        vec![item(selected, TextAct::Copy, "Copy"), item(true, TextAct::Paste, "Paste")],
+        vec![item(link.is_some(), TextAct::OpenLink, open), item(link.is_some(), TextAct::CopyLink, copy)],
+        vec![
+            item(!find.is_empty(), TextAct::Find, &format!("Find “{found}”")),
+            item(true, TextAct::CopyLastOutput, "Copy Last Command Output"),
+            item(true, TextAct::SelectAll, "Select All"),
+        ],
+        vec![item(true, TextAct::Commands, "Commands…")],
+    ];
+    let mut out = Vec::new();
+    for g in groups {
+        let items: Vec<_> = g.into_iter().flatten().map(Some).collect();
+        if !items.is_empty() && !out.is_empty() {
+            out.push(None);
+        }
+        out.extend(items);
+    }
+    out
+}
+
 // ---- tabs (FR-TAB-4, FR-AG-7) ----
 
 /// Cmd+Shift+] and Cmd+Shift+[: the tab `dir` steps from the active one, in a circle.
@@ -377,6 +450,7 @@ pub fn notification(
     seen: bool,
     since_last: Option<Duration>,
     detail: Option<String>,
+    question: bool,
 ) -> Option<String> {
     // FR-AG-10: a muted tab tells nothing.
     if !config.notifications || seen || tab.muted {
@@ -447,7 +521,6 @@ pub struct WindowInfo {
     pub window_id: u32,
 }
 
-    question: bool,
 /// The window that takes the tabs when window `wid` closes: another shown one that
 /// fermad has named. None: `wid` is the last window shown and hides (FR-WIN-3).
 pub fn close_target(windows: &[WindowInfo], wid: usize) -> Option<(usize, u32)> {
@@ -645,6 +718,22 @@ mod tests {
         assert_eq!(by_number(&ids, 9), Some(9), "Cmd+9 is the last tab");
         assert_eq!(by_number(&ids, 0), None);
         assert_eq!(by_number(&[], 9), None);
+    }
+
+    #[test]
+    fn the_menu_of_the_text_has_only_what_applies() {
+        // FR-IN-13.
+        let titles = |selected, link, find: &str| -> Vec<String> {
+            text_menu(selected, link, find).into_iter().map(|i| i.map_or("-".into(), |i| i.1)).collect()
+        };
+        let rest = ["Copy Last Command Output", "Select All", "-", "Commands…"];
+        assert_eq!(titles(false, None, ""), [&["Paste", "-"], &rest[..]].concat());
+        assert_eq!(titles(true, None, "make"), [&["Copy", "Paste", "-", "Find “make”"], &rest[..]].concat());
+        assert_eq!(titles(true, None, ""), [&["Copy", "Paste", "-"], &rest[..]].concat(), "several lines");
+        assert_eq!(titles(false, Some(LinkKind::Url), "")[..5], ["Paste", "-", "Open Link", "Copy Link", "-"]);
+        assert_eq!(titles(false, Some(LinkKind::File), "")[2..4], ["Open File", "Copy Path"]);
+        assert_eq!(titles(false, Some(LinkKind::Folder), "")[2..4], ["Show in Finder", "Copy Path"]);
+        assert_eq!(titles(true, None, &"я".repeat(40))[3], format!("Find “{}…”", "я".repeat(30)));
     }
 
     #[test]

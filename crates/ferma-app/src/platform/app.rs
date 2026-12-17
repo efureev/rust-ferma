@@ -1053,6 +1053,21 @@ pub fn tab_menu(wid: usize, session: u32) -> Option<(Vec<state::TabItem>, Retain
     .flatten()
 }
 
+/// FR-IN-13: the items of the menu of the text and the view it opens in.
+pub fn text_menu(wid: usize) -> Option<(Vec<state::TextItem>, Retained<NSView>)> {
+    with_window(wid, |a| {
+        let (link, find) = a.text_menu.as_ref()?;
+        let kind = link.as_ref().map(|l| match l {
+            Opened::Url(_) => state::LinkKind::Url,
+            Opened::File { .. } => state::LinkKind::File,
+            Opened::Folder(_) => state::LinkKind::Folder,
+        });
+        let view: Retained<NSView> = Retained::into_super(a.view.clone()?);
+        Some((state::text_menu(a.selection.is_some(), kind, find), view))
+    })
+    .flatten()
+}
+
 /// FR-TAB-16: an item of the menu of tab `session` was chosen.
 pub fn tab_act(wid: usize, session: u32, act: state::TabAct) {
     use state::TabAct as T;
@@ -1357,6 +1372,9 @@ pub struct App {
     /// Frames drawn, for the AppKit tests.
     frames: u64,
     /// FR-IN-10, FR-IN-11: the link under the pointer while Cmd is held, underlined.
+    /// FR-IN-13: what was under the pointer when the menu of the text opened: a link, and the
+    /// selected text when it is within a line.
+    text_menu: Option<(Option<Opened>, String)>,
     hover_link: Option<Hover>,
     /// The cell last looked at for a link (absolute row, column); new output forgets it.
     link_probe: Option<(u64, usize)>,
@@ -1543,6 +1561,7 @@ impl App {
             find_press: false,
             last_beep: None,
             frames: 0,
+            text_menu: None,
             hover_link: None,
             link_probe: None,
             link_press: false,
@@ -6194,6 +6213,14 @@ impl App {
             }
             MouseKind::Move => false,
         };
+        // FR-IN-13: Control+click is a right click, as everywhere in macOS, unless the program
+        // reads the mouse.
+        let control = kind == MouseKind::Down && flags.contains(NSEventModifierFlags::Control);
+        if !report && !self.link_press && (control || kind == MouseKind::RightDown) {
+            self.mouse_button = None;
+            self.text_pressed(col, row, x, y);
+            return;
+        }
         if report || matches!(kind, MouseKind::RightDown | MouseKind::RightUp) {
             return;
         }
@@ -6246,6 +6273,84 @@ impl App {
             _ => {}
         }
         self.redraw(false);
+    }
+
+    // ---- the menu of the text (FR-IN-13) ----
+
+    /// A right click in the terminal. On the selection, it is what the menu acts on; elsewhere
+    /// the link there, else the word there, selected as a text field of macOS does.
+    fn text_pressed(&mut self, col: usize, row: usize, x: f32, y: f32) {
+        let link = self.link_at(col, row).map(|h| h.target);
+        let find = {
+            let s = self.shared.lock().unwrap();
+            let m = &s.mirror;
+            if row >= m.rows {
+                return;
+            }
+            let abs = m.abs_row(row);
+            if !self.selection.is_some_and(|s| s.contains(abs, col)) {
+                self.selection = None;
+                let (a, b) = draw::word_at(m, row, col);
+                let blank = m.row(row).get(col).is_none_or(|c| c.is_empty() || c.char() == Some(' '));
+                if link.is_none() && !blank {
+                    let mode = SelectMode::Word;
+                    self.selection = Some(Selection { anchor: (abs, a), head: (abs, b), rect: false, mode });
+                }
+            }
+            // Find looks within a line; only one on the screen is at hand.
+            self.selection.filter(|s| s.anchor.0 == s.head.0).map_or(String::new(), |sel| {
+                let y = (0..m.rows).find(|&y| m.abs_row(y) == sel.anchor.0);
+                let (a, b) = (sel.anchor.1.min(sel.head.1), sel.anchor.1.max(sel.head.1));
+                let mut text = String::new();
+                for &c in y.map_or(&[][..], |y| m.row(y)).iter().take(b + 1).skip(a) {
+                    match c.kind() {
+                        ferma_core::CellKind::WideTail => {}
+                        _ if c.is_empty() => text.push(' '),
+                        _ => m.text(c, &mut text),
+                    }
+                }
+                text.trim().to_string()
+            })
+        };
+        self.text_menu = Some((link, find));
+        self.redraw(false);
+        let (wid, s) = (self.wid, f64::from(self.scale()));
+        let at = (f64::from(x) / s, f64::from(y) / s);
+        // After this event: the menu keeps the mouse until it closes.
+        dispatch2::DispatchQueue::main()
+            .exec_async(move || super::overview::pop_text_menu(wid, NSPoint::new(at.0, at.1)));
+    }
+
+    /// An item of that menu was chosen: it acts on what was there when the menu opened.
+    pub fn text_act(&mut self, act: state::TextAct) {
+        use ferma_config::KeyAction as K;
+        use state::TextAct as T;
+        let Some((link, find)) = self.text_menu.take() else { return };
+        match act {
+            T::Copy => self.perform(K::Copy),
+            T::Paste => self.perform(K::Paste),
+            T::SelectAll => self.perform(K::SelectAll),
+            T::CopyLastOutput => self.perform(K::CopyLastOutput),
+            T::Commands => self.perform(K::CommandPalette),
+            T::OpenLink => {
+                if let Some(l) = link {
+                    open_link(&l, &self.config.editor);
+                }
+            }
+            T::CopyLink => {
+                // A path without its line: it goes into a command or a dialog of files.
+                match link {
+                    Some(Opened::Url(u)) => set_clipboard(&u),
+                    Some(Opened::File { path, .. } | Opened::Folder(path)) => set_clipboard(&path.to_string_lossy()),
+                    None => {}
+                }
+            }
+            T::Find => {
+                self.find_last.clone_from(&find);
+                self.find_open();
+                self.find_set(find);
+            }
+        }
     }
 
     // ---- links (FR-IN-10, FR-IN-11) ----

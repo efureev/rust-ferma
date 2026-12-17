@@ -372,6 +372,11 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: the_progress_of_a_program_is_a_strip_of_its_tab,
     },
+    Scenario {
+        name: "a_right_click_on_the_text_opens_its_menu",
+        config: "",
+        steps: a_right_click_on_the_text_opens_its_menu,
+    },
     Scenario { name: "the_tab_bar_is_the_title_bar", config: "", steps: the_tab_bar_is_the_title_bar },
     Scenario {
         name: "the_session_line_can_be_turned_off",
@@ -3817,6 +3822,89 @@ fn the_progress_of_a_program_is_a_strip_of_its_tab() -> Vec<Step> {
         until("the prompt again", || screen().iter().rev().find(|l| !l.is_empty()).is_some_and(|l| l.ends_with('$'))),
         act("exit", || type_text("exit 3\n")),
         until("the strip goes with the program", || strip().is_none()),
+    ]
+}
+
+fn a_right_click_on_the_text_opens_its_menu() -> Vec<Step> {
+    // FR-IN-13: the word under the pointer, the selection, a link; a program that reads the mouse
+    // keeps the click, with Shift it is the menu's.
+    use ferma_app::platform::overview::{choose, forget_menu, hold_menus, last_menu};
+    use objc2_app_kit::{NSEventModifierFlags as F, NSEventType as T};
+    thread_local! {
+        static SAVED: std::cell::RefCell<Option<SavedPasteboard>> = const { std::cell::RefCell::new(None) };
+    }
+    /// A press on the text `on` of the screen, where its row begins with `row`.
+    fn press_on(row: &str, on: &str, kind: T, flags: F) {
+        let s = screen();
+        let y = s.iter().position(|r| r.starts_with(row)).unwrap();
+        let (x, y) = cell_px(s[y].find(on).unwrap() + 1, y);
+        ferma_app::platform::testing::mouse(wid(), x, y, kind, 1, flags);
+    }
+    fn right(row: &str, on: &str) {
+        forget_menu();
+        press_on(row, on, T::RightMouseDown, F::empty());
+    }
+    fn item(title: &str) -> isize {
+        last_menu().iter().position(|t| t == title).unwrap_or_else(|| panic!("{title} in {:?}", last_menu())) as isize
+    }
+    vec![
+        until("the prompt", prompt),
+        act("some text", || {
+            hold_menus();
+            SAVED.set(Some(SavedPasteboard::save()));
+            type_text("clear; echo alpha beta-1 gamma; echo at https://example.com/a?b=1 now; echo in /etc/hosts\n");
+        }),
+        until("printed", || row_of("alpha beta-1 gamma").is_some() && row_of("in /etc/hosts").is_some()),
+        check("nothing selected", || !shown()[0].selected),
+        act("a right click on a word", || right("alpha", "beta-1")),
+        until("its menu", || {
+            last_menu()
+                == ["Copy", "Paste", "", "Find “beta-1”", "Copy Last Command Output", "Select All", "", "Commands…"]
+        }),
+        check("the word is selected", || shown()[0].selected),
+        act("Copy", || choose(item("Copy"))),
+        until("the word is on the clipboard", || clipboard().as_deref() == Some("beta-1")),
+        act("the menu again, on the selection", || right("alpha", "beta-1")),
+        until("the same", || last_menu().iter().any(|t| t == "Find “beta-1”")),
+        act("Find", || choose(item("Find “beta-1”"))),
+        until("the find bar has it", || {
+            shown()[0].find.as_ref().is_some_and(|f| f.0 == "beta-1" && f.1.starts_with("1 of"))
+        }),
+        act("the bar closed, a right click on the link", || {
+            press("escape");
+            right("at https", "example.com");
+        }),
+        until("the link", || last_menu().iter().any(|t| t == "Open Link")),
+        act("Copy Link", || choose(item("Copy Link"))),
+        until("all of it on the clipboard", || clipboard().as_deref() == Some("https://example.com/a?b=1")),
+        act("on a file", || right("in /etc", "/etc/hosts")),
+        until("the file", || last_menu().iter().any(|t| t == "Open File")),
+        act("Copy Path", || choose(item("Copy Path"))),
+        // As Ferma looked it up: /etc is a link.
+        until("its path", || clipboard().as_deref() == Some("/private/etc/hosts")),
+        // As a right click, on the selection there is: it stays.
+        act("a word by a double click, Control+click on it", || {
+            let y = row_of("alpha beta-1 gamma").unwrap();
+            let (x, y) = cell_px(7, y);
+            click(wid(), x, y, 2);
+            forget_menu();
+            press_on("alpha", "beta-1", T::LeftMouseDown, F::Control);
+            press_on("alpha", "beta-1", T::LeftMouseUp, F::Control);
+        }),
+        until("the menu with it", || last_menu().first().is_some_and(|t| t == "Copy") && shown()[0].selected),
+        act("Commands…", || choose(item("Commands…"))),
+        until("the palette", || shown()[0].palette.is_some()),
+        act("closed, a program that reads the mouse", || {
+            press("escape");
+            type_text("clear; printf '\\033[?1000h'; echo mouse; cat >/dev/null\n");
+        }),
+        until("it runs", || row_of("mouse").is_some()),
+        act("a right click", || right("mouse", "mouse")),
+        pause(300),
+        check("it is the program's", || last_menu().is_empty()),
+        act("with Shift", || press_on("mouse", "mouse", T::RightMouseDown, F::Shift)),
+        until("the menu", || last_menu().iter().any(|t| t == "Paste")),
+        act("the clipboard as it was", || SAVED.set(None)),
     ]
 }
 
