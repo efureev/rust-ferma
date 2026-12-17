@@ -3882,6 +3882,21 @@ fn a_right_click_on_the_text_opens_its_menu() -> Vec<Step> {
         act("Copy Path", || choose(item("Copy Path"))),
         // As Ferma looked it up: /etc is a link.
         until("its path", || clipboard().as_deref() == Some("/private/etc/hosts")),
+        // Review: a plain name may lead to one that is a command once it is pasted into a shell.
+        act("a link to a file with a name of that kind", || {
+            let dir = config_file().with_file_name("odd");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("a;echo b"), "").unwrap();
+            std::os::unix::fs::symlink(dir.join("a;echo b"), dir.join("plain")).unwrap();
+            type_text(&format!("clear; echo alpha beta-1 gamma; cd '{}'; echo by ./plain\n", dir.display()));
+        }),
+        until("printed", || row_of("by ./plain").is_some() && row_of("alpha beta-1 gamma").is_some()),
+        act("a right click on it", || right("by ./plain", "plain")),
+        until("the file", || last_menu().iter().any(|t| t == "Open File")),
+        act("Copy Path", || choose(item("Copy Path"))),
+        until("quoted, as a file dropped on the window", || {
+            clipboard().is_some_and(|c| c.starts_with("'/") && c.ends_with("/odd/a;echo b'"))
+        }),
         // As a right click, on the selection there is: it stays.
         act("a word by a double click, Control+click on it", || {
             let y = row_of("alpha beta-1 gamma").unwrap();

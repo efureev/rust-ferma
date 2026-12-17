@@ -29,6 +29,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   program that tells its progress, does not keep the window at work. For a progress told 20 times a second the window takes
   3–6 ms of CPU a second instead of 15–29, and 33–36 MB instead of 143.
 
+### Fixed
+
+- Copy Path and Copy Folder Path quote an unusual name, as dropping a file does: pasted into a shell, a path stays a path, also
+  with a space or a ";" in its name.
+
 ## [0.1.28] — 2026-12-17
 
 ### Added

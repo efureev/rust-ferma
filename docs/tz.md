@@ -359,7 +359,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   selection it acts on it; elsewhere the word under the pointer is selected, on a link or a path nothing is. Copy, Paste,
   Open Link / Open File / Show in Finder and Copy Link / Copy Path (FR-IN-10, FR-IN-11), Find "…" (what is selected within
   a line, FR-HIS-6), Copy Last Command Output (FR-HIS-8), Select All, Commands… (FR-WIN-7); items that do not apply are not
-  there. A program that reads the mouse gets the click itself; with Shift it is the menu's.
+  there. A path is copied as a shell takes it when its name is unusual (quoted, as in FR-IN-7), here and in every menu.
+  A program that reads the mouse gets the click itself; with Shift it is the menu's.
 
 ### 5.5 Scrollback history
 

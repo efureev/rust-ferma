@@ -5814,7 +5814,7 @@ impl App {
 
     pub fn copy_line_folder(&mut self) {
         if let Some(dir) = self.line_folder() {
-            set_clipboard(&dir);
+            copy_path(&dir);
         }
     }
 
@@ -5941,7 +5941,7 @@ impl App {
             T::Continue => self.send(&Msg::TabContinue { session, cols, rows }),
             T::SaveHistory => self.save_history(session),
             T::ShowFolder => self.show_folder(tab.cwd),
-            T::CopyFolder => set_clipboard(&tab.cwd),
+            T::CopyFolder => copy_path(&tab.cwd),
             T::CloseOthers => {
                 let none = ferma_proto::ListBuf::default();
                 self.send(&Msg::CloseOthers { session, force: false, asked: none.as_list() });
@@ -6341,7 +6341,7 @@ impl App {
                 // A path without its line: it goes into a command or a dialog of files.
                 match link {
                     Some(Opened::Url(u)) => set_clipboard(&u),
-                    Some(Opened::File { path, .. } | Opened::Folder(path)) => set_clipboard(&path.to_string_lossy()),
+                    Some(Opened::File { path, .. } | Opened::Folder(path)) => copy_path(&path.to_string_lossy()),
                     None => {}
                 }
             }
@@ -6778,6 +6778,12 @@ impl App {
             self.send(&Msg::Viewport { session: active, offset: next as u64 });
         }
     }
+}
+
+/// A path to the clipboard as it goes into a shell, like a file dropped on the window (FR-IN-7):
+/// a program or a file names it, and pasted it must stay a path. An ordinary one is as it is.
+fn copy_path(path: &str) {
+    set_clipboard(&keys::shell_quote(path));
 }
 
 fn set_clipboard(text: &str) {
