@@ -11,7 +11,7 @@ use mio::{Events, Interest, Poll, Token};
 use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM};
 use signal_hook_mio::v1_0::Signals;
 
-use ferma_core::{Event as CoreEvent, Modes, NoScrollback, Terminal};
+use ferma_core::{CursorView, Event as CoreEvent, Modes, NoScrollback, Terminal};
 use ferma_history::{Budgets, Worker};
 use ferma_proto::{
     ClientKind, Event, FrameReader, ListBuf, Msg, Progress, STOPPING, Span, Status, TableMark, VERSION, ViewInfo,
@@ -154,6 +154,9 @@ struct Client {
     need_full: bool,
     changed: bool,
     dirty: Vec<bool>,
+    /// The cursor and the view as the last update told them: an update that would say the same
+    /// and has no rows is not sent, the window would draw a frame for it (NFR-IDLE-3).
+    told: Option<(CursorView, ViewInfo)>,
     mark: TableMark,
     offset: usize,
     /// Screen size of the last update sent; another size needs a full update.
@@ -207,6 +210,7 @@ impl Client {
             need_full: false,
             changed: false,
             dirty: Vec::new(),
+            told: None,
             mark: TableMark::default(),
             offset: 0,
             size: (0, 0),
@@ -2564,7 +2568,7 @@ impl Daemon {
             // Events of one pass are merged: a flood of BEL or titles costs one
             // event per read, not one per byte.
             let (mut title, mut cwd, mut bell, mut note, mut clip) = (None, None, false, None, None);
-            let (mut prompted, mut line_changed, mut cleared) = (false, false, false);
+            let (mut prompted, mut line_changed, mut cleared, mut marked) = (false, false, false, false);
             for e in s.term.drain_events() {
                 match e {
                     CoreEvent::Title(t) => title = Some(t),
@@ -2578,6 +2582,7 @@ impl Daemon {
                     CoreEvent::ScrollbackCleared => cleared = true,
                     // FR-HIS-8: prompts erased with the screen take their records with them.
                     CoreEvent::PromptsErased { count, newest } => {
+                        marked = true;
                         let len = s.commands.len();
                         if newest {
                             s.commands.truncate(len.saturating_sub(count));
@@ -2593,7 +2598,7 @@ impl Daemon {
                         // What was typed ahead is on its line, or on the next one: a line before it
                         // may have been typed ahead too.
                         (s.typed, s.touched, s.prompted) = (false, s.ahead, true);
-                        prompted = true;
+                        (prompted, marked) = (true, true);
                         // FR-WIN-6: a prompt with no end before it (exec zsh, a lost D): what ran
                         // is over, its end unknown; the line shows none running.
                         if s.line.running.take().is_some() {
@@ -2602,6 +2607,7 @@ impl Daemon {
                         }
                     }
                     CoreEvent::CommandStart => {
+                        marked = true;
                         if let Some(c) = s.commands.back_mut() {
                             c.started = Some(now);
                         }
@@ -2611,6 +2617,7 @@ impl Daemon {
                         line_changed = true;
                     }
                     CoreEvent::CommandEnd(code) => {
+                        marked = true;
                         // FR-TAB-17: killed, it took nothing down itself.
                         s.progress.over();
                         if let Some(c) = s.commands.back_mut()
@@ -2767,8 +2774,9 @@ impl Daemon {
                     c.dirty[y] = true;
                 }
                 c.changed = true;
-                if c.offset > 0 {
-                    // Scrolled back: output shifts history under the view.
+                if c.offset > 0 && (marked || !dirty.is_empty()) {
+                    // Scrolled back: output shifts history under the view, and a command that
+                    // ended changes its mark there.
                     c.need_full = true;
                 }
             }
@@ -2977,6 +2985,16 @@ impl Daemon {
                 c.mark.reset();
             }
             c.deep = deep;
+            let told = (s.term.cursor(), view);
+            if !c.need_full && c.told != Some(told) && (c.offset > 0 || c.told.is_some_and(|t| t.1.offset > 0)) {
+                // Scrolled back, the rows follow the view: the history was cleared or moved on.
+                c.need_full = true;
+            }
+            if !c.need_full && c.told == Some(told) && !c.dirty.contains(&true) {
+                // Output that shows nothing: a title, a progress, a colour for what comes next.
+                c.changed = false;
+                continue;
+            }
             let before = c.out.len();
             let dirty = &c.dirty;
             let (out, mark, full, offset) = (&mut c.out, &mut c.mark, c.need_full, c.offset);
@@ -3001,6 +3019,7 @@ impl Daemon {
             c.credit = false;
             c.size = (cols, rows);
             c.bottom = bottom;
+            c.told = Some(told);
         }
         for id in panicked {
             if let Some(slot) = self.slot_of(id) {

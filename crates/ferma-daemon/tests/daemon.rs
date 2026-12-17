@@ -5359,3 +5359,114 @@ fn a_flood_of_progress_is_told_ten_times_a_second_with_the_last_word() {
     // Its status went to Working and to Idle: not a list for each step.
     assert!(lists <= 4, "{lists} tab lists");
 }
+
+// ---- output that changes nothing on the screen (NFR-IDLE-3, NFR-PERF-7) ----
+
+#[test]
+fn output_that_changes_nothing_on_the_screen_sends_no_frame() {
+    // An empty update cost the window a whole frame: an agent that only changes its title, or a
+    // program that tells its progress, kept it drawing (20 ms of CPU a second, 138 MB for 33).
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "printf 'ready'; while IFS= read -r l; do printf \"$l\"; done";
+    let id = new_session(&mut c, &["sh", "-c", &format!("stty -echo; {script}")]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "ready");
+    v.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    // The frames that come for what a program prints, all taken.
+    let mut frames = |c: &mut Conn, m: &mut Mirror, what: &str| {
+        c.send(&Msg::Input { session: id, bytes: format!("{what}\n").as_bytes() }).unwrap();
+        let mut n = 0;
+        loop {
+            match v.recv() {
+                Ok(Msg::Screen(u)) => {
+                    m.apply(&u).unwrap();
+                    n += 1;
+                    v.send(&Msg::FrameReady).unwrap();
+                }
+                Ok(_) => {}
+                Err(_) => return n,
+            }
+        }
+    };
+    frames(&mut c, &mut m, "");
+    for quiet in [
+        r"\033]2;a title\007",
+        r"\033]9;4;1;40\007",
+        r"\033]7;file:///tmp\007",
+        r"\007",
+        r"\033[1;31m",
+        r"\033[0m",
+        r"\033[s\033[5;5H\033[u",
+        r"\033[?2026h\033[?2026l",
+        r"\033[?25l\033[?25h",
+    ] {
+        assert_eq!(frames(&mut c, &mut m, quiet), 0, "{quiet}");
+    }
+    // What the window shows, or acts on, does come, with the styles asked for before it.
+    for (told, what) in [
+        (r"\033[3;7H", "the cursor"),
+        (r"\033[?25l", "it hides"),
+        (r"\033[?25h", "it shows"),
+        (r"\033[5 q", "its shape"),
+        (r"\033[?2004h", "a mode of the paste"),
+        (r"\033[>1u", "a mode of the keys"),
+        (r"\033[32mX", "a letter"),
+        (r"\033[2J", "an empty screen"),
+    ] {
+        assert!(frames(&mut c, &mut m, told) >= 1, "{what}");
+    }
+    assert_eq!((m.cursor.x, m.cursor.y), (7, 2));
+    frames(&mut c, &mut m, r"\033[35m");
+    frames(&mut c, &mut m, r"\033[HZ");
+    assert_eq!(m.row_text(0).trim_end(), "Z");
+    assert_eq!(m.style(m.row(0)[0]).fg, ferma_core::Color::indexed(5), "a style interned in silence");
+}
+
+#[test]
+fn a_view_of_the_history_is_quiet_too_and_gets_its_marks() {
+    // Scrolled back, nothing is drawn for a title either; the mark of a command that ends there
+    // and a history erased under the view do come.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "stty -echo; printf '\\033]133;A\\007$ x\\n\\033]133;C\\007'; i=0; while [ $i -lt 30 ]; do \
+                  echo line $i; i=$((i+1)); done; printf ready; while IFS= read -r l; do printf \"$l\"; done";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "ready");
+    v.send(&Msg::FrameReady).unwrap();
+    let back = m.history as u64;
+    v.send(&Msg::Viewport { session: id, offset: back }).unwrap();
+    screen_until(&mut v, &mut m, "$ x");
+    v.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    let mut frames = |c: &mut Conn, m: &mut Mirror, what: &str| {
+        v.send(&Msg::FrameReady).unwrap();
+        c.send(&Msg::Input { session: id, bytes: format!("{what}\n").as_bytes() }).unwrap();
+        let mut n = 0;
+        loop {
+            match v.recv() {
+                Ok(Msg::Screen(u)) => {
+                    m.apply(&u).unwrap();
+                    n += 1;
+                    v.send(&Msg::FrameReady).unwrap();
+                }
+                Ok(_) => {}
+                Err(_) => return n,
+            }
+        }
+    };
+    frames(&mut c, &mut m, "");
+    assert_eq!(frames(&mut c, &mut m, r"\033]2;a title\007"), 0);
+    let failed = ferma_core::RowFlags::FAILED;
+    let mark = |m: &Mirror| (0..m.rows).any(|y| m.row_flags(y).contains(failed));
+    assert!(!mark(&m));
+    assert!(frames(&mut c, &mut m, r"\033]133;D;3\007") >= 1);
+    assert!(mark(&m), "its command failed");
+    assert!(frames(&mut c, &mut m, r"\033[3J") >= 1);
+    assert_eq!(m.history, 0);
+    assert!((0..m.rows).any(|y| m.row_text(y).contains("ready")), "the live screen: its history is gone");
+}

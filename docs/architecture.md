@@ -315,6 +315,8 @@ and links go as separate tables in the same message.
 1. After presenting a frame, the client sends `FrameReady`.
 2. When the client has credit and the visible session has changed rows, `fermad` sends one
    `Screen` update with **all** rows changed since the previous frame and clears the marks.
+   Output that changes nothing on the screen (a title, a progress, a colour for the text to come) gives no update: no rows,
+   and the cursor, the modes and the place in the history as in the last one. The credit stays.
 3. While there is no credit, `fermad` only accumulates changed-row marks (a bitset).
 
 This way, under any output stream there are no more frames than the display refresh rate, and memory per client is constant.

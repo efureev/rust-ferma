@@ -578,7 +578,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 |---|---|---|
 | NFR-IDLE-1 | 10 sessions without output, window open | 0 wakeups/s for `fermad` and `ferma`, CPU 0.0% |
 | NFR-IDLE-2 | Cursor blinking enabled, window in focus | ≤ 2 wakeups/s, the frame redraws only the cursor |
-| NFR-IDLE-3 | Window minimized, occluded or closed | zero frames |
+| NFR-IDLE-3 | Window minimized, occluded or closed; output that changes nothing on the screen | zero frames |
 | NFR-IDLE-4 | Background tabs | not drawn; changes to their screens are not sent to the client |
 | NFR-IDLE-5 | Pinned tabs at rest | 0 wakeups and 0 writes to disk |
 
