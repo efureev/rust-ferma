@@ -4047,7 +4047,8 @@ impl App {
             return;
         }
         let kinds = &self.theme.notice_kinds;
-        bar.set_strips(|id| {
+        let still = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        bar.set_strips(still, |id| {
             let (share, kind) = match s.tabs.iter().find(|t| t.id == id)?.progress {
                 Progress::None => return None,
                 Progress::Share(p) => (Some(p), Kind::Progress),

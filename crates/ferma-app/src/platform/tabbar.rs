@@ -3,10 +3,13 @@
 //! (a tab's mark, title and number, the icons, the chip) are drawn off the main thread in one
 //! batch and put in place when they come back. No frame of the terminal draws the bar.
 
+use std::time::Instant;
+
 use objc2::rc::Retained;
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGImage};
-use objc2_quartz_core::{CALayer, CATransaction};
+use objc2_foundation::{NSNumber, NSString};
+use objc2_quartz_core::{CABasicAnimation, CAFrameRateRange, CALayer, CAMediaTiming, CATransaction};
 
 use ferma_render::Rgba;
 use ferma_render::tabbar::{BarIcon, TAB_CLOSE, TAB_PAD_RIGHT, TabSpec};
@@ -77,8 +80,17 @@ const STRIP: f64 = 2.0;
 struct StripLayers {
     track: Retained<CALayer>,
     done: Retained<CALayer>,
-    /// What they show, at which width of the tab.
-    shown: Option<(Strip, f64)>,
+    /// What they show, at which width of the tab, and since when.
+    shown: Option<(Strip, f64, Instant)>,
+}
+
+/// How long the strip takes from one share to the next: as long as the step before lasted, so a
+/// program that tells it evenly has an even strip. None: it is put there at once (the first
+/// share, another colour or width, a new run from a smaller share).
+fn step(before: Option<(Strip, f64, Instant)>, want: Strip, width: f64, now: Instant) -> Option<f64> {
+    let (was, w, at) = before?;
+    let on = was.color == want.color && w == width && was.share? < want.share?;
+    on.then(|| now.duration_since(at).as_secs_f64().clamp(0.1, 0.4))
 }
 
 /// What the bar shows now.
@@ -320,6 +332,18 @@ fn soft(f: impl FnOnce()) {
     CATransaction::setAnimationDuration(0.12);
     f();
     CATransaction::commit();
+}
+
+/// The width of layer `l` from `from` to what it is now, at one speed, led by the render
+/// server. Sixty steps a second on any display: a strip moves by less than a pixel in each, and
+/// 120 would only cost twice as much.
+fn widen(l: &CALayer, from: f64, secs: f64) {
+    let a = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("bounds.size.width")));
+    // SAFETY: an NSNumber is the value a scalar key path animates.
+    unsafe { a.setFromValue(Some(NSNumber::new_f64(from).as_ref())) };
+    a.setDuration(secs);
+    a.setPreferredFrameRateRange(CAFrameRateRange { minimum: 30.0, maximum: 60.0, preferred: 60.0 });
+    l.addAnimation_forKey(&a, Some(&NSString::from_str("step")));
 }
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> CGRect {
@@ -680,10 +704,11 @@ impl Bar {
     }
 
     /// FR-TAB-17: puts the strip of every tab shown in its state, `of` its session; only the
-    /// layers of one that changed are touched. Nothing moves by itself: a step is one change, not
-    /// a slide, and a busy strip stands still and pale (a piece that runs would keep the render
-    /// server at work for as long as the program is busy, hours with an agent).
-    pub fn set_strips(&mut self, of: impl Fn(u32) -> Option<Strip>) {
+    /// layers of one that changed are touched. The render server leads it from a share to the
+    /// next (`step`), and Ferma sleeps meanwhile; between steps nothing moves. A busy one stands
+    /// still and pale: a piece that runs would keep the render server at work for as long as
+    /// the program is busy, hours with an agent. `reduce_motion`: every step at once.
+    pub fn set_strips(&mut self, reduce_motion: bool, of: impl Fn(u32) -> Option<Strip>) {
         let top = if self.flipped { BAR - STRIP } else { 0.0 };
         for slot in &mut self.slots {
             let there = slot.id != 0 && !slot.ground.isHidden();
@@ -699,12 +724,17 @@ impl Bar {
                 let track = sublayer(ground);
                 // Lifted (`sync`): its strip shows when it is let go.
                 still(|| track.setHidden(ground.zPosition() > 0.0));
-                StripLayers { done: sublayer(&track), track, shown: None }
+                let done = sublayer(&track);
+                // It grows from the left.
+                still(|| done.setAnchorPoint(CGPoint::new(0.0, 0.0)));
+                StripLayers { done, track, shown: None }
             });
-            if s.shown == Some((want, w)) {
+            if s.shown.is_some_and(|shown| (shown.0, shown.1) == (want, w)) {
                 continue;
             }
-            s.shown = Some((want, w));
+            let now = Instant::now();
+            let secs = step(s.shown, want, w, now).filter(|_| !reduce_motion);
+            s.shown = Some((want, w, now));
             let Rgba([r, g, b, _]) = want.color;
             let (done, alpha) = match want.share {
                 Some(p) => (w * f64::from(p) / 100.0, 255),
@@ -713,9 +743,18 @@ impl Bar {
             still(|| {
                 s.track.setFrame(rect(0.0, top, w, STRIP));
                 s.track.setBackgroundColor(Some(&color(Rgba([r, g, b, 56]))));
-                s.done.setFrame(rect(0.0, 0.0, done, STRIP));
                 s.done.setBackgroundColor(Some(&color(Rgba([r, g, b, alpha]))));
             });
+            // From where it is on the screen now, also in the middle of a step.
+            // SAFETY: only the width of the copy Core Animation gives is read, at once.
+            let from = unsafe { s.done.presentationLayer() }.map_or(0.0, |l| l.bounds().size.width);
+            still(|| {
+                s.done.removeAllAnimations();
+                s.done.setFrame(rect(0.0, 0.0, done, STRIP));
+            });
+            if let Some(secs) = secs {
+                widen(&s.done, from, secs);
+            }
         }
     }
 
@@ -866,5 +905,30 @@ impl Bar {
                 (comps.map(|v| (v * 255.0).round() as u8), !s.close.isHidden(), s.close.frame().size.width)
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_strip_goes_on_as_fast_as_its_program_tells_it() {
+        // FR-TAB-17, the owner: the strip went in jerks, ten jumps a second.
+        let strip = |share: u8| Strip { share: Some(share), color: Rgba::rgb(1, 2, 3) };
+        let t0 = Instant::now();
+        let after = |ms| t0 + Duration::from_millis(ms);
+        let secs = |before, want, ms| step(Some((before, 240.0, t0)), want, 240.0, after(ms));
+        assert_eq!(step(None, strip(5), 240.0, t0), None, "the first one is there at once");
+        assert_eq!(secs(strip(5), strip(6), 200), Some(0.2), "the next takes what the last one took");
+        assert_eq!(secs(strip(5), strip(6), 3), Some(0.1));
+        assert_eq!(secs(strip(5), strip(60), 60_000), Some(0.4), "after a long pause it does not crawl");
+        assert_eq!(secs(strip(90), strip(2), 200), None, "a new run does not go back");
+        let failed = Strip { color: Rgba::rgb(200, 0, 0), ..strip(6) };
+        assert_eq!(secs(strip(5), failed, 200), None);
+        let busy = Strip { share: None, ..strip(0) };
+        assert_eq!((secs(busy, strip(5), 200), secs(strip(5), busy, 200)), (None, None));
+        assert_eq!(step(Some((strip(5), 240.0, t0)), strip(6), 120.0, after(200)), None, "a resize is not a step");
     }
 }

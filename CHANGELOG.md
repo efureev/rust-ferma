@@ -11,6 +11,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ### Changed
 
+- The strip of progress on a tab (FR-TAB-17) moves evenly, not in jerks: between the messages of the program the system leads
+  it, and Ferma does no work for that. With Reduce Motion it goes in steps as before.
 - Output that changes nothing on the screen no longer draws frames (NFR-IDLE-3): an agent that only updates its title, or a
   program that tells its progress, does not keep the window at work. For a progress told 20 times a second the window takes
   3–6 ms of CPU a second instead of 15–29, and 33–36 MB instead of 143.

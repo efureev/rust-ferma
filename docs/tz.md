@@ -238,8 +238,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   keep the one before, and without one before are full), "busy, share unknown" as an even pale strip of the whole
   width. It goes when the program takes it down, when the command ended or a prompt came (OSC 133), on a terminal reset
   (RIS) and with the end of the session; without the shell's marks, after `idle_after` of silence when no program but the shell
-  itself is left in the session. The strip is a layer and does not move by itself: no frame of the terminal, no work at
-  rest; the window hears of it at most 10 times a second a tab, and the program's last word always comes. An update of Ferma
+  itself is left in the session. The strip is a layer: the render server leads it evenly from a share to the next (60 frames/s at most; a step takes as
+  long as the one before, 0.1–0.4 s; with Reduce Motion it is there at once), and between steps it stands still: no frame of
+  the terminal, no work at rest; the window hears of it at most 10 times a second a tab, and the program's last word always comes. An update of Ferma
   (FR-SES-10) does not hand it over: the program's next message shows it.
 
 ### 5.2 Sessions and processes
