@@ -4806,6 +4806,34 @@ impl App {
         });
     }
 
+    /// The rows of the overview with what each tab's processes use: `usage` in the order of
+    /// `items`; `prev`, the time they had used at the last sample, by session.
+    fn with_usage(
+        items: Vec<super::overview::Item>,
+        usage: &[ferma_pty::TreeUsage],
+        prev: &HashMap<u32, (u64, Instant)>,
+        at: Instant,
+    ) -> (Vec<crate::palette::TabItem>, HashMap<u32, (u64, Instant)>) {
+        let mut next = HashMap::with_capacity(items.len());
+        // By session: the rows are sorted (tabs that ask first), the numbers are not.
+        let of: HashMap<u32, &ferma_pty::TreeUsage> = items.iter().map(|i| i.session).zip(usage).collect();
+        let mut list = Self::palette_items(items);
+        // A process read between its parent and its reaping can make one interval look larger
+        // than the machine; no tree uses more than every core.
+        let cores = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
+        for t in &mut list {
+            let id = &t.session;
+            let Some(u) = of.get(id).filter(|u| u.procs > 0) else { continue };
+            let cpu = prev.get(id).and_then(|&(ns, when)| {
+                let wall = at.checked_duration_since(when)?.as_nanos() as f64;
+                (wall > 0.0).then(|| (u.cpu_ns.saturating_sub(ns) as f64 / wall).min(cores))
+            });
+            next.insert(*id, (u.cpu_ns, at));
+            t.usage = Some(crate::palette::Usage { cpu, bytes: u.footprint, procs: u.procs });
+        }
+        (list, next)
+    }
+
     fn overview_sampled(
         &mut self,
         generation: u64,
@@ -4817,23 +4845,7 @@ impl App {
             return;
         }
         self.overview_samples += 1;
-        let mut prev = HashMap::with_capacity(items.len());
-        let ids: Vec<u32> = items.iter().map(|i| i.session).collect();
-        let mut list = Self::palette_items(items);
-        // A process read between its parent and its reaping can make one interval look larger
-        // than the machine; no tree uses more than every core.
-        let cores = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64);
-        for ((t, u), id) in list.iter_mut().zip(&usage).zip(&ids) {
-            if u.procs == 0 {
-                continue;
-            }
-            let cpu = self.overview_prev.get(id).and_then(|&(ns, when)| {
-                let wall = at.checked_duration_since(when)?.as_nanos() as f64;
-                (wall > 0.0).then(|| (u.cpu_ns.saturating_sub(ns) as f64 / wall).min(cores))
-            });
-            prev.insert(*id, (u.cpu_ns, at));
-            t.usage = Some(crate::palette::Usage { cpu, bytes: u.footprint, procs: u.procs });
-        }
+        let (list, prev) = Self::with_usage(items, &usage, &self.overview_prev, at);
         self.overview_prev = prev;
         let Some(p) = self.palette.as_mut() else { return };
         let was = p.model.selected().map(|c| c.act.clone());
@@ -7357,6 +7369,35 @@ mod signature_tests {
         std::fs::write(app.join("Contents/Resources/app/bin/code"), "#!/bin/sh\necho planted\n").unwrap();
         assert!(!meets(&app, requirement), "a changed script inside the app does not");
         std::fs::remove_dir_all(&app).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod overview_tests {
+    use super::*;
+
+    #[test]
+    fn each_row_of_the_overview_has_what_its_own_tab_uses() {
+        // FR-TAB-12. Review: tabs that ask came first, and the numbers stayed in the order of
+        // the windows: one tab's memory was shown at another's row.
+        let item = |session: u32, status: Status| super::super::overview::Item {
+            session,
+            title: format!("t{session}"),
+            cwd: String::new(),
+            status,
+            pid: 0,
+            started_unix: 0,
+            hidden: false,
+            pinned: false,
+            asleep: false,
+            asks: String::new(),
+        };
+        let items = vec![item(1, Status::Working), item(2, Status::Asking), item(3, Status::Waiting)];
+        let usage = |mb: u64| ferma_pty::TreeUsage { cpu_ns: 0, footprint: mb << 20, procs: 1 };
+        let (list, _) = App::with_usage(items, &[usage(1), usage(2), usage(3)], &HashMap::new(), Instant::now());
+        let rows: Vec<(u32, u64)> = list.iter().map(|t| (t.session, t.usage.as_ref().unwrap().bytes >> 20)).collect();
+        assert_eq!(rows[0], (2, 2), "the one that asks leads, with its own");
+        assert!(rows.iter().all(|&(s, mb)| u64::from(s) == mb), "{rows:?}");
     }
 }
 

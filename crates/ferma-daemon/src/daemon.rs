@@ -1154,8 +1154,7 @@ impl Daemon {
                         // The user answered: the terminal signal no longer holds.
                         s.source = Source::Heuristic;
                     }
-                    let answered =
-                        !paste && s.status == Status::Asking && crate::session::answers(bytes) && s.answer(bytes);
+                    let answered = !paste && s.status == Status::Asking && s.answer(bytes);
                     if answered {
                         s.answered(Instant::now());
                     }
@@ -2993,10 +2992,11 @@ impl Daemon {
             // Deeper than the hot rows: the view is replayed from warm and cold blocks
             // into a scratch screen with its own tables.
             let deep = c.offset > hot;
-            // Scrolled back by a screen or more, the view shows neither the cursor nor a row of
-            // the live screen: a spinner down there is nothing to it.
-            let gone = c.offset >= rows;
-            let told = (if gone { CursorView::default() } else { s.term.cursor() }, view);
+            // Scrolled back, the rows of the live screen below the view and the cursor on one of
+            // them are not shown (the update hides it): a spinner down there is nothing to it.
+            let cursor = s.term.cursor();
+            let gone = cursor.y + c.offset >= rows;
+            let told = (if gone { CursorView::default() } else { cursor }, view);
             let shown = c.dirty.iter().enumerate().any(|(y, &d)| d && y + c.offset < rows);
             if !c.need_full && deep == c.deep && c.told == Some(told) && !shown {
                 // Output that shows nothing: a title, a progress, a colour for what comes next.

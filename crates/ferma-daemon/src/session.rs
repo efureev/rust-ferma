@@ -152,6 +152,8 @@ pub struct Session {
     /// FR-AG-1: the answers the question of the agent still takes. Not handed over: after an
     /// update the next answer is the last one.
     pub answers_left: u8,
+    /// Text is typed into the question (a digit there answers nothing).
+    pub typing: bool,
 }
 
 /// Whether keys answer a question of an agent (Claude Code's dialogs): Enter, the number of a
@@ -398,6 +400,7 @@ impl Session {
             look_again: None,
             progress: Progress::default(),
             answers_left: 1,
+            typing: false,
         }
     }
 
@@ -584,12 +587,27 @@ impl Session {
             .and_then(|m| m.rsplit_once("(and "))
             .and_then(|(_, n)| n.parse::<u8>().ok())
             .unwrap_or(0);
+        // Parts are those of a question; a command may end with the same words.
+        let more = if message.starts_with("Allow ") { 0 } else { more };
         self.answers_left = if more == 0 { 1 } else { more.saturating_add(2) };
+        self.typing = false;
     }
 
-    /// Keys that answer came: true when they answer all of it. Esc and Ctrl+C give up on all.
+    /// Keys came while the agent asks: true when they answer all of it. Esc and Ctrl+C give up
+    /// on all. Once text is typed (for "no, and say why"), a digit is part of it: Enter sends it.
     pub fn answer(&mut self, keys: &[u8]) -> bool {
         let gives_up = matches!(keys, b"\x1b" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x03" | b"\x1b[99;5u");
+        let enter = keys.contains(&b'\r') || keys.contains(&b'\n') || keys.starts_with(b"\x1b[13");
+        let text = keys.first() != Some(&0x1b)
+            && keys.iter().any(|b| b.is_ascii_graphic() && !b.is_ascii_digit() || *b == b' ');
+        if !gives_up && !enter && (text || self.typing) {
+            self.typing |= text;
+            return false;
+        }
+        self.typing = false;
+        if !gives_up && !answers(keys) {
+            return false;
+        }
         self.answers_left = if gives_up { 0 } else { self.answers_left.saturating_sub(1) };
         self.answers_left == 0
     }

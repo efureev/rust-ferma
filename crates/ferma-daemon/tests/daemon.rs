@@ -5515,6 +5515,19 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
         c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
         wait_for("the last answer", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
     }
+    // Review: a number in the text typed for "no, and say why" is no answer; Enter sends it.
+    say(&mut c, Status::Asking, ask);
+    for keys in [&b"port "[..], b"8", b"0"] {
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(seen(&mut c).0, Status::Asking, "{keys:?}");
+    }
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    wait_for("the text sent", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
+    // Parts are those of a question: a command may end with the same words.
+    say(&mut c, Status::Asking, "Allow WebSearch: rust (and 2 more)");
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    wait_for("one answer", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
     say(&mut c, Status::Asking, "A? (and 3 more)");
     c.send(&Msg::Input { session: id, bytes: b"\x1b" }).unwrap();
     wait_for("Esc", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
@@ -5597,8 +5610,16 @@ fn a_view_far_back_hears_nothing_of_output_it_does_not_show() {
         assert_eq!(m.row_text(0), top, "{offset}: the view stays");
         let _ = deep;
     }
+    // Review: scrolled by less than a screen, its rows still shown, while the program redraws the
+    // bottom row (a progress, `\r` and a bar) where the cursor is, out of the view.
+    v.send(&Msg::Viewport { session: id, offset: 3 }).unwrap();
+    frames(&mut v, &mut c, &mut m, b"");
+    for n in 1..5 {
+        let bar = format!("\\r{}\n", "#".repeat(n * 3));
+        assert_eq!(frames(&mut v, &mut c, &mut m, bar.as_bytes()), 0, "a bar of {n}");
+    }
     // Back at the bottom the spinner is there, as it is now.
     v.send(&Msg::Viewport { session: id, offset: 0 }).unwrap();
     frames(&mut v, &mut c, &mut m, b"");
-    assert_eq!(m.row_text(9).trim_end(), "spin 2");
+    assert_eq!(m.row_text(9).trim_end(), "############");
 }
