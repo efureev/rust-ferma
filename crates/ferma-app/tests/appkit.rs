@@ -3718,6 +3718,7 @@ fn the_progress_of_a_program_is_a_strip_of_its_tab() -> Vec<Step> {
     // FR-TAB-17, NFR-IDLE-4: OSC 9;4 as a strip at the bottom of the tab, of a tab in the back
     // too; a step of it draws no frame of the terminal and no picture of the bar.
     use ferma_app::platform::app::SeenStrip;
+    use objc2_app_kit::{NSEventModifierFlags as F, NSEventType as T};
     thread_local! {
         static MARK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
     }
@@ -3750,6 +3751,13 @@ fn the_progress_of_a_program_is_a_strip_of_its_tab() -> Vec<Step> {
             && (y + h - w.bar_h).abs() <= 1.0
             && (h - 2.0 * scale).abs() < 0.1
             && (s.done - width * share).abs() <= 1.0
+    }
+    /// The mouse in the first tab, `dx` points from where its place begins.
+    fn mouse_at(dx: f32, kind: T) {
+        let y = shown()[0].bar_h / 2.0;
+        // The tab moves with the pointer: from the window's buttons on, not from the tab.
+        let x = 112.0 + dx;
+        ferma_app::platform::testing::mouse(wid(), x * shown()[0].bar_h / 38.0, y, kind, 1, F::empty());
     }
     fn colour(of: ferma_app::draw::Kind) -> bool {
         let theme = Theme::from_config(&ferma_config::Config::default());
@@ -3792,7 +3800,16 @@ fn the_progress_of_a_program_is_a_strip_of_its_tab() -> Vec<Step> {
         until("gone", || strip().is_none()),
         check("no frame for any of it", || MARK.get().0 == shown()[0].frames),
         check("no picture for any of it", || MARK.get().1 == shown()[0].bar_jobs),
+        // Review: a run that begins while its tab is dragged showed its strip on the lifted tab.
+        act("its tab lifted", || {
+            mouse_at(60.0, T::LeftMouseDown);
+            mouse_at(100.0, T::LeftMouseDragged);
+        }),
+        until("lifted", || shown()[0].dragged.is_some_and(|d| d.1)),
         say("1;30"),
+        pause(600),
+        check("no strip on a lifted tab", || strip().is_none()),
+        act("let go", || mouse_at(100.0, T::LeftMouseUp)),
         until("another run", || at(0.3)),
         act("its tab in front", || press("cmd+1")),
         until("in front, with its strip", || active() == tabs()[0] && at(0.3)),

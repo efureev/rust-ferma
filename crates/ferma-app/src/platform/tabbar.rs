@@ -697,6 +697,8 @@ impl Bar {
             let ground = &slot.ground;
             let s = slot.strip.get_or_insert_with(|| {
                 let track = sublayer(ground);
+                // Lifted (`sync`): its strip shows when it is let go.
+                still(|| track.setHidden(ground.zPosition() > 0.0));
                 StripLayers { done: sublayer(&track), track, shown: None }
             });
             if s.shown == Some((want, w)) {
