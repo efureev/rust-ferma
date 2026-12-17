@@ -411,6 +411,11 @@ fn progress_of_a_program() {
         [Event::Progress(Progress::Share(30)), Event::Progress(Progress::Error(None))]
     );
     assert_eq!(seen("\x1b]9;4;2\x07\x1b]9;4;0\x07"), [Event::Progress(Progress::None)]);
+    // Whatever the flood is made of, two are left at most.
+    assert_eq!(
+        seen(&"\x1b]9;4;1;20\x07\x1b]9;4;2\x07\x1b]9;4;4\x07".repeat(50)),
+        [Event::Progress(Progress::Share(20)), Event::Progress(Progress::Paused(None))]
+    );
     // Neither a progress nor a notification.
     for osc in ["4", "4;", "4;5", "4;x", "4;1;x", "4;1;-1", "4;1;4 5", "4;99999999999999999999"] {
         assert_eq!(seen(&format!("\x1b]9;{osc}\x07")), [], "{osc}");

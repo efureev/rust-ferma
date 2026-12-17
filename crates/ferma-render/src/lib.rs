@@ -630,8 +630,9 @@ impl Renderer {
         // next row stays clean.
         let top = self.fonts.underline_pos.min(cell_h - h).max(0.0);
         let period = match shape {
-            // Dots with gaps of their own size, a whole number of them in a cell.
-            Underline::Dotted => cell_w / (cell_w / (2.0 * t)).round().max(1.0),
+            // Dots with gaps of their own size or wider, a whole number of them in a cell; the
+            // shader starts each on a whole pixel.
+            Underline::Dotted => cell_w / (cell_w / (2.0 * t)).floor().max(1.0),
             _ => cell_w,
         };
         let kind = match shape {

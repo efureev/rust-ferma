@@ -5278,6 +5278,38 @@ fn progress_of_a_killed_program_goes_without_marks_too() {
 }
 
 #[test]
+fn the_last_progress_comes_also_after_a_tab_list_between() {
+    // FR-TAB-17. Review: a tab list on the way (a new title) told a progress the events had not
+    // told yet; back where the last event was, the program's last word seemed told already.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    // The BEL: its status is the terminal's, no turn to Idle sends another list later.
+    let script = "printf '\\007\\033]9;4;1;50\\007'; sleep 0.5; printf '\\033]9;4;0\\007'; sleep 0.02; \
+                  printf '\\033]9;4;3\\007\\033]2;busy now\\007'; sleep 0.03; printf '\\033]9;4;0\\007'; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    w.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    let (mut shown, mut titled) = (Progress::None, false);
+    loop {
+        match w.recv() {
+            Ok(Msg::SessionEvent { session, event: Event::Progress(p) }) if session == id => shown = p,
+            Ok(Msg::WindowState { tabs, .. }) => {
+                if let Some(s) = tabs.sessions().map(Result::unwrap).find(|s| s.id == id) {
+                    shown = s.progress;
+                    titled |= s.title == "busy now";
+                }
+            }
+            Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    assert!(titled, "the list with the new title came");
+    assert_eq!((shown, progress(&mut c, id)), (Progress::None, Progress::None), "the window and fermad");
+}
+
+#[test]
 fn progress_of_a_silent_script_stays() {
     // FR-TAB-17: a default command that is a script: what it runs is in its own group, so no
     // program seems to be in front of it.

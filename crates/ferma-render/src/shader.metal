@@ -55,12 +55,15 @@ fragment float4 fs_line(VOut in [[stage_in]]) {
             a *= covered(d, t);
             break;
         }
-        default: { // dots, and dashes three fifths of a cell long, the gap shared by its ends
-            bool dashes = (in.mode & 0xff) == 3;
-            float on = dashes ? round(period * 0.6) : t;
-            float from = dashes ? floor((period - on) * 0.5) : 0.0;
-            float d = abs(fmod(p.x, period) - from - on * 0.5);
-            a *= covered(min(d, period - d), on);
+        case 2: { // dots: whole pixels, or they run into a grey line at 1x
+            float from = round(floor(p.x / period) * period);
+            a *= p.x >= from && p.x < from + t ? 1.0 : 0.0;
+            break;
+        }
+        default: { // dashes three fifths of a cell long, the gap shared by their ends
+            float on = round(period * 0.6);
+            float at = fmod(p.x, period) - floor((period - on) * 0.5);
+            a *= at >= 0.0 && at < on ? 1.0 : 0.0;
         }
     }
     return float4(in.color.rgb * a, a);

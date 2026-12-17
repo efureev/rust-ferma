@@ -1126,6 +1126,8 @@ impl Daemon {
         s.write_registered = false;
         s.line.running = None;
         s.line.name_due = None;
+        // FR-TAB-17: the next run begins with none; the tab list that follows says so.
+        s.progress = Default::default();
         s.offer = Offer::None;
         let note = match code {
             Some(c) if !s.asleep => format!("\x1b[0;2m[process exited with code {c}]\x1b[0m\r\n"),

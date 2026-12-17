@@ -6,7 +6,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferma_client::Conn;
-use ferma_proto::{ClientKind, EndHow, Event, Frame, ListBuf, Mirror, Msg, Notice, Status};
+use ferma_proto::{ClientKind, EndHow, Event, Frame, ListBuf, Mirror, Msg, Notice, Progress, Status};
 
 /// A home of its own, where fermad runs one time after another.
 struct Home {
@@ -930,6 +930,37 @@ fn fermactl_kill_ends_the_program_and_leaves_the_tab() {
     // Nothing runs in it any more: said, not done in silence.
     c.send(&Msg::Kill { session: id }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Error { .. }));
+}
+
+#[test]
+fn the_progress_of_a_program_does_not_outlive_it() {
+    // FR-TAB-17. Review: killed, the program of a pinned tab left its strip, which then stood
+    // over the next run.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    let mut c = h.conn(ClientKind::Ctl);
+    let once = h.dir.join("once");
+    let script =
+        format!("[ -f '{0}' ] || printf '\\033]9;4;1;50\\007'; touch '{0}'; echo up; exec sleep 60", once.display());
+    let id = new_session(&mut c, &["/bin/sh", "-c", &script]);
+    w.show(id);
+    w.pin(id, true).unwrap();
+    let progress = |c: &mut Conn| {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                let s = l.sessions().map(Result::unwrap).find(|s| s.id == id).unwrap();
+                return (s.progress, s.pid);
+            }
+        }
+    };
+    wait_for("its progress", || progress(&mut c).0 == Progress::Share(50));
+    c.send(&Msg::Kill { session: id }).unwrap();
+    wait_for("its end", || progress(&mut c).1 == 0);
+    assert_eq!(progress(&mut c).0, Progress::None, "the program is gone");
+    w.type_in("\r");
+    wait_for("the next run", || progress(&mut c).1 != 0);
+    assert_eq!(progress(&mut c).0, Progress::None, "the next one said nothing");
 }
 
 #[test]

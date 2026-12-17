@@ -214,6 +214,22 @@ fn every_underline_has_a_shape_of_its_own_that_goes_on_from_cell_to_cell() {
 }
 
 #[test]
+fn dots_are_whole_pixels_at_any_width_of_a_cell() {
+    // FR-VT-3. Review: in a cell of 7 pixels (Menlo 11 at 1x) the dots fell between pixels and
+    // ran into a grey line.
+    for (scale, size) in [(1.0, 9.0), (1.0, 11.0), (1.0, 12.0), (1.0, 14.0), (1.0, 16.0), (2.0, 11.0), (2.0, 13.0)] {
+        let (rows, cw) = underlined(scale, size, Underline::Dotted);
+        for row in &rows {
+            assert!(!row.contains('+'), "{size} pt at {scale}x, a cell of {cw}: {row}");
+            let dots: Vec<usize> = row.split('.').filter(|d| !d.is_empty()).map(str::len).collect();
+            let gaps: Vec<usize> = row.split('#').filter(|g| !g.is_empty()).map(str::len).collect();
+            assert!(dots.iter().all(|d| *d == dots[0]), "dots of one size: {row}");
+            assert!(gaps.iter().all(|g| *g >= dots[0]), "apart: {row}");
+        }
+    }
+}
+
+#[test]
 fn the_two_lines_of_a_double_underline_stay_apart() {
     for scale in [1.0, 2.0] {
         let mut r = Renderer::new("Menlo", 13.0, scale).expect("a Metal device and the Menlo font");

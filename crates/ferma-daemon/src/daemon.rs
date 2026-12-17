@@ -1888,6 +1888,10 @@ impl Daemon {
             let Some(w) = self.client_window(slot) else { continue };
             let (id, active, tabs) = (self.windows[w].id, self.windows[w].active, self.windows[w].tabs.clone());
             self.fill_ids(&tabs);
+            // FR-TAB-17: the list says the progress too: the window knows it now.
+            for s in self.sessions.iter_mut().flatten().filter(|s| tabs.contains(&s.id)) {
+                (s.progress.told, s.progress.due) = (s.progress.now, None);
+            }
             let c = self.clients[slot].as_mut().unwrap();
             c.state_pending = false;
             c.send(&Msg::WindowState { window: id, active, unclaimed, tabs: self.list.as_list() });

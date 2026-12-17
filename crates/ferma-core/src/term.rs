@@ -1619,14 +1619,14 @@ impl State {
         self.tell_progress(Progress::None);
     }
 
-    /// A run of them is one event, the last: a flood fills no queue. An error or a pause without
-    /// a share keeps the one before it, so that one stays.
+    /// A run of them is its last word: a flood fills no queue. An error or a pause without a
+    /// share stays where the program was, so the one that said where stays before it.
     fn tell_progress(&mut self, p: Progress) {
-        let keeps = matches!(p, Progress::Error(None) | Progress::Paused(None));
-        match self.events.last_mut() {
-            Some(Event::Progress(last)) if !keeps || *last == p => *last = p,
-            _ => self.events.push(Event::Progress(p)),
+        let bare = |p: &Progress| matches!(p, Progress::Error(None) | Progress::Paused(None));
+        while self.events.last().is_some_and(|e| matches!(e, Event::Progress(last) if !bare(&p) || bare(last))) {
+            self.events.pop();
         }
+        self.events.push(Event::Progress(p));
     }
 
     /// FR-HIS-8: the screen was erased from row `y`, column `x` on (ED 0 and 2, RIS). A command
