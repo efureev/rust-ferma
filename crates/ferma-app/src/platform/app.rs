@@ -108,6 +108,8 @@ pub struct Seen {
     pub bar_buttons: Vec<(&'static str, f32, f32)>,
     pub tab_grounds: Vec<([u8; 4], bool, f64)>,
     pub tab_marks: Vec<&'static str>,
+    /// FR-TAB-17: the strips shown, as Core Animation places them.
+    pub strips: Vec<SeenStrip>,
     /// FR-TAB-15: the place of the window, and the one fermad was told (whole screen points).
     pub place: Option<(i32, i32, i32, i32)>,
     pub place_told: Option<(i32, i32, i32, i32)>,
@@ -183,6 +185,16 @@ pub struct Seen {
     pub found: Vec<(usize, usize, usize, bool)>,
 }
 
+/// A strip of progress, for the tests.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeenStrip {
+    pub tab: u32,
+    /// All of it, and the width of the part that is done.
+    pub frame: (f32, f32, f32, f32),
+    pub done: f32,
+    pub color: [u8; 4],
+}
+
 /// Sets the size of the content of window `wid` in points, as dragging its edge does (tests).
 pub fn set_content_size(wid: usize, width: f64, height: f64) {
     with_window(wid, |a| {
@@ -240,6 +252,7 @@ pub fn seen() -> Vec<Seen> {
                     bar_buttons: a.bar_buttons(),
                     tab_grounds: a.bar.as_ref().map_or_else(Vec::new, |b| b.tab_grounds()),
                     tab_marks: a.tab_marks.clone(),
+                    strips: a.bar.as_ref().map_or_else(Vec::new, |b| b.strips(f64::from(a.scale()))),
                     place: a.window_frame().map(|f| (f.x, f.y, f.w, f.h)),
                     place_told: a.frame_told.map(|f| (f.x, f.y, f.w, f.h)),
                     bar_titles: a.bar_titles.clone(),
@@ -2199,11 +2212,12 @@ impl App {
 
     /// News from the network thread. Returns tab close confirmations to ask about.
     pub fn on_network(&mut self) -> Vec<Ask> {
-        let (notes, tabs_changed, screen) = {
+        let (notes, tabs_changed, progress, screen) = {
             let mut s = self.shared.lock().unwrap();
             let notes = std::mem::take(&mut s.notes);
             let tabs = std::mem::take(&mut s.tabs_changed);
-            (notes, tabs, s.screen_pending)
+            let progress = std::mem::take(&mut s.progress_changed);
+            (notes, tabs, progress, s.screen_pending)
         };
         // Output, scrolling or another tab may have put another row under the pointer.
         if self.tip_row.is_some() {
@@ -2375,6 +2389,8 @@ impl App {
             // ADR-0020: the bar is layers of its own: a change of tabs (a status, a title, in
             // another window too) puts them right with no frame; nothing when it shows the same.
             self.bar_sync();
+        } else if progress {
+            self.bar_progress();
         }
         if screen || tabs_changed {
             self.sync_size();
@@ -4012,6 +4028,38 @@ impl App {
     /// its pictures asked for off the main thread. A hash of what it shows comes first: a frame
     /// of output (most calls) finds it as before and does nothing more, nothing allocated.
     fn bar_sync(&mut self) {
+        self.bar_tabs();
+        self.bar_progress();
+    }
+
+    /// FR-TAB-17: the strips of the tabs whose programs tell how far they are. Apart from the
+    /// rest of the bar: a step changes the two layers of one strip and nothing else, and with no
+    /// progress anywhere this is a look at the tabs.
+    fn bar_progress(&mut self) {
+        use super::tabbar::Strip;
+        use ferma_proto::Progress;
+        if !self.window_shown || !self.visible {
+            return;
+        }
+        let Some(bar) = self.bar.as_mut() else { return };
+        let s = self.shared.lock().unwrap();
+        if !bar.has_strips() && s.tabs.iter().all(|t| t.progress == Progress::None) {
+            return;
+        }
+        let kinds = &self.theme.notice_kinds;
+        bar.set_strips(|id| {
+            let (share, kind) = match s.tabs.iter().find(|t| t.id == id)?.progress {
+                Progress::None => return None,
+                Progress::Share(p) => (Some(p), Kind::Progress),
+                Progress::Error(p) => (Some(p), Kind::Error),
+                Progress::Busy => (None, Kind::Progress),
+                Progress::Paused(p) => (Some(p), Kind::Warning),
+            };
+            Some(Strip { share, color: kinds[kind as usize] })
+        });
+    }
+
+    fn bar_tabs(&mut self) {
         use std::hash::{Hash, Hasher};
         // A window no one sees asks for no pictures; it catches up when shown (a redraw). The
         // news of its tabs is kept meanwhile: a command that fails then is told when it shows.

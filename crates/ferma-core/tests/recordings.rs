@@ -199,3 +199,25 @@ fn recorded_programs_match_snapshots() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+fn cargo_tells_its_progress() {
+    // FR-TAB-17: cargo with term.progress.term-integration: none, 0 of 1 while it builds, none
+    // again; no message of it is taken for a notification.
+    use ferma_core::{Event, Progress};
+    let bytes = std::fs::read(fixtures().join("cargo-progress.bytes")).unwrap();
+    let mut t = term(COLS, ROWS);
+    t.advance(&bytes, &mut NoScrollback);
+    let told: Vec<Event> = t.drain_events().collect();
+    // One read: the last word of it.
+    assert_eq!(told, [Event::Progress(Progress::None)]);
+    // As it came, a little at a time.
+    let mut t = term(COLS, ROWS);
+    let mut told: Vec<Event> = Vec::new();
+    for b in bytes.chunks(7) {
+        t.advance(b, &mut NoScrollback);
+        told.extend(t.drain_events());
+    }
+    told.dedup();
+    assert_eq!(told, [Progress::None, Progress::Share(0), Progress::None].map(Event::Progress));
+}

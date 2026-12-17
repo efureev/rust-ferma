@@ -11,6 +11,7 @@ use objc2_quartz_core::{CALayer, CATransaction};
 use ferma_render::Rgba;
 use ferma_render::tabbar::{BarIcon, TAB_CLOSE, TAB_PAD_RIGHT, TabSpec};
 
+use super::app::SeenStrip;
 use crate::tabbar::{BAR, BUTTON, Geometry, MENU, Span};
 
 /// What the pointer is over in the bar.
@@ -59,6 +60,25 @@ pub struct TabView {
     pub hover: bool,
     /// FR-TAB-15: a pin, always shown, in place of the close button.
     pub pinned: bool,
+}
+
+/// The progress of a tab's program (FR-TAB-17).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strip {
+    /// Of 100; None: under way, no one knows how far.
+    pub share: Option<u8>,
+    pub color: Rgba,
+}
+
+/// The height of the strip, in points.
+const STRIP: f64 = 2.0;
+
+/// The layers of a strip: made with the first progress of a tab, gone with the last.
+struct StripLayers {
+    track: Retained<CALayer>,
+    done: Retained<CALayer>,
+    /// What they show, at which width of the tab.
+    shown: Option<(Strip, f64)>,
 }
 
 /// What the bar shows now.
@@ -209,6 +229,7 @@ struct Slot {
     button: Which,
     spec: Option<TabSpec>,
     job: u64,
+    strip: Option<StripLayers>,
 }
 
 /// A picture of the tabs' buttons, one for every tab.
@@ -456,6 +477,7 @@ impl Bar {
                         button,
                         spec: None,
                         job: 0,
+                        strip: None,
                     });
                     owner.push(None);
                     self.slots.len() - 1
@@ -553,6 +575,9 @@ impl Bar {
                 slot.separator.setFrame(rect(w - hair, 0.0, hair, BAR));
                 slot.separator.setBackgroundColor(Some(&color(c.separator)));
                 slot.separator.setHidden(dragged.is_some());
+                if let Some(s) = &slot.strip {
+                    s.track.setHidden(dragged.is_some());
+                }
                 // Lifted while dragged: above the others, a shadow, round corners; carried out of
                 // the window: pale, its copy goes with the pointer.
                 slot.ground.setZPosition(if dragged.is_some() { 5.0 } else { 0.0 });
@@ -650,6 +675,48 @@ impl Bar {
         }
     }
 
+    pub fn has_strips(&self) -> bool {
+        self.slots.iter().any(|s| s.strip.is_some())
+    }
+
+    /// FR-TAB-17: puts the strip of every tab shown in its state, `of` its session; only the
+    /// layers of one that changed are touched. Nothing moves by itself: a step is one change, not
+    /// a slide, and a busy strip stands still and pale (a piece that runs would keep the render
+    /// server at work for as long as the program is busy, hours with an agent).
+    pub fn set_strips(&mut self, of: impl Fn(u32) -> Option<Strip>) {
+        let top = if self.flipped { BAR - STRIP } else { 0.0 };
+        for slot in &mut self.slots {
+            let there = slot.id != 0 && !slot.ground.isHidden();
+            let Some(want) = there.then(|| of(slot.id)).flatten() else {
+                if let Some(s) = slot.strip.take() {
+                    still(|| s.track.removeFromSuperlayer());
+                }
+                continue;
+            };
+            let w = slot.ground.bounds().size.width;
+            let ground = &slot.ground;
+            let s = slot.strip.get_or_insert_with(|| {
+                let track = sublayer(ground);
+                StripLayers { done: sublayer(&track), track, shown: None }
+            });
+            if s.shown == Some((want, w)) {
+                continue;
+            }
+            s.shown = Some((want, w));
+            let Rgba([r, g, b, _]) = want.color;
+            let (done, alpha) = match want.share {
+                Some(p) => (w * f64::from(p) / 100.0, 255),
+                None => (w, 110),
+            };
+            still(|| {
+                s.track.setFrame(rect(0.0, top, w, STRIP));
+                s.track.setBackgroundColor(Some(&color(Rgba([r, g, b, 56]))));
+                s.done.setFrame(rect(0.0, 0.0, done, STRIP));
+                s.done.setBackgroundColor(Some(&color(Rgba([r, g, b, alpha]))));
+            });
+        }
+    }
+
     /// Pictures came back: each goes in place if it is still the one wanted. True when the
     /// chip's width changed (the bar is laid out again).
     pub fn drawn(&mut self, done: Vec<Drawn>) -> bool {
@@ -739,6 +806,25 @@ impl Bar {
         // SAFETY: only whether there are contents is read.
         unsafe { slot.close.contents() }?;
         Some(slot.button != Which::Close)
+    }
+
+    /// For the tests: the strips of progress shown, left to right.
+    pub fn strips(&self, scale: f64) -> Vec<SeenStrip> {
+        let mut out: Vec<SeenStrip> = self
+            .slots
+            .iter()
+            .filter_map(|slot| {
+                let s = slot.strip.as_ref()?;
+                Some(SeenStrip {
+                    tab: slot.id,
+                    frame: self.pixels(&s.track, scale)?,
+                    done: (s.done.bounds().size.width * scale) as f32,
+                    color: s.shown?.0.color.0,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.frame.0.total_cmp(&b.frame.0));
+        out
     }
 
     /// For the tests: how many pictures the bar has asked for so far.

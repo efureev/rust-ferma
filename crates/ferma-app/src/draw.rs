@@ -90,6 +90,8 @@ pub struct Tab {
     pub branch: String,
     pub running: Option<(String, std::time::Instant)>,
     pub last: Option<(String, i32, u32)>,
+    /// FR-TAB-17: how far its program says it is: the strip at the bottom of the tab.
+    pub progress: ferma_proto::Progress,
 }
 
 /// Where a tab is in the bar, for mouse hits.

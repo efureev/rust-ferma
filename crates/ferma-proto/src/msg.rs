@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 27;
+pub const VERSION: u16 = 28;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -138,6 +138,50 @@ pub struct SessionInfo<'a> {
     pub conversation: &'a str,
     /// It can go on now: no agent runs in the tab, and its program takes the command.
     pub resumable: bool,
+    /// FR-TAB-17: how far its program says it is.
+    pub progress: Progress,
+}
+
+/// How far a program says it is (FR-TAB-17); shares are 0 to 100.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Progress {
+    #[default]
+    None,
+    Share(u8),
+    /// It failed there.
+    Error(u8),
+    /// Under way, no one knows how far.
+    Busy,
+    Paused(u8),
+}
+
+impl Progress {
+    fn encode(self, out: &mut Vec<u8>) {
+        let (kind, share) = match self {
+            Progress::None => (0, 0),
+            Progress::Share(p) => (1, p),
+            Progress::Error(p) => (2, p),
+            Progress::Busy => (3, 0),
+            Progress::Paused(p) => (4, p),
+        };
+        put_u8(out, kind);
+        put_u8(out, share);
+    }
+
+    fn decode(d: &mut Dec<'_>) -> Result<Progress> {
+        let (kind, share) = (d.u8()?, d.u8()?);
+        if share > 100 {
+            return Err(ProtoError::BadValue);
+        }
+        Ok(match kind {
+            0 => Progress::None,
+            1 => Progress::Share(share),
+            2 => Progress::Error(share),
+            3 => Progress::Busy,
+            4 => Progress::Paused(share),
+            _ => return Err(ProtoError::BadValue),
+        })
+    }
 }
 
 impl<'a> SessionInfo<'a> {
@@ -165,6 +209,7 @@ impl<'a> SessionInfo<'a> {
         put_i32(out, self.last_exit);
         put_u32(out, self.last_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
         put_str(out, self.conversation);
+        self.progress.encode(out);
     }
 
     fn decode(d: &mut Dec<'a>) -> Result<Self> {
@@ -181,6 +226,7 @@ impl<'a> SessionInfo<'a> {
         let (branch, running, running_ms) = (d.str()?, d.str()?, some(d.u32()?));
         let (last, last_exit, last_ms) = (d.str()?, d.i32()?, some(d.u32()?));
         let conversation = d.str()?;
+        let progress = Progress::decode(d)?;
         Ok(SessionInfo {
             id,
             pid,
@@ -209,6 +255,7 @@ impl<'a> SessionInfo<'a> {
             last_ms,
             conversation,
             resumable: flags & 32 != 0,
+            progress,
         })
     }
 
@@ -363,6 +410,9 @@ pub enum Event<'a> {
         kind: Notice,
         detail: &'a str,
     },
+    /// FR-TAB-17: how far the program says it is. An event of its own, not a whole tab list
+    /// (which asks the system about the processes of every tab), at most ten a second a tab.
+    Progress(Progress),
 }
 
 /// What a `Notice` is about; the window words it and offers what to do.
@@ -442,6 +492,10 @@ impl<'a> Event<'a> {
                 put_u8(out, kind as u8);
                 put_str(out, detail);
             }
+            Event::Progress(p) => {
+                put_u8(out, 12);
+                p.encode(out);
+            }
         }
     }
 
@@ -458,6 +512,7 @@ impl<'a> Event<'a> {
             9 => Event::Activity,
             10 => Event::Focus,
             11 => Event::Notice { kind: Notice::from_u8(d.u8()?)?, detail: d.str()? },
+            12 => Event::Progress(Progress::decode(d)?),
             _ => return Err(ProtoError::BadValue),
         })
     }

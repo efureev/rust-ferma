@@ -292,7 +292,7 @@ is sent instead, so that the receiver does not drop the connection.
 |---|---|
 | `Welcome` | Protocol and `fermad` versions |
 | `WindowState { window, active, unclaimed, tabs }` | Tabs of this window: id, title, status, activity and attention marks; for the session line their folder, git branch, the command running and the last one ended (FR-WIN-6, ADR-0018; protocol 15); how many windows wait to be opened |
-| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered) |
+| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered), the progress of a program (FR-TAB-17: only to the window of its tab, at most once in 100 ms, the last value always comes) |
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
 | `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |

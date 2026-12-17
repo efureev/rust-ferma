@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferma_client::Conn;
-use ferma_proto::{ClientKind, EndHow, Event, ListBuf, Mirror, Msg, Status, VERSION};
+use ferma_proto::{ClientKind, EndHow, Event, ListBuf, Mirror, Msg, Progress, Status, VERSION};
 
 struct Daemon {
     child: Child,
@@ -5195,4 +5195,135 @@ fn a_fermad_that_stops_says_so_at_once_and_starts_no_tab() {
             _ => {}
         }
     }
+}
+
+// ---- the progress of a program (FR-TAB-17) ----
+
+/// The progress of `id` as the tab list says it.
+fn progress(c: &mut Conn, id: u32) -> Progress {
+    c.send(&Msg::List).unwrap();
+    loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            return l.sessions().map(Result::unwrap).find(|s| s.id == id).expect("the session").progress;
+        }
+    }
+}
+
+#[test]
+fn a_program_tells_how_far_it_is() {
+    // FR-TAB-17: each state, and an error or a pause that says no share keeps the one before.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script =
+        "for s in 4 '1;40' 2 '4;' '2;70' 3 2 '1;100' 0 4; do read x; printf '\\033]9;4;%s\\007' \"$s\"; done; sleep 30";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    assert_eq!(progress(&mut c, id), Progress::None);
+    for want in [
+        // Nothing before it to keep: the whole strip.
+        Progress::Paused(100),
+        Progress::Share(40),
+        Progress::Error(40),
+        Progress::Paused(40),
+        Progress::Error(70),
+        Progress::Busy,
+        Progress::Error(100),
+        Progress::Share(100),
+        Progress::None,
+        Progress::Paused(100),
+    ] {
+        c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+        wait_for(&format!("{want:?}"), Duration::from_secs(5), || progress(&mut c, id) == want);
+    }
+}
+
+#[test]
+fn progress_ends_with_its_command_and_its_program() {
+    // FR-TAB-17: a program that was killed takes nothing down itself.
+    let d = Daemon::start(&["--idle-after", "0.3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let mark = |m: &str| format!("printf '\\033]133;{m}\\007$ '");
+    let on = "printf '\\033]9;4;1;50\\007'";
+    for (what, end) in
+        [("the end of a command", mark("D;1")), ("a prompt", mark("A")), ("a reset", "printf '\\033c'".into())]
+    {
+        let script = format!("{}; echo; {}; {on}; read x; {end}; sleep 30", mark("A"), mark("C"));
+        let id = new_session(&mut c, &["sh", "-c", &script]);
+        wait_for("the progress", Duration::from_secs(5), || progress(&mut c, id) == Progress::Share(50));
+        // Silence ends no progress of a program that runs.
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(progress(&mut c, id), Progress::Share(50), "{what}");
+        c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+        wait_for(what, Duration::from_secs(5), || progress(&mut c, id) == Progress::None);
+    }
+    // The program ended and its tab stays.
+    let id = new_session(&mut c, &["sh", "-c", &format!("{on}; read x; exit 3")]);
+    wait_for("the progress", Duration::from_secs(5), || progress(&mut c, id) == Progress::Share(50));
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    wait_for("its end", Duration::from_secs(5), || progress(&mut c, id) == Progress::None);
+    assert_eq!(list(&mut c).into_iter().find(|r| r.id == id).unwrap().status, Status::Exited);
+}
+
+#[test]
+fn progress_of_a_killed_program_goes_without_marks_too() {
+    // FR-TAB-17: a shell that marks nothing: after the silence, when it is in front again.
+    let d = Daemon::start_env(&["--idle-after", "0.5"], "shell_integration = false\n", &[("SHELL", "/bin/sh")]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[]);
+    c.send(&Msg::Input { session: id, bytes: b"sh -c \"printf '\\033]9;4;1;50\\007'; exec sleep 60\"\r" }).unwrap();
+    wait_for("the progress", Duration::from_secs(10), || progress(&mut c, id) == Progress::Share(50));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(progress(&mut c, id), Progress::Share(50), "it runs, silent");
+    c.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+    wait_for("its strip gone", Duration::from_secs(5), || progress(&mut c, id) == Progress::None);
+}
+
+#[test]
+fn progress_of_a_silent_script_stays() {
+    // FR-TAB-17: a default command that is a script: what it runs is in its own group, so no
+    // program seems to be in front of it.
+    let config = "command = [\"/bin/sh\", \"-c\", \"printf '\\\\033]9;4;1;65\\\\007'; sleep 60; :\"]\n";
+    let d = Daemon::start_with(&["--idle-after", "0.5"], config);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[]);
+    wait_for("the progress", Duration::from_secs(5), || progress(&mut c, id) == Progress::Share(65));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(progress(&mut c, id), Progress::Share(65), "it runs, silent");
+}
+
+#[test]
+fn a_flood_of_progress_is_told_ten_times_a_second_with_the_last_word() {
+    // FR-TAB-17, NFR-IDLE: a program that says it thousands of times does not wake the window as
+    // often; what it said last always comes, without more output; and no tab list goes with it.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let script = "read x; i=0; while [ $i -lt 20000 ]; do printf '\\033]9;4;1;%d\\007' $((i % 99)); i=$((i+1)); done; \
+                  printf '\\033]9;4;1;99\\007'; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    w.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    // What came before it: the tab, its first status.
+    while w.recv().is_ok() {
+        w.send(&Msg::FrameReady).unwrap();
+    }
+    let t0 = Instant::now();
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    let (mut told, mut lists, mut last, mut until) = (0u32, 0u32, Progress::None, t0);
+    loop {
+        match w.recv() {
+            Ok(Msg::SessionEvent { session, event: Event::Progress(p) }) => {
+                assert_eq!(session, id);
+                (told, last, until) = (told + 1, p, Instant::now());
+            }
+            Ok(Msg::WindowState { .. }) => lists += 1,
+            Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let secs = (until - t0).as_secs_f64();
+    assert_eq!(last, Progress::Share(99), "{told} told in {secs:.2} s");
+    assert!(f64::from(told) <= secs * 10.0 + 2.0, "{told} told in {secs:.2} s");
+    // Its status went to Working and to Idle: not a list for each step.
+    assert!(lists <= 4, "{lists} tab lists");
 }

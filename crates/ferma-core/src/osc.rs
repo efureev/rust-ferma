@@ -1,5 +1,7 @@
 //! Helpers for OSC payloads.
 
+use crate::Progress;
+
 /// Joins OSC parameters back with ';' (titles and URIs may contain it).
 pub(crate) fn join(parts: &[&[u8]]) -> String {
     let mut s = String::new();
@@ -71,6 +73,28 @@ fn hex(b: u8) -> Option<u8> {
         b'A'..=b'F' => Some(b - b'A' + 10),
         _ => None,
     }
+}
+
+/// OSC 9;4;state;share (ConEmu, Windows Terminal; FR-TAB-17): `params` from the state on. None
+/// for what is no progress.
+pub(crate) fn progress(params: &[&[u8]]) -> Option<Progress> {
+    // A share left out or empty is None; anything but digits makes the whole sequence void.
+    let share = match params.get(1) {
+        None | Some([]) => None,
+        Some(p) if p.iter().all(u8::is_ascii_digit) => {
+            // Over 100 is 100, however many digits it has.
+            Some(p.iter().fold(0u32, |n, &d| (n * 10 + u32::from(d - b'0')).min(100)) as u8)
+        }
+        Some(_) => return None,
+    };
+    Some(match *params.first()? {
+        b"0" => Progress::None,
+        b"1" => Progress::Share(share.unwrap_or(0)),
+        b"2" => Progress::Error(share),
+        b"3" => Progress::Busy,
+        b"4" => Progress::Paused(share),
+        _ => return None,
+    })
 }
 
 #[cfg(test)]

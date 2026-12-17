@@ -113,6 +113,9 @@ SCENARIOS = {
     "apt-progress": (["python3", "-c", APT_PROGRESS], [2.0]),
     "header-log": (["python3", "-c", HEADER_LOG], [1.0]),
     # FR-IN-11: places in files as tools print them, in the project of make_project().
+    # FR-TAB-17: cargo tells its progress by OSC 9;4 when asked to.
+    "cargo-progress": (["sh", "-c", "CARGO_TERM_PROGRESS_TERM_INTEGRATION=true CARGO_TERM_COLOR=always exec cargo build"],
+                       [20.0]),
     "cargo-error": (["sh", "-c", "CARGO_TERM_COLOR=always exec cargo build"], [20.0]),
     "tsc-error": (["sh", "-c", "npx -y -p typescript@5 tsc --noEmit --pretty app.ts; "
                    "npx -y -p typescript@5 tsc --noEmit --pretty false app.ts"], [60.0]),
@@ -122,7 +125,7 @@ SCENARIOS = {
                       b"Where is fn add defined? Answer with path:line only, read nothing else.", 0.5, b"\r", 40.0]),
 }
 
-IN_PROJECT = {"cargo-error", "tsc-error", "pytest-fail", "claude-paths"}
+IN_PROJECT = {"cargo-error", "cargo-progress", "tsc-error", "pytest-fail", "claude-paths"}
 
 
 PROJECT_FILES = {

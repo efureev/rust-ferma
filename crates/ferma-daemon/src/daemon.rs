@@ -14,7 +14,8 @@ use signal_hook_mio::v1_0::Signals;
 use ferma_core::{Event as CoreEvent, Modes, NoScrollback, Terminal};
 use ferma_history::{Budgets, Worker};
 use ferma_proto::{
-    ClientKind, Event, FrameReader, ListBuf, Msg, STOPPING, Span, Status, TableMark, VERSION, ViewInfo, encode_screen,
+    ClientKind, Event, FrameReader, ListBuf, Msg, Progress, STOPPING, Span, Status, TableMark, VERSION, ViewInfo,
+    encode_screen,
 };
 
 use crate::session::{NewSession, Session, Source};
@@ -43,6 +44,8 @@ const MAX_REPLY_QUEUE: usize = 1024 * 1024;
 /// notification) are not sent to a window this far behind; it would only fall
 /// further behind and be dropped.
 const LOSSY_BACKLOG: usize = 1024 * 1024;
+/// FR-TAB-17: the windows are told the progress of a tab at most this often.
+const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// Synchronized output (mode 2026) holds frames at most this long.
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// Output right after input is treated as echo, not as work (status heuristic).
@@ -574,7 +577,10 @@ impl Daemon {
             if let Some(t) = s.line.name_due {
                 at(t);
             }
-            if s.idle_armed || s.trim_armed {
+            if let Some(t) = s.progress.due {
+                at(t);
+            }
+            if s.idle_armed || s.trim_armed || s.progress.look {
                 at(s.last_output + self.settings.idle_after);
             }
             // Only a limit still ahead; once it passed the held frame goes out and
@@ -1673,6 +1679,32 @@ impl Daemon {
         }
     }
 
+    /// FR-TAB-17: the progress of a session to its window, now or once the last word is
+    /// `PROGRESS_EVERY` old: a program that says it thousands of times does not wake it as often.
+    fn tell_progress(&mut self, slot: usize, now: Instant) {
+        let Some(s) = self.sessions[slot].as_mut() else { return };
+        let p = &mut s.progress;
+        p.due = None;
+        if p.now == p.told {
+            return;
+        }
+        if let Some(t) = p.told_at.map(|t| t + PROGRESS_EVERY).filter(|t| *t > now) {
+            p.due = Some(t);
+            return;
+        }
+        (p.told, p.told_at) = (p.now, Some(now));
+        let (id, now) = (s.id, p.now);
+        // Only the window of the tab: the others show nothing of it and need not wake.
+        let client = self.window_of(id).and_then(|w| self.windows[w].client);
+        let Some(c) = client.and_then(|c| self.clients[c].as_mut()) else { return };
+        if c.out.len() - c.sent <= LOSSY_BACKLOG {
+            c.send(&Msg::SessionEvent { session: id, event: Event::Progress(now) });
+        } else {
+            // Far behind: the tab list it gets once it has caught up says it.
+            c.state_pending = true;
+        }
+    }
+
     fn status_changed(&mut self, id: u32) {
         let Some(slot) = self.slot_of(id) else { return };
         let s = self.sessions[slot].as_ref().unwrap();
@@ -2535,6 +2567,7 @@ impl Daemon {
                     CoreEvent::WorkingDirectory { path, host } => cwd = Some((path, host)),
                     CoreEvent::Bell => bell = true,
                     CoreEvent::Notification { title, body } => note = Some((title, body)),
+                    CoreEvent::Progress(p) => s.progress.said(p),
                     CoreEvent::ClipboardWrite(data) => clip = Some(data),
                     // ED 3 already cleared the history while it was parsed
                     // (Scrollback::clear_history), before the rows that followed it.
@@ -2552,6 +2585,7 @@ impl Daemon {
                     // FR-HIS-8: what the command after each prompt did, for its mark.
                     CoreEvent::Prompt => {
                         s.commands.push_back(crate::session::CommandRec::default());
+                        s.progress.over();
                         // What was typed ahead is on its line, or on the next one: a line before it
                         // may have been typed ahead too.
                         (s.typed, s.touched, s.prompted) = (false, s.ahead, true);
@@ -2573,6 +2607,8 @@ impl Daemon {
                         line_changed = true;
                     }
                     CoreEvent::CommandEnd(code) => {
+                        // FR-TAB-17: killed, it took nothing down itself.
+                        s.progress.over();
                         if let Some(c) = s.commands.back_mut()
                             && c.exit.is_none()
                         {
@@ -2649,6 +2685,8 @@ impl Daemon {
             s.idle_armed = s.source == Source::Heuristic;
             // Only when there is something to give back: an echo or a prompt sets no deadline.
             s.trim_armed = s.history.spare_bytes() > 0 || s.history.pending_writes() > 0;
+            s.progress.look = s.progress.now != Progress::None && s.default_shell && !s.marks;
+            let tell = s.progress.now != s.progress.told;
             let mut status_changed = !echo && s.set_status(Status::Working, Source::Heuristic, "");
             let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));
             let s = self.sessions[slot].as_mut().unwrap();
@@ -2693,6 +2731,9 @@ impl Daemon {
             }
             if let Some(data) = clip {
                 self.broadcast_lossy(id, Event::Clipboard(&data));
+            }
+            if tell {
+                self.tell_progress(slot, now);
             }
             if status_changed {
                 self.status_changed(id);
@@ -2777,6 +2818,9 @@ impl Daemon {
             s.status = Status::Exited;
             s.source = Source::Explicit;
             s.idle_armed = false;
+            s.progress.look = false;
+            s.progress.over();
+            self.tell_progress(slot, Instant::now());
             self.broadcast_event(id, Event::Exited(code));
             let s = self.sessions[slot].as_mut().unwrap();
             // FR-AG-11: it was asked to go on with a conversation that is not there any more. The
@@ -2862,6 +2906,21 @@ impl Daemon {
         }
         for id in idle {
             self.status_changed(id);
+        }
+        // FR-TAB-17: what waited for its turn, and the strip of a program killed in a shell
+        // without marks.
+        for slot in 0..self.sessions.len() {
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
+            let silent = s.progress.look && now >= s.last_output + idle_after;
+            if silent {
+                s.progress.look = false;
+                if s.busy_with().is_none() {
+                    s.progress.over();
+                }
+            }
+            if silent || s.progress.due.is_some_and(|t| now >= t) {
+                self.tell_progress(slot, now);
+            }
         }
         self.window_state_dirty |= named;
         self.send_window_state();

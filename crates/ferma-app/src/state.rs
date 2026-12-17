@@ -129,6 +129,8 @@ pub struct Shared {
     pub tabs: Vec<Tab>,
     pub active: u32,
     pub tabs_changed: bool,
+    /// FR-TAB-17: only the progress of a tab changed: its strip, nothing else.
+    pub progress_changed: bool,
     pub notes: Vec<Note>,
     /// The tab group of this window in fermad and windows no one shows (FR-WIN-4).
     pub window: u32,
@@ -188,9 +190,16 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                         (t.running.to_string(), started)
                     }),
                     last: t.last_ms.map(|ms| (t.last.to_string(), t.last_exit, ms)),
+                    progress: t.progress,
                 })
                 .collect();
             s.tabs_changed = true;
+        }
+        Msg::SessionEvent { session, event: Event::Progress(p) } => {
+            if let Some(t) = s.tabs.iter_mut().find(|t| t.id == session && t.progress != p) {
+                t.progress = p;
+                s.progress_changed = true;
+            }
         }
         Msg::SessionEvent { session, event } => {
             let note = match event {
@@ -517,7 +526,7 @@ mod tests {
     }
 
     use super::*;
-    use ferma_proto::{ListBuf, SessionInfo};
+    use ferma_proto::{ListBuf, Progress, SessionInfo};
 
     fn tab(id: u32, status: Status) -> Tab {
         Tab { id, title: format!("t{id}"), status, ..Default::default() }
@@ -546,6 +555,28 @@ mod tests {
         assert_eq!((s.window, s.active, s.unclaimed, s.tabs_changed), (2, 5, 1, true));
         let got: Vec<_> = s.tabs.iter().map(|t| (t.id, t.title.as_str(), t.status, t.activity, t.attention)).collect();
         assert_eq!(got, [(3, "agent", Status::Waiting, false, true), (5, "vim", Status::Working, true, false)]);
+    }
+
+    #[test]
+    fn the_progress_of_a_tab_changes_only_itself() {
+        // FR-TAB-17: from a tab list and, ten times a second, from an event of its own, which
+        // asks for nothing but the strip.
+        let mut list = ListBuf::default();
+        list.push_session(&SessionInfo { id: 3, progress: Progress::Share(10), ..Default::default() });
+        list.push_session(&SessionInfo { id: 5, ..Default::default() });
+        let mut s = Shared::default();
+        apply(&mut s, Msg::WindowState { window: 2, active: 5, unclaimed: 0, tabs: list.as_list() });
+        let of = |s: &Shared| s.tabs.iter().map(|t| t.progress).collect::<Vec<_>>();
+        assert_eq!(of(&s), [Progress::Share(10), Progress::None]);
+        (s.tabs_changed, s.progress_changed) = (false, false);
+        apply(&mut s, Msg::SessionEvent { session: 5, event: Event::Progress(Progress::Busy) });
+        assert_eq!(of(&s), [Progress::Share(10), Progress::Busy]);
+        assert!(s.progress_changed && !s.tabs_changed && s.notes.is_empty() && !s.screen_pending);
+        // The same again, or of a tab that is in another window: nothing to do.
+        s.progress_changed = false;
+        apply(&mut s, Msg::SessionEvent { session: 5, event: Event::Progress(Progress::Busy) });
+        apply(&mut s, Msg::SessionEvent { session: 9, event: Event::Progress(Progress::Busy) });
+        assert!(!s.progress_changed);
     }
 
     #[test]

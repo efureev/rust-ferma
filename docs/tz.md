@@ -233,6 +233,14 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   clicked and does not switch to it. Pin Tab / Unpin Tab, Rename…, Mute Tab / Unmute Tab, Restart Tab Command, Save History
   to File…, Show Folder in Finder, Copy Folder Path, Move Tab to New Window, Keep Tab in Background, Close Other Tabs, Close
   Tab; items that do not apply are not there. Every item has a way without the mouse.
+- **FR-TAB-17 (S).** The progress of a program (OSC 9;4, as in ConEmu) is a strip at the bottom edge of its tab, a tab in the
+  back too: a share from 0 to 100 in the colour of work, an error in red, a pause in yellow (without a share of their own both
+  keep the one before, and without one before are full), "busy, share unknown" as an even pale strip of the whole
+  width. It goes when the program takes it down, when the command ended or a prompt came (OSC 133), on a terminal reset
+  (RIS) and with the end of the session; without the shell's marks, after `idle_after` of silence when no program but the shell
+  itself is left in the session. The strip is a layer and does not move by itself: no frame of the terminal, no work at
+  rest; the window hears of it at most 10 times a second a tab, and the program's last word always comes. An update of Ferma
+  (FR-SES-10) does not hand it over: the program's next message shows it.
 
 ### 5.2 Sessions and processes
 
@@ -289,7 +297,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-VT-5 (M).** G0/G1 character sets with DEC Special Graphics (box drawing).
 - **FR-VT-6 (M).** Terminal responses: DA1, DA2, DSR 5 and 6, DECRQM for supported modes, XTVERSION,
   OSC 10/11 (query of text and background colors).
-- **FR-VT-7 (M).** OSC: 0/1/2 — title, 7 — working folder, 8 — hyperlinks, 9 and 777 — notifications,
+- **FR-VT-7 (M).** OSC: 0/1/2 — title, 7 — working folder, 8 — hyperlinks, 9 and 777 — notifications, 9;4 — progress (FR-TAB-17),
   52 — write to the clipboard from the tab in front (told as NFR-SEC-3 says; reading is forbidden). Limit — 1 MB; in the first
   version about 48 KB of text, because the parser's OSC buffer is 64 KiB (docs/memory-model.md, section 10). OSC 133 (prompt marks) — S.
 - **FR-VT-8 (M).** kitty keyboard protocol: query, enable and disable (CSI ? u, CSI > u, CSI < u),

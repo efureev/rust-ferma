@@ -147,6 +147,48 @@ pub struct Session {
     pub entered: Option<Instant>,
     /// The shell is looked at once more then, for the conversation it is due (FR-AG-11).
     pub look_again: Option<Instant>,
+    /// FR-TAB-17: how far its program says it is.
+    pub progress: Progress,
+}
+
+/// The progress of a program (FR-TAB-17) and what the windows know of it. Not handed over
+/// (FR-SES-10): the program's next message says it again.
+#[derive(Default)]
+pub struct Progress {
+    pub now: ferma_proto::Progress,
+    pub told: ferma_proto::Progress,
+    /// When the windows were told last, and when they are told next, if they wait for it.
+    pub told_at: Option<Instant>,
+    pub due: Option<Instant>,
+    /// After the silence the tab is looked at: in a shell without marks no program may be left,
+    /// the one that told it killed.
+    pub look: bool,
+}
+
+impl Progress {
+    /// What a program said. An error or a pause without a share stays where the program was,
+    /// and is the whole strip when it was nowhere.
+    pub fn said(&mut self, p: ferma_core::Progress) {
+        use ferma_core::Progress as Said;
+        use ferma_proto::Progress as Is;
+        let share = |p: Option<u8>| {
+            p.unwrap_or(match self.now {
+                Is::Share(p) | Is::Error(p) | Is::Paused(p) => p,
+                Is::None | Is::Busy => 100,
+            })
+        };
+        self.now = match p {
+            Said::None => Is::None,
+            Said::Share(p) => Is::Share(p),
+            Said::Error(p) => Is::Error(share(p)),
+            Said::Busy => Is::Busy,
+            Said::Paused(p) => Is::Paused(share(p)),
+        };
+    }
+
+    pub fn over(&mut self) {
+        self.now = ferma_proto::Progress::None;
+    }
 }
 
 #[derive(Clone)]
@@ -338,6 +380,7 @@ impl Session {
             ahead: false,
             entered: None,
             look_again: None,
+            progress: Progress::default(),
         }
     }
 
@@ -490,6 +533,7 @@ impl Session {
             last_ms: self.line.last.as_ref().map(|l| l.2),
             conversation: self.talk.as_ref().map_or("", |t| t.id.as_str()),
             resumable: self.resumable(fg),
+            progress: self.progress.now,
         }
     }
 

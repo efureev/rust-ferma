@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Collect, feed, screen, term, term_with_history};
-use ferma_core::{Attrs, CellKind, Color, CursorShape, Event, Modes, NoScrollback, RowFlags, UnderlineStyle};
+use ferma_core::{Attrs, CellKind, Color, CursorShape, Event, Modes, NoScrollback, Progress, RowFlags, UnderlineStyle};
 
 #[test]
 fn prints_text_and_crlf() {
@@ -364,11 +364,66 @@ fn osc_events() {
             Event::Title("my; title".into()),
             Event::WorkingDirectory { path: "/tmp/a b".into(), host: "host".into() },
             Event::Notification { title: String::new(), body: "done".into() },
+            Event::Progress(Progress::Share(50)),
             Event::Notification { title: "Agent".into(), body: "needs input".into() },
             Event::ClipboardWrite(b"hello".to_vec()),
             Event::Bell,
         ]
     );
+}
+
+#[test]
+fn progress_of_a_program() {
+    // FR-TAB-17: OSC 9;4;state;share, as ConEmu and Windows Terminal read it.
+    let seen = |s: &str| -> Vec<Event> {
+        let mut t = term(10, 5);
+        feed(&mut t, s);
+        t.drain_events().collect()
+    };
+    for (osc, want) in [
+        ("4;0", Progress::None),
+        ("4;0;", Progress::None),
+        ("4;0;70", Progress::None),
+        ("4;1;0", Progress::Share(0)),
+        ("4;1;42", Progress::Share(42)),
+        ("4;1;100", Progress::Share(100)),
+        ("4;1;250", Progress::Share(100)),
+        ("4;1", Progress::Share(0)),
+        ("4;2", Progress::Error(None)),
+        ("4;2;", Progress::Error(None)),
+        ("4;2;30", Progress::Error(Some(30))),
+        ("4;3", Progress::Busy),
+        ("4;3;0", Progress::Busy),
+        ("4;4", Progress::Paused(None)),
+        ("4;4;30", Progress::Paused(Some(30))),
+    ] {
+        assert_eq!(seen(&format!("\x1b]9;{osc}\x07")), [Event::Progress(want)], "{osc} ended by BEL");
+        assert_eq!(seen(&format!("\x1b]9;{osc}\x1b\\")), [Event::Progress(want)], "{osc} ended by ST");
+    }
+    // A run of them leaves the last: a flood fills no queue. One that keeps the share before it
+    // leaves that one too.
+    assert_eq!(
+        seen(&(0..=90).map(|i| format!("\x1b]9;4;1;{i}\x07")).collect::<String>()),
+        [Event::Progress(Progress::Share(90))]
+    );
+    assert_eq!(
+        seen("\x1b]9;4;1;20\x07\x1b]9;4;1;30\x07\x1b]9;4;2\x07"),
+        [Event::Progress(Progress::Share(30)), Event::Progress(Progress::Error(None))]
+    );
+    assert_eq!(seen("\x1b]9;4;2\x07\x1b]9;4;0\x07"), [Event::Progress(Progress::None)]);
+    // Neither a progress nor a notification.
+    for osc in ["4", "4;", "4;5", "4;x", "4;1;x", "4;1;-1", "4;1;4 5", "4;99999999999999999999"] {
+        assert_eq!(seen(&format!("\x1b]9;{osc}\x07")), [], "{osc}");
+    }
+    // A share too long for a number is still over 100.
+    assert_eq!(seen("\x1b]9;4;1;99999999999999999999\x07"), [Event::Progress(Progress::Share(100))]);
+    // A message that begins with a 4 is a message.
+    assert_eq!(
+        seen("\x1b]9;4 tests failed\x07"),
+        [Event::Notification { title: String::new(), body: "4 tests failed".into() }]
+    );
+    // `reset` after a program that was killed: nothing is under way any more.
+    assert_eq!(seen("\x1bc"), [Event::Progress(Progress::None)]);
 }
 
 #[test]

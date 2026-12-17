@@ -43,6 +43,19 @@ impl Default for Config {
     }
 }
 
+/// How far a program says it is (OSC 9;4, FR-TAB-17); shares are 0 to 100.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// Nothing is under way.
+    None,
+    Share(u8),
+    /// It failed; without a share, wherever it was.
+    Error(Option<u8>),
+    /// Under way, no one knows how far.
+    Busy,
+    Paused(Option<u8>),
+}
+
 /// Something the host has to act on. Drained with [`Terminal::drain_events`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -58,6 +71,7 @@ pub enum Event {
         title: String,
         body: String,
     },
+    Progress(Progress),
     ClipboardWrite(Vec<u8>),
     ScrollbackCleared,
     /// A new prompt row (OSC 133;A, FR-HIS-8): the command typed after it starts here.
@@ -1601,6 +1615,18 @@ impl State {
         self.last_char = None;
         self.dirty_all();
         self.output_erased(0, 0);
+        // FR-TAB-17: `reset` after a program that was killed.
+        self.tell_progress(Progress::None);
+    }
+
+    /// A run of them is one event, the last: a flood fills no queue. An error or a pause without
+    /// a share keeps the one before it, so that one stays.
+    fn tell_progress(&mut self, p: Progress) {
+        let keeps = matches!(p, Progress::Error(None) | Progress::Paused(None));
+        match self.events.last_mut() {
+            Some(Event::Progress(last)) if !keeps || *last == p => *last = p,
+            _ => self.events.push(Event::Progress(p)),
+        }
     }
 
     /// FR-HIS-8: the screen was erased from row `y`, column `x` on (ED 0 and 2, RIS). A command
@@ -2058,8 +2084,12 @@ impl State {
                 }
             }
             b"9" => {
-                // OSC 9;4 is ConEmu progress, not a notification.
-                if params.get(1).is_some_and(|p| *p != b"4") {
+                // OSC 9;4 is ConEmu progress, not a notification (FR-TAB-17).
+                if params.get(1) == Some(&&b"4"[..]) {
+                    if let Some(p) = osc::progress(&params[2..]) {
+                        self.tell_progress(p);
+                    }
+                } else if params.len() > 1 {
                     self.events.push(Event::Notification { title: String::new(), body: osc::join(&params[1..]) });
                 }
             }

@@ -11,6 +11,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ### Added
 
+- The progress of a program as a strip on its tab (FR-TAB-17), a tab in the back too: how much is done, red for an error, yellow
+  for a pause, pale over the whole width for work whose share is unknown. For programs that tell it by OSC 9;4; cargo does with
+  `progress.term-integration = true` in the `[term]` section of its `config.toml`.
 - Double, curly, dotted and dashed underlines (FR-VT-3) are drawn as the program asks for them: vim, nvim and language servers
   mark mistakes with a wave in a colour of its own. Until now every underline was a straight line.
 

@@ -80,7 +80,7 @@ Ctrl+V and synchronized output, which keeps Claude Code's screen from flickering
 | Turn marks: where each `UserPromptSubmit` is in the history, to jump between one's requests to the agent as between shell prompts | FR-HIS-8, extended | Cmd+↑/↓ walks the requests, in the warm and cold tiers too |
 | ~~Resuming: a tab remembers Claude Code's `session_id` and folder; after closing or a reboot, "Continue" runs `claude --resume` there~~ — done 2026-12-16 for pinned tabs ([agent-resume.md](design/agent-resume.md)) | FR-AG-11 | After a Mac reboot the agent tabs come back with their conversations |
 | Agents in parallel: a new session in its own git worktree with one command; closing offers to remove the worktree | FR-AG-8 | `fermactl new --worktree <branch> -- claude` |
-| OSC 9;4 progress in the tab bar | new | The progress strip is a layer and does not redraw text |
+| ~~OSC 9;4 progress in the tab bar~~ — done 2026-12-17: the strip stands still also when the share is unknown; a running piece was not taken until its cost for WindowServer is measured on a quiet screen | FR-TAB-17 | The progress strip is a layer and does not redraw text |
 | Actions in a notification: "open the tab", "reply"; the reply goes to the session | FR-AG-5, extended | The reply arrives without opening a window |
 | Input for agents: pasting a picture from the clipboard, dropping files as paths, Shift+Enter, Option as Meta — an AppKit scenario for each | FR-IN-*, AT-5 | The scenarios pass; a recording of real Claude Code output in `tests/fixtures/` |
 | The cost of a dozen agents: 10 Claude Code tabs, all working; background tabs are not drawn | NFR-IDLE-4, a new NFR | CPU of the window and `fermad` with 10 working agents in testing.md; no more than one agent's × 10 |

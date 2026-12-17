@@ -6,7 +6,8 @@ pub mod screen;
 pub mod wire;
 
 pub use msg::{
-    ClientKind, EndHow, Event, Frame, List, ListBuf, Msg, Notice, STOPPING, SessionInfo, Span, Status, VERSION,
+    ClientKind, EndHow, Event, Frame, List, ListBuf, Msg, Notice, Progress, STOPPING, SessionInfo, Span, Status,
+    VERSION,
 };
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};
@@ -164,6 +165,29 @@ mod tests {
             l.push_session(&s);
             assert_eq!(l.as_list().sessions().next().unwrap().unwrap(), s);
         }
+    }
+
+    #[test]
+    fn the_progress_of_a_session_roundtrips() {
+        // FR-TAB-17.
+        for progress in [
+            Progress::None,
+            Progress::Share(0),
+            Progress::Share(100),
+            Progress::Error(40),
+            Progress::Busy,
+            Progress::Paused(7),
+        ] {
+            let s = SessionInfo { id: 5, conversation: "x", progress, ..SessionInfo::default() };
+            let mut l = ListBuf::default();
+            l.push_session(&s);
+            assert_eq!(l.as_list().sessions().next().unwrap().unwrap(), s);
+            roundtrip(&Msg::SessionEvent { session: 5, event: Event::Progress(progress) });
+        }
+        // A share over 100 is no share.
+        let mut l = ListBuf::default();
+        l.push_session(&SessionInfo { progress: Progress::Share(101), ..SessionInfo::default() });
+        assert!(l.as_list().sessions().next().unwrap().is_err());
     }
 
     #[test]

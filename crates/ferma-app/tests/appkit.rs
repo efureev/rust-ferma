@@ -367,6 +367,11 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program,
     },
+    Scenario {
+        name: "the_progress_of_a_program_is_a_strip_of_its_tab",
+        config: "",
+        steps: the_progress_of_a_program_is_a_strip_of_its_tab,
+    },
     Scenario { name: "the_tab_bar_is_the_title_bar", config: "", steps: the_tab_bar_is_the_title_bar },
     Scenario {
         name: "the_session_line_can_be_turned_off",
@@ -3706,6 +3711,95 @@ fn a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program() -> 
         }),
         // The window's frame is saved for the next run: the size the others expect.
         act("the usual size again", || app::set_content_size(wid(), 960.0, 620.0)),
+    ]
+}
+
+fn the_progress_of_a_program_is_a_strip_of_its_tab() -> Vec<Step> {
+    // FR-TAB-17, NFR-IDLE-4: OSC 9;4 as a strip at the bottom of the tab, of a tab in the back
+    // too; a step of it draws no frame of the terminal and no picture of the bar.
+    use ferma_app::platform::app::SeenStrip;
+    thread_local! {
+        static MARK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    fn file() -> PathBuf {
+        config_file().with_file_name("progress")
+    }
+    /// The program in the first tab says each line of the file once, as it comes.
+    fn say(what: &'static str) -> Step {
+        act(what, move || {
+            use std::io::Write as _;
+            let mut f = std::fs::OpenOptions::new().append(true).create(true).open(file()).unwrap();
+            writeln!(f, "{what}").unwrap();
+        })
+    }
+    fn strip() -> Option<SeenStrip> {
+        let s = shown().first()?.strips.clone();
+        assert!(s.len() <= 1, "one tab has a program that tells: {s:?}");
+        s.into_iter().next()
+    }
+    /// The strip of the first tab along its bottom edge, this share of it done.
+    fn at(share: f32) -> bool {
+        let w = &shown()[0];
+        let Some(s) = strip() else { return false };
+        let (_, x0, x1, _) = w.bar[0];
+        let (x, y, width, h) = s.frame;
+        let scale = w.bar_h / 38.0;
+        s.tab == w.tabs[0]
+            && (x - x0).abs() <= 1.0
+            && (x + width - x1).abs() <= 2.0
+            && (y + h - w.bar_h).abs() <= 1.0
+            && (h - 2.0 * scale).abs() < 0.1
+            && (s.done - width * share).abs() <= 1.0
+    }
+    fn colour(of: ferma_app::draw::Kind) -> bool {
+        let theme = Theme::from_config(&ferma_config::Config::default());
+        strip().is_some_and(|s| s.color == theme.notice_kinds[of as usize].0)
+    }
+    use ferma_app::draw::Kind;
+    vec![
+        until("the prompt", prompt),
+        check("no strip", || strip().is_none()),
+        act("a program that tells its progress", || {
+            std::fs::write(file(), "").unwrap();
+            type_text(&format!(
+                "tail -n +1 -f '{}' | while read -r l; do printf '\\033]9;4;%s\\007' \"$l\"; done\n",
+                file().display()
+            ));
+        }),
+        say("1;40"),
+        until("two fifths of the tab", || at(0.4) && colour(Kind::Progress)),
+        act("another tab in front", || press("cmd+t")),
+        until("two tabs, the program in the back", || tabs().len() == 2 && active() == tabs()[1]),
+        until("the strip is that of the first", || at(0.4) && shown()[0].bar_drawn == 2),
+        // The first output of a tab in the back lights its title (one picture): before the count,
+        // and not so soon after the keys that fermad takes it for their echo.
+        pause(400),
+        say("1;50"),
+        until("half", || at(0.5)),
+        pause(1500),
+        act("frames and pictures so far", || MARK.set((shown()[0].frames, shown()[0].bar_jobs))),
+        say("1;60"),
+        until("three fifths", || at(0.6)),
+        say("2"),
+        until("failed there", || at(0.6) && colour(Kind::Error)),
+        say("4;80"),
+        until("paused", || at(0.8) && colour(Kind::Warning)),
+        say("3"),
+        until("busy: all of it, pale", || at(1.0) && colour(Kind::Progress)),
+        say("1;100"),
+        until("all of it, still", || at(1.0) && colour(Kind::Progress)),
+        say("0"),
+        until("gone", || strip().is_none()),
+        check("no frame for any of it", || MARK.get().0 == shown()[0].frames),
+        check("no picture for any of it", || MARK.get().1 == shown()[0].bar_jobs),
+        say("1;30"),
+        until("another run", || at(0.3)),
+        act("its tab in front", || press("cmd+1")),
+        until("in front, with its strip", || active() == tabs()[0] && at(0.3)),
+        act("Ctrl+C", || press("ctrl+c")),
+        until("the prompt again", || screen().iter().rev().find(|l| !l.is_empty()).is_some_and(|l| l.ends_with('$'))),
+        act("exit", || type_text("exit 3\n")),
+        until("the strip goes with the program", || strip().is_none()),
     ]
 }
 
