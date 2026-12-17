@@ -4238,11 +4238,10 @@ fn cmd_q_with_a_job_in_the_background_asks() -> Vec<Step> {
 
 fn cmd_j_goes_to_waiting_tabs() -> Vec<Step> {
     // FR-AG-7.
-    let set_waiting = |session: u32| {
-        app::with(|a| {
-            a.send(&ferma_proto::Msg::SetStatus { session, status: ferma_proto::Status::Waiting, message: "" })
-        });
-    };
+    fn set(session: u32, status: ferma_proto::Status, message: &str) {
+        app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message }));
+    }
+    let set_waiting = |session: u32| set(session, ferma_proto::Status::Waiting, "");
     vec![
         until("the first tab", || tabs().len() == 1),
         act("two more tabs", || {
@@ -4261,6 +4260,22 @@ fn cmd_j_goes_to_waiting_tabs() -> Vec<Step> {
         until("the third tab", || active() == tabs()[2]),
         act("Cmd+J", || press("cmd+j")),
         until("around to the first", || active() == tabs()[0]),
+        // FR-AG-1: an agent that asks comes before one that waits, wherever it is.
+        act("the third waits, the second asks, the first in front", || {
+            set(tabs()[1], ferma_proto::Status::Asking, "Allow Bash: rm -rf node_modules");
+            press("cmd+3");
+        }),
+        until("the mark of a question", || shown()[0].tab_marks.get(1) == Some(&"?") && active() == tabs()[2]),
+        act("the palette of the tabs", || press("cmd+p")),
+        until("it leads, with what it asks", || {
+            let p = shown()[0].palette_lines.clone().unwrap_or_default();
+            p.first().is_some_and(|l| l.contains("Allow Bash: rm -rf node_modules"))
+        }),
+        act("closed", || press("escape")),
+        act("Cmd+J", || press("cmd+j")),
+        until("the one that asks", || active() == tabs()[1]),
+        act("an answer", || type_text("1")),
+        until("no question any more", || shown()[0].tab_marks.get(1).is_some_and(|m| *m != "?")),
     ]
 }
 

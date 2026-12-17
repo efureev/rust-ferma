@@ -23,7 +23,7 @@ const USAGE: &str = "usage: fermactl <command>
   focus ID                              show a session in the window
   status STATE [--message TEXT] [--session ID] [--hook]
                                         set the agent status: working, waiting,
-                                        turn-done, idle (--hook reads the message
+                                        turn-done, asking, idle (--hook reads the message
                                         from the hook JSON on stdin)
   send ID TEXT                          type TEXT into a session
   attach ID                             show a session here; Ctrl+] detaches
@@ -123,12 +123,13 @@ fn list(json: bool) -> io::Result<()> {
             .iter()
             .map(|s| {
                 format!(
-                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"message\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{}}}",
                     s.id,
                     json_str(s.name),
                     json_str(&s.display_title()),
                     json_str(s.cwd),
                     json_str(s.status.name()),
+                    json_str(s.status_message),
                     if s.status == Status::Exited { s.exit_code.to_string() } else { "null".into() },
                     json_str(s.command),
                     s.pid,
@@ -263,7 +264,7 @@ fn status(args: &[String]) -> io::Result<()> {
         return Ok(());
     }
     let state = args.first().ok_or_else(|| io::Error::other(format!("expected a status\n\n{USAGE}")))?;
-    let status = Status::parse(state).ok_or_else(|| io::Error::other(format!("unknown status {state}")))?;
+    let mut status = Status::parse(state).ok_or_else(|| io::Error::other(format!("unknown status {state}")))?;
     let mut message = String::new();
     let mut hook: Option<Hook> = None;
     let mut session = std::env::var("FERMA_SESSION").ok().and_then(|s| s.parse().ok());
@@ -287,7 +288,9 @@ fn status(args: &[String]) -> io::Result<()> {
                 let mut input = String::new();
                 let _ = io::stdin().take(8 << 20).read_to_string(&mut input);
                 let read = Hook::read(&input);
-                if let Some(m) = &read.message {
+                if let Some(asks) = read.asks() {
+                    (status, message) = (Status::Asking, asks);
+                } else if let Some(m) = &read.message {
                     message.clone_from(m);
                 }
                 hook = Some(read);
@@ -348,7 +351,14 @@ struct Hook {
     id: Option<String>,
     /// SessionEnd: why.
     reason: Option<String>,
+    /// Notification: of what kind.
+    kind: Option<String>,
+    /// PermissionRequest: what it wants to do, in a line.
+    wants: Option<String>,
 }
+
+/// The most of a question that is told: a line of a notification.
+const ASKS: usize = 200;
 
 impl Hook {
     /// Nothing is there when the input is no JSON object.
@@ -366,11 +376,27 @@ impl Hook {
                 "last_assistant_message" => &mut h.answer,
                 "session_id" => &mut h.id,
                 "reason" => &mut h.reason,
+                "notification_type" => &mut h.kind,
                 _ => continue,
             };
             *to = Some(hooks::decode(raw));
         }
+        if h.event.as_deref() == Some("PermissionRequest") {
+            h.wants = text(&fields, "tool_name").map(|tool| wants(&tool, hooks::field(&fields, "tool_input")));
+        }
         h
+    }
+
+    /// FR-AG-1: the agent stands still until the user answers: what it asks, "" when the hook
+    /// does not tell; None when this event is no question.
+    fn asks(&self) -> Option<String> {
+        match self.event.as_deref()? {
+            "PermissionRequest" => Some(self.wants.clone().unwrap_or_default()),
+            // The reminder of the same question, 6 seconds later (all that hooks installed by
+            // Ferma 0.1.28 and before have).
+            "Notification" if self.kind.as_deref() == Some("permission_prompt") => Some(String::new()),
+            _ => None,
+        }
     }
 
     /// FR-AG-11: the conversation the tab has from now on, "" for none; None when this event
@@ -381,6 +407,54 @@ impl Hook {
             _ => self.id.clone(),
         }
     }
+}
+
+/// The string `key` of an object, its escapes undone.
+fn text(obj: &[(String, hooks::Value)], key: &str) -> Option<String> {
+    match hooks::field(obj, key)? {
+        hooks::Value::Raw(raw) if raw.starts_with('"') => Some(hooks::decode(raw)),
+        _ => None,
+    }
+}
+
+/// What a tool of the agent with this input wants, in a line (FR-AG-1).
+fn wants(tool: &str, input: Option<&hooks::Value>) -> String {
+    let none = Vec::new();
+    let input = if let Some(hooks::Value::Object(o)) = input { o } else { &none };
+    let said = match tool {
+        "ExitPlanMode" => "The plan is ready for your answer".to_string(),
+        "AskUserQuestion" => {
+            let all: &[hooks::Value] =
+                if let Some(hooks::Value::Array(a)) = hooks::field(input, "questions") { a } else { &[] };
+            let first =
+                all.first().and_then(|q| if let hooks::Value::Object(o) = q { text(o, "question") } else { None });
+            match (first, all.len()) {
+                (None, _) => "A question for you".to_string(),
+                (Some(q), 1) => line_of(&q),
+                (Some(q), n) => format!("{} (and {} more)", line_of(&q), n - 1),
+            }
+        }
+        _ => {
+            // "mcp__server__tool" as "server tool".
+            let name = tool.strip_prefix("mcp__").map_or_else(|| tool.to_string(), |t| t.replace("__", " "));
+            let keys = ["command", "file_path", "notebook_path", "url", "query", "pattern", "path", "skill"];
+            match keys.iter().find_map(|k| text(input, k)) {
+                Some(what) => format!("Allow {name}: {}", line_of(&what)),
+                None => format!("Allow {name}"),
+            }
+        }
+    };
+    if said.chars().count() <= ASKS {
+        return said;
+    }
+    said.chars().take(ASKS - 1).chain(['…']).collect()
+}
+
+/// The first line of `s` that says something, its spaces single; "…" when there are more.
+fn line_of(s: &str) -> String {
+    let mut lines = s.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or_default();
+    if lines.next().is_some() { format!("{first} …") } else { first }
 }
 
 /// FR-AG-11: the conversation of the tab after what `agent` did: "" for none, None when that says
@@ -432,6 +506,7 @@ fn caller(above: &[Program]) -> (Caller, Option<&Program>) {
 const HOOKS: &str = r#"{
   "hooks": {
     "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status working --hook" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status asking --hook" }] }],
     "Notification": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status waiting --hook" }] }],
     "Stop": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook" }] }],
     "SessionEnd": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle --hook" }] }]
@@ -642,6 +717,44 @@ mod tests {
         for j in ["{}", "", "[1]", r#"{"tool":{"message":"no"}}"#, r#"{"prompt":"\"message\":\"no\""}"#] {
             assert_eq!(Hook::read(j).message, None, "{j}");
         }
+    }
+
+    #[test]
+    fn a_hook_says_what_the_agent_asks() {
+        // FR-AG-1: as Claude Code 2.1.351 sends them.
+        let of = |event: &str, rest: &str| {
+            Hook::read(&format!(r#"{{"session_id":"x","hook_event_name":"{event}",{rest}}}"#)).asks()
+        };
+        let asks = |tool: &str, input: &str| {
+            of("PermissionRequest", &format!(r#""tool_name":"{tool}","tool_input":{input}"#)).unwrap()
+        };
+        for (tool, input, says) in [
+            (
+                "Bash",
+                r#"{"command":"rm -rf node_modules","description":"Remove it"}"#,
+                "Allow Bash: rm -rf node_modules",
+            ),
+            ("Bash", r#"{"command":"\n  cat <<'E' > a\nb\nE","timeout":5}"#, "Allow Bash: cat <<'E' > a …"),
+            ("Edit", r#"{"old_string":"command","file_path":"/a/b.rs"}"#, "Allow Edit: /a/b.rs"),
+            ("NotebookEdit", r#"{"notebook_path":"/a/b.ipynb"}"#, "Allow NotebookEdit: /a/b.ipynb"),
+            ("WebFetch", r#"{"prompt":"read","url":"https://example.com/"}"#, "Allow WebFetch: https://example.com/"),
+            ("WebSearch", r#"{"query":"rust"}"#, "Allow WebSearch: rust"),
+            ("mcp__github__create_issue", r#"{"title":"x"}"#, "Allow github create_issue"),
+            ("Bash", "{}", "Allow Bash"),
+            ("ExitPlanMode", r#"{"plan":"1. do"}"#, "The plan is ready for your answer"),
+            ("AskUserQuestion", r#"{"questions":[{"question":"Tea or coffee?","header":"Drink"}]}"#, "Tea or coffee?"),
+            ("AskUserQuestion", r#"{"questions":[{"question":"A?"},{"question":"B?"}]}"#, "A? (and 1 more)"),
+            ("AskUserQuestion", r#"{"questions":7}"#, "A question for you"),
+        ] {
+            assert_eq!(asks(tool, input), says, "{tool} {input}");
+        }
+        let long = asks("Bash", &format!(r#"{{"command":"echo {}"}}"#, "я".repeat(5000)));
+        assert!(long.ends_with('…') && long.chars().count() <= 200, "{}", long.chars().count());
+        // The reminder says no more than that it waits; the others are no question.
+        assert_eq!(of("PermissionRequest", r#""cwd":"/""#).as_deref(), Some(""));
+        assert_eq!(of("Notification", r#""message":"m","notification_type":"permission_prompt""#).as_deref(), Some(""));
+        assert_eq!(of("Notification", r#""message":"m","notification_type":"idle_prompt""#), None);
+        assert_eq!(of("Stop", r#""last_assistant_message":"m""#), None);
     }
 
     #[test]

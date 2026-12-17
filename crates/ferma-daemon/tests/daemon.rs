@@ -5470,3 +5470,51 @@ fn a_view_of_the_history_is_quiet_too_and_gets_its_marks() {
     assert_eq!(m.history, 0);
     assert!((0..m.rows).any(|y| m.row_text(y).contains("ready")), "the live screen: its history is gone");
 }
+
+#[test]
+fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
+    // FR-AG-1, FR-AG-2: no hook tells of an answer before the command it allowed has ended; the
+    // keys that answer do. What the agent printed or rang meanwhile changes nothing.
+    let d = Daemon::start(&["--idle-after", "0.5"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id =
+        new_session(&mut c, &["sh", "-c", "stty raw -echo; while :; do dd bs=64 count=1 2>/dev/null | od -c; done"]);
+    let seen = |c: &mut Conn| {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                let s = l.sessions().map(Result::unwrap).find(|s| s.id == id).unwrap();
+                return (s.status, s.status_message.to_string());
+            }
+        }
+    };
+    let say = |c: &mut Conn, status, message| {
+        c.send(&Msg::SetStatus { session: id, status, message }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    let ask = "Allow Bash: rm -rf node_modules";
+    // Not an answer: an arrow, the window that comes to the front, a letter.
+    for keys in [&b"\x1b[B"[..], b"\x1bOA", b"\x1b[I", b"\x1b[O", b"x", b"\x1b[<0;3;4M"] {
+        say(&mut c, Status::Asking, ask);
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(seen(&mut c), (Status::Asking, ask.to_string()), "{keys:?}");
+    }
+    // The reminder a few seconds later does not know what it is about.
+    say(&mut c, Status::Asking, "");
+    assert_eq!(seen(&mut c), (Status::Asking, ask.to_string()));
+    // Enter, a number, "yes to all", Esc and Ctrl+C, as both key protocols write them.
+    for keys in [&b"\r"[..], b"2", b"\x1b[Z", b"\x1b", b"\x1b[27u", b"\x03", b"\x1b[99;5u", b"\x1b[13u"] {
+        say(&mut c, Status::Asking, ask);
+        c.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+        wait_for(&format!("{keys:?} answers"), Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
+        assert_eq!(seen(&mut c).1, "", "{keys:?}");
+    }
+    // Refused, the agent says nothing more: the silence is told, with no word from a hook.
+    wait_for("idle", Duration::from_secs(3), || seen(&mut c).0 == Status::Idle);
+    // An answer is one only to a question.
+    say(&mut c, Status::TurnDone, "");
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(seen(&mut c).0, Status::TurnDone);
+}

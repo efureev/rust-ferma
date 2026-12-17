@@ -191,6 +191,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     }),
                     last: t.last_ms.map(|ms| (t.last.to_string(), t.last_exit, ms)),
                     progress: t.progress,
+                    asks: if t.status == Status::Asking { t.status_message.to_string() } else { String::new() },
                 })
                 .collect();
             s.tabs_changed = true;
@@ -351,10 +352,18 @@ pub fn by_number(ids: &[u32], n: usize) -> Option<u32> {
     if n == 9 { ids.last().copied() } else { ids.get(n.checked_sub(1)?).copied() }
 }
 
-/// Cmd+J: the next tab after the active one that waits for input, in a circle.
+/// Cmd+J: the next tab after the active one that waits for the user, in a circle: first those
+/// whose agent stands still until it is answered (FR-AG-7), the active one last of all.
 pub fn next_waiting(tabs: &[Tab], active: u32) -> Option<u32> {
     let pos = tabs.iter().position(|t| t.id == active).unwrap_or(0);
-    (1..=tabs.len()).map(|k| &tabs[(pos + k) % tabs.len()]).find(|t| t.status == Status::Waiting).map(|t| t.id)
+    let after = || (1..=tabs.len()).map(|k| &tabs[(pos + k) % tabs.len()]);
+    let mut others = after().filter(|t| t.id != active);
+    others
+        .clone()
+        .find(|t| t.status == Status::Asking)
+        .or_else(|| others.find(|t| t.status == Status::Waiting))
+        .or_else(|| after().find(|t| t.status.waits()))
+        .map(|t| t.id)
 }
 
 // ---- notifications (FR-AG-5) ----
@@ -373,11 +382,15 @@ pub fn notification(
     if !config.notifications || seen || tab.muted {
         return None;
     }
-    if since_last.is_some_and(|d| d < Duration::from_secs_f64(config.notify_interval)) {
+    // The limit is for a flood of bells. A question stands until it is answered, and a hook tells
+    // it once: left out, it would leave the agent waiting for good.
+    let too_soon = since_last.is_some_and(|d| d < Duration::from_secs_f64(config.notify_interval));
+    if too_soon && tab.status != Status::Asking {
         return None;
     }
     match (detail, tab.status) {
         (Some(d), _) => Some(d),
+        (None, Status::Asking) => Some("needs your answer".into()),
         (None, Status::Waiting) => Some("waiting for input".into()),
         (None, Status::TurnDone) => Some("finished its turn".into()),
         (None, Status::Exited) => Some("exited".into()),
@@ -643,6 +656,14 @@ mod tests {
         let one = [tab(1, Status::Waiting), tab(2, Status::Working)];
         assert_eq!(next_waiting(&one, 1), Some(1), "the only waiting tab is itself");
         assert_eq!(next_waiting(&[tab(1, Status::Working)], 1), None);
+        // An agent that stands still until it is answered comes before one that has finished.
+        let asks = [tab(1, Status::Waiting), tab(2, Status::Waiting), tab(3, Status::Asking), tab(4, Status::Asking)];
+        assert_eq!(next_waiting(&asks, 1), Some(3));
+        assert_eq!(next_waiting(&asks, 3), Some(4));
+        assert_eq!(next_waiting(&asks, 4), Some(3));
+        let one = [tab(1, Status::Asking), tab(2, Status::Waiting)];
+        assert_eq!(next_waiting(&one, 1), Some(2), "the one in front is seen already");
+        assert_eq!(next_waiting(&[tab(1, Status::Asking)], 1), Some(1));
         assert_eq!(next_waiting(&[], 1), None);
     }
 
@@ -667,6 +688,7 @@ mod tests {
             Some("finished its turn")
         );
         assert_eq!(notification(&on, &tab(1, Status::Exited), false, None, None).as_deref(), Some("exited"));
+        assert_eq!(notification(&on, &tab(1, Status::Asking), false, None, None).as_deref(), Some("needs your answer"));
         assert_eq!(notification(&on, &tab(1, Status::Working), false, None, None), None);
         assert_eq!(
             notification(&on, &tab(1, Status::Working), false, None, Some("build done".into())).as_deref(),
@@ -676,6 +698,11 @@ mod tests {
         assert_eq!(notification(&on, &waiting, true, None, None), None, "the user is looking at it");
         assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None), None);
         assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None).is_some());
+        // An agent that asks stands still: a second question soon after the first is told too.
+        let asks = Some("Allow Bash: make".to_string());
+        let asking = tab(1, Status::Asking);
+        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone()), asks);
+        assert_eq!(notification(&on, &asking, true, None, asks), None, "seen");
         let off = Config { notifications: false, ..on.clone() };
         assert_eq!(notification(&off, &waiting, false, None, None), None);
     }

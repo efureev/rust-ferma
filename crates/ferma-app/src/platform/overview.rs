@@ -35,6 +35,8 @@ pub struct Item {
     /// FR-TAB-15, FR-SES-12.
     pub pinned: bool,
     pub asleep: bool,
+    /// FR-AG-1: what its agent asks.
+    pub asks: String,
 }
 
 impl Item {
@@ -46,6 +48,9 @@ impl Item {
     /// The folder and the status, as the menus of tabs show them.
     fn detail(&self) -> String {
         let pinned = if self.pinned { " · pinned" } else { "" };
+        if !self.asks.is_empty() && !self.asleep {
+            return format!("{} · {}{pinned}", self.asks, folder(&self.cwd));
+        }
         format!("{} · {}{pinned}", folder(&self.cwd), self.word())
     }
 }
@@ -216,6 +221,7 @@ fn target(mtm: MainThreadMarker) -> Retained<Target> {
 
 fn mark(status: Status) -> (&'static str, (f64, f64, f64)) {
     match status {
+        Status::Asking => ("?", (1.0, 0.62, 0.24)),
         Status::Waiting => ("◆", (1.0, 0.62, 0.24)),
         Status::Working => ("●", (0.38, 0.69, 0.94)),
         Status::TurnDone => ("✓", (0.6, 0.76, 0.47)),
@@ -273,6 +279,7 @@ fn session_item(mtm: MainThreadMarker, it: &Item, detail: &str, sel: objc2::runt
 
 pub(crate) fn status_word(s: Status) -> &'static str {
     match s {
+        Status::Asking => "needs your answer",
         Status::Waiting => "waiting for input",
         Status::Working => "working",
         Status::TurnDone => "turn done",
@@ -421,7 +428,9 @@ fn fill_live(menu: &NSMenu, mtm: MainThreadMarker, show_ferma: bool) -> usize {
     menu.removeAllItems();
     menu.setAutoenablesItems(false);
     let items = app::live_tabs();
-    for (status, head) in [(Status::Waiting, "Waiting for Input"), (Status::Working, "Working")] {
+    let parts =
+        [(Status::Asking, "Needs Your Answer"), (Status::Waiting, "Waiting for Input"), (Status::Working, "Working")];
+    for (status, head) in parts {
         let part: Vec<&Item> = items.iter().filter(|i| i.status == status).collect();
         if part.is_empty() {
             continue;
@@ -431,7 +440,8 @@ fn fill_live(menu: &NSMenu, mtm: MainThreadMarker, show_ferma: bool) -> usize {
         }
         menu.addItem(&header(mtm, head));
         for it in part {
-            menu.addItem(&session_item(mtm, it, &folder(&it.cwd), sel!(focusSession:)));
+            let detail = if it.asks.is_empty() { folder(&it.cwd) } else { it.detail() };
+            menu.addItem(&session_item(mtm, it, &detail, sel!(focusSession:)));
         }
     }
     if show_ferma {

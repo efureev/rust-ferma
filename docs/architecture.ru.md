@@ -169,7 +169,9 @@ ferma ──► Центр уведомлений macOS, значок в Dock
 | Событие | Новый статус | Источник |
 |---|---|---|
 | `fermactl status working` / UserPromptSubmit | работает | явный |
-| `fermactl status waiting` / Notification | ждёт ввода | явный |
+| `fermactl status asking` / PermissionRequest | ждёт ответа | явный |
+| Enter, цифра, Shift+Tab, Esc, Ctrl+C во вкладке, которая ждёт ответа | работает | эвристика |
+| `fermactl status waiting` / Notification | ждёт ввода (`permission_prompt` — ждёт ответа) | явный |
 | `fermactl status turn-done --hook` / Stop | ход завершён (и последний ответ агента, FR-HIS-8) | явный |
 | `fermactl status idle` / SessionEnd | простаивает | явный |
 | OSC 9, OSC 777, BEL | ждёт ввода | терминал |

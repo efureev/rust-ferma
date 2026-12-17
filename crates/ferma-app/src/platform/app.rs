@@ -920,7 +920,7 @@ fn set_badge(apps: &mut Apps) {
     for a in apps.iter().flatten().filter(|a| a.connected || a.reconnecting) {
         let hidden = a.window.is_some() && !a.window_shown;
         for t in &a.shared.lock().unwrap().tabs {
-            let (w, k) = (t.status == Status::Waiting, t.status == Status::Working);
+            let (w, k) = (t.status.waits(), t.status == Status::Working);
             // FR-AG-10: a muted tab is not counted on the Dock or in the menu bar.
             waiting += usize::from(w && !t.muted);
             working += usize::from(k && !t.muted);
@@ -959,7 +959,7 @@ pub fn live_tabs() -> Vec<super::overview::Item> {
             .flatten()
             .filter(|a| a.connected || a.reconnecting)
             .flat_map(|a| a.items())
-            .filter(|i| matches!(i.status, Status::Working | Status::Waiting))
+            .filter(|i| i.status == Status::Working || i.status.waits())
             .collect()
     })
 }
@@ -2374,7 +2374,7 @@ impl App {
                 Note::Bell(session) => self.bell(session),
                 Note::Exited { session, code } => self.maybe_notify(session, Some(format!("exited with code {code}"))),
                 Note::StatusChanged { session, status, message } => {
-                    if matches!(status, Status::Waiting | Status::TurnDone) {
+                    if status.waits() || status == Status::TurnDone {
                         self.maybe_notify(session, (!message.is_empty()).then_some(message));
                     }
                 }
@@ -2428,7 +2428,7 @@ impl App {
                 super::palette::folder_seen(&t.cwd, false);
             }
             let title = s.tabs.iter().find(|t| t.id == s.active).map(|t| t.title.clone()).unwrap_or_default();
-            let waiting = s.tabs.iter().filter(|t| t.status == Status::Waiting).count();
+            let waiting = s.tabs.iter().filter(|t| t.status.waits()).count();
             (title, waiting, s.tabs.is_empty())
         };
         // ADR-0020: the tab being dragged ended: the drag is over, its copy goes.
@@ -3993,6 +3993,7 @@ impl App {
                 hidden: !self.window_shown,
                 pinned: t.pinned,
                 asleep: t.asleep,
+                asks: t.asks.clone(),
             })
             .collect()
     }
@@ -4546,15 +4547,18 @@ impl App {
         });
     }
 
-    fn palette_items(tabs: Vec<super::overview::Item>) -> Vec<crate::palette::TabItem> {
+    fn palette_items(mut tabs: Vec<super::overview::Item>) -> Vec<crate::palette::TabItem> {
+        // The palette puts those that wait first and keeps their order: agents that ask lead.
+        tabs.sort_by_key(|t| t.status != Status::Asking);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         tabs.into_iter()
             .map(|t| crate::palette::TabItem {
                 session: t.session,
                 status: t.word().to_string(),
+                asks: if t.asleep { String::new() } else { t.asks.clone() },
                 title: t.title,
                 folder: super::overview::folder(&t.cwd),
-                waiting: t.status == Status::Waiting,
+                waiting: t.status.waits(),
                 // One asleep does not run: no age.
                 age: (t.started_unix > 0 && !t.asleep).then(|| now.saturating_sub(t.started_unix)),
                 pinned: t.pinned,

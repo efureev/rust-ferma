@@ -4,7 +4,7 @@
 
 use objc2_core_foundation::{CFRetained, CGFloat};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
+    CGBitmapContextCreate, CGBitmapContextCreateImage, CGBlendMode, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
     CGImageByteOrderInfo,
 };
 use objc2_core_text::{CTFont, CTFontUIFontType, CTLine, CTLineTruncationType};
@@ -31,6 +31,10 @@ pub const PIN_PARTS: f64 = TAB_PAD_LEFT + MARK + TAB_GAP + TAB_GAP + TAB_CLOSE +
 const MARK: f64 = 11.0;
 /// The mark of a tab without a program (FR-SES-12): a circle of dashes, drawn as a path.
 pub const ASLEEP: &str = "◌";
+
+/// The mark of a tab whose agent asks (FR-AG-1): a full disc with the question cut out of it,
+/// heavier than any other mark.
+pub const ASKS: &str = "?";
 
 /// A tab's name being typed (FR-TAB-6): a field in the tab.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,11 +156,13 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
     let c = &*ctx;
     let small = font(SMALL_SIZE, false)?;
     let mark = line(if s.mark == ASLEEP { "○" } else { s.mark }, &small)?;
-    let mark_w = if s.pinned { MARK } else { width_of(&mark).ceil() };
+    let mark_w = if s.pinned || s.mark == ASKS { MARK } else { width_of(&mark).ceil() };
     let mut x = TAB_PAD_LEFT;
     if s.mark == ASLEEP {
         // A font's ◌ is a letter's base: too large and too faint here.
         asleep(c, x + width_of(&mark) / 2.0, (h / 2.0).round(), s.mark_color);
+    } else if s.mark == ASKS {
+        asks(c, x + MARK / 2.0, (h / 2.0).round(), s.mark_color)?;
     } else if !s.mark.trim().is_empty() {
         draw_at(c, &mark, x, centred(h, metrics(&mark)), s.mark_color);
     }
@@ -200,6 +206,21 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
         draw_at(c, &title, left, centred(h, metrics(&title)), s.title_color);
     }
     CGBitmapContextCreateImage(Some(c))
+}
+
+/// The disc of a tab whose agent asks, its middle at (`x`, `y`): what is cut out of it shows the
+/// tab's ground, so it reads in every theme.
+fn asks(c: &CGContext, x: f64, y: f64, color: Rgba) -> Option<()> {
+    const R: f64 = 6.0;
+    let q = line("?", &*font(9.5, true)?)?;
+    fill(c, &rounded(rect(x - R, y - R, 2.0 * R, 2.0 * R), R), rgb(color, 1.0));
+    CGContext::save_g_state(Some(c));
+    CGContext::set_blend_mode(Some(c), CGBlendMode::Clear);
+    let (a, d) = metrics(&q);
+    // By the height of its capitals, not of the line: its middle is the disc's.
+    draw_at(c, &q, x - width_of(&q) / 2.0, y - (a - d) / 2.0 + 0.6, color);
+    CGContext::restore_g_state(Some(c));
+    Some(())
 }
 
 /// The circle of dashes of a tab asleep, its middle at (`x`, `y`).

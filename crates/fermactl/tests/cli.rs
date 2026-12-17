@@ -341,7 +341,7 @@ fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
     // no fermactl in PATH: "command not found" at every prompt there.
     let ctl = Ctl::new();
     let file = ctl.dir.join("settings.json");
-    // Three hooks as 0.1.21 installed them; the fourth is added.
+    // Three hooks as 0.1.21 installed them; the others are added.
     std::fs::write(
         &file,
         r#"{"hooks": {
@@ -359,7 +359,7 @@ fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
         .filter_map(|l| l.trim().strip_prefix("\"command\": \"")?.strip_suffix('"'))
         .map(|c| c.replace("\\\"", "\""))
         .collect();
-    assert_eq!(commands.len(), 4, "{text}");
+    assert_eq!(commands.len(), 5, "{text}");
     for c in &commands {
         let out = run_hook(c, &[]);
         assert!(out.status.success(), "{c}: {:?}", out.status);
@@ -371,7 +371,9 @@ fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
     let tab_path = format!("{}:/usr/bin:/bin", bin.display());
     let env =
         [("PATH", tab_path.as_ref()), ("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", id.trim().as_ref())];
-    for (of, shown) in [("working", "working"), ("waiting", "waiting"), ("turn-done", "turn"), ("idle", "idle")] {
+    for (of, shown) in
+        [("working", "working"), ("waiting", "waiting"), ("turn-done", "turn"), ("asking", "asking"), ("idle", "idle")]
+    {
         let c = commands.iter().find(|c| c.contains(of)).unwrap();
         let out = run_hook(c, &env);
         assert!(out.status.success() && out.stderr.is_empty(), "{c}: {}", String::from_utf8_lossy(&out.stderr));

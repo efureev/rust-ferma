@@ -335,6 +335,8 @@ pub struct TabItem {
     /// The folder as the window shows it (with ~), and the status in a word.
     pub folder: String,
     pub status: String,
+    /// FR-AG-1: what its agent asks; told before the folder, which may take all the room.
+    pub asks: String,
     pub waiting: bool,
     /// FR-TAB-12: seconds the session has run, and what its process tree uses (the overview
     /// shows them).
@@ -590,8 +592,9 @@ pub fn tab_commands(tabs: &[TabItem], sessions: bool) -> Vec<Command> {
     tabs.sort_by_key(|t| !t.waiting);
     tabs.into_iter()
         .map(|t| {
-            let mut detail: Vec<String> = vec![t.folder.clone()];
-            if !t.status.is_empty() {
+            let asks = (!t.asks.is_empty()).then(|| t.asks.clone());
+            let mut detail: Vec<String> = asks.into_iter().chain([t.folder.clone()]).collect();
+            if t.asks.is_empty() && !t.status.is_empty() {
                 detail.push(t.status.clone());
             }
             if t.pinned {
@@ -974,6 +977,7 @@ mod tests {
                     title: "tests".into(),
                     folder: "~/ferma".into(),
                     status: "done".into(),
+                    asks: String::new(),
                     waiting: false,
                     ..Default::default()
                 },
@@ -982,6 +986,7 @@ mod tests {
                     title: "api agent".into(),
                     folder: "~/api".into(),
                     status: "waits".into(),
+                    asks: String::new(),
                     waiting: true,
                     ..Default::default()
                 },
@@ -1359,6 +1364,7 @@ mod tests {
             title: "İİİ İstanbul".into(),
             folder: "~".into(),
             status: String::new(),
+            asks: String::new(),
             waiting: false,
             ..Default::default()
         }];
@@ -1385,6 +1391,28 @@ mod tests {
     }
 
     #[test]
+    fn what_an_agent_asks_comes_before_the_folder() {
+        // FR-AG-1: a long path left no room for the command that waits for a yes.
+        let t = TabItem {
+            session: 1,
+            title: "api".into(),
+            folder: "~/projects/api".into(),
+            status: "needs your answer".into(),
+            asks: "Allow Bash: rm -rf node_modules".into(),
+            waiting: true,
+            age: None,
+            pinned: false,
+            usage: None,
+            background: false,
+            cwd: String::new(),
+        };
+        let detail = |t: &TabItem| tab_commands(std::slice::from_ref(t), false)[0].detail.clone();
+        assert_eq!(detail(&t), "Allow Bash: rm -rf node_modules · ~/projects/api");
+        // Asked by an agent whose hook does not tell what.
+        assert_eq!(detail(&TabItem { asks: String::new(), ..t }), "~/projects/api · needs your answer");
+    }
+
+    #[test]
     fn cmd_p_lists_the_tabs_only_those_waiting_first() {
         let cs = commands(&ctx(&[]));
         assert_eq!(names(&cs, &rows(&cs, "", Mode::Tabs, &[])), ["api agent", "tests"]);
@@ -1405,6 +1433,7 @@ mod tests {
             title: "other window".into(),
             folder: "~".into(),
             status: String::new(),
+            asks: String::new(),
             waiting: false,
             ..Default::default()
         });
@@ -1490,6 +1519,7 @@ mod tests {
                 title: format!("agent {i} работает"),
                 folder: format!("~/work/project-{i}"),
                 status: "working".into(),
+                asks: String::new(),
                 waiting: i % 7 == 0,
                 ..Default::default()
             })

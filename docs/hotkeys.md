@@ -19,7 +19,7 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+Shift+[ (Cmd+{) | Previous tab | `previous_tab` |
 | Cmd+1 … Cmd+8 | The tab with this number | `tab_1` … `tab_8` |
 | Cmd+9 | The last tab | `tab_9` |
-| Cmd+J | The next session waiting for input | `next_waiting` |
+| Cmd+J | The next session that needs an answer, then one waiting for input | `next_waiting` |
 | Cmd+/ | The command palette ([below](#command-palette)); again closes it | `command_palette` |
 | Cmd+P | Go to a tab of any window: the palette at the search of tabs | `quick_open` |
 | — | Window → Move Tab to New Window | `move_tab_to_new_window` |

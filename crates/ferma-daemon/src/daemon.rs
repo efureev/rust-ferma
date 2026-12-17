@@ -985,6 +985,8 @@ impl Daemon {
             }
             Msg::SetStatus { session, status, message } => {
                 let changed = match self.session(session) {
+                    // FR-AG-1: a reminder that it asks does not know what: what is told stays.
+                    Some(s) if status == Status::Asking && message.is_empty() && s.status == status => Some(false),
                     Some(s) => {
                         let msg = printable(message, 512);
                         s.idle_armed = false;
@@ -1149,8 +1151,15 @@ impl Daemon {
                         // The user answered: the terminal signal no longer holds.
                         s.source = Source::Heuristic;
                     }
+                    let answered = !paste && s.status == Status::Asking && crate::session::answers(bytes);
+                    if answered {
+                        s.answered(Instant::now());
+                    }
                     s.writeq.extend(bytes);
                     self.pty_write(sl);
+                    if answered {
+                        self.status_changed(session);
+                    }
                 }
             }
             Msg::Resize { session, cols, rows } => self.resize_session(session, cols, rows),

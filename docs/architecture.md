@@ -170,7 +170,9 @@ State machine per session:
 | Event | New status | Source |
 |---|---|---|
 | `fermactl status working` / UserPromptSubmit | working | explicit |
-| `fermactl status waiting` / Notification | waiting for input | explicit |
+| `fermactl status asking` / PermissionRequest | needs an answer | explicit |
+| Enter, a digit, Shift+Tab, Esc, Ctrl+C in a tab that needs an answer | working | heuristic |
+| `fermactl status waiting` / Notification | waiting for input (`permission_prompt`: needs an answer) | explicit |
 | `fermactl status turn-done --hook` / Stop | turn done (and the agent's last answer, FR-HIS-8) | explicit |
 | `fermactl status idle` / SessionEnd | idle | explicit |
 | OSC 9, OSC 777, BEL | waiting for input | terminal |

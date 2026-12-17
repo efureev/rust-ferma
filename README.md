@@ -103,7 +103,7 @@ Sessions that work or wait for input are listed in the Dock menu (a right click 
 with `menu_bar_icon = true`); a window kept in the background is told at the right end of the tab bar of the window
 in front. Session statuses come from the agent's hooks. Install Agent Hooks… in the palette (Cmd+/), or `fermactl hooks
 install`, adds them to `~/.claude/settings.json` after showing the change (your own hooks stay; `fermactl hooks
-uninstall` takes them out); `fermactl hooks print` prints the snippet (UserPromptSubmit, Notification, Stop,
+uninstall` takes them out); `fermactl hooks print` prints the snippet (UserPromptSubmit, PermissionRequest, Notification, Stop,
 SessionEnd). Its commands call `fermactl` by name (Installation, step 3), and only in Ferma's tabs: in other terminals
 the hooks do nothing and exit with code 0.
 

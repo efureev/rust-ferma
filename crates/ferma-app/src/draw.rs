@@ -92,6 +92,8 @@ pub struct Tab {
     pub last: Option<(String, i32, u32)>,
     /// FR-TAB-17: how far its program says it is: the strip at the bottom of the tab.
     pub progress: ferma_proto::Progress,
+    /// FR-AG-1: what its agent asks while it stands still for the answer; empty otherwise.
+    pub asks: String,
 }
 
 /// Where a tab is in the bar, for mouse hits.

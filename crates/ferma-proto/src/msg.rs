@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 28;
+pub const VERSION: u16 = 29;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -53,6 +53,9 @@ pub enum Status {
     TurnDone = 3,
     Idle = 4,
     Exited = 5,
+    /// The agent stands still until the user answers in the tab: a permission, a question with
+    /// its choices, a plan; the message says which.
+    Asking = 6,
 }
 
 impl Status {
@@ -64,6 +67,7 @@ impl Status {
             3 => Status::TurnDone,
             4 => Status::Idle,
             5 => Status::Exited,
+            6 => Status::Asking,
             _ => return Err(ProtoError::BadValue),
         })
     }
@@ -76,6 +80,7 @@ impl Status {
             Status::TurnDone => "turn-done",
             Status::Idle => "idle",
             Status::Exited => "exited",
+            Status::Asking => "asking",
         }
     }
 
@@ -86,8 +91,14 @@ impl Status {
             "waiting" => Status::Waiting,
             "turn-done" | "done" => Status::TurnDone,
             "idle" => Status::Idle,
+            "asking" => Status::Asking,
             _ => return None,
         })
+    }
+
+    /// Nothing goes on without the user: an answer, or the next prompt.
+    pub fn waits(self) -> bool {
+        matches!(self, Status::Waiting | Status::Asking)
     }
 }
 

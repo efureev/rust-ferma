@@ -7,7 +7,7 @@ These words are used the same way in the documentation, code and commits.
 **Absolute row number.** The sequence number of a row of session output from its start (`u64`). Does not change
 when the row moves between history tiers. Scrolling, selection and search address rows by it.
 
-**Agent status.** The state of a session from the user's point of view: working, waiting for input, turn finished,
+**Agent status.** The state of a session from the user's point of view: working, needs an answer (the agent stands still), waiting for input, turn finished,
 idle, exited, unknown.
 
 **Budget.** A byte limit for a structure that grows with output: a history tier of a session or of all sessions

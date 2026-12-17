@@ -417,14 +417,21 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 
 ### 5.6 Agent statuses and notifications
 
-- **FR-AG-1 (M).** Each session has a status: "working", "waiting for input", "turn finished", "idle",
+- **FR-AG-1 (M).** Each session has a status: "working", "needs an answer", "waiting for input", "turn finished", "idle",
   "finished (code N)", "unknown". The status is shown as an icon on the tab.
+  - **"Needs an answer" (`asking`, S).** The agent stands still until you answer: it asks for a permission, has a question
+    with choices or a plan. Which it is, in one line of up to 200 characters ("Allow Bash: rm -rf node_modules"): in the
+    notification, in the palette and the overview before the folder, in the menus of the Dock and the menu bar, in
+    `fermactl list --json` (`message`). Such tabs come first wherever the waiting ones are listed.
 - **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9,
   OSC 777, BEL → "waiting for input"); output heuristic (output in progress → "working", silence longer than a configurable
   threshold → "idle"). The heuristic does not override an explicit status until the next explicit status or until the
-  process exits.
-- **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: Notification →
-  "waiting for input", UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle". The number of the
+  process exits. "Needs an answer" is the exception: no hook tells of the answer before the command it allowed has ended, so
+  the keys that answer in this tab take it off (Enter, a digit, Shift+Tab, Esc, Ctrl+C), and the output speaks until the
+  next hook.
+- **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
+  "needs an answer" (the hook only tells: the user answers as before), Notification →
+  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle". The number of the
   conversation comes with them (FR-AG-11).
   `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
   - **Install** (`fermactl hooks install [--file FILE] [--yes] [--dry-run]`, `~/.claude/settings.json` by default): prints
@@ -449,11 +456,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-4 (M).** Without `FERMA_SOCKET` in the environment, `fermactl status` silently exits with code 0, and the
   installed hooks do not call it: in other terminals, where there is no `fermactl`, they print nothing and exit with
   code 0.
-- **FR-AG-5 (M).** A macOS notification when a session moves to "waiting for input", "turn finished" or "finished"
+- **FR-AG-5 (M).** A macOS notification when a session moves to "needs an answer", "waiting for input", "turn finished" or "finished"
   while not visible to the user (the window is not in focus or the tab is not active). Clicking the notification opens
-  the tab. From one session — no more often than once every 30 seconds (configurable).
-- **FR-AG-6 (M).** The Dock icon badge — the number of sessions with status "waiting for input".
-- **FR-AG-7 (M).** Cmd+J jumps to the next session with status "waiting for input", cyclically.
+  the tab. From one session — no more often than once every 30 seconds (configurable); "needs an answer" always.
+- **FR-AG-6 (M).** The Dock icon badge — the number of sessions with the statuses "needs an answer" and "waiting for input".
+- **FR-AG-7 (M).** Cmd+J jumps to the next session with status "needs an answer", with none of those "waiting for input", cyclically.
 - **FR-AG-8 (S).** A new session in a separate git worktree with one command.
 - **FR-AG-9 (S).** The Dock menu lists the sessions waiting for input and working, of every window, shown or hidden; a
   click shows the session. With `menu_bar_icon = true` the same list is in the menu bar, under an item with their

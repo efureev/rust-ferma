@@ -257,7 +257,7 @@ impl Watch {
 }
 
 /// A tab's mark and its colour from the theme's colours of kinds (`draw::Kind as usize`),
-/// the most urgent first: waiting for the user, a program that failed, news, a bell, at
+/// the most urgent first: an agent that asks, one that waits for the user, a program that failed, news, a bell, at
 /// work (a command running, or output coming), at rest.
 pub fn tab_mark(
     t: &crate::draw::Tab,
@@ -273,6 +273,8 @@ pub fn tab_mark(
         return (ferma_render::tabbar::ASLEEP, k(Kind::Info));
     }
     match t.status {
+        // It stands still until it is answered; one that waits has finished or rang.
+        Status::Asking => (ferma_render::tabbar::ASKS, k(Kind::Warning)),
         Status::Waiting => ("◆", k(Kind::Warning)),
         Status::Exited if t.exit_code != 0 => ("▲", k(Kind::Error)),
         _ if news == Some(News::Failed) => ("▲", k(Kind::Error)),
@@ -330,6 +332,8 @@ mod tests {
         let kinds = [ferma_render::Rgba::rgb(1, 1, 1); 7];
         let waiting = crate::draw::Tab { status: Status::Waiting, ..tab(1, None) };
         assert_eq!(tab_mark(&waiting, Some(News::Failed), true, &kinds).0, "◆");
+        let asking = crate::draw::Tab { status: Status::Asking, ..tab(1, None) };
+        assert_eq!(tab_mark(&asking, Some(News::Failed), true, &kinds).0, ferma_render::tabbar::ASKS);
         let working = crate::draw::Tab { status: Status::Working, ..tab(1, None) };
         assert_eq!(tab_mark(&working, Some(News::Failed), true, &kinds).0, "▲");
         assert_eq!(tab_mark(&working, None, true, &kinds).0, "●");

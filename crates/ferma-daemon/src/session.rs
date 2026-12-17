@@ -151,6 +151,19 @@ pub struct Session {
     pub progress: Progress,
 }
 
+/// Whether keys answer a question of an agent (Claude Code's dialogs): Enter, the number of a
+/// choice, Shift+Tab ("yes, to all"), Esc or Ctrl+C, as either key protocol writes them. An
+/// arrow, the mouse, a report of focus and letters (typed into "no, and say why") do not.
+pub fn answers(keys: &[u8]) -> bool {
+    if let Some(key) = keys.strip_prefix(b"\x1b[").and_then(|k| k.strip_suffix(b"u")) {
+        // kitty: code;modifiers, 1 or none for no modifier.
+        let plain = key.strip_suffix(b";1").unwrap_or(key);
+        return matches!(plain, b"13" | b"27" | b"99;5" | b"9;2");
+    }
+    matches!(keys, b"\x1b" | b"\x1b[Z")
+        || (keys.first() != Some(&0x1b) && keys.iter().any(|b| matches!(b, b'\r' | b'\n' | 0x03 | b'0'..=b'9')))
+}
+
 /// The progress of a program (FR-TAB-17) and what the windows know of it. Not handed over
 /// (FR-SES-10): the program's next message says it again.
 #[derive(Default)]
@@ -557,6 +570,17 @@ impl Session {
         self.status_message.clear();
         self.status_message.push_str(message);
         changed
+    }
+
+    /// FR-AG-2: keys that answer an agent came to a tab whose agent asks. No hook says so before
+    /// the command it allowed has ended: from here on the output tells, until the next hook.
+    pub fn answered(&mut self, now: Instant) {
+        self.status = Status::Working;
+        self.source = Source::Heuristic;
+        self.status_message.clear();
+        // The silence is counted from the answer: the question may have stood for an hour.
+        self.last_output = now;
+        self.idle_armed = true;
     }
 
     /// Rows above the screen in all tiers.

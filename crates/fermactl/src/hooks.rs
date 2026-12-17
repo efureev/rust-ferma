@@ -23,9 +23,11 @@ const GUARD: &str = r#"[ -z "$FERMA_SOCKET" ] || "#;
 
 /// The hooks of the fragment `fermactl hooks print` gives, without the guard: event and
 /// command.
-pub const OURS: [(&str, &str); 4] = [
+pub const OURS: [(&str, &str); 5] = [
     // --hook: what the agent tells goes along, the number of the conversation too (FR-AG-11).
     ("UserPromptSubmit", "fermactl status working --hook"),
+    // FR-AG-1: at once and with what it asks; it says nothing back, so the agent asks the user.
+    ("PermissionRequest", "fermactl status asking --hook"),
     ("Notification", "fermactl status waiting --hook"),
     // The agent's last answer as well (FR-HIS-8, Copy Last Command Output).
     ("Stop", "fermactl status turn-done --hook"),
@@ -326,7 +328,7 @@ fn get<'a>(obj: &'a mut [(String, Value)], key: &str) -> Option<&'a mut Value> {
     obj.iter_mut().find(|(name, _)| decode(name) == key).map(|(_, v)| v)
 }
 
-fn field<'a>(obj: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
+pub fn field<'a>(obj: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
     obj.iter().find(|(name, _)| decode(name) == key).map(|(_, v)| v)
 }
 
@@ -627,7 +629,7 @@ mod tests {
     fn install_adds_what_is_missing_and_keeps_the_rest() {
         let mut v = parse(THEIRS).unwrap();
         let added = install(&mut v).unwrap();
-        assert_eq!(added.len(), 4, "{added:?}");
+        assert_eq!(added.len(), 5, "{added:?}");
         let text = to_text(&v);
         assert!(text.contains("say done") && text.contains("check.sh"), "their hooks stay");
         assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook""#));
@@ -645,7 +647,7 @@ mod tests {
         let mut v = parse(THEIRS).unwrap();
         install(&mut v).unwrap();
         let removed = uninstall(&mut v).unwrap();
-        assert_eq!(removed.len(), 4);
+        assert_eq!(removed.len(), 5);
         // The file is the user's again (as written anew), their Stop hook there.
         assert_eq!(to_text(&v), to_text(&parse(THEIRS).unwrap()));
         // A file with only ours: no hooks left at all.
@@ -737,6 +739,7 @@ mod tests {
             added,
             [
                 r#"UserPromptSubmit: [ -z "$FERMA_SOCKET" ] || fermactl status working --hook"#,
+                r#"PermissionRequest: [ -z "$FERMA_SOCKET" ] || fermactl status asking --hook"#,
                 r#"Stop: [ -z "$FERMA_SOCKET" ] || fermactl status turn-done --hook"#,
                 r#"SessionEnd: /opt/ferma/bin/fermactl status idle --hook"#,
             ],
@@ -789,9 +792,10 @@ mod tests {
         let mut v =
             parse(&format!(r#"{{"hooks": {{{}}}}}"#, four.iter().map(one).collect::<Vec<_>>().join(","))).unwrap();
         let added = install(&mut v).unwrap();
-        assert_eq!(added.len(), 2, "{added:?}");
+        // And the one that tells what the agent asks is new (FR-AG-1).
+        assert_eq!(added.len(), 3, "{added:?}");
         let text = to_text(&v);
-        assert_eq!(text.matches("fermactl").count(), 4, "{text}");
+        assert_eq!(text.matches("fermactl").count(), 5, "{text}");
         for (event, command) in OURS {
             assert!(text.contains(&format!("{command}\"")), "{event}: {text}");
         }

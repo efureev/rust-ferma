@@ -9,6 +9,15 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **See which agent stands still and what it wants** (FR-AG-1): when Claude Code asks for a permission, has a question or shows
+  a plan, its tab gets an orange disc with a question mark, and the notification names the command: "Allow Bash: rm -rf
+  node_modules". Until now that came 6 seconds later and without the command. Cmd+J goes to such tabs first, and the palette
+  and the overview have them on top with what they ask. Once you answer, the status goes at once, not at the end of the turn.
+  To see the command choose Install Agent Hooks… once more: it adds one hook, which only tells; you decide as before.
+- `fermactl list --json` has what a status is about (`message`), and `fermactl status` knows `asking`.
+
 ### Changed
 
 - The strip of progress on a tab (FR-TAB-17) moves evenly, not in jerks: between the messages of the program the system leads
