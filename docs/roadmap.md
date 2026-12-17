@@ -123,7 +123,7 @@ Ferma should look as tidy as it works: no tricks that cost frames.
 |---|---|
 | Text drawn as well as Terminal: checked against snapshots of Terminal and iTerm2 for Monaco, Menlo, SF Mono, JetBrains Mono on Retina and on a 1× display; if the pictures show it closer, blending in linear light with a correction by text brightness instead of the fixed 1/1.4 curve | A picture test: edges have no more mid-tones than Terminal's |
 | Padding, line height, cursor shape (block, bar, underline) in the settings | Values in `config.toml` and the settings window; zero frames when idle |
-| A tab bar in the macOS 26 style: status icons, command progress from OSC 9;4, blur only where the system has it on | The bar is a Core Animation layer and does not redraw the text |
+| A tab bar in the macOS 26 style: ~~status icons, command progress from OSC 9;4~~ — done (ADR-0020, FR-TAB-17); blur is left, only where the system has it on | The bar is a Core Animation layer and does not redraw the text |
 | Smooth pixel scrolling with a trackpad: the frame moves by pixels in the vertex shader, with a spare row above and below; momentum and the bounce at the ends come from the phases of the system's events, no physics of our own | Frames only while the finger moves or momentum runs; 120 Hz on ProMotion; a frame within 2 ms of CPU (NFR-PERF-7); a mouse wheel still steps by lines |
 | A quick terminal: a window from the top of the screen on a global shortcut | Shows in under 100 ms; zero frames while hidden |
 
