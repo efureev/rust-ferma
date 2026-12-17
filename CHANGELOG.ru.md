@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.28] — 2026-12-17
+
 ### Добавлено
 
 - Прогресс программы — полоской на её вкладке (FR-TAB-17), в том числе на вкладке сзади: сколько сделано, красным — ошибка,
@@ -468,7 +470,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.28
 [0.1.27]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.27
 [0.1.26]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.26
 [0.1.25]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.25

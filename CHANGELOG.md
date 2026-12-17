@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.28] — 2026-12-17
+
 ### Added
 
 - The progress of a program as a strip on its tab (FR-TAB-17), a tab in the back too: how much is done, red for an error, yellow
@@ -463,7 +465,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.27...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.28...HEAD
+[0.1.28]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.28
 [0.1.27]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.27
 [0.1.26]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.26
 [0.1.25]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.25
