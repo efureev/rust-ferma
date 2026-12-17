@@ -5504,6 +5504,36 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
     say(&mut c, Status::Asking, "Allow Bash: ls \u{202E}fr mr\u{200B} \u{2066}x\n👩\u{200D}💻");
     assert_eq!(seen(&mut c).1, "Allow Bash: ls \u{FFFD}fr mr\u{FFFD} \u{FFFD}x👩\u{200D}💻");
     say(&mut c, Status::Asking, ask);
+    // A question in parts: one answer a part and one more for its Submit; Esc or Ctrl+C at once.
+    for (parts, answers) in [("A? (and 1 more)", 3), ("A? (and 2 more)", 4)] {
+        say(&mut c, Status::Asking, parts);
+        for i in 0..answers - 1 {
+            c.send(&Msg::Input { session: id, bytes: if i % 2 == 0 { b"\r" } else { b"1" } }).unwrap();
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!(seen(&mut c).0, Status::Asking, "{parts}: {i}");
+        }
+        c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+        wait_for("the last answer", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
+    }
+    say(&mut c, Status::Asking, "A? (and 3 more)");
+    c.send(&Msg::Input { session: id, bytes: b"\x1b" }).unwrap();
+    wait_for("Esc", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
+    say(&mut c, Status::Asking, "A? (and 3 more)");
+    say(&mut c, Status::Asking, "");
+    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(seen(&mut c), (Status::Asking, "A? (and 3 more)".into()), "a reminder does not count anew");
+    // What else would turn the text round, hide in it or break its line.
+    say(
+        &mut c,
+        Status::Asking,
+        "a\u{061C}b\u{00AD}c\u{2028}d\u{2029}e\u{3164}f\u{E0041}g\u{180E}h\u{115F}i\u{FFA0}j❤\u{FE0F}",
+    );
+    assert_eq!(
+        seen(&mut c).1,
+        "a\u{FFFD}b\u{FFFD}c\u{FFFD}d\u{FFFD}e\u{FFFD}f\u{FFFD}g\u{FFFD}h\u{FFFD}i\u{FFFD}j❤\u{FE0F}"
+    );
+    say(&mut c, Status::Asking, ask);
     // The reminder a few seconds later does not know what it is about.
     say(&mut c, Status::Asking, "");
     assert_eq!(seen(&mut c), (Status::Asking, ask.to_string()));
@@ -5521,4 +5551,54 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(seen(&mut c).0, Status::TurnDone);
+}
+
+#[test]
+fn a_view_far_back_hears_nothing_of_output_it_does_not_show() {
+    // NFR-IDLE-3. Review: a view deeper than the hot rows, or one that shows no row of the live
+    // screen, still got a whole frame for a title, a progress or a spinner down on the screen.
+    let d = Daemon::start_with(&[], "history.hot_rows = 100\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "stty -echo; seq 1 3000; printf ready; while IFS= read -r l; do printf \"$l\"; done";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "ready");
+    v.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    let frames = |v: &mut Conn, c: &mut Conn, m: &mut Mirror, what: &[u8]| {
+        v.send(&Msg::FrameReady).unwrap();
+        c.send(&Msg::Input { session: id, bytes: what }).unwrap();
+        let mut n = 0;
+        loop {
+            match v.recv() {
+                Ok(Msg::Screen(u)) => {
+                    m.apply(&u).unwrap();
+                    n += 1;
+                    v.send(&Msg::FrameReady).unwrap();
+                }
+                Ok(_) => {}
+                Err(_) => return n,
+            }
+        }
+    };
+    let spin = |n: u32| format!("\\033[s\\033[10;1Hspin {n}\\033[u\n");
+    for (offset, deep) in [(2000u64, true), (30, false)] {
+        v.send(&Msg::Viewport { session: id, offset }).unwrap();
+        frames(&mut v, &mut c, &mut m, b"");
+        assert!(m.offset as u64 == offset, "{offset}: the view is there ({})", m.offset);
+        let top = m.row_text(0);
+        for (i, quiet) in ["\\033]2;a title\\007\n", "\\033]9;4;1;40\\007\n"].iter().enumerate() {
+            assert_eq!(frames(&mut v, &mut c, &mut m, quiet.as_bytes()), 0, "{offset} {i}");
+        }
+        for n in 0..3 {
+            assert_eq!(frames(&mut v, &mut c, &mut m, spin(n).as_bytes()), 0, "{offset}: the spinner below, {n}");
+        }
+        assert_eq!(m.row_text(0), top, "{offset}: the view stays");
+        let _ = deep;
+    }
+    // Back at the bottom the spinner is there, as it is now.
+    v.send(&Msg::Viewport { session: id, offset: 0 }).unwrap();
+    frames(&mut v, &mut c, &mut m, b"");
+    assert_eq!(m.row_text(9).trim_end(), "spin 2");
 }

@@ -621,6 +621,10 @@ impl Bar {
                 slot.cover.setBackgroundColor(Some(&color(ground)));
             });
             if other {
+                // Nor its strip: from another tab's width it would glide to this one's.
+                if let Some(s) = slot.strip.as_mut() {
+                    s.shown = None;
+                }
                 // Not another tab's title while this one's is drawn, and its own asked for even
                 // when it would look the same (two tabs of one folder).
                 still(|| set_image(&slot.label, None, s.scale));
@@ -748,13 +752,14 @@ impl Bar {
             // From where it is on the screen now, also in the middle of a step.
             // SAFETY: only the width of the copy Core Animation gives is read, at once.
             let from = unsafe { s.done.presentationLayer() }.map_or(0.0, |l| l.bounds().size.width);
+            // One transaction: no frame of the end width shows before its glide.
             still(|| {
                 s.done.removeAllAnimations();
                 s.done.setFrame(rect(0.0, 0.0, done, STRIP));
+                if let Some(secs) = secs {
+                    widen(&s.done, from, secs);
+                }
             });
-            if let Some(secs) = secs {
-                widen(&s.done, from, secs);
-            }
         }
     }
 

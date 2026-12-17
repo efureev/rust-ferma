@@ -465,8 +465,15 @@ pub fn notification(
     if question {
         // FR-AG-1, the owner: the tool alone. What it would run, or ask, stays in Ferma: a
         // secret in it would be kept by the Notification Center.
+        // As fermactl writes it: "Allow" and the tool, one or two words (an MCP server and its
+        // tool), then ": " or nothing; a question that begins with the word is no tool.
         let tool = detail.as_deref().and_then(|d| d.strip_prefix("Allow ")).map(|d| d.split(": ").next().unwrap_or(d));
-        return Some(tool.map_or_else(|| "needs your answer".to_string(), |t| format!("Allow {t}")));
+        let named = |t: &&str| {
+            let words = t.split(' ').count();
+            words <= 2
+                && t.split(' ').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)))
+        };
+        return Some(tool.filter(named).map_or_else(|| "needs your answer".to_string(), |t| format!("Allow {t}")));
     }
     match (detail, tab.status) {
         (Some(d), _) => Some(d),
@@ -809,6 +816,10 @@ mod tests {
         );
         assert_eq!(told("Allow github create_issue").as_deref(), Some("Allow github create_issue"));
         assert_eq!(told("Tea or coffee? My password is x").as_deref(), Some("needs your answer"));
+        // Review: a question may begin with the same word.
+        assert_eq!(told("Allow me to use the key sk-live-123 to deploy?").as_deref(), Some("needs your answer"));
+        assert_eq!(told("Allow me: sk-live-123").as_deref(), Some("Allow me"));
+        assert_eq!(told("Allow Bash").as_deref(), Some("Allow Bash"));
         assert_eq!(told("The plan is ready for your answer").as_deref(), Some("needs your answer"));
         assert_eq!(notification(&on, &asking, true, None, asks, true), None, "seen");
         // Only the question: a program that rings or sends notices meanwhile keeps the limit.

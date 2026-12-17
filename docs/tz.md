@@ -469,7 +469,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-6 (M).** The Dock icon badge — the number of sessions with the statuses "needs an answer" and "waiting for input".
 - **FR-AG-7 (M).** Cmd+J jumps to the next session with status "needs an answer", with none of those "waiting for input", cyclically.
 - **FR-AG-8 (S).** A new session in a separate git worktree with one command.
-- **FR-AG-9 (S).** The Dock menu lists the sessions waiting for input and working, of every window, shown or hidden; a
+- **FR-AG-9 (S).** The Dock menu lists the sessions that need an answer, wait for input and work, of every window, shown or hidden; a
   click shows the session. With `menu_bar_icon = true` the same list is in the menu bar, under an item with their
   number and a dot when one waits; the item is there only while something works or waits.
 - **FR-AG-10 (S).** A tab without notifications: Mute Tab in the palette (FR-WIN-7) — Unmute Tab brings them back. Such

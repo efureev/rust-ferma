@@ -989,6 +989,9 @@ impl Daemon {
                     Some(s) if status == Status::Asking && message.is_empty() && s.status == status => Some(false),
                     Some(s) => {
                         let msg = plain(message, 512);
+                        if status == Status::Asking {
+                            s.asked(&msg);
+                        }
                         s.idle_armed = false;
                         Some(s.set_status(status, Source::Explicit, &msg))
                     }
@@ -1151,7 +1154,8 @@ impl Daemon {
                         // The user answered: the terminal signal no longer holds.
                         s.source = Source::Heuristic;
                     }
-                    let answered = !paste && s.status == Status::Asking && crate::session::answers(bytes);
+                    let answered =
+                        !paste && s.status == Status::Asking && crate::session::answers(bytes) && s.answer(bytes);
                     if answered {
                         s.answered(Instant::now());
                     }
@@ -2783,9 +2787,9 @@ impl Daemon {
                     c.dirty[y] = true;
                 }
                 c.changed = true;
-                if c.offset > 0 && (marked || !dirty.is_empty()) {
-                    // Scrolled back: output shifts history under the view, and a command that
-                    // ended changes its mark there.
+                if c.offset > 0 && (marked || dirty.iter().any(|&y| y + c.offset < rows)) {
+                    // Scrolled back: the rows of the live screen it shows move under it, and a
+                    // command that ended changes its mark there.
                     c.need_full = true;
                 }
             }
@@ -2989,20 +2993,25 @@ impl Daemon {
             // Deeper than the hot rows: the view is replayed from warm and cold blocks
             // into a scratch screen with its own tables.
             let deep = c.offset > hot;
+            // Scrolled back by a screen or more, the view shows neither the cursor nor a row of
+            // the live screen: a spinner down there is nothing to it.
+            let gone = c.offset >= rows;
+            let told = (if gone { CursorView::default() } else { s.term.cursor() }, view);
+            let shown = c.dirty.iter().enumerate().any(|(y, &d)| d && y + c.offset < rows);
+            if !c.need_full && deep == c.deep && c.told == Some(told) && !shown {
+                // Output that shows nothing: a title, a progress, a colour for what comes next.
+                c.dirty.iter_mut().for_each(|d| *d = false);
+                c.changed = false;
+                continue;
+            }
             if deep || c.deep {
                 c.need_full = true;
                 c.mark.reset();
             }
             c.deep = deep;
-            let told = (s.term.cursor(), view);
             if !c.need_full && c.told != Some(told) && (c.offset > 0 || c.told.is_some_and(|t| t.1.offset > 0)) {
                 // Scrolled back, the rows follow the view: the history was cleared or moved on.
                 c.need_full = true;
-            }
-            if !c.need_full && c.told == Some(told) && !c.dirty.contains(&true) {
-                // Output that shows nothing: a title, a progress, a colour for what comes next.
-                c.changed = false;
-                continue;
             }
             let before = c.out.len();
             let dirty = &c.dirty;
@@ -3111,7 +3120,24 @@ pub(crate) fn printable(s: &str, max: usize) -> String {
 /// Text the user decides by (what an agent asks): as [`printable`], and what would turn it round
 /// or hide in it shows as "�". The joiner of emoji stays.
 fn plain(s: &str, max: usize) -> String {
-    let hidden = |c: char| matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}');
+    let hidden = |c: char| {
+        matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{180E}'
+                | '\u{200B}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{3164}'
+                | '\u{FEFF}'
+                | '\u{FFA0}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+    };
     printable(s, max).chars().map(|c| if hidden(c) { char::REPLACEMENT_CHARACTER } else { c }).collect()
 }
 

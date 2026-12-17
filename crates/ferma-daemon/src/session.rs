@@ -149,6 +149,9 @@ pub struct Session {
     pub look_again: Option<Instant>,
     /// FR-TAB-17: how far its program says it is.
     pub progress: Progress,
+    /// FR-AG-1: the answers the question of the agent still takes. Not handed over: after an
+    /// update the next answer is the last one.
+    pub answers_left: u8,
 }
 
 /// Whether keys answer a question of an agent (Claude Code's dialogs): Enter, the number of a
@@ -394,6 +397,7 @@ impl Session {
             entered: None,
             look_again: None,
             progress: Progress::default(),
+            answers_left: 1,
         }
     }
 
@@ -570,6 +574,24 @@ impl Session {
         self.status_message.clear();
         self.status_message.push_str(message);
         changed
+    }
+
+    /// FR-AG-1: what the agent asks now. A question in parts (fermactl says "(and N more)")
+    /// takes an answer a part and one more for its Submit.
+    pub fn asked(&mut self, message: &str) {
+        let more = message
+            .strip_suffix(" more)")
+            .and_then(|m| m.rsplit_once("(and "))
+            .and_then(|(_, n)| n.parse::<u8>().ok())
+            .unwrap_or(0);
+        self.answers_left = if more == 0 { 1 } else { more.saturating_add(2) };
+    }
+
+    /// Keys that answer came: true when they answer all of it. Esc and Ctrl+C give up on all.
+    pub fn answer(&mut self, keys: &[u8]) -> bool {
+        let gives_up = matches!(keys, b"\x1b" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x03" | b"\x1b[99;5u");
+        self.answers_left = if gives_up { 0 } else { self.answers_left.saturating_sub(1) };
+        self.answers_left == 0
     }
 
     /// FR-AG-2: keys that answer an agent came to a tab whose agent asks. No hook says so before
