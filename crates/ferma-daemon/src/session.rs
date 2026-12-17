@@ -579,17 +579,10 @@ impl Session {
         changed
     }
 
-    /// FR-AG-1: what the agent asks now. A question in parts (fermactl says "(and N more)")
-    /// takes an answer a part and one more for its Submit.
-    pub fn asked(&mut self, message: &str) {
-        let more = message
-            .strip_suffix(" more)")
-            .and_then(|m| m.rsplit_once("(and "))
-            .and_then(|(_, n)| n.parse::<u8>().ok())
-            .unwrap_or(0);
-        // Parts are those of a question; a command may end with the same words.
-        let more = if message.starts_with("Allow ") { 0 } else { more };
-        self.answers_left = if more == 0 { 1 } else { more.saturating_add(2) };
+    /// FR-AG-1: the agent asks a question of `parts` (fermactl counts them): one answer a part,
+    /// and one more for the Submit of a question in parts.
+    pub fn asked(&mut self, parts: u8) {
+        self.answers_left = if parts > 1 { parts.saturating_add(1) } else { 1 };
         self.typing = false;
     }
 
@@ -598,16 +591,18 @@ impl Session {
     pub fn answer(&mut self, keys: &[u8]) -> bool {
         let gives_up = matches!(keys, b"\x1b" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x03" | b"\x1b[99;5u");
         let enter = keys.contains(&b'\r') || keys.contains(&b'\n') || keys.starts_with(b"\x1b[13");
+        // Letters of any script, signs, a space; a digit only after them.
         let text = keys.first() != Some(&0x1b)
-            && keys.iter().any(|b| b.is_ascii_graphic() && !b.is_ascii_digit() || *b == b' ');
+            && keys.iter().any(|&b| b >= 0x80 || b == b' ' || (b.is_ascii_graphic() && !b.is_ascii_digit()));
         if !gives_up && !enter && (text || self.typing) {
             self.typing |= text;
             return false;
         }
-        self.typing = false;
         if !gives_up && !answers(keys) {
+            // Shift+Enter and the like: a new line of the text, no answer.
             return false;
         }
+        self.typing = false;
         self.answers_left = if gives_up { 0 } else { self.answers_left.saturating_sub(1) };
         self.answers_left == 0
     }

@@ -266,6 +266,8 @@ fn status(args: &[String]) -> io::Result<()> {
     let state = args.first().ok_or_else(|| io::Error::other(format!("expected a status\n\n{USAGE}")))?;
     let mut status = Status::parse(state).ok_or_else(|| io::Error::other(format!("unknown status {state}")))?;
     let mut message = String::new();
+    // FR-AG-1: the parts of a question, each an answer.
+    let mut parts = 1;
     let mut hook: Option<Hook> = None;
     let mut session = std::env::var("FERMA_SESSION").ok().and_then(|s| s.parse().ok());
     let above = ferma_pty::programs_above();
@@ -288,8 +290,8 @@ fn status(args: &[String]) -> io::Result<()> {
                 let mut input = String::new();
                 let _ = io::stdin().take(8 << 20).read_to_string(&mut input);
                 let read = Hook::read(&input);
-                if let Some(asks) = read.asks() {
-                    (status, message) = (Status::Asking, asks);
+                if let Some((asks, of)) = read.asks() {
+                    (status, message, parts) = (Status::Asking, asks, of);
                 } else if let Some(m) = &read.message {
                     message.clone_from(m);
                 }
@@ -314,7 +316,7 @@ fn status(args: &[String]) -> io::Result<()> {
     if !named && std::env::var("FERMA_RUN").is_ok_and(|r| r != run) {
         return Ok(());
     }
-    c.send(&Msg::SetStatus { session, status, message: &message })?;
+    c.send(&Msg::SetStatus { session, status, message: &message, parts })?;
     expect_done(&mut c)?;
     // A tmux that Ferma 0.1.24 started has no `FERMA_RUN` to tell the tab by: only an agent under
     // fermad is known to be of this tab.
@@ -353,8 +355,8 @@ struct Hook {
     reason: Option<String>,
     /// Notification: of what kind.
     kind: Option<String>,
-    /// PermissionRequest: what it wants to do, in a line.
-    wants: Option<String>,
+    /// PermissionRequest: what it wants to do, in a line, and the parts of a question.
+    wants: Option<(String, u8)>,
 }
 
 /// The most of a question that is told: a line of a notification.
@@ -387,14 +389,14 @@ impl Hook {
         h
     }
 
-    /// FR-AG-1: the agent stands still until the user answers: what it asks, "" when the hook
-    /// does not tell; None when this event is no question.
-    fn asks(&self) -> Option<String> {
+    /// FR-AG-1: the agent stands still until the user answers: what it asks ("" when the hook
+    /// does not tell) and the parts that take an answer each; None when this event is no question.
+    fn asks(&self) -> Option<(String, u8)> {
         match self.event.as_deref()? {
-            "PermissionRequest" => Some(self.wants.clone().unwrap_or_default()),
+            "PermissionRequest" => Some(self.wants.clone().unwrap_or((String::new(), 1))),
             // The reminder of the same question, 6 seconds later (all that hooks installed by
             // Ferma 0.1.28 and before have).
-            "Notification" if self.kind.as_deref() == Some("permission_prompt") => Some(String::new()),
+            "Notification" if self.kind.as_deref() == Some("permission_prompt") => Some((String::new(), 1)),
             _ => None,
         }
     }
@@ -417,37 +419,43 @@ fn text(obj: &[(String, hooks::Value)], key: &str) -> Option<String> {
     }
 }
 
-/// What a tool of the agent with this input wants, in a line (FR-AG-1).
-fn wants(tool: &str, input: Option<&hooks::Value>) -> String {
+/// What a tool of the agent with this input wants, in a line, and the parts of a question that
+/// take an answer each (FR-AG-1).
+fn wants(tool: &str, input: Option<&hooks::Value>) -> (String, u8) {
     let none = Vec::new();
     let input = if let Some(hooks::Value::Object(o)) = input { o } else { &none };
-    let said = match tool {
-        "ExitPlanMode" => "The plan is ready for your answer".to_string(),
+    let cut = |s: String, room: usize| -> String {
+        if s.chars().count() <= room { s } else { s.chars().take(room - 1).chain(['…']).collect() }
+    };
+    match tool {
+        "ExitPlanMode" => ("The plan is ready for your answer".to_string(), 1),
         "AskUserQuestion" => {
             let all: &[hooks::Value] =
                 if let Some(hooks::Value::Array(a)) = hooks::field(input, "questions") { a } else { &[] };
             let first =
                 all.first().and_then(|q| if let hooks::Value::Object(o) = q { text(o, "question") } else { None });
-            match (first, all.len()) {
-                (None, _) => "A question for you".to_string(),
-                (Some(q), 1) => line_of(&q),
-                (Some(q), n) => format!("{} (and {} more)", line_of(&q), n - 1),
+            let parts = u8::try_from(all.len().max(1)).unwrap_or(u8::MAX);
+            match first {
+                None => ("A question for you".to_string(), parts),
+                Some(q) if parts == 1 => (cut(line_of(&q), ASKS), 1),
+                // The first part cut to leave room for how many more there are.
+                Some(q) => {
+                    let more = format!(" (and {} more)", parts - 1);
+                    (cut(line_of(&q), ASKS - more.chars().count()) + &more, parts)
+                }
             }
         }
         _ => {
             // "mcp__server__tool" as "server tool".
             let name = tool.strip_prefix("mcp__").map_or_else(|| tool.to_string(), |t| t.replace("__", " "));
             let keys = ["command", "file_path", "notebook_path", "url", "query", "pattern", "path", "skill"];
-            match keys.iter().find_map(|k| text(input, k)) {
+            let said = match keys.iter().find_map(|k| text(input, k)) {
                 Some(what) => format!("Allow {name}: {}", line_of(&what)),
                 None => format!("Allow {name}"),
-            }
+            };
+            (cut(said, ASKS), 1)
         }
-    };
-    if said.chars().count() <= ASKS {
-        return said;
     }
-    said.chars().take(ASKS - 1).chain(['…']).collect()
 }
 
 /// The first line of `s` that says something, its spaces single; "…" when there are more.
@@ -725,9 +733,10 @@ mod tests {
         let of = |event: &str, rest: &str| {
             Hook::read(&format!(r#"{{"session_id":"x","hook_event_name":"{event}",{rest}}}"#)).asks()
         };
-        let asks = |tool: &str, input: &str| {
+        let asked = |tool: &str, input: &str| {
             of("PermissionRequest", &format!(r#""tool_name":"{tool}","tool_input":{input}"#)).unwrap()
         };
+        let asks = |tool: &str, input: &str| asked(tool, input).0;
         for (tool, input, says) in [
             (
                 "Bash",
@@ -750,9 +759,21 @@ mod tests {
         }
         let long = asks("Bash", &format!(r#"{{"command":"echo {}"}}"#, "я".repeat(5000)));
         assert!(long.ends_with('…') && long.chars().count() <= 200, "{}", long.chars().count());
+        // FR-AG-1: a question in parts says how many, also when its first part is long (review:
+        // the cut took that away).
+        assert_eq!(asked("AskUserQuestion", r#"{"questions":[{"question":"A?"},{"question":"B?"}]}"#).1, 2);
+        assert_eq!(asked("Bash", r#"{"command":"ls (and 2 more)"}"#).1, 1);
+        let first = "а".repeat(300);
+        let (text, parts) =
+            asked("AskUserQuestion", &format!(r#"{{"questions":[{{"question":"{first}"}},{{"question":"B?"}}]}}"#));
+        assert_eq!(parts, 2);
+        assert!(text.ends_with("… (and 1 more)") && text.chars().count() <= 200, "{text}");
         // The reminder says no more than that it waits; the others are no question.
-        assert_eq!(of("PermissionRequest", r#""cwd":"/""#).as_deref(), Some(""));
-        assert_eq!(of("Notification", r#""message":"m","notification_type":"permission_prompt""#).as_deref(), Some(""));
+        assert_eq!(of("PermissionRequest", r#""cwd":"/""#), Some((String::new(), 1)));
+        assert_eq!(
+            of("Notification", r#""message":"m","notification_type":"permission_prompt""#),
+            Some((String::new(), 1))
+        );
         assert_eq!(of("Notification", r#""message":"m","notification_type":"idle_prompt""#), None);
         assert_eq!(of("Stop", r#""last_assistant_message":"m""#), None);
     }

@@ -435,7 +435,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   threshold → "idle"). The heuristic does not override an explicit status until the next explicit status or until the
   process exits. "Needs an answer" is the exception: no hook tells of the answer before the command it allowed has ended, so
   the keys that answer in this tab take it off (Enter, a digit, Shift+Tab, Esc, Ctrl+C), and the output speaks until the
-  next hook.
+  next hook. A question of N parts waits for N answers and one more for its Submit; Esc and Ctrl+C take it off at once. After
+  text typed or pasted (for "no, and say why") a digit is part of the text, and Enter is the answer.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
   "needs an answer" (the hook only tells: the user answers as before), Notification →
   "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle". The number of the

@@ -168,6 +168,7 @@ impl Parser<'_> {
             Some(b'{') => {
                 self.at += 1;
                 let mut out = Vec::new();
+                let mut keys = std::collections::HashSet::new();
                 self.space();
                 if self.s.get(self.at) == Some(&b'}') {
                     self.at += 1;
@@ -180,8 +181,9 @@ impl Parser<'_> {
                     }
                     let key = self.string()?;
                     // Two values of one key: which one the agent reads is its own choice,
-                    // and a change to the other would be lost.
-                    if out.iter().any(|(k, _): &(String, Value)| decode(k) == decode(&key)) {
+                    // and a change to the other would be lost. Looked up, not compared with
+                    // every key before: a hook may bring an object of thousands.
+                    if !keys.insert(decode(&key)) {
                         return Err(self.err(&format!("the key {key} twice in one object")));
                     }
                     self.space();
@@ -609,6 +611,18 @@ mod tests {
   },
   "z": null, "a": true
 }"#;
+
+    #[test]
+    fn a_large_object_is_read_in_time() {
+        // Review: the check for a key given twice looked at every key before it; a hook with a
+        // tool input of 20,000 keys took the agent's dialog 138 s in a debug build.
+        let keys: Vec<String> = (0..20_000).map(|i| format!(r#""k{i}":{i}"#)).collect();
+        let text = format!("{{{}}}", keys.join(","));
+        let started = std::time::Instant::now();
+        assert!(parse(&text).is_ok());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
+        assert!(parse(r#"{"a":1,"\u0061":2}"#).is_err(), "still the same key twice");
+    }
 
     #[test]
     fn a_file_is_written_as_it_was_but_for_the_indent() {

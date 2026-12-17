@@ -171,7 +171,7 @@ State machine per session:
 |---|---|---|
 | `fermactl status working` / UserPromptSubmit | working | explicit |
 | `fermactl status asking` / PermissionRequest | needs an answer | explicit |
-| Enter, a digit, Shift+Tab, Esc, Ctrl+C in a tab that needs an answer | working | heuristic |
+| Enter, a digit, Shift+Tab, Esc, Ctrl+C in a tab that needs an answer (to every part of the question; a digit after typed text is text) | working | heuristic |
 | `fermactl status waiting` / Notification | waiting for input (`permission_prompt`: needs an answer) | explicit |
 | `fermactl status turn-done --hook` / Stop | turn done (and the agent's last answer, FR-HIS-8) | explicit |
 | `fermactl status idle` / SessionEnd | idle | explicit |

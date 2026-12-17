@@ -565,6 +565,8 @@ pub enum Msg<'a> {
         session: u32,
         status: Status,
         message: &'a str,
+        /// FR-AG-1: with Asking, the parts of the question (each takes an answer); 1 otherwise.
+        parts: u8,
     },
     Focus {
         session: u32,
@@ -1095,10 +1097,11 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 put_str(out, name);
             }
-            Msg::SetStatus { session, status, message } => {
+            Msg::SetStatus { session, status, message, parts } => {
                 put_u32(out, session);
                 put_u8(out, status as u8);
                 put_str(out, message);
+                put_u8(out, parts);
             }
             Msg::Attach { session, cols, rows } | Msg::Resize { session, cols, rows } => {
                 put_u32(out, session);
@@ -1359,7 +1362,12 @@ impl<'a> Msg<'a> {
             COMMAND_INFO => Msg::CommandInfo { request: d.u32()?, session: d.u32()?, row: d.u64()? },
             CREATED => Msg::Created { session: d.u32()? },
             RENAME => Msg::Rename { session: d.u32()?, name: d.str()? },
-            SET_STATUS => Msg::SetStatus { session: d.u32()?, status: Status::from_u8(d.u8()?)?, message: d.str()? },
+            SET_STATUS => Msg::SetStatus {
+                session: d.u32()?,
+                status: Status::from_u8(d.u8()?)?,
+                message: d.str()?,
+                parts: d.u8()?,
+            },
             ATTACH => Msg::Attach { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             RESIZE => Msg::Resize { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             INPUT => Msg::Input { session: d.u32()?, bytes: d.bytes()? },

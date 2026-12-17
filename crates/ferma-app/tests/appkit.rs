@@ -4342,7 +4342,7 @@ fn cmd_q_with_a_job_in_the_background_asks() -> Vec<Step> {
 fn cmd_j_goes_to_waiting_tabs() -> Vec<Step> {
     // FR-AG-7.
     fn set(session: u32, status: ferma_proto::Status, message: &str) {
-        app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message }));
+        app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message, parts: 1 }));
     }
     let set_waiting = |session: u32| set(session, ferma_proto::Status::Waiting, "");
     vec![

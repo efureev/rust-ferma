@@ -983,14 +983,14 @@ impl Daemon {
             Msg::SetStatus { status: Status::Exited, .. } => {
                 self.reply_error(slot, "the exited status is set by fermad");
             }
-            Msg::SetStatus { session, status, message } => {
+            Msg::SetStatus { session, status, message, parts } => {
                 let changed = match self.session(session) {
                     // FR-AG-1: a reminder that it asks does not know what: what is told stays.
                     Some(s) if status == Status::Asking && message.is_empty() && s.status == status => Some(false),
                     Some(s) => {
                         let msg = plain(message, 512);
                         if status == Status::Asking {
-                            s.asked(&msg);
+                            s.asked(parts);
                         }
                         s.idle_armed = false;
                         Some(s.set_status(status, Source::Explicit, &msg))
@@ -1154,6 +1154,8 @@ impl Daemon {
                         // The user answered: the terminal signal no longer holds.
                         s.source = Source::Heuristic;
                     }
+                    // Pasted text is text typed for the agent: a digit after it is part of it.
+                    s.typing |= paste && s.status == Status::Asking;
                     let answered = !paste && s.status == Status::Asking && s.answer(bytes);
                     if answered {
                         s.answered(Instant::now());

@@ -243,7 +243,7 @@ fn statuses_follow_hooks_terminal_signals_and_silence() {
     wait_for("idle after silence", Duration::from_secs(5), || status(&mut c) == Status::Idle);
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     wait_for("BEL means waiting", Duration::from_secs(5), || status(&mut c) == Status::Waiting);
-    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "", parts: 1 }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     std::thread::sleep(Duration::from_millis(800));
@@ -2807,7 +2807,7 @@ fn bad_requests_get_errors() {
     };
     c.send(&Msg::Input { session: 999, bytes: b"x" }).unwrap();
     expect_error(&mut c);
-    c.send(&Msg::SetStatus { session: 999, status: Status::Exited, message: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: 999, status: Status::Exited, message: "", parts: 1 }).unwrap();
     expect_error(&mut c);
     let started = Instant::now();
     c.send(&Msg::New { cwd: "", name: "", argv: ferma_proto::List { count: u32::MAX, data: &[] }, cols: 10, rows: 5 })
@@ -3392,7 +3392,7 @@ fn a_quiet_session_gives_its_spare_history_buffers_back_whatever_its_status() {
     let d = Daemon::start(&["--idle-after", "0.3"]);
     let mut c = d.conn(ClientKind::Ctl);
     let id = new_session(&mut c, &["sh", "-c", "read x; head -c 12000000 /dev/urandom | base64; sleep 30"]);
-    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "", parts: 1 }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     let spare = |c: &mut Conn| counter(c, "memory.history_spare_bytes");
@@ -5488,10 +5488,11 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
             }
         }
     };
-    let say = |c: &mut Conn, status, message| {
-        c.send(&Msg::SetStatus { session: id, status, message }).unwrap();
+    let told = |c: &mut Conn, status, message, parts| {
+        c.send(&Msg::SetStatus { session: id, status, message, parts }).unwrap();
         assert!(matches!(c.recv().unwrap(), Msg::Done));
     };
+    let say = |c: &mut Conn, status, message| told(c, status, message, 1);
     let ask = "Allow Bash: rm -rf node_modules";
     // Not an answer: an arrow, the window that comes to the front, a letter.
     for keys in [&b"\x1b[B"[..], b"\x1bOA", b"\x1b[I", b"\x1b[O", b"x", b"\x1b[<0;3;4M"] {
@@ -5506,7 +5507,7 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
     say(&mut c, Status::Asking, ask);
     // A question in parts: one answer a part and one more for its Submit; Esc or Ctrl+C at once.
     for (parts, answers) in [("A? (and 1 more)", 3), ("A? (and 2 more)", 4)] {
-        say(&mut c, Status::Asking, parts);
+        told(&mut c, Status::Asking, parts, answers - 1);
         for i in 0..answers - 1 {
             c.send(&Msg::Input { session: id, bytes: if i % 2 == 0 { b"\r" } else { b"1" } }).unwrap();
             std::thread::sleep(Duration::from_millis(150));
@@ -5524,14 +5525,31 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
     }
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     wait_for("the text sent", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
-    // Parts are those of a question: a command may end with the same words.
-    say(&mut c, Status::Asking, "Allow WebSearch: rust (and 2 more)");
-    c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
-    wait_for("one answer", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
-    say(&mut c, Status::Asking, "A? (and 3 more)");
+    // Parts are told, not read from the text: a command or a question may end with the same words.
+    for text in ["Allow WebSearch: rust (and 2 more)", "Keep it? (and 2 more)"] {
+        say(&mut c, Status::Asking, text);
+        c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+        wait_for("one answer", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
+    }
+    // Review: text in any letters, Shift+Enter in it (a new line, as the kitty keys write it), and
+    // a paste are text too: the digit after them is part of it.
+    for keys in [&["шаг".as_bytes(), b"2"][..], &[b"fix", b"\x1b[13;2u", b"2"]] {
+        say(&mut c, Status::Asking, ask);
+        for k in keys {
+            c.send(&Msg::Input { session: id, bytes: k }).unwrap();
+            std::thread::sleep(Duration::from_millis(120));
+            assert_eq!(seen(&mut c).0, Status::Asking, "{k:?}");
+        }
+    }
+    say(&mut c, Status::Asking, ask);
+    c.send(&Msg::Paste { session: id, bytes: b"use port" }).unwrap();
+    c.send(&Msg::Input { session: id, bytes: b"8" }).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(seen(&mut c).0, Status::Asking, "after a paste");
+    told(&mut c, Status::Asking, "A? (and 3 more)", 4);
     c.send(&Msg::Input { session: id, bytes: b"\x1b" }).unwrap();
     wait_for("Esc", Duration::from_secs(3), || seen(&mut c).0 != Status::Asking);
-    say(&mut c, Status::Asking, "A? (and 3 more)");
+    told(&mut c, Status::Asking, "A? (and 3 more)", 4);
     say(&mut c, Status::Asking, "");
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     std::thread::sleep(Duration::from_millis(150));
