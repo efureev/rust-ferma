@@ -2,14 +2,29 @@
 
 **English** · [Русский](README.ru.md)
 
-![Ferma: tabs with agent statuses and command results in the title bar, command marks, the session line, fermactl stats](docs/img/hero.png)
+![Ferma: a terminal for long-running commands and AI agents. A window with a pinned tab, tabs with agent statuses and command results, command marks, the session line](docs/img/hero.png)
 
 A terminal emulator for macOS written in Rust, built for long-running console commands and AI agents (Claude Code).
 The focus: a small memory footprint, high speed and zero cost when idle. Sessions run in the background
 process `fermad`, so they survive closing the window.
 
-**Status:** stage 6, compatibility and release. The core, the background process, the tabbed window, agent
-statuses, notifications, three-tier history, command marks and updates work; measurement results are in [docs/testing.md](docs/testing.md).
+**Status:** stage 6, compatibility and release. The core, the background process, the tabbed window with pinned tabs,
+agent statuses, notifications, three-tier history with search, command marks, the command palette and updates work;
+measurement results are in [docs/testing.md](docs/testing.md).
+
+## What it looks like
+
+| ![Session Overview: every session with its status, how long it runs, CPU and memory](docs/img/readme-agents.png) | ![A pinned tab after a restart: its history and the command that continues the conversation](docs/img/readme-resume.png) |
+|---|---|
+| Who works, who waits for an answer, how much memory each takes: Session Overview in the palette. Cmd+J goes to the next one waiting ([Agents](#agents)) | A pinned tab (Ctrl+Cmd+P) comes back with its history. Where Claude Code was cut short, the command that goes on is already on the line ([Agents](#agents)) |
+| ![The find bar over a log of 400,000 lines: match 5 of 702](docs/img/readme-search.png) | ![Green and red marks beside the commands, the result of the last one in the session line](docs/img/readme-marks.png) |
+| Cmd+F searches as you type, up to 1 GB of history per tab on disk included ([find bar](docs/hotkeys.md#find-bar)) | Point at a mark for the exit code and the time of the command; Cmd+↑ and Cmd+↓ go from one to the next ([command marks](docs/settings.md#shell-integration)) |
+| ![The offer of a new version over a tab with a running server](docs/img/readme-updates.png) | ![The command palette](docs/img/readme-palette.png) |
+| Ferma offers a new version and installs it only after Update; the server in this tab runs on ([Installation](#installation)) | Cmd+/ finds any command, tab or pane of the settings, with its shortcut beside it ([command palette](docs/hotkeys.md#command-palette)) |
+
+![The twelve built-in themes: Ferma Dark and Light, Tokyo Night, Catppuccin Mocha and Latte, Solarized Dark and Light, Dracula, Nord, Gruvbox Dark and Light, Classic](docs/img/readme-themes.png)
+
+Choosing a theme, following the appearance of macOS, importing your own: [Themes](docs/settings.md#themes).
 
 ## Benchmarks
 
