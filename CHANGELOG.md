@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.30] — 2026-12-18
+
 ### Added
 
 - **See which agent runs in a tab** (FR-TAB-18): its logo stands before the title, also when you gave the tab a name, and goes when the
@@ -16,6 +18,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   agents put into their titles themselves (✳ and ◐ of Claude Code, ◇ of Gemini) are not shown any more: the status icon of the
   tab says the same. An agent behind ssh or in tmux is not seen.
 - `fermactl list --json` names the agent (`agent`).
+
+### Changed
+
+- An agent that only turns the sign in its title does not wake the window any more: with 30 tabs the window takes 0 ms of CPU a
+  second instead of 6–19, `fermad` about 1 instead of 4–10.
 
 ## [0.1.29] — 2026-12-18
 
@@ -502,7 +509,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.29...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.30
 [0.1.29]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.29
 [0.1.28]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.28
 [0.1.27]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.27

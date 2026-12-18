@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.30] — 2026-12-18
+
 ### Добавлено
 
 - **Видно, какой агент запущен во вкладке** (FR-TAB-18): перед названием стоит его логотип, в том числе когда вы назвали вкладку сами;
@@ -16,6 +18,11 @@
   и Grok. Значки, которые агенты сами ставят в заголовок (✳ и ◐ у Claude Code, ◇ у Gemini), больше не показываются: то же
   говорит значок статуса вкладки. Агент за ssh или в tmux не виден.
 - `fermactl list --json` называет агента (`agent`).
+
+### Изменено
+
+- Агент, который только крутит значок в своём заголовке, больше не будит окно: при 30 вкладках окно тратит 0 мс процессора в
+  секунду вместо 6–19, `fermad` — около 1 вместо 4–10.
 
 ## [0.1.29] — 2026-12-18
 
@@ -505,7 +512,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.29...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.30
 [0.1.29]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.29
 [0.1.28]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.28
 [0.1.27]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.27
