@@ -6,7 +6,7 @@ fermad; without the variable it takes the same path by default. So a forgotten v
 error: `fermactl shutdown` at the end of a check would end every tab.
 
 Refused, unless the command itself names another socket:
-- `fermactl shutdown | kill | upgrade`;
+- `fermactl shutdown | kill | upgrade`, and `send`, which types into a tab: a line end in it runs a command;
 - `ferma` and `fermad` outside /Applications (a debug build would join the owner's fermad).
 Refused as well: `pkill`, `killall`, `kill $(pgrep ...)` whose pattern fits the owner's Ferma.
 
@@ -20,7 +20,7 @@ import re
 import subprocess
 import sys
 
-DANGEROUS = {"shutdown", "kill", "upgrade"}
+DANGEROUS = {"shutdown", "kill", "upgrade", "send"}
 SHELLS = {"sh", "bash", "zsh", "dash"}
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"}
 PREFIXES = {"env", "command", "builtin", "exec", "nohup", "nice", "sudo", "caffeinate", "timeout", "taskpolicy", "arch"}
