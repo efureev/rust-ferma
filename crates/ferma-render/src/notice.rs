@@ -182,6 +182,7 @@ pub fn notice_picture(spec: &NoticeSpec) -> Option<NoticePicture> {
     let labels: Vec<CFRetained<CTLine>> = spec
         .buttons
         .iter()
+        // SAFETY: a valid attributed string.
         .filter_map(|l| attributed(l, &f.body).map(|a| unsafe { CTLine::with_attributed_string(&a) }))
         .collect();
     let text_h =

@@ -332,6 +332,7 @@ impl Notices {
             // SAFETY: a CGImage is a Core Foundation object, toll-free an Objective-C object,
             // which is what CALayer.contents takes.
             let contents: &AnyObject = unsafe { &*(&*pic.image as *const CGImage).cast::<AnyObject>() };
+            // SAFETY: a CGImage is a type CALayer.contents documents; the layer retains it.
             unsafe { c.layer.setContents(Some(contents)) };
             c.layer.setContentsScale(place.scale);
             c.layer.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w, h)));
@@ -362,6 +363,7 @@ impl Notices {
             still(|| {
                 // SAFETY: as above.
                 let contents: &AnyObject = unsafe { &*(&*img as *const CGImage).cast::<AnyObject>() };
+                // SAFETY: as for the card's own picture.
                 unsafe { s.setContents(Some(contents)) };
                 s.setContentsScale(place.scale);
                 s.setFrame(up(pic.icon));
@@ -606,6 +608,7 @@ fn leave(c: &Card, place: &Place) {
     if !place.reduce_motion {
         let down = if place.flipped { 8.0 } else { -8.0 };
         let a = animation("transform.translation.y", 0.0, down, 0.2);
+        // SAFETY: a constant string of QuartzCore, set when the framework loads.
         a.setFillMode(unsafe { objc2_quartz_core::kCAFillModeForwards });
         a.setRemovedOnCompletion(false);
         c.layer.addAnimation_forKey(&a, Some(&NSString::from_str("down")));
