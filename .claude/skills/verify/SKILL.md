@@ -141,7 +141,7 @@ description: Проверка Ferma своими глазами перед «г�
 ## Скорость и память
 
 Правка, которая меняет скорость или память, показывает числа до и после (CLAUDE.md, «Замер вместо слов»).
-Сначала `uptime`: load average ниже 3, и после тестов не осталось сирот (`ps -Ao ppid,etime,command | awk '$1==1'`);
+Сначала `uptime`: load average ниже 3, и после тестов не осталось сирот (`ps -Ao ppid,etime,command | grep '^ *1 '`);
 на занятом Mac разница «до/после» тонет в разбросе.
 
 1. **Без окна.** `/usr/bin/time -l target/release/examples/throughput <файл> none|history 120x40` (сборка:
