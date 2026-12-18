@@ -195,6 +195,13 @@ pub struct SeenStrip {
     pub color: [u8; 4],
 }
 
+/// For the tests: the next frame of any window records where it came from (only that one: a
+/// stack read on every frame would hold the window up).
+#[cfg(feature = "appkit-tests")]
+pub static WHY_FRAME_ARMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "appkit-tests")]
+pub static WHY_FRAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Sets the size of the content of window `wid` in points, as dragging its edge does (tests).
 pub fn set_content_size(wid: usize, width: f64, height: f64) {
     with_window(wid, |a| {
@@ -2217,6 +2224,10 @@ impl App {
         self.renderer.present(&layer);
         self.timing.presented(network, active);
         self.frames += 1;
+        #[cfg(feature = "appkit-tests")]
+        if WHY_FRAME_ARMED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            *WHY_FRAME.lock().unwrap() = Some(std::backtrace::Backtrace::force_capture().to_string());
+        }
         self.last_frame = Instant::now();
         if !self.rest_scheduled {
             self.rest_scheduled = true;

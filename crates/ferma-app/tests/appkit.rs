@@ -707,6 +707,7 @@ fn the_menu_of_a_tab_acts_on_that_tab() -> Vec<Step> {
         act("a right click on the third", || {
             T.with(|t| *t.borrow_mut() = tabs());
             FRAMES.set(front().frames);
+            app::WHY_FRAME_ARMED.store(true, std::sync::atomic::Ordering::Relaxed);
             overview::forget_menu();
             right_click_tab(2);
         }),
@@ -742,7 +743,13 @@ fn the_menu_of_a_tab_acts_on_that_tab() -> Vec<Step> {
             width(0) < width(1) && w.bar[1].1 - w.bar[0].2 > 4.0 && (w.bar[2].1 - w.bar[1].2).abs() < 0.5
         }),
         pause(600),
-        check("no frame of the terminal was drawn for it", || front().frames == FRAMES.get()),
+        check("no frame of the terminal was drawn for it", || {
+            let same = front().frames == FRAMES.get();
+            if !same && let Some(why) = app::WHY_FRAME.lock().unwrap().take() {
+                eprintln!("the frame came from:\n{why}");
+            }
+            same
+        }),
         act("Ctrl+click on the second of the others", || {
             overview::forget_menu();
             let (mid, _) = tab_px(2);
