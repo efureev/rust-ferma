@@ -584,6 +584,9 @@ impl Daemon {
             if let Some(t) = s.progress.due {
                 at(t);
             }
+            if let Some(t) = s.seen.due {
+                at(t);
+            }
             if s.idle_armed || s.trim_armed || s.progress.look {
                 at(s.last_output + self.settings.idle_after);
             }
@@ -1587,10 +1590,13 @@ impl Daemon {
         let loose: Vec<u32> =
             self.sessions.iter().flatten().filter(|s| s.kill.is_none() && !ids.contains(&s.id)).map(|s| s.id).collect();
         ids.extend(loose);
-        self.fill_ids(&ids);
+        // `fermactl list` took the look: the windows hear of it too.
+        self.window_state_dirty |= self.fill_ids(&ids);
     }
 
-    fn fill_ids(&mut self, ids: &[u32]) {
+    /// True when an agent came or went since the last look (FR-TAB-18).
+    fn fill_ids(&mut self, ids: &[u32]) -> bool {
+        let mut news = false;
         self.list.clear();
         for &id in ids {
             if let Some(a) = self.pins.asleep.iter().find(|a| a.id == id) {
@@ -1599,7 +1605,8 @@ impl Daemon {
             }
             let Some(slot) = self.slot_of(id) else { continue };
             let s = self.sessions[slot].as_mut().unwrap();
-            let fg = s.foreground_name().unwrap_or_default();
+            let (fg, changed) = s.look_in_front();
+            news |= changed;
             let dir = s.current_dir();
             // FR-WIN-6: the branch is that of the folder told (a program may have moved).
             if dir != s.line.place.dir {
@@ -1608,6 +1615,7 @@ impl Daemon {
             let cwd = dir.to_string_lossy().into_owned();
             self.list.push_session(&s.info(&fg, &cwd));
         }
+        news
     }
 
     fn fill_stats(&mut self) {
@@ -2581,6 +2589,8 @@ impl Daemon {
             }
             let s = self.sessions[slot].as_mut().unwrap();
             let id = s.id;
+            // FR-TAB-18: before the events, so that a title is known for the agent's or the shell's.
+            self.window_state_dirty |= s.front_changed() && s.look_in_front().1;
             // Events of one pass are merged: a flood of BEL or titles costs one
             // event per read, not one per byte.
             let (mut title, mut cwd, mut bell, mut note, mut clip) = (None, None, false, None, None);
@@ -2721,8 +2731,9 @@ impl Daemon {
                 s.activity = true;
                 self.window_state_dirty = true;
             }
-            if let Some(t) = title.map(|t| printable(&t, 256)).filter(|t| *t != s.title) {
+            if let Some(t) = title.map(|t| s.title_of(printable(&t, 256))).filter(|t| *t != s.title) {
                 s.title.clone_from(&t);
+                s.seen.titled = s.seen.group;
                 self.broadcast_lossy(id, Event::Title(&t));
                 self.window_state_dirty = true;
             }
@@ -2918,6 +2929,11 @@ impl Daemon {
                     Some(_) if s.line.name_tries < 2 => s.line.name_due = Some(now + NAME_RETRY),
                     _ => s.line.name_due = None,
                 }
+            }
+            if s.seen.due.is_some_and(|t| now >= t) {
+                // FR-TAB-18: what started may have become an agent.
+                s.seen.ask_again();
+                named |= s.look_in_front().1;
             }
             if s.trim_armed && now >= s.last_output + idle_after {
                 s.trim_armed = false;

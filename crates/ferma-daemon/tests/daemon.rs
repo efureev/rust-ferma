@@ -1,11 +1,11 @@
 //! fermad end to end: a real daemon on a temporary socket, real shells in PTYs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferma_client::Conn;
-use ferma_proto::{ClientKind, EndHow, Event, ListBuf, Mirror, Msg, Progress, Status, VERSION};
+use ferma_proto::{Agent, ClientKind, EndHow, Event, ListBuf, Mirror, Msg, Progress, Status, VERSION};
 
 struct Daemon {
     child: Child,
@@ -5275,6 +5275,286 @@ fn progress_of_a_killed_program_goes_without_marks_too() {
     assert_eq!(progress(&mut c, id), Progress::Share(50), "it runs, silent");
     c.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
     wait_for("its strip gone", Duration::from_secs(5), || progress(&mut c, id) == Progress::None);
+}
+
+/// A program that stands in for an agent, at `path`: built here, as in `a_prompt_helper_is_not_work`.
+fn stand_in(path: &Path) {
+    use std::io::Write as _;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut cc = Command::new("cc").args(["-x", "c", "-o"]).arg(path).arg("-").stdin(Stdio::piped()).spawn().unwrap();
+    cc.stdin.take().unwrap().write_all(b"#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n").unwrap();
+    assert!(cc.wait().unwrap().success(), "cc did not build {}", path.display());
+}
+
+/// Waits for a tab list that says this agent of the session, by what fermad sends on its own: a
+/// `List` would make it look.
+fn until_agent(w: &mut Conn, id: u32, want: Option<Agent>, what: &str) {
+    w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    loop {
+        match w.recv().unwrap_or_else(|e| panic!("{what}: {want:?} never came: {e}")) {
+            Msg::WindowState { tabs, .. } => {
+                if tabs.sessions().map(Result::unwrap).any(|s| s.id == id && s.agent == want) {
+                    return;
+                }
+            }
+            Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_tab_tells_the_agent_in_front_of_it() {
+    // FR-TAB-18: from its start to its end, however it is installed: a file of its name, a link to
+    // a file named after the version, a script. The shell's marks tell when.
+    let d = Daemon::start_env(&[], "", &[("SHELL", "/bin/zsh")]);
+    let named = d.dir.join("a/claude");
+    stand_in(&named);
+    let version = d.dir.join("share/claude/versions/2.1.351");
+    stand_in(&version);
+    let link = d.dir.join("b/claude");
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&version, &link).unwrap();
+    let script = d.dir.join("c/claude");
+    std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+    std::fs::write(&script, "#!/bin/sh\nsleep 60\n:\n").unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    for program in [&named, &link, &script] {
+        let what = program.display().to_string();
+        w.send(&Msg::Input { session: id, bytes: format!("{what}\r").as_bytes() }).unwrap();
+        until_agent(&mut w, id, Some(Agent::Claude), &what);
+        w.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+        until_agent(&mut w, id, None, &format!("the end of {what}"));
+    }
+    // In the place of the shell.
+    w.send(&Msg::Input { session: id, bytes: format!("exec {}\r", named.display()).as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "exec");
+}
+
+#[test]
+fn an_agent_that_takes_a_second_to_start_is_told_too() {
+    // FR-TAB-18: Cursor's is `env`, a script of bash, then a node of its own; nothing it prints
+    // sends a list of tabs then. Silent here: only a look of fermad's own finds it.
+    let d = Daemon::start_env(&["--idle-after", "60"], "", &[("SHELL", "/bin/zsh")]);
+    let program = d.dir.join("cursor-agent/versions/1/node");
+    stand_in(&program);
+    let script = d.dir.join("start");
+    std::fs::write(&script, format!("sleep 0.9\nexec '{}'\n", program.display())).unwrap();
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    let line = format!("/usr/bin/env sh {}\r", script.display());
+    w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Cursor), "its start");
+}
+
+#[test]
+fn a_list_for_another_client_hides_no_agent_from_the_window() {
+    // FR-TAB-18, review: `fermactl list` looked at the program in front and kept to itself that
+    // the agent had ended; the window's own look then found no change.
+    let d = Daemon::start_env(&["--idle-after", "0.8"], "shell_integration = false\n", &[("SHELL", "/bin/sh")]);
+    let program = d.dir.join("claude");
+    stand_in(&program);
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    let line = format!("sh -c \"printf '\\033]2;at work\\007'; exec {}\"\r", program.display());
+    w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1 }).unwrap();
+    std::thread::sleep(Duration::from_millis(1200));
+    let pids = pids_of(&format!("^{}$", program.display()));
+    assert!(Command::new("kill").arg(pids[0].to_string()).status().unwrap().success());
+    wait_for("a list without it", Duration::from_secs(5), || agent_of(&mut c, id).is_none());
+    until_agent(&mut w, id, None, "its end");
+}
+
+/// The agent of the session in a list of its own.
+fn agent_of(c: &mut Conn, id: u32) -> Option<Agent> {
+    c.send(&Msg::List).unwrap();
+    loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            return l.sessions().map(Result::unwrap).find(|s| s.id == id).expect("the session").agent;
+        }
+    }
+}
+
+#[test]
+fn an_agent_that_ended_in_a_shell_inside_the_shell_goes_too() {
+    // FR-TAB-18, review: zsh marks its commands, the sh typed into it does not.
+    let d = Daemon::start_env(&["--idle-after", "0.5"], "", &[("SHELL", "/bin/zsh")]);
+    let program = d.dir.join("claude");
+    stand_in(&program);
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    w.send(&Msg::Input { session: id, bytes: b"sh\r" }).unwrap();
+    std::thread::sleep(Duration::from_millis(700));
+    let line = format!("sh -c \"printf '\\033]2;at work\\007'; exec {}\"\r", program.display());
+    w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1 }).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let pids = pids_of(&format!("^{}$", program.display()));
+    assert!(Command::new("kill").arg(pids[0].to_string()).status().unwrap().success());
+    until_agent(&mut w, id, None, "its end");
+}
+
+#[test]
+fn an_agent_that_keeps_the_name_of_its_process_is_told() {
+    // FR-TAB-18, review: a look found the same process by the same name and asked no further,
+    // though it had become another program: here sh runs a script, then sh is the agent.
+    let d = Daemon::start_env(&["--idle-after", "60"], "", &[("SHELL", "/bin/zsh")]);
+    let agent = d.dir.join("claude");
+    std::fs::write(&agent, "#!/bin/bash\nsleep 60\n:\n").unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let script = d.dir.join("start");
+    std::fs::write(&script, format!("sleep 0.9\nexec '{}'\n", agent.display())).unwrap();
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    w.send(&Msg::Input { session: id, bytes: format!("/bin/bash {}\r", script.display()).as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+}
+
+#[test]
+fn an_agent_at_the_end_of_a_pipe_is_told_not_its_children() {
+    // FR-TAB-18, review: the leader of the group (`cat`) is gone; macOS lists the newest process
+    // first, which is a child the agent started.
+    let d = Daemon::start_env(&[], "", &[("SHELL", "/bin/zsh")]);
+    let agent = d.dir.join("claude");
+    std::fs::write(&agent, "#!/bin/sh\nsleep 61 &\nsleep 62 &\nprintf '\\033]2;at work\\007'\nsleep 60\n:\n").unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    w.send(&Msg::Input { session: id, bytes: format!("true | {}\r", agent.display()).as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+    let mut c = d.conn(ClientKind::Ctl);
+    for _ in 0..20 {
+        assert_eq!(agent_of(&mut c, id), Some(Agent::Claude));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn an_agent_is_told_in_a_shell_without_marks_whatever_prints() {
+    // FR-TAB-18, review: with a status of its hooks and no new title nothing sent a list at its
+    // start; and while the next program printed, the look after the silence never came.
+    let d = Daemon::start_env(&["--idle-after", "60"], "shell_integration = false\n", &[("SHELL", "/bin/sh")]);
+    let agent = d.dir.join("claude");
+    std::fs::write(&agent, "#!/bin/sh\necho hello\nread x\n").unwrap();
+    std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1 }).unwrap();
+    for turn in ["the first", "the second"] {
+        w.send(&Msg::Input { session: id, bytes: format!("{}\r", agent.display()).as_bytes() }).unwrap();
+        until_agent(&mut w, id, Some(Agent::Claude), turn);
+        let next = b"\rwhile :; do echo busy; sleep 0.05; done\r";
+        w.send(&Msg::Input { session: id, bytes: next }).unwrap();
+        until_agent(&mut w, id, None, "its end, another program printing");
+        w.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+    }
+}
+
+#[test]
+fn a_title_of_the_shell_keeps_its_first_symbol() {
+    // FR-TAB-18, review: only what the agent set loses a sign: not the title of the shell from
+    // before an agent that sets none, nor the one it sets as the agent ends.
+    let d = Daemon::start_env(&[], "", &[("SHELL", "/bin/zsh")]);
+    let agent = d.dir.join("claude");
+    stand_in(&agent);
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    let mut c = d.conn(ClientKind::Ctl);
+    let title = |c: &mut Conn| {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                return l.sessions().map(Result::unwrap).find(|s| s.id == id).expect("the session").title.to_string();
+            }
+        }
+    };
+    let line = "n=0; precmd() { n=$((n+1)); printf '\\033]2;\u{279c} proj %s\\007' $n }\r";
+    w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+    wait_for("the title of the shell", Duration::from_secs(10), || title(&mut c) == "\u{279c} proj 1");
+    w.send(&Msg::Input { session: id, bytes: format!("{}\r", agent.display()).as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+    assert_eq!(title(&mut c), "\u{279c} proj 1");
+    w.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+    until_agent(&mut w, id, None, "its end");
+    wait_for("the next title", Duration::from_secs(5), || title(&mut c).ends_with('2'));
+    assert_eq!(title(&mut c), "\u{279c} proj 2");
+}
+
+#[test]
+fn the_sign_in_the_title_of_an_agent_does_not_come_back_when_it_ended() {
+    // FR-TAB-18, review: it was taken off only while the agent was in front: an ended tab and a
+    // pinned one asleep had it again. While it turns, no list is sent.
+    let d = Daemon::start(&[]);
+    let program = d.dir.join("claude");
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nprintf '\\033]2;\u{2733} Fix it\\007'\nread x\ni=0\n\
+         while [ $i -lt 20 ]; do printf '\\033]2;\u{25d0} Fix it\\007'; sleep 0.03; printf '\\033]2;\u{25d1} Fix it\\007'; \
+         sleep 0.03; i=$((i+1)); done\nread x\nexit 3\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (mut w, _) = attach(&d, 0);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[program.to_str().unwrap()]);
+    let title = |c: &mut Conn| {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                return l.sessions().map(Result::unwrap).find(|s| s.id == id).expect("the session").title.to_string();
+            }
+        }
+    };
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+    wait_for("its title", Duration::from_secs(5), || title(&mut c) == "Fix it");
+    // The lists of the start and of the status have come.
+    std::thread::sleep(Duration::from_millis(400));
+    w.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    w.set_read_timeout(Some(Duration::from_millis(1000))).unwrap();
+    let mut lists = 0;
+    while let Ok(m) = w.recv() {
+        lists += usize::from(matches!(m, Msg::WindowState { .. }));
+    }
+    assert!(lists <= 4, "{lists} lists for a title that only turns its sign");
+    w.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    until_agent(&mut w, id, None, "its end");
+    assert_eq!(title(&mut c), "Fix it");
+}
+
+#[test]
+fn a_tab_with_an_agent_for_its_command_tells_it_until_it_ends() {
+    // FR-TAB-18: `fermactl new -- claude`.
+    let d = Daemon::start(&[]);
+    let program = d.dir.join("claude");
+    stand_in(&program);
+    let (mut w, _) = attach(&d, 0);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[program.to_str().unwrap()]);
+    until_agent(&mut w, id, Some(Agent::Claude), "its command");
+    w.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+    until_agent(&mut w, id, None, "its end");
+}
+
+#[test]
+fn an_agent_that_ended_in_a_shell_without_marks_goes() {
+    // FR-TAB-18: nothing but the prompt of the shell tells its end.
+    let d = Daemon::start_env(&["--idle-after", "0.5"], "shell_integration = false\n", &[("SHELL", "/bin/sh")]);
+    let program = d.dir.join("claude");
+    stand_in(&program);
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    // It sets a title, as agents do.
+    let line = format!("sh -c \"printf '\\033]2;at work\\007'; exec {}\"\r", program.display());
+    w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+    // The status is of its hook, the last one at its end (SessionEnd): the silence after it changes
+    // no status and sends no list for that.
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1 }).unwrap();
+    std::thread::sleep(Duration::from_millis(800));
+    let pids = pids_of(&format!("^{}$", program.display()));
+    assert_eq!(pids.len(), 1, "{pids:?}");
+    assert!(Command::new("kill").arg(pids[0].to_string()).status().unwrap().success());
+    until_agent(&mut w, id, None, "its end");
 }
 
 #[test]

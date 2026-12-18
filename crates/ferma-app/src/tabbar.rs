@@ -29,9 +29,9 @@ const RIGHT: f64 = 12.0;
 const GAP: f64 = 6.0;
 
 /// The width of a pinned tab whose title takes `title` points in the heavier font (the tab in
-/// front has it: coming in front changes no width).
-pub fn pin_width(title: f64) -> f64 {
-    let parts = ferma_render::tabbar::PIN_PARTS;
+/// front has it: coming in front changes no width), after the sign of its agent when it has one.
+pub fn pin_width(title: f64, agent: bool) -> f64 {
+    let parts = ferma_render::tabbar::PIN_PARTS + if agent { ferma_render::tabbar::AGENT_ROOM } else { 0.0 };
     (title + parts).ceil().clamp(PIN_MIN, PIN_MAX)
 }
 
@@ -290,6 +290,34 @@ pub fn tab_mark(
     }
 }
 
+/// FR-TAB-18: the sign of an agent and its inks: the colours of its maker, or the text's where the
+/// mark is black and white. One colour goes as far toward the text as it takes to read as a sign
+/// (WCAG 1.4.11, 3:1) on the grounds a tab has; of several one is enough, and they stay.
+pub fn agent_sign(
+    agent: ferma_proto::Agent,
+    t: &crate::theme::Theme,
+) -> (ferma_render::tabbar::AgentSign, Vec<ferma_render::Rgba>) {
+    use ferma_proto::Agent;
+    use ferma_render::{Rgba, tabbar::AgentSign};
+    let c = |v: u32| Rgba::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+    let text = t.bar_text;
+    let (sign, inks) = match agent {
+        Agent::Claude => (AgentSign::Claude, vec![c(0xd97757)]),
+        Agent::Codex => (AgentSign::Codex, vec![text]),
+        Agent::OpenCode => (AgentSign::OpenCode, vec![text]),
+        Agent::Copilot => (AgentSign::Copilot, vec![text]),
+        Agent::Gemini => (AgentSign::Gemini, vec![c(0x217bfe), c(0x8f7ee6), c(0xf0506e)]),
+        Agent::Antigravity => (AgentSign::Antigravity, vec![c(0xfc5b3d), c(0xf2a33a), c(0x4fae7a), c(0x3186ff)]),
+        Agent::Cursor => (AgentSign::Cursor, vec![text]),
+        Agent::Qwen => (AgentSign::Qwen, vec![c(0x082dff)]),
+        Agent::Kimi => (AgentSign::Kimi, vec![text, c(0x1783ff)]),
+        Agent::Grok => (AgentSign::Grok, vec![text]),
+    };
+    let fitted: Vec<Rgba> = inks.iter().map(|&i| crate::theme::sign_color(t, i)).collect();
+    let as_they_are = inks.len() > 1 && inks.iter().zip(&fitted).any(|(a, b)| a == b);
+    (sign, if as_they_are { inks } else { fitted })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,9 +468,10 @@ mod tests {
     #[test]
     fn pinned_tabs_are_as_wide_as_their_names() {
         // FR-TAB-15.
-        assert_eq!(pin_width(0.0), PIN_MIN);
-        assert_eq!(pin_width(1000.0), PIN_MAX);
-        let mid = pin_width(50.3);
+        assert_eq!(pin_width(0.0, false), PIN_MIN);
+        assert_eq!(pin_width(1000.0, true), PIN_MAX);
+        let mid = pin_width(50.3, false);
+        assert!(pin_width(50.3, true) >= mid + 19.0, "the sign of an agent takes nothing from the name");
         assert!(mid > PIN_MIN && mid < PIN_MAX && mid.fract() == 0.0, "{mid}");
         let g = sound(&pinned(1200.0, &[84.0, 138.0, 92.0], 2, 4));
         assert_eq!(widths(&g)[..3], [84.0, 138.0, 92.0]);

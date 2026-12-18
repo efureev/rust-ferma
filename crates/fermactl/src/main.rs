@@ -123,7 +123,7 @@ fn list(json: bool) -> io::Result<()> {
             .iter()
             .map(|s| {
                 format!(
-                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"message\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"message\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{},\"agent\":{}}}",
                     s.id,
                     json_str(s.name),
                     json_str(&s.display_title()),
@@ -139,7 +139,8 @@ fn list(json: bool) -> io::Result<()> {
                     s.heap_bytes,
                     s.pinned,
                     s.asleep,
-                    if s.conversation.is_empty() { "null".into() } else { json_str(s.conversation) }
+                    if s.conversation.is_empty() { "null".into() } else { json_str(s.conversation) },
+                    s.agent.map_or("null".into(), |a| json_str(a.name()))
                 )
             })
             .collect();

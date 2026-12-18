@@ -115,6 +115,8 @@ pub struct Seen {
     pub place_told: Option<(i32, i32, i32, i32)>,
     /// The titles as the bar draws them (FR-AG-10: with 🔕).
     pub bar_titles: Vec<String>,
+    /// FR-TAB-18: the signs of agents before them.
+    pub bar_agents: Vec<Option<ferma_render::tabbar::AgentSign>>,
     pub lights: Option<(f32, f32, f32, f32)>,
     /// How many pictures the bar has asked for so far.
     pub bar_jobs: u64,
@@ -263,6 +265,7 @@ pub fn seen() -> Vec<Seen> {
                     place: a.window_frame().map(|f| (f.x, f.y, f.w, f.h)),
                     place_told: a.frame_told.map(|f| (f.x, f.y, f.w, f.h)),
                     bar_titles: a.bar_titles.clone(),
+                    bar_agents: a.bar_agents.clone(),
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
                     view_moves_window: a.view.as_ref().is_some_and(|v| v.mouseDownCanMoveWindow()),
@@ -1302,6 +1305,8 @@ pub struct App {
     tab_marks: Vec<&'static str>,
     /// The titles the bar drew last (the tests: FR-AG-10).
     bar_titles: Vec<String>,
+    /// The signs before them (the tests: FR-TAB-18).
+    bar_agents: Vec<Option<ferma_render::tabbar::AgentSign>>,
     pub drag_window: bool,
     /// The press now coming was the first click of a window that was not key (AppKit asked
     /// `acceptsFirstMouse`): the user saw no close button on a tab in the back.
@@ -1521,6 +1526,7 @@ impl App {
             tab_watch: crate::tabbar::Watch::default(),
             tab_marks: Vec::new(),
             bar_titles: Vec::new(),
+            bar_agents: Vec::new(),
             drag_window: false,
             first_click: false,
             watch_seen: None,
@@ -4127,7 +4133,7 @@ impl App {
         (self.drag_tab, self.drag_at.map(|(x, out)| (x.to_bits(), out)), self.menu_tab).hash(&mut h);
         for t in &s.tabs {
             (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, t.muted, &t.last).hash(&mut h);
-            (t.pinned, t.asleep).hash(&mut h);
+            (t.pinned, t.asleep, t.agent).hash(&mut h);
             t.running.as_ref().map(|r| &r.0).hash(&mut h);
         }
         self.renaming.as_ref().map(|r| (r.id, &r.text, r.selected)).hash(&mut h);
@@ -4173,7 +4179,7 @@ impl App {
             .take_while(|t| t.pinned)
             .map(|t| match &self.renaming {
                 Some(r) if r.id == t.id => crate::tabbar::PIN_MAX,
-                _ => crate::tabbar::pin_width(ferma_render::tabbar::title_width(&bar_title(t))),
+                _ => crate::tabbar::pin_width(ferma_render::tabbar::title_width(&bar_title(t)), t.agent.is_some()),
             })
             .collect();
         let pin_count = pinned.len();
@@ -4224,6 +4230,7 @@ impl App {
                     spec: ferma_render::tabbar::TabSpec {
                         mark,
                         mark_color,
+                        agent: tab.agent.map(|a| crate::tabbar::agent_sign(a, t)),
                         title: bar_title(tab),
                         title_color: if is_active || tab.activity { t.bar_text } else { t.bar_dim },
                         // Cmd+1…8 go to those tabs, Cmd+9 to the last one.
@@ -4252,6 +4259,7 @@ impl App {
         #[cfg(feature = "appkit-tests")]
         {
             self.bar_titles = views.iter().map(|v| v.spec.title.clone()).collect();
+            self.bar_agents = views.iter().map(|v| v.spec.agent.as_ref().map(|a| a.0)).collect();
         }
         let drag = self.drag_tab.zip(self.drag_at).map(|(id, (x, out))| (id, x, out));
         let reduce_motion = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();

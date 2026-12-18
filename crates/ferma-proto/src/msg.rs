@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 29;
+pub const VERSION: u16 = 30;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -151,6 +151,82 @@ pub struct SessionInfo<'a> {
     pub resumable: bool,
     /// FR-TAB-17: how far its program says it is.
     pub progress: Progress,
+    /// FR-TAB-18: the agent in the foreground.
+    pub agent: Option<Agent>,
+}
+
+/// An agent Ferma knows by its program (FR-TAB-18). A new one is a variant here and in `ALL`; the
+/// matches on it then ask for the rest: its name, how its program looks (`ferma-daemon::agent`),
+/// its sign and colours (`ferma-app::tabbar::agent_sign`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Agent {
+    Claude = 1,
+    Codex = 2,
+    OpenCode = 3,
+    Copilot = 4,
+    Gemini = 5,
+    Antigravity = 6,
+    Cursor = 7,
+    Qwen = 8,
+    Kimi = 9,
+    Grok = 10,
+}
+
+impl Agent {
+    pub const ALL: &'static [Agent] = &[
+        Agent::Claude,
+        Agent::Codex,
+        Agent::OpenCode,
+        Agent::Copilot,
+        Agent::Gemini,
+        Agent::Antigravity,
+        Agent::Cursor,
+        Agent::Qwen,
+        Agent::Kimi,
+        Agent::Grok,
+    ];
+
+    /// Its word in `fermactl list --json`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Agent::Claude => "claude",
+            Agent::Codex => "codex",
+            Agent::OpenCode => "opencode",
+            Agent::Copilot => "copilot",
+            Agent::Gemini => "gemini",
+            Agent::Antigravity => "antigravity",
+            Agent::Cursor => "cursor",
+            Agent::Qwen => "qwen",
+            Agent::Kimi => "kimi",
+            Agent::Grok => "grok",
+        }
+    }
+
+    /// A title the agent set, without its own sign in front: the tab has the sign of the agent
+    /// and its status already. Claude Code: ✳ at rest, ◐ ◑ at work; Gemini CLI: ◇ ✦ ✋; others turn
+    /// the dots of Braille. One symbol and a space: a word is never taken. Some fill their titles
+    /// with spaces up to 80 characters.
+    pub fn bare_title(self, title: &str) -> &str {
+        let title = title.trim_end();
+        if self == Agent::OpenCode
+            && let Some(rest) = title.strip_prefix("OC | ")
+        {
+            return rest;
+        }
+        let mut rest = title.chars();
+        // Arrows to dingbats and Braille. Not emoji: one there is of a name the user gave.
+        let symbol = matches!(rest.next(), Some('\u{2190}'..='\u{2bff}'));
+        let rest = rest.as_str().trim_start_matches('\u{fe0f}');
+        if symbol && rest.starts_with(' ') { rest.trim_start() } else { title }
+    }
+
+    /// 0 is none.
+    fn decode(v: u8) -> Result<Option<Agent>> {
+        match v {
+            0 => Ok(None),
+            v => Agent::ALL.iter().copied().find(|a| *a as u8 == v).map(Some).ok_or(ProtoError::BadValue),
+        }
+    }
 }
 
 /// How far a program says it is (FR-TAB-17); shares are 0 to 100.
@@ -221,6 +297,7 @@ impl<'a> SessionInfo<'a> {
         put_u32(out, self.last_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
         put_str(out, self.conversation);
         self.progress.encode(out);
+        put_u8(out, self.agent.map_or(0, |a| a as u8));
     }
 
     fn decode(d: &mut Dec<'a>) -> Result<Self> {
@@ -238,6 +315,7 @@ impl<'a> SessionInfo<'a> {
         let (last, last_exit, last_ms) = (d.str()?, d.i32()?, some(d.u32()?));
         let conversation = d.str()?;
         let progress = Progress::decode(d)?;
+        let agent = Agent::decode(d.u8()?)?;
         Ok(SessionInfo {
             id,
             pid,
@@ -267,6 +345,7 @@ impl<'a> SessionInfo<'a> {
             conversation,
             resumable: flags & 32 != 0,
             progress,
+            agent,
         })
     }
 

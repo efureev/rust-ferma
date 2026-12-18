@@ -6,7 +6,7 @@ pub mod screen;
 pub mod wire;
 
 pub use msg::{
-    ClientKind, EndHow, Event, Frame, List, ListBuf, Msg, Notice, Progress, STOPPING, SessionInfo, Span, Status,
+    Agent, ClientKind, EndHow, Event, Frame, List, ListBuf, Msg, Notice, Progress, STOPPING, SessionInfo, Span, Status,
     VERSION,
 };
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
@@ -189,6 +189,52 @@ mod tests {
         let mut l = ListBuf::default();
         l.push_session(&SessionInfo { progress: Progress::Share(101), ..SessionInfo::default() });
         assert!(l.as_list().sessions().next().unwrap().is_err());
+    }
+
+    #[test]
+    fn the_agent_of_a_session_roundtrips() {
+        // FR-TAB-18.
+        for agent in Agent::ALL.iter().copied().map(Some).chain([None]) {
+            let s = SessionInfo { id: 5, agent, ..SessionInfo::default() };
+            let mut l = ListBuf::default();
+            l.push_session(&s);
+            assert_eq!(l.as_list().sessions().next().unwrap().unwrap(), s);
+        }
+        // One this version does not know.
+        let mut bytes = Vec::new();
+        SessionInfo::default().encode(&mut bytes);
+        *bytes.last_mut().unwrap() = 200;
+        assert!(List { count: 1, data: &bytes }.sessions().next().unwrap().is_err());
+    }
+
+    #[test]
+    fn the_title_of_an_agent_loses_the_sign_it_begins_with() {
+        // FR-TAB-18: the titles of the recording claude-paths; the tab has its own sign.
+        for (told, want) in [
+            ("✳ Claude Code", "Claude Code"),
+            ("◐ Location of fn add definition", "Location of fn add definition"),
+            ("◑ Location of fn add definition", "Location of fn add definition"),
+            ("⠂ Claude Code", "Claude Code"),
+            ("Claude Code", "Claude Code"),
+            // No sign in front: a word, or a title that is nothing else.
+            ("✳one", "✳one"),
+            ("✳", "✳"),
+            ("🚀 launch", "🚀 launch"),
+            ("", ""),
+        ] {
+            assert_eq!(Agent::Claude.bare_title(told), want, "{told}");
+        }
+        // The titles of others, as their programs send them.
+        for (agent, told, want) in [
+            (Agent::Gemini, "◇  Ready (work)                                ", "Ready (work)"),
+            (Agent::Gemini, "✋  Action Required (work)", "Action Required (work)"),
+            (Agent::Qwen, "Qwen - work                                     ", "Qwen - work"),
+            (Agent::OpenCode, "OC | Fix the build", "Fix the build"),
+            (Agent::Copilot, "GitHub Copilot", "GitHub Copilot"),
+            (Agent::Codex, "⠋ work", "work"),
+        ] {
+            assert_eq!(agent.bare_title(told), want, "{told}");
+        }
     }
 
     #[test]

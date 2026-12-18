@@ -9,6 +9,14 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **See which agent runs in a tab** (FR-TAB-18): its logo stands before the title, also when you gave the tab a name, and goes when the
+  agent ends. Claude Code, Codex, OpenCode, GitHub Copilot, Gemini CLI, Antigravity, Cursor, Qwen Code, Kimi Code and Grok. The signs
+  agents put into their titles themselves (✳ and ◐ of Claude Code, ◇ of Gemini) are not shown any more: the status icon of the
+  tab says the same. An agent behind ssh or in tmux is not seen.
+- `fermactl list --json` names the agent (`agent`).
+
 ## [0.1.29] — 2026-12-18
 
 ### Added

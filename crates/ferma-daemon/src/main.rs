@@ -1,6 +1,7 @@
 //! fermad: keeps sessions, screens and tabs alive without the window
 //! (docs/architecture.md, section 4).
 
+mod agent;
 mod daemon;
 mod folder;
 mod place;

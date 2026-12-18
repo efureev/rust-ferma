@@ -242,6 +242,23 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   long as the one before, 0.1–0.4 s; with Reduce Motion it is there at once), and between steps it stands still: no frame of
   the terminal, no work at rest; the window hears of it at most 10 times a second a tab, and the program's last word always comes. An update of Ferma
   (FR-SES-10) does not hand it over: the program's next message shows it.
+- **FR-TAB-18 (S).** Which agent runs in a tab: its sign before the title, in the middle with it; in a pinned tab after the
+  status. Known are Claude Code (its crab), Codex, OpenCode, GitHub Copilot CLI, Gemini CLI, Antigravity CLI, Cursor CLI, Qwen Code,
+  Kimi Code and Grok: each has the mark its maker shows on its own site. It is there while the agent is the program in the
+  foreground: typed in the shell, the command of the tab, in place of the shell (`exec`); Ctrl+Z and the end take it away.
+  - The agent is known by its program, not by its output: the file's name, the folder of its installer
+    (`~/.local/share/claude/versions/2.1.351`: macOS calls that process "2.1.351"), the script an interpreter runs, the name it
+    gives itself (Kimi). Cursor started as `agent` is known too. An agent behind ssh, in tmux or screen, or started by another
+    program (`caffeinate claude`) is not seen.
+  - `fermad` looks when it makes the list of tabs, at each program once; at `env`, a script or an interpreter that is no agent yet three
+    times more, within 5 s: agents start through them. Nothing runs for it at rest. It also looks when another
+    program has come in front by the time something is printed: so the sign comes and goes in a shell without marks (OSC 133) too.
+  - The sign an agent itself puts first in its title (Claude Code: ✳ at rest, ◐ ◑ at work; Gemini CLI: ◇ ✦ ✋; OpenCode: `OC |`) is
+    taken off, and spaces at its end: the status says it. It does not come back when the agent ended, and no list of tabs is sent while it turns. One symbol (U+2190–U+2BFF) and a space; a word and an emoji stay. A name the
+    user gave (FR-TAB-5) stays as it is.
+  - Where the title would have less than 24 pt and needs more, there is no sign; nor while the tab is renamed. A sign of one colour
+    reads at 3:1 on the tab in every theme, of several at least one of them does; a black and white mark takes the colour of the
+    text. `fermactl list --json` has the agent as `agent`.
 
 ### 5.2 Sessions and processes
 

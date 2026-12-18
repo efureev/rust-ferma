@@ -94,6 +94,8 @@ pub struct Tab {
     pub progress: ferma_proto::Progress,
     /// FR-AG-1: what its agent asks while it stands still for the answer; empty otherwise.
     pub asks: String,
+    /// FR-TAB-18: the agent in the foreground: its sign before the title.
+    pub agent: Option<ferma_proto::Agent>,
 }
 
 /// Where a tab is in the bar, for mouse hits.

@@ -180,6 +180,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     pinned: t.pinned,
                     asleep: t.asleep,
                     resumable: t.resumable,
+                    agent: t.agent,
                     pid: t.pid,
                     cwd: t.cwd.to_string(),
                     started_unix: t.started_unix,

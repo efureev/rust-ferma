@@ -372,6 +372,7 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: the_progress_of_a_program_is_a_strip_of_its_tab,
     },
+    Scenario { name: "a_tab_with_an_agent_has_its_sign", config: "", steps: a_tab_with_an_agent_has_its_sign },
     Scenario {
         name: "a_right_click_on_the_text_opens_its_menu",
         config: "",
@@ -3723,6 +3724,62 @@ fn a_card_follows_the_window_keeps_its_time_and_leaves_keys_to_the_program() -> 
         }),
         // The window's frame is saved for the next run: the size the others expect.
         act("the usual size again", || app::set_content_size(wid(), 960.0, 620.0)),
+    ]
+}
+
+fn a_tab_with_an_agent_has_its_sign() -> Vec<Step> {
+    // FR-TAB-18: the sign of the agent while it runs, its own sign in the title gone: while that
+    // one turns, the bar draws no picture and the terminal no frame.
+    thread_local! {
+        static MARK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    /// Built here, as the programs of fermad's tests are: a link or a copy has another name.
+    fn program() -> PathBuf {
+        config_file().with_file_name("claude")
+    }
+    const SOURCE: &str = r#"#include <stdio.h>
+#include <unistd.h>
+static void title(const char *s) { printf("\033]2;%s\007", s); fflush(stdout); usleep(50000); }
+int main(void) {
+    title("✳ Claude Code");
+    while (getchar() != EOF) {
+        for (int i = 0; i < 20; i++) title(i % 2 ? "◑ Fix the build" : "◐ Fix the build");
+        title("✳ Fix the build");
+    }
+    return 0;
+}
+"#;
+    fn bar(title: &str, sign: bool) -> bool {
+        let w = front();
+        let crab = sign.then_some(ferma_render::tabbar::AgentSign::Claude);
+        w.bar_agents.first() == Some(&crab) && w.bar_titles.first().is_some_and(|t| t == title)
+    }
+    vec![
+        until("the prompt", prompt),
+        check("no sign", || front().bar_agents == [None]),
+        act("an agent", || {
+            use std::io::Write as _;
+            use std::process::{Command, Stdio};
+            let mut cc = Command::new("cc")
+                .args(["-x", "c", "-o"])
+                .arg(program())
+                .arg("-")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            cc.stdin.take().unwrap().write_all(SOURCE.as_bytes()).unwrap();
+            assert!(cc.wait().unwrap().success(), "cc did not build it");
+            type_text(&format!("'{}'\n", program().display()));
+        }),
+        until("its sign, its title bare", || bar("Claude Code", true)),
+        act("work", || type_text("\n")),
+        until("the title of its work", || bar("Fix the build", true)),
+        pause(300),
+        act("frames and pictures so far", || MARK.set((front().frames, front().bar_jobs))),
+        pause(500),
+        check("its sign turned and nothing was drawn", || MARK.get() == (front().frames, front().bar_jobs)),
+        act("Ctrl+C", || press("ctrl+c")),
+        until("the agent gone, and its sign", || front().bar_agents == [None]),
     ]
 }
 

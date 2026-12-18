@@ -8,6 +8,7 @@ mod font;
 pub mod notice;
 pub mod palette;
 pub mod png;
+pub mod signs;
 pub mod tabbar;
 
 use std::collections::HashMap;

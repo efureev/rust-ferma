@@ -545,6 +545,14 @@ pub fn process_name(pid: i32) -> Option<String> {
     (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
 }
 
+/// The file process `pid` runs, links followed; None when it is gone (an update took it away).
+pub fn process_path(pid: i32) -> Option<PathBuf> {
+    let mut buf = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: proc_pidpath writes at most the given size into the buffer.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| PathBuf::from(OsStr::from_bytes(&buf[..n as usize])))
+}
+
 /// A process above this one (`programs_above`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
@@ -570,7 +578,7 @@ pub fn programs_above() -> Vec<Program> {
 
 /// The file and the arguments process `pid` was started with (`KERN_PROCARGS2`): the kernel keeps
 /// them, also when the file is gone.
-fn started_as(pid: i32) -> Option<(std::path::PathBuf, Vec<String>)> {
+pub fn started_as(pid: i32) -> Option<(std::path::PathBuf, Vec<String>)> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut len = 0usize;
     // SAFETY: with a null buffer sysctl tells the size; then it writes at most `len` bytes.

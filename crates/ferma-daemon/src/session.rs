@@ -149,6 +149,8 @@ pub struct Session {
     pub look_again: Option<Instant>,
     /// FR-TAB-17: how far its program says it is.
     pub progress: Progress,
+    /// FR-TAB-18: the agent in the foreground. Not handed over: the next list looks again.
+    pub seen: crate::agent::Seen,
     /// FR-AG-1: the answers the question of the agent still takes. Not handed over: after an
     /// update the next answer is the last one.
     pub answers_left: u8,
@@ -399,6 +401,7 @@ impl Session {
             entered: None,
             look_again: None,
             progress: Progress::default(),
+            seen: crate::agent::Seen::default(),
             answers_left: 1,
             typing: 0,
         }
@@ -505,18 +508,77 @@ impl Session {
 
     /// Name of the foreground process when it is not the session's own process.
     pub fn foreground_name(&self) -> Option<String> {
+        self.foreground().map(|(_, name)| name)
+    }
+
+    /// The same, with its process.
+    fn foreground(&self) -> Option<(i32, String)> {
         let g = self.pty.foreground_group()?;
         if g == self.pty.pid() {
             return None;
         }
-        // The group's leader may be gone while the rest of it runs (`echo x | fzf`): the name
-        // of a process still in it.
-        ferma_pty::process_name(g).or_else(|| {
-            ferma_pty::session_members(self.pty.pid())
+        // The group's leader may be gone while the rest of it runs (`echo x | fzf`): a process
+        // still in it. The one seen before, else the oldest, by its number: what it starts itself
+        // comes after it, and macOS lists the newest first.
+        let named = |pid: i32| ferma_pty::process_name(pid).map(|name| (pid, name));
+        named(g).or_else(|| {
+            let mut rest: Vec<i32> = ferma_pty::session_members(self.pty.pid())
                 .into_iter()
                 .filter(|&(_, group)| group == g)
-                .find_map(|(pid, _)| ferma_pty::process_name(pid))
+                .map(|(pid, _)| pid)
+                .collect();
+            rest.sort_unstable_by_key(|&pid| (pid != self.seen.pid(), pid));
+            rest.into_iter().find_map(named)
         })
+    }
+
+    /// A title as it is kept: of an agent without its own sign (FR-TAB-18), which would come back
+    /// when it ended, and send a list each time it turned.
+    pub fn title_of(&self, told: String) -> String {
+        match self.seen.agent {
+            Some(a) => a.bare_title(&told).to_string(),
+            None => told,
+        }
+    }
+
+    /// Whether another program came in front since the last look: whatever the shell
+    /// tells, a program prints when it starts and the shell its prompt after it. One call to the
+    /// system for each pass of output.
+    pub fn front_changed(&mut self) -> bool {
+        let group = if self.exit_code.is_none() { self.pty.foreground_group() } else { None };
+        group.is_some() && std::mem::replace(&mut self.seen.group, group) != group
+    }
+
+    /// `foreground_name` for a list of tabs, and the agent looked at with it (FR-TAB-18): the
+    /// system is asked about a program once, when it comes in front. True when the agent changed.
+    pub fn look_in_front(&mut self) -> (String, bool) {
+        self.front_changed();
+        let (name, changed) = self.look();
+        if changed && (self.seen.titled.is_none() || self.seen.titled == self.seen.group) {
+            // It set this one before it was known; not the shell, before it started.
+            let told = std::mem::take(&mut self.title);
+            self.title = self.title_of(told);
+        }
+        (name, changed)
+    }
+
+    fn look(&mut self) -> (String, bool) {
+        if self.exit_code.is_some() {
+            return (String::new(), self.seen.nobody());
+        }
+        if let Some((pid, name)) = self.foreground() {
+            let changed = self.seen.front(pid, &name);
+            return (name, changed);
+        }
+        // The session's own process: the command of the tab, or what took the shell's place
+        // (`exec claude`).
+        let pid = self.pty.pid();
+        let own = ferma_pty::process_name(pid).filter(|n| !(self.default_shell && crate::talk::is_shell(n)));
+        let changed = match own {
+            Some(name) => self.seen.front(pid, &name),
+            None => self.seen.nobody(),
+        };
+        (String::new(), changed)
     }
 
     pub fn info<'a>(&'a self, fg: &'a str, cwd: &'a str) -> SessionInfo<'a> {
@@ -554,6 +616,7 @@ impl Session {
             conversation: self.talk.as_ref().map_or("", |t| t.id.as_str()),
             resumable: self.resumable(fg),
             progress: self.progress.now,
+            agent: self.seen.agent,
         }
     }
 

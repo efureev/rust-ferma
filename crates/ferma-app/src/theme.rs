@@ -74,6 +74,14 @@ fn pin_color(t: &Theme) -> Rgba {
     (35..=100).map(|k| mix(t.foreground, t.bar, k as f32 / 100.0)).find(reads).unwrap_or(t.foreground)
 }
 
+/// `hue`, as little toward the text of the bar as reads as a sign (WCAG 1.4.11, 3:1) on every
+/// ground a tab has: the bar, under the pointer, in front.
+pub fn sign_color(t: &Theme, hue: Rgba) -> Rgba {
+    let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+    let reads = |c: &Rgba| [t.bar, bar_hover(t), t.background].iter().all(|&g| contrast(c3(*c), c3(g)) >= 3.05);
+    (0..=100).map(|k| mix(t.bar_text, hue, k as f32 / 100.0)).find(reads).unwrap_or(t.bar_text)
+}
+
 /// `a` weighted by `t`, `b` by 1 - t.
 fn blend(a: [u8; 3], b: [u8; 3], t: f32) -> [u8; 3] {
     let m = mix(rgb(a), rgb(b), t);
@@ -211,6 +219,25 @@ pub fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sign_of_an_agent_reads_in_every_theme() {
+        // FR-TAB-18.
+        for e in ferma_config::themes::list() {
+            let c =
+                ferma_config::Config { theme: ferma_config::ThemeName::parse_id(&e.id).unwrap(), ..Default::default() };
+            let t = Theme::from_config(&c);
+            let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+            for &agent in ferma_proto::Agent::ALL {
+                let (sign, inks) = crate::tabbar::agent_sign(agent, &t);
+                assert_eq!(inks.len(), ferma_render::signs::inks(sign), "{agent:?}");
+                for (ground, g) in [("bar", t.bar), ("hover", bar_hover(&t)), ("front", t.background)] {
+                    let k = inks.iter().map(|&i| contrast(c3(i), c3(g))).fold(0.0, f32::max);
+                    assert!(k >= 3.0, "{}: {agent:?} on the {ground}: {k:.2}", e.id);
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_outline_of_a_dragged_tab_reads_in_every_theme_and_is_quiet() {

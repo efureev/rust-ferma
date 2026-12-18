@@ -11,6 +11,8 @@ use objc2_core_text::{CTFont, CTFontUIFontType, CTLine, CTLineTruncationType};
 
 use crate::Rgba;
 use crate::notice::{attributed, fill, rect, rgb, rounded, stroke, width_of};
+use crate::signs;
+pub use crate::signs::AgentSign;
 
 /// The height of the bar in points: the title bar's place, the window buttons centred in it.
 pub const BAR: f64 = 38.0;
@@ -36,6 +38,13 @@ pub const ASLEEP: &str = "◌";
 /// heavier than any other mark.
 pub const ASKS: &str = "?";
 
+/// The sign of an agent before the title (FR-TAB-18) and the gap after it.
+const AGENT: f64 = signs::SIZE;
+pub const AGENT_ROOM: f64 = AGENT + 5.0;
+/// Where less than this would be left of a title that needs more, there is no sign: the name says
+/// more.
+const AGENT_TITLE_MIN: f64 = 24.0;
+
 /// A tab's name being typed (FR-TAB-6): a field in the tab.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditSpec {
@@ -54,6 +63,8 @@ pub struct TabSpec {
     /// The status mark (○ ● ◆ ▲ ✓ ◌) and its colour.
     pub mark: &'static str,
     pub mark_color: Rgba,
+    /// FR-TAB-18: the sign of the agent in the foreground and its inks (`signs::inks`).
+    pub agent: Option<(AgentSign, Vec<Rgba>)>,
     pub title: String,
     pub title_color: Rgba,
     /// The number of Cmd+1…9, when it has one.
@@ -199,10 +210,17 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
             draw_at(c, &num, right - nw, centred(h, metrics(&num)), s.number_color);
             end = right - nw - TAB_GAP;
         }
-        let room = (end - x).max(0.0);
-        let title = fit(line(&s.title, &title_font)?, room, &title_font, false);
+        let title = line(&s.title, &title_font)?;
+        let agent = s.agent.as_ref().filter(|_| end - x - AGENT_ROOM >= width_of(&title).min(AGENT_TITLE_MIN));
+        let sign_w = if agent.is_some() { AGENT_ROOM } else { 0.0 };
+        let room = (end - x - sign_w).max(0.0);
+        let title = fit(title, room, &title_font, false);
         let tw = width_of(&title).min(room);
-        let left = if s.pinned { x } else { (x + (room - tw) / 2.0).round() };
+        // The sign and the title are one: in the middle together.
+        let left = sign_w + if s.pinned { x.round() } else { (x + (room - tw) / 2.0).round() };
+        if let Some((sign, inks)) = agent {
+            signs::draw(c, *sign, left - sign_w, (h / 2.0).round(), inks);
+        }
         draw_at(c, &title, left, centred(h, metrics(&title)), s.title_color);
     }
     CGBitmapContextCreateImage(Some(c))
@@ -340,6 +358,7 @@ mod tests {
         TabSpec {
             mark: "●",
             mark_color: Rgba::rgb(0x61, 0xaf, 0xef),
+            agent: None,
             title: title.into(),
             title_color: Rgba::rgb(0xd8, 0xd8, 0xd8),
             number: Some(1),
@@ -394,6 +413,72 @@ mod tests {
             assert!(right as f64 / scale <= room, "{title}: the title ends before the pin");
             assert!(right as f64 / scale > room - TAB_GAP - 3.0, "{title}: and is not cut");
         }
+    }
+
+    /// The columns, in points, with the colour of the sign: red and nothing else.
+    fn signs(s: &TabSpec) -> Option<(f64, f64)> {
+        let p = tab_picture(s).unwrap();
+        let (w, _, px) = crate::notice::rgba_over(&p, [0, 0, 0]).unwrap();
+        let red = |i: &usize| px[i * 4] > 120 && px[i * 4 + 1] < 30 && px[i * 4 + 2] < 30;
+        let at: Vec<usize> = (0..px.len() / 4).filter(red).map(|i| i % w).collect();
+        Some((*at.iter().min()? as f64 / s.scale, (*at.iter().max()? + 1) as f64 / s.scale))
+    }
+
+    #[test]
+    fn the_sign_of_an_agent_stands_right_before_the_title() {
+        // FR-TAB-18: together in the middle; in a pinned tab right after the mark.
+        let agent = Some((AgentSign::Claude, vec![Rgba::rgb(255, 0, 0)]));
+        let tw = title_width("ferma");
+        for scale in [1.0, 2.0] {
+            let wide = TabSpec { agent: agent.clone(), number: None, close_room: false, scale, ..spec("ferma", 240.0) };
+            let (x0, x1) = signs(&wide).expect("a sign");
+            assert!(x1 - x0 > 9.0 && x1 - x0 <= AGENT + 1.0, "{x0}..{x1}");
+            let end = x1 + (AGENT_ROOM - AGENT) + tw;
+            let room = (TAB_PAD_LEFT + MARK, 240.0 - TAB_PAD_RIGHT);
+            assert!(((x0 - room.0) - (room.1 - end)).abs() < 8.0, "{x0}..{end} in {room:?}");
+        }
+        let width = (tw + AGENT_ROOM + PIN_PARTS).ceil();
+        let pin = TabSpec { agent: agent.clone(), pinned: true, number: None, ..spec("ferma", width) };
+        let (x0, _) = signs(&pin).expect("a sign in a pinned tab");
+        assert!((x0 - (TAB_PAD_LEFT + MARK + TAB_GAP)).abs() < 2.0, "{x0}");
+    }
+
+    #[test]
+    fn every_agent_has_a_sign_of_its_own() {
+        // FR-TAB-18: drawn whole, in its place, and no two the same.
+        let mut seen: Vec<Vec<u8>> = Vec::new();
+        for sign in crate::signs::ALL {
+            let agent = Some((sign, vec![Rgba::rgb(255, 0, 0); crate::signs::inks(sign)]));
+            let s = TabSpec { agent, pinned: true, number: None, title_color: Rgba::rgb(0, 0, 0), ..spec("x", 150.0) };
+            let (x0, x1) = signs(&s).unwrap_or_else(|| panic!("{sign:?}: no sign"));
+            let from = TAB_PAD_LEFT + MARK + TAB_GAP;
+            assert!(x0 >= from - 1.0 && x1 <= from + AGENT + 1.0, "{sign:?}: {x0}..{x1}");
+            assert!(x1 - x0 > 8.5, "{sign:?}: {x0}..{x1}");
+            let (_, _, px) = crate::notice::rgba_over(&tab_picture(&s).unwrap(), [0, 0, 0]).unwrap();
+            assert!(!seen.contains(&px), "{sign:?} looks like another");
+            seen.push(px);
+        }
+    }
+
+    #[test]
+    fn the_sign_of_an_agent_gives_way_to_the_title_and_its_field() {
+        // FR-TAB-18: a narrow tab shows its name; so does one being renamed (FR-TAB-6).
+        let agent = Some((AgentSign::Claude, vec![Rgba::rgb(255, 0, 0)]));
+        let narrow = TabSpec { agent: agent.clone(), pinned: true, number: None, ..spec("server logs", 88.0) };
+        assert_eq!(signs(&narrow), None);
+        // A short name is whole at the width of its pinned tab: both fit.
+        let width = (title_width("api") + AGENT_ROOM + PIN_PARTS).ceil();
+        assert!(signs(&TabSpec { agent: agent.clone(), pinned: true, number: None, ..spec("api", width) }).is_some());
+        // The narrowest of the others, in front, has both.
+        assert!(signs(&TabSpec { agent: agent.clone(), ..spec("server logs", 104.0) }).is_some());
+        let field = EditSpec {
+            text: "x".into(),
+            selected: false,
+            ground: Rgba::rgb(0, 0, 0),
+            border: Rgba::rgb(0, 0, 255),
+            selection: Rgba::rgb(0, 0, 255),
+        };
+        assert_eq!(signs(&TabSpec { agent: agent.clone(), edit: Some(field), ..spec("x", 240.0) }), None);
     }
 
     #[test]
