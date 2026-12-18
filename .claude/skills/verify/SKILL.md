@@ -34,6 +34,9 @@ description: Проверка Ferma своими глазами перед «г�
 ## fermad и fermactl
 
 Работай на отдельном сокете, чтобы не задеть настоящие сессии: `export FERMA_SOCKET=<scratchpad>/run/fermad.sock`.
+Пиши его в каждой команде, где есть `fermactl`, `ferma` или `fermad`, а не бери из файла через `source`: во вкладке Ferma переменная уже
+указывает на `fermad` владельца, и без своего сокета `fermactl shutdown` завершит все его вкладки. Такую команду не пропускает хук
+`.claude/hooks/live-fermad.py`; вызов внутри файла скрипта он не видит.
 
 1. `cargo build`, затем `target/debug/fermactl new -- sh -c '...'` и `target/debug/fermactl new --cwd /tmp`
    (первый вызов сам запускает `fermad`). `fermactl list`, `list --json`, `stats` — проверь папку,
