@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.29] — 2026-12-18
+
 ### Added
 
 - **See which agent stands still and what it wants** (FR-AG-1): when Claude Code asks for a permission, has a question or shows
@@ -492,7 +494,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.28...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.29...HEAD
+[0.1.29]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.29
 [0.1.28]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.28
 [0.1.27]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.27
 [0.1.26]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.26

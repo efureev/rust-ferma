@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.29] — 2026-12-18
+
 ### Добавлено
 
 - **Видно, какой агент стоит и чего он хочет** (FR-AG-1): Claude Code просит разрешения, задал вопрос или показал план — на
@@ -495,7 +497,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.28...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.29...HEAD
+[0.1.29]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.29
 [0.1.28]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.28
 [0.1.27]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.27
 [0.1.26]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.26
