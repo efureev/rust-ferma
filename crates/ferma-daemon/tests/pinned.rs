@@ -599,8 +599,9 @@ fn exit_leaves_the_tab_and_enter_starts_a_new_shell() {
     assert!(w.closed.is_empty());
     w.type_in("\r");
     w.until("had a shell", |w| w.tabs[0].pid > 0 && !w.tabs[0].asleep);
-    w.type_in("echo $((6*7))\r");
-    let text = w.shows("42");
+    // Not the bare number: the prompt has the name of the Mac, and one of CI had 42 in its name.
+    w.type_in("echo the answer is $((6*7))\r");
+    let text = w.shows("answer is 42");
     assert!(text.contains("before the end") && !text.contains("Enter"), "{text}");
     assert_eq!(w.active, id);
 }
