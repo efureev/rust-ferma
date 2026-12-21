@@ -181,7 +181,8 @@ State machine per session:
 | Silence longer than the threshold, no explicit status | idle | heuristic |
 | Process exited | finished (code N) | process |
 
-An explicit status holds until the next explicit one or until the process exits. Terminal signals override the
+An explicit status holds until the next explicit one, until the process exits or until the agent that told it ends
+(FR-AG-2; one stopped by Ctrl+Z has not). Terminal signals override the
 heuristic until the user responds with input. Output within the first 150 ms after input is considered echo and does not set
 the "working" status. The silence threshold (5 s by default) is counted by a loop deadline, not a timer.
 
@@ -246,8 +247,9 @@ A newer `fermad` takes every session over from the running one; the programs nev
 
 The screens travel as terminal output (text, SGR, OSC 8, cursor moves) plus a short versioned header, so a newer core
 reads them whatever its cells look like. If the exec fails, the descriptors close on exec again, the file goes, the
-requester gets an error and the old `fermad` goes on. Lost on the way: a sequence half-read at that moment and the
-link of an erased cell.
+requester gets an error and the old `fermad` goes on. Lost on the way: a sequence half-read at that moment, the
+link of an erased cell, and for the session line and ⇧⌘C the running command with its time, the outcome of the last one and
+the marks of its output (the next command has them again), the agent's last answer.
 
 The window asks for it itself, and only of an older `fermad`: at start it compares the release in `Welcome` with its
 own and the build with the `fermad` in its bundle (`ferma_client::should_hand_over`); an older Ferma next to a newer
@@ -339,6 +341,8 @@ and links go as separate tables in the same message.
 
 This way, under any output stream there are no more frames than the display refresh rate, and memory per client is constant.
 While synchronized output (mode 2026) is enabled, frames are not sent; the safeguard is 150 ms.
+A program that begins the next frame without a pause after the last keeps the mode on for longer, and from then on some
+of its frames may show in parts; one that waits even 1 ms between frames does not meet this.
 
 ### 5.4 Tabs
 

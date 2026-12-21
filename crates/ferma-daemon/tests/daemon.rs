@@ -66,6 +66,8 @@ impl Daemon {
 impl Drop for Daemon {
     fn drop(&mut self) {
         if let Ok(mut c) = Conn::connect(&self.socket) {
+            // One that answers nobody fails its test and does not hold it.
+            let _ = c.set_read_timeout(Some(Duration::from_secs(2)));
             let _ = c.hello(ClientKind::Ctl);
             let _ = c.send(&Msg::Shutdown);
         }
@@ -6133,4 +6135,188 @@ fn a_window_is_told_when_what_the_agent_told_is_forgotten() {
         }
     };
     assert_eq!(context, None, "its file, still there, is not read again");
+}
+
+// ---- review of the whole project, 2026-12-22 ----
+
+/// fermad as `start` has it, by a command line of the test's own (`$0`: its program).
+fn by_hand(before: &str, args: &str, stderr: Stdio) -> Daemon {
+    let dir = std::env::temp_dir().join(format!("fermad-test-{}-{}", std::process::id(), rand()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("fermad.sock");
+    let child = Command::new("/bin/sh")
+        .args(["-c", &format!("{before} exec \"$0\" --foreground {args} --socket '{}'", socket.display())])
+        .arg(env!("CARGO_BIN_EXE_fermad"))
+        .env("SHELL", "/bin/sh")
+        .env("HOME", &dir)
+        .env("FERMA_CONFIG", dir.join("config.toml"))
+        .stdin(Stdio::null())
+        .stderr(stderr)
+        .spawn()
+        .unwrap();
+    let d = Daemon { child, socket, dir };
+    wait_for("fermad", Duration::from_secs(5), || Conn::connect(&d.socket).is_ok());
+    d
+}
+
+#[test]
+fn a_log_that_cannot_be_written_ends_nothing() {
+    // NFR-REL-5: `eprintln!` panics when its line cannot be written, and fermad's log is a file:
+    // on a full disk the next session started or ended took every session with it. Here the log
+    // is a pipe nobody reads.
+    let (nobody, log) = std::io::pipe().unwrap();
+    drop(nobody);
+    let mut d = by_hand("", "--stay", Stdio::from(log));
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sleep", "60"]);
+    for _ in 0..3 {
+        new_session(&mut c, &["true"]);
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(d.child.try_wait().unwrap().is_none(), "fermad fell");
+    assert!(list(&mut c).iter().any(|r| r.id == id));
+}
+
+#[test]
+fn an_update_nobody_comes_back_after_spins_nothing() {
+    // FR-SES-10, invariant 2: with sessions and no client since its start the new fermad had a
+    // deadline in the past for good: a turn of the loop after another, a core of the Mac.
+    let d = by_hand("", "", Stdio::null());
+    let mut c = d.conn(ClientKind::Ctl);
+    new_session(&mut c, &["sleep", "60"]);
+    drop(c);
+    // The app that asked goes at once.
+    let mut asks = Conn::connect(&d.socket).unwrap();
+    asks.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(asks.recv().unwrap(), Msg::Done));
+    drop(asks);
+    std::thread::sleep(Duration::from_secs(12));
+    let turns = counter(&mut d.conn(ClientKind::Ctl), "daemon.wakeups");
+    assert!(turns < 500, "{turns} turns of the loop with nothing to do");
+}
+
+#[test]
+fn an_update_marks_no_tab_as_new() {
+    // FR-SES-10: the screens rebuilt after an update counted as output: every tab in the back
+    // came back with something unread and at work, and a true mark was lost among them.
+    let d = Daemon::start(&["--idle-after", "1"]);
+    let (mut w, _) = attach(&d, 0);
+    let mut c = d.conn(ClientKind::Ctl);
+    let ids = [(); 2].map(|()| new_session(&mut c, &["sh", "-c", "echo hi; sleep 60"]));
+    for id in ids {
+        w.send(&Msg::TabActivate { session: id }).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let marks = |c: &mut Conn| -> Vec<(Status, bool)> {
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                let all = l.sessions().map(Result::unwrap).filter(|s| ids.contains(&s.id));
+                return all.map(|s| (s.status, s.activity)).collect();
+            }
+        }
+    };
+    let quiet = vec![(Status::Idle, false); 2];
+    wait_for("the tabs to be quiet", Duration::from_secs(5), || marks(&mut c) == quiet);
+    ferma_client::upgrade(&d.socket, Path::new(env!("CARGO_BIN_EXE_fermad"))).expect("the hand-over");
+    let mut c = d.conn(ClientKind::Ctl);
+    assert_eq!(marks(&mut c), quiet);
+}
+
+#[test]
+fn who_waits_for_a_descriptor_is_answered_when_one_is_free() {
+    // macOS tells of a connection once; when `accept` had no descriptor for it, it waited until
+    // somebody else came.
+    let d = by_hand("ulimit -n 40;", "--stay", Stdio::null());
+    let mut many: Vec<Conn> = (0..60).map(|_| Conn::connect(&d.socket).unwrap()).collect();
+    let mut last = many.pop().unwrap();
+    last.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(many);
+    last.hello(ClientKind::Ctl).expect("answered once the others left");
+}
+
+#[test]
+fn what_an_agent_told_ends_with_it() {
+    // FR-AG-2: killed while it asked, the agent left "waits for an answer" for good: in the Dock's
+    // count, and where Cmd+J goes. After `/exit` its "idle" stayed, and no command of the shell
+    // showed as working any more. Only stopped, it goes on with what it told.
+    let d = Daemon::start_env(&["--idle-after", "0.5"], "", &[("SHELL", "/bin/zsh")]);
+    let claude = d.dir.join("claude");
+    stand_in(&claude);
+    let mut c = d.conn(ClientKind::Ctl);
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    let start = |w: &mut Conn, line: String| {
+        w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+        until_agent(w, id, Some(Agent::Claude), &line);
+    };
+    let status = |c: &mut Conn| list(c).iter().find(|r| r.id == id).unwrap().status;
+    let tell = |c: &mut Conn, status| {
+        c.send(&Msg::SetStatus { session: id, status, message: "Allow Bash", parts: 1 }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    let front = || {
+        let out = Command::new("pgrep").args(["-f", &format!("^{}$", claude.display())]).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    start(&mut w, format!("{}\r", claude.display()));
+    tell(&mut c, Status::Asking);
+    w.send(&Msg::Input { session: id, bytes: b"\x1a" }).unwrap();
+    until_agent(&mut w, id, None, "Ctrl+Z");
+    // The key was an answer of the user's, as far as fermad knows; what the agent tells then stays.
+    tell(&mut c, Status::Asking);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(status(&mut c), Status::Asking, "stopped, not ended");
+    start(&mut w, "fg\r".into());
+    tell(&mut c, Status::Asking);
+    assert!(Command::new("kill").args(["-9", &front()]).status().unwrap().success());
+    until_agent(&mut w, id, None, "killed");
+    wait_for("the question to go", Duration::from_secs(3), || status(&mut c) == Status::Idle);
+    start(&mut w, format!("{}\r", claude.display()));
+    tell(&mut c, Status::Idle);
+    assert!(Command::new("kill").arg(front()).status().unwrap().success());
+    until_agent(&mut w, id, None, "ended");
+    w.send(&Msg::Input { session: id, bytes: b"while :; do echo x; sleep 0.1; done\r" }).unwrap();
+    wait_for("the shell's command to show as working", Duration::from_secs(5), || status(&mut c) == Status::Working);
+}
+
+#[test]
+fn the_focus_and_the_pointer_are_not_typing() {
+    // FR-VT-4, FR-VT-14: the window tells the program of them (modes 1004 and 1003). The view of
+    // the history stays where it is; a shell whose program was killed with the modes on gets
+    // nothing in its line.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let script = "stty -echo raw; i=0; while [ $i -lt 100 ]; do printf 'row%s\\r\\n' $i; i=$((i+1)); done; \
+                  dd bs=1 count=13 2>/dev/null | od -An -c | tr -d ' \\n'; printf ' heard'; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "row99");
+    v.send(&Msg::Viewport { session: id, offset: 50 }).unwrap();
+    screen_until(&mut v, &mut m, "row49");
+    v.send(&Msg::Input { session: id, bytes: b"\x1b[I" }).unwrap();
+    v.send(&Msg::Input { session: id, bytes: b"\x1b[<35;3;4M" }).unwrap();
+    v.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+    while let Ok(msg) = v.recv() {
+        if let Msg::Screen(u) = msg {
+            m.apply(&u).unwrap();
+            v.send(&Msg::FrameReady).unwrap();
+        }
+    }
+    assert!(m.offset >= 50, "the view went to the end ({})", m.offset);
+    v.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    v.send(&Msg::Viewport { session: id, offset: 0 }).unwrap();
+    screen_until(&mut v, &mut m, "033[I033[<35;3;4M heard");
+    // At the prompt of a shell.
+    let id = new_session(&mut c, &[]);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    for bytes in [&b"\x1b[I"[..], b"\x1b[<35;3;4M", b"\x1b[<51;3;4M", b"\x1b[MC!!", b"echo a", b"\x1b[O", b"b\r"] {
+        v.send(&Msg::Input { session: id, bytes }).unwrap();
+    }
+    let text = screen_until(&mut v, &mut m, "\nab");
+    assert!(!text.contains("35;") && !text.contains("51;"), "{text}");
 }

@@ -773,6 +773,20 @@ pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Closes what the process got from the one that started it beyond stdin, stdout and stderr: a
+/// program that lives on would hold a pipe its starter waits on, or its lock. For the start of a
+/// program, before it opens anything of its own.
+pub fn close_inherited() {
+    let open: Vec<RawFd> = std::fs::read_dir("/dev/fd")
+        .map(|d| d.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect())
+        .unwrap_or_default();
+    for fd in open.into_iter().filter(|&fd| fd > 2) {
+        // SAFETY: nothing in this process owns a descriptor yet (see above); the one the listing
+        // itself used is closed already, and closing it again fails harmlessly.
+        unsafe { libc::close(fd) };
+    }
+}
+
 /// Starts a new session so the process outlives the terminal that launched it.
 pub fn detach_session() -> io::Result<()> {
     // SAFETY: setsid has no arguments.

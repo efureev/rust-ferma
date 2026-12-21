@@ -1042,6 +1042,10 @@ impl Daemon {
 
     /// Keys for a tab without a program: Enter starts it.
     pub(super) fn input_at_rest(&mut self, slot: usize, id: u32, bytes: &[u8]) {
+        // `fermactl send`: nobody would read it, and it said nothing.
+        if self.client(slot).is_some_and(|c| c.kind == Some(ferma_proto::ClientKind::Ctl)) {
+            return self.reply_error(slot, "the tab has no program running: press Enter in it to start its shell");
+        }
         if !bytes.contains(&b'\r') {
             return;
         }

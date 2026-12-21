@@ -327,6 +327,8 @@ pub struct Daemon {
     settings: Settings,
     started: Instant,
     ever_connected: bool,
+    /// The last `accept` failed: connections may wait that no event will tell of.
+    accept_again: bool,
     window_state_dirty: bool,
     quit: bool,
     /// Shutting down: sessions are being killed (FR-SES-4) until this deadline.
@@ -351,6 +353,9 @@ pub struct Daemon {
     pins: pins::Pins,
 }
 
+/// A fermad nobody connected to, with nothing to keep, leaves after this (FR-SES-7).
+const UNUSED: Duration = Duration::from_secs(10);
+
 fn session_token(slot: usize) -> Token {
     Token(SESSION_BASE + slot)
 }
@@ -361,7 +366,9 @@ fn client_token(slot: usize) -> Token {
 
 fn log(msg: std::fmt::Arguments<'_>) {
     let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    eprintln!("{t} {msg}");
+    // Not `eprintln!`: it panics when the line cannot be written, and the log is a file on a disk
+    // that may be full (NFR-REL-5). fermad fell with every session.
+    let _ = writeln!(io::stderr().lock(), "{t} {msg}");
 }
 
 macro_rules! log {
@@ -444,6 +451,7 @@ impl Daemon {
             settings,
             started: Instant::now(),
             ever_connected: false,
+            accept_again: false,
             window_state_dirty: false,
             quit: false,
             stopping: None,
@@ -479,6 +487,9 @@ impl Daemon {
                 Err(e) => return Err(e),
             }
             self.counters.wakeups += 1;
+            if self.accept_again {
+                self.accept();
+            }
             for ev in events.iter() {
                 match ev.token() {
                     LISTENER => self.accept(),
@@ -585,7 +596,7 @@ impl Daemon {
         }
         // Pinned tabs without a program wait on disk as well (FR-SES-12).
         let idle = self.sessions.iter().flatten().all(Session::rests) && self.clients.iter().all(Option::is_none);
-        idle && (self.ever_connected || self.started.elapsed() > Duration::from_secs(10))
+        idle && (self.ever_connected || self.started.elapsed() >= UNUSED)
     }
 
     /// Nearest deadline: kill escalation, idle threshold, synchronized output limit.
@@ -646,8 +657,11 @@ impl Daemon {
                 at(t);
             }
         }
-        if self.settings.exit_when_unused && !self.ever_connected {
-            at(self.started + Duration::from_secs(10));
+        // Ahead only: past, with sessions that keep fermad (a hand-over nobody came back after),
+        // it would be a deadline that never goes, and the loop would spin.
+        let unused = self.started + UNUSED;
+        if self.settings.exit_when_unused && !self.ever_connected && unused > now {
+            at(unused);
         }
         next.map(|t| t.saturating_duration_since(now))
     }
@@ -674,9 +688,16 @@ impl Daemon {
                     }
                     self.ever_connected = true;
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    self.accept_again = false;
+                    return;
+                }
+                // Out of descriptors: who waits is told of once (kqueue tells of a new one only),
+                // so the loop asks again after whatever comes next: what frees one is an event.
                 Err(e) => {
-                    log!("accept: {e}");
+                    if !std::mem::replace(&mut self.accept_again, true) {
+                        log!("accept: {e}");
+                    }
                     return;
                 }
             }
@@ -1200,7 +1221,11 @@ impl Daemon {
                     // when it hears the session closed.
                     self.reply(slot, &Msg::PasteTaken { session });
                 }
-                if let Some(c) = self.client(slot)
+                // The focus and the pointer move by themselves: what the user looks at in the
+                // history stays, nothing counts as typed.
+                let told = told_only(bytes);
+                if !told
+                    && let Some(c) = self.client(slot)
                     && c.view == Some(session)
                     && c.offset != 0
                 {
@@ -1211,19 +1236,22 @@ impl Daemon {
                     self.no_session(slot, session);
                     return;
                 };
+                // A program that was killed left its modes on: the shell in front asked for none
+                // of it, and it would stand in its line as text.
+                if told && self.sessions[sl].as_ref().is_some_and(Session::shell_in_front) {
+                    return;
+                }
                 // FR-SES-12: a pinned tab without a program: Enter starts it.
                 if self.sessions[sl].as_ref().is_some_and(Session::rests) {
                     if paste {
                         self.reply(slot, &Msg::PasteTaken { session });
-                    } else {
+                    } else if !told {
                         self.input_at_rest(slot, session, bytes);
                     }
                     return;
                 }
-                if !told_focus(bytes) {
+                if !told {
                     self.touched(session);
-                }
-                if !told_focus(bytes) {
                     self.heard(sl, bytes, paste);
                 }
                 {
@@ -3325,9 +3353,20 @@ fn test_panic(_: &[u8]) -> bool {
     false
 }
 
-/// The window tells the program that it got or lost the focus: nobody typed.
-fn told_focus(bytes: &[u8]) -> bool {
-    matches!(bytes, b"\x1b[I" | b"\x1b[O")
+/// The window tells the program that it got or lost the focus (mode 1004), or that the pointer
+/// moved with no button held (mode 1003; with Option or Control too): nobody typed.
+fn told_only(bytes: &[u8]) -> bool {
+    let moved = |b: u8| b & !0b11000 == 35;
+    match bytes {
+        b"\x1b[I" | b"\x1b[O" => true,
+        [0x1b, b'[', b'M', b, _, _] => b.checked_sub(32).is_some_and(moved),
+        [0x1b, b'[', b'<', rest @ ..] => {
+            let digits = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+            rest.last() == Some(&b'M')
+                && std::str::from_utf8(&rest[..digits]).ok().and_then(|n| n.parse().ok()).is_some_and(moved)
+        }
+        _ => false,
+    }
 }
 
 fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {
@@ -3402,7 +3441,7 @@ pub fn last_output_text(s: &mut Session) -> Result<String, &'static str> {
         }
     }
     let (from, end) = s.term.last_output().ok_or(
-        "no command here has its output marked — the shell's integration marks them (fermactl shell-integration)",
+        "no command here has its output marked — the shell's integration marks them (fermactl shell-integration), from the first command after Ferma is updated",
     )?;
     if end <= from {
         return Err("the last command printed nothing, or its output was erased (Ctrl+L, clear)");

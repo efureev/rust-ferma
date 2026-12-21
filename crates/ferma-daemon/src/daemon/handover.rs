@@ -141,7 +141,8 @@ impl Daemon {
         }
         let file = state_path(&self.settings.socket);
         if let Err(e) = write_private(&file, &state) {
-            return e;
+            // A part of it may be there: screens and history, on a disk that is full.
+            return undo(&[], &file, e);
         }
         let mut fds: Vec<RawFd> = vec![lock, self.listener.as_raw_fd()];
         fds.extend(self.sessions.iter().flatten().map(|s| s.pty.fd()).filter(|&fd| fd >= 0));
@@ -334,6 +335,12 @@ impl Daemon {
             self.pins_from_disk();
         }
         self.pins.hold_until = Some(Instant::now() + Duration::from_secs(10));
+        // The screens rebuilt here are no new output: without this every tab came back as one at
+        // work with something unread.
+        let now = Instant::now();
+        for s in self.sessions.iter_mut().flatten() {
+            s.last_input = now;
+        }
         // Programs that ended during the hand-over: their SIGCHLD went to the old process.
         self.reap();
         self.window_state_dirty = true;
@@ -404,7 +411,10 @@ impl Daemon {
             // Rows a smaller hot history of this version does not hold go to the warm tier.
             let term = Terminal::restore(config.clone(), snap, &mut history).unwrap_or_else(|| {
                 log!("session {id}: its screen cannot be read; it goes on blank");
-                Terminal::new(80, 24, config.clone())
+                let mut t = Terminal::new(80, 24, config.clone());
+                // Its rows go on where the history ends.
+                t.start_rows_at(history.range().1);
+                t
             });
             let Some(pty) = adopt_pty(id, fd, pid) else { continue };
             let kill = match kill {

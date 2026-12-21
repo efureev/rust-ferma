@@ -67,6 +67,11 @@ fn secs(v: Option<String>) -> std::time::Duration {
 }
 
 fn main() {
+    // A hand-over gives this fermad descriptors on purpose (FR-SES-10); fermactl, a script around
+    // it, gives its own by accident.
+    if !std::env::args().any(|a| a == "--resume") {
+        ferma_pty::close_inherited();
+    }
     // FR-CFG-1: the settings file; command line options below override it.
     let (config, warnings) = ferma_config::load();
     for w in &warnings {
@@ -150,7 +155,14 @@ fn run(settings: Settings, foreground: bool, resume: Option<Resume>) -> io::Resu
     std::fs::set_permissions(&settings.socket, std::fs::Permissions::from_mode(0o600))?;
     if !foreground {
         ferma_pty::detach_session()?;
-        ferma_pty::redirect_stdio(&open_log()?)?;
+        // Without a log (a full disk, a folder that cannot be written) the sessions still start.
+        let log = open_log().or_else(|_| OpenOptions::new().write(true).open("/dev/null"))?;
+        ferma_pty::redirect_stdio(&log)?;
+        // Out of the folder it was started in, whose disk could not be ejected (`fermactl new` in
+        // a script there), unless a path it was given is of that folder.
+        if settings.socket.is_absolute() && ferma_config::path().is_absolute() {
+            let _ = std::env::set_current_dir("/");
+        }
     }
     let socket = settings.socket.clone();
     let mut settings = settings;
@@ -191,7 +203,8 @@ fn run_resumed(mut settings: Settings, r: Resume) -> io::Result<()> {
     settings.lock_fd = Some(std::os::fd::AsRawFd::as_raw_fd(&lock));
     let mut d = Daemon::new(listener, settings)?;
     if let Err(e) = d.resume(&r.state) {
-        eprintln!("fermad: {e}");
+        // The log may be on a full disk (see `daemon::log`).
+        let _ = io::Write::write_all(&mut io::stderr(), format!("fermad: {e}\n").as_bytes());
     }
     let result = d.run();
     let _ = std::fs::remove_file(&socket);

@@ -648,6 +648,11 @@ impl Session {
             .map(|name| format!("{name} (in the background)"))
     }
 
+    /// The tab's own shell has the keys: no program is in front of it.
+    pub fn shell_in_front(&self) -> bool {
+        self.default_shell && self.pty.foreground_group() == Some(self.pty.pid())
+    }
+
     /// Name of the foreground process when it is not the session's own process.
     pub fn foreground_name(&self) -> Option<String> {
         self.foreground().map(|(_, name)| name)
@@ -697,7 +702,8 @@ impl Session {
         self.front_changed();
         let before = self.seen.agent;
         let had = before.is_some();
-        let (name, changed) = self.look();
+        let pid = self.seen.pid();
+        let (name, mut changed) = self.look();
         // FR-AG-12: the agent has left the foreground, and what it did with it.
         if had && self.seen.agent.is_none() {
             self.doing.clear();
@@ -705,6 +711,12 @@ impl Session {
         // FR-AG-13: another agent, or none: what the one before told of itself is not of it.
         if self.seen.agent != before {
             self.forget_agent();
+        }
+        // FR-AG-2: the agent ended: what it told of its work holds the tab no longer. One that was
+        // killed left "waits for an answer" for good, and after `/exit` no command of the shell
+        // showed as working. One that is only stopped (Ctrl+Z) will go on with it.
+        if had && self.seen.agent.is_none() && ferma_pty::process_started(pid).is_none() {
+            changed |= self.agent_ended();
         }
         if changed && (self.seen.titled.is_none() || self.seen.titled == self.seen.group) {
             // It set this one before it was known; not the shell, before it started.
@@ -800,6 +812,20 @@ impl Session {
         self.status_message.clear();
         self.status_message.push_str(message);
         changed
+    }
+
+    /// The status an agent told is let go; one that says it is at work or waits is over.
+    fn agent_ended(&mut self) -> bool {
+        if self.source != Source::Explicit || self.status == Status::Exited {
+            return false;
+        }
+        self.source = Source::Heuristic;
+        if self.status == Status::TurnDone || self.status == Status::Idle {
+            return false;
+        }
+        self.status = Status::Idle;
+        self.status_message.clear();
+        true
     }
 
     /// FR-AG-1: the agent asks a question of `parts` (fermactl counts them): one answer a part,

@@ -3639,3 +3639,22 @@ fn a_new_shell_after_the_old_one_is_given_the_conversation_too() {
     w.ends_with(&format!("$ claude --resume {TALK}"));
     assert!(!w.text().contains("agent:") && !w.text().contains("for a new shell"), "{}", w.text());
 }
+
+#[test]
+fn text_sent_to_a_tab_without_a_program_is_refused() {
+    // Review: `fermactl send` to one succeeded and the text was lost; with Enter in it a shell
+    // started and the command still did not run.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    let id = w.active;
+    w.pin(id, true).unwrap();
+    w.type_in("true; exit\r");
+    w.until("slept", |w| w.tabs.len() == 1 && w.tabs[0].asleep);
+    let mut c = h.conn(ClientKind::Ctl);
+    for bytes in [&b"make"[..], b"make\r"] {
+        c.send(&Msg::Input { session: id, bytes }).unwrap();
+        let Msg::Error { text } = c.recv().unwrap() else { panic!("taken in silence") };
+        assert!(text.contains("no program running"), "{text}");
+    }
+    assert!(list(&mut c).iter().any(|r| r.id == id && r.asleep), "nothing started");
+}

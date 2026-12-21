@@ -449,8 +449,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     your answer": a command may hold a secret, and the Notification Center keeps it. Such tabs come first wherever the waiting ones are listed.
 - **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9,
   OSC 777, BEL → "waiting for input"); output heuristic (output in progress → "working", silence longer than a configurable
-  threshold → "idle"). The heuristic does not override an explicit status until the next explicit status or until the
-  process exits. "Needs an answer" is the exception: no hook tells of the answer before the command it allowed has ended, so
+  threshold → "idle"). The heuristic does not override an explicit status until the next explicit status, until the
+  process exits or until the agent that told it ends (killed, `/exit`; not Ctrl+Z): "working" and "waiting" then become
+  "idle", and the shell's own commands show again. "Needs an answer" is the exception: no hook tells of the answer before the command it allowed has ended, so
   the keys that answer in this tab take it off (Enter, a digit, Shift+Tab, Esc, Ctrl+C), and the output speaks until the
   next hook. A question of N parts waits for N answers and one more for its Submit; Esc and Ctrl+C take it off at once. After
   text typed or pasted (for "no, and say why") a digit is part of the text, and Enter is the answer.

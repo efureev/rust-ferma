@@ -14,6 +14,17 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - **Each hook of an agent takes a quarter less CPU** (FR-AG-12): `fermactl` and `fermad` no longer load Foundation and
   the Objective-C runtime. A hook with its shell takes 3.1 ms of CPU instead of 4.2; the hooks of ten working agents but
   the status line 53–60 ms a second instead of 68–74. `fermad` takes 0.6 MB less.
+- **What an agent told of its work ends with it** (FR-AG-2): one that was killed no longer leaves its tab "waiting for an
+  answer", and after `/exit` the shell's own commands show as working again.
+
+### Fixed
+
+- **A full disk no longer ends every session** (NFR-REL-5): `fermad` fell when a line of its log could not be written.
+- After an update of Ferma nobody came back to, `fermad` took a core of the Mac until a window opened; every tab in the back
+  came back marked as new and at work.
+- A `fermad` started by a script (`fermactl new`) held its pipes, locks and folder: the script's pipe did not end, its disk
+  could not be ejected.
+- `fermactl send` to a pinned tab without a program says so instead of losing the text.
 
 ## [0.1.33] — 2026-12-21
 

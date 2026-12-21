@@ -1532,3 +1532,45 @@ fn an_agent_of_another_run_or_a_folder_of_another_writes_nothing() {
     assert!(run_status_line(&line, &env, &status_json(TALK_1, 55, 20)).status.success());
     assert!(!tmp.join(format!("agent-{run}-7.json")).exists(), "a folder of root's: nothing written");
 }
+
+// ---- review of the whole project, 2026-12-22 ----
+
+#[test]
+fn fermad_keeps_nothing_of_the_script_that_started_it() {
+    // A script's pipe never ended, its lock stayed taken and its disk could not be ejected while
+    // the fermad it had started lived: it held the script's descriptors and folder.
+    let ctl = Ctl::new();
+    let script = "( exec 3>&1; \"$0\" new -- /bin/sleep 30 >/dev/null ) | cat";
+    let like = ctl.command(&[]);
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", script, env!("CARGO_BIN_EXE_fermactl")]).env_clear().current_dir(&ctl.dir);
+    let mut sh = sh.envs(like.get_envs().filter_map(|(k, v)| Some((k, v?)))).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(10);
+    while sh.try_wait().unwrap().is_none() {
+        if Instant::now() > end {
+            let _ = sh.kill();
+            panic!("the script's pipe is open as long as fermad lives");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let pid = String::from_utf8(
+        Command::new("pgrep")
+            .args(["-f", &format!("fermad --socket {}", ctl.socket.display())])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    let out = Command::new("/usr/sbin/lsof").args(["-a", "-d", "cwd", "-Fn", "-p", pid.trim()]).output().unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).lines().any(|l| l == "n/"), "{out:?}");
+}
+
+#[test]
+fn fermad_starts_without_a_place_for_its_log() {
+    // NFR-REL-5: a disk with no room for the log, a folder that cannot be written: no session
+    // could start at all.
+    let ctl = Ctl::new();
+    std::fs::create_dir_all(ctl.dir.join("Library/Logs")).unwrap();
+    std::fs::write(ctl.dir.join("Library/Logs/Ferma"), "not a folder").unwrap();
+    assert_eq!(ctl.ok(&["new", "--", "sleep", "30"]).trim(), "1");
+}
