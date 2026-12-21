@@ -36,6 +36,9 @@ impl RowFlags {
     /// The marks of a command: they belong to the first row of a line and go with it
     /// through a reflow, the history tiers and a hand-over.
     pub const MARKS: RowFlags = RowFlags(8 | 16 | 32 | 64);
+    /// What a view of the history shows or joins its rows by: the marks of commands, and the wraps
+    /// of a line (a link or a match over the edge of the window is one).
+    pub const VIEW: RowFlags = RowFlags::MARKS.union(RowFlags::WRAPPED).union(RowFlags::SPILL);
     /// The marks and CURRENT: what goes with a prompt's line and goes when it is erased.
     pub(crate) const COMMAND: RowFlags = RowFlags(8 | 16 | 32 | 64 | 128);
 
@@ -548,7 +551,16 @@ impl Grid {
         let mut len = self.len;
         if rows < old_rows {
             let below = old_rows - 1 - cursor_y;
-            len -= (old_rows - rows).min(below);
+            let gone = old_rows - rows;
+            // Blank rows below the cursor first; then, where there is a history, rows go up into it
+            // while the cursor stays on the screen; text below the cursor only when there is no
+            // other way (a menu a shell drew under its line).
+            let blank = (0..below)
+                .take_while(|k| self.row(self.len - 1 - k).iter().all(|c| *c == Cell::EMPTY))
+                .count()
+                .min(gone);
+            let up = if self.want_history > 0 { (gone - blank).min(cursor_y) } else { 0 };
+            len -= (gone - up).min(below);
         } else if rows > old_rows {
             let grow = rows - old_rows;
             len += grow - grow.min(self.history_len());

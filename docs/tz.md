@@ -315,7 +315,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-VT-5 (M).** G0/G1 character sets with DEC Special Graphics (box drawing).
 - **FR-VT-6 (M).** Terminal responses: DA1, DA2, DSR 5 and 6, DECRQM for supported modes, XTVERSION,
   OSC 10/11 (query of text and background colors).
-- **FR-VT-7 (M).** OSC: 0/1/2 — title, 7 — working folder, 8 — hyperlinks, 9 and 777 — notifications, 9;4 — progress (FR-TAB-17),
+- **FR-VT-7 (M).** OSC: 0 and 2 — title (1, the icon's name, is not shown), 7 — working folder, 8 — hyperlinks, 9 and 777 — notifications, 9;4 — progress (FR-TAB-17),
   52 — write to the clipboard from the tab in front (told as NFR-SEC-3 says; reading is forbidden). Limit — 1 MB; in the first
   version about 48 KB of text, because the parser's OSC buffer is 64 KiB (docs/memory-model.md, section 10). OSC 133 (prompt marks) — S.
 - **FR-VT-8 (M).** kitty keyboard protocol: query, enable and disable (CSI ? u, CSI > u, CSI < u),

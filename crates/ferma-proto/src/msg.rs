@@ -448,7 +448,12 @@ pub struct List<'a> {
 
 impl<'a> List<'a> {
     fn decode(d: &mut Dec<'a>) -> Result<Self> {
-        Ok(List { count: d.u32()?, data: d.bytes()? })
+        let (count, data) = (d.u32()?, d.bytes()?);
+        // No item is shorter than a length or a number: a count that says more is not walked.
+        if count as usize > data.len() / 4 {
+            return Err(ProtoError::BadValue);
+        }
+        Ok(List { count, data })
     }
 
     fn encode(&self, out: &mut Vec<u8>) {
@@ -1657,5 +1662,21 @@ impl<'a> Msg<'a> {
             PASTE_TAKEN => Msg::PasteTaken { session: d.u32()? },
             other => return Err(ProtoError::UnknownType(other)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_that_counts_more_than_it_holds_is_refused() {
+        // Review: 19 bytes said a million items, and who went through them made a million steps.
+        let mut out = Vec::new();
+        Msg::Sessions(List { count: 1_000_000, data: b"" }).encode(&mut out);
+        let mut reader = crate::FrameReader::default();
+        reader.read_from(&mut &out[..]).unwrap();
+        let (kind, payload) = reader.next_frame().unwrap().unwrap();
+        assert!(Msg::decode(kind, payload).is_err());
     }
 }

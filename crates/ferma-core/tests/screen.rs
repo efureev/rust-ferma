@@ -712,3 +712,111 @@ fn c1_controls_in_utf8_go_to_the_parser() {
         }
     }
 }
+
+// ---- review of the whole project, 2026-12-22 ----
+
+#[test]
+fn a_flag_and_a_skin_tone_are_one_position() {
+    // FR-VT-9: a cluster takes one position. A flag was two letters, a thumb in a skin tone four
+    // columns: a program that counts them as two drew the rest of its row two columns off.
+    let kinds = |t: &ferma_core::Terminal, n: usize| t.row(0)[..n].iter().map(|c| c.kind()).collect::<Vec<_>>();
+    for one in ["🇺🇸", "👍🏽", "✌🏽", "👩🏽‍💻", "✋🏿"] {
+        let mut t = term(10, 2);
+        feed(&mut t, &format!("{one}|"));
+        assert_eq!(screen(&t), format!("{one}|"));
+        assert_eq!(kinds(&t, 3), [CellKind::Wide, CellKind::WideTail, CellKind::Narrow], "{one}");
+        assert_eq!(ferma_core::find::text_cells(one), 2, "{one}");
+    }
+    // Two flags, and a letter without its second.
+    let mut t = term(10, 2);
+    feed(&mut t, "🇺🇸🇩🇪🇫|");
+    assert_eq!(t.cursor().x, 6);
+    // Not after a letter or a cell the cursor came back to; not where the row has no room.
+    let mut t = term(10, 2);
+    feed(&mut t, "a🏽|");
+    assert_eq!(t.cursor().x, 4);
+    let mut t = term(3, 3);
+    feed(&mut t, "ab🇺🇸");
+    assert_eq!(screen(&t), "ab🇺\n🇸");
+    // The last two columns: the next character wraps.
+    let mut t = term(4, 3);
+    feed(&mut t, "ab🇺🇸c");
+    assert_eq!(screen(&t), "ab🇺🇸\nc");
+    // Found where it stands (FR-HIS-6).
+    let mut line = Vec::new();
+    ferma_core::find::row_chars("🇺🇸x👍🏽y".as_bytes(), &mut line);
+    let needle = ferma_core::find::Needle::new("y").unwrap();
+    let mut at = Vec::new();
+    needle.find(&line, &mut Vec::new(), |from, n| at.push((from, n)));
+    assert_eq!(at, [(5, 1)]);
+}
+
+#[test]
+fn a_joiner_with_nothing_before_it_takes_no_character_away() {
+    let mut t = term(10, 3);
+    feed(&mut t, "\u{200D}Hello\r\n\u{200D}you\x1b[m\u{200D}!");
+    assert_eq!(screen(&t), "Hello\nyou!");
+}
+
+#[test]
+fn a_byte_that_is_no_utf8_is_not_a_control() {
+    // FR-VT-1: 0x84, 0x85 and 0x8D of a file in CP866 moved the cursor, 0x80 went without a trace.
+    let mut t = term(10, 3);
+    t.advance(b"a\x80b\x84c\x85d\x8de", &mut NoScrollback);
+    assert_eq!(screen(&t), "a\u{FFFD}b\u{FFFD}c\u{FFFD}d\u{FFFD}e");
+}
+
+#[test]
+fn a_repeat_fills_a_screen_at_most() {
+    // Eight bytes of output are not to scroll the history away, nor to hold fermad.
+    let mut t = term_with_history(10, 4, 1000);
+    feed(&mut t, "x\x1b[65535b");
+    assert!(t.history_len() <= 1, "{} rows", t.history_len());
+}
+
+#[test]
+fn a_row_written_anew_does_not_go_on_into_the_next() {
+    // FR-VT-13: a status line over a long one stayed joined to the row below: copied, or in a
+    // wider window, the two were one.
+    let mut t = term(10, 4);
+    feed(&mut t, "0123456789abc\x1b[1;1HSTATUSLINE\x1b[2;1Hnext\x1b[K");
+    assert!(!t.row_flags(0).contains(RowFlags::WRAPPED));
+    t.resize(20, 4, &mut NoScrollback);
+    assert_eq!(screen(&t), "STATUSLINE\nnext");
+    // On the last row, below a region that scrolls, there is no next one.
+    let mut t = term(10, 4);
+    feed(&mut t, "\x1b[1;2r\x1b[4;1H0123456789abc");
+    assert!(!t.row_flags(3).contains(RowFlags::WRAPPED));
+}
+
+#[test]
+fn a_lower_window_keeps_the_text_below_the_cursor() {
+    // FR-VT-10: a menu under a shell's line went from the screen and from the history when only
+    // the height changed; with the width it stayed.
+    let mut t = term_with_history(20, 6, 100);
+    feed(&mut t, "one\r\ntwo\r\n$ ls\r\nhint below it\x1b[3;5H");
+    t.resize(20, 3, &mut NoScrollback);
+    assert_eq!(screen(&t), "two\n$ ls\nhint below it");
+    assert_eq!((t.cursor().x, t.cursor().y), (4, 1));
+    t.resize(20, 1, &mut NoScrollback);
+    assert_eq!((screen(&t), t.cursor().y), ("$ ls".to_string(), 0), "the cursor's row above all");
+}
+
+#[test]
+fn a_link_the_parser_cut_is_no_link() {
+    // OSC 8: the parser keeps sixteen parts between ";" and drops the rest without a word.
+    let mut t = term(40, 2);
+    let uri = |n: usize| (0..n).map(|i| format!("k{i}=v")).collect::<Vec<_>>().join(";");
+    feed(&mut t, &format!("\x1b]8;;https://x.y/?{}\x1b\\short\x1b]8;;\x1b\\", uri(5)));
+    assert!(t.links().get(t.row(0)[0].link()).is_some_and(|l| l.uri.ends_with("k4=v")));
+    feed(&mut t, &format!("\r\n\x1b]8;;https://x.y/?{}\x1b\\long\x1b]8;;\x1b\\", uri(20)));
+    assert_eq!((t.row(1)[0].char(), t.row(1)[0].link()), (Some('l'), 0));
+}
+
+#[test]
+fn colours_asked_for_in_one_request_are_all_told() {
+    let mut t = term(10, 2);
+    feed(&mut t, "\x1b]10;?;?\x07");
+    let told = String::from_utf8(t.responses().to_vec()).unwrap();
+    assert!(told.starts_with("\x1b]10;rgb:") && told.contains("\x07\x1b]11;rgb:") && told.matches('\x07').count() == 2);
+}

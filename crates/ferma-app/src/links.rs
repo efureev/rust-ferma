@@ -51,7 +51,11 @@ impl Line {
             let flags = m.row_flags(y);
             // The padding after a wide character that went on to the next row is not text.
             let spill = flags.contains(RowFlags::WRAPPED) && flags.contains(RowFlags::SPILL);
-            let n = if spill { m.cols.saturating_sub(1) } else { m.cols };
+            let mut n = if spill { m.cols.saturating_sub(1) } else { m.cols };
+            // A row of the history that wrapped in a narrower window ends before this one does.
+            if y < bottom {
+                n = m.row(y)[..n].iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1);
+            }
             for (x, &cell) in m.row(y).iter().enumerate().take(n) {
                 if cell.kind() == CellKind::WideTail {
                     continue;
@@ -1093,5 +1097,32 @@ mod tests {
         let (r, t) = find(&line.text, at).unwrap();
         assert_eq!(t, path("src/term.rs", Some(7), None));
         assert_eq!(line.cells_of(r), Some(((0, 8), (2, 0))));
+    }
+
+    #[test]
+    fn a_link_that_wraps_is_whole_in_the_history_too() {
+        // FR-IN-10, review: scrolled back, rows lost their wraps, and Cmd+click opened the part
+        // of an address that stood in the row under the pointer.
+        use ferma_core::{Config, NoScrollback, Terminal};
+        use ferma_proto::{FrameReader, Msg, TableMark, ViewInfo, encode_screen};
+        let mut t = Terminal::new(20, 4, Config::default());
+        t.advance(b"https://example.com/a/very/long/path\r\n1\r\n2\r\n3\r\n4\r\n5\r\n", &mut NoScrollback);
+        let h = t.history_len();
+        let mut out = Vec::new();
+        encode_screen(&mut out, 1, &t, h, ViewInfo::hot(&t, h), 0..0, true, &mut TableMark::default());
+        let mut reader = FrameReader::default();
+        reader.read_from(&mut &out[..]).unwrap();
+        let (kind, payload) = reader.next_frame().unwrap().unwrap();
+        let Msg::Screen(u) = Msg::decode(kind, payload).unwrap() else { panic!() };
+        let mut m = Mirror::default();
+        m.apply(&u).unwrap();
+        let line = Line::at(&m, 0);
+        let (_, target) = find(&line.text, line.offset(0, 3).unwrap()).unwrap();
+        assert_eq!(target, Target::Url("https://example.com/a/very/long/path".into()));
+        // So is a match (FR-HIS-6).
+        let needle = ferma_core::find::Needle::new("com/a/very").unwrap();
+        let mut spans = Vec::new();
+        crate::find::visible(&m, &needle, None, &mut crate::find::Scratch::default(), &mut spans);
+        assert_eq!(spans.iter().map(|s| (s.y, s.from, s.to)).collect::<Vec<_>>(), [(0, 16, 20), (1, 0, 6)]);
     }
 }

@@ -327,7 +327,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `Sessions`, `Counters`, `Created`, `Done`, `Error` | Replies to commands |
 
 Rows are transmitted in the `ferma-core` cell format (8 bytes) with styles bound to the session, each with its flag
-byte; rows of history carry only its command marks (FR-HIS-8). Grapheme clusters
+byte; rows of history carry its command marks (FR-HIS-8) and the wraps (a link or a match over the edge of the window is one). Grapheme clusters
 and links go as separate tables in the same message.
 
 ### 5.3 Credit-based frames

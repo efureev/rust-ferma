@@ -493,8 +493,17 @@ impl Terminal {
         hide_current(self.st.grid().vflags(y))
     }
 
-    /// Sets the marks of a command (FR-HIS-8) on screen row `y`: a view of deep history
-    /// built from stored rows gets them back this way.
+    /// The flags of a stored row on screen row `y` of a view of deep history (`RowFlags::VIEW`).
+    pub fn set_view_flags(&mut self, y: usize, flags: RowFlags) {
+        if y < self.rows() {
+            let f = self.st.primary.vflags_mut(y);
+            f.set(RowFlags::VIEW, false);
+            f.set(flags.intersection(RowFlags::VIEW), true);
+            self.st.mark_dirty(y);
+        }
+    }
+
+    /// Sets the marks of a command (FR-HIS-8) on screen row `y`.
     pub fn set_row_marks(&mut self, y: usize, marks: RowFlags) {
         if y < self.rows() {
             let f = self.st.primary.vflags_mut(y);
@@ -641,7 +650,12 @@ impl<S: Scrollback> Perform for Performer<'_, S> {
     }
 
     fn execute(&mut self, byte: u8) {
-        self.st.execute(byte, self.sink);
+        // FR-VT-1: a byte that is no UTF-8 (0x84 of a file in CP866), not a control of eight bits.
+        if byte >= 0x80 {
+            self.st.print('\u{FFFD}', self.sink);
+        } else {
+            self.st.execute(byte, self.sink);
+        }
     }
 
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: char) {
@@ -828,8 +842,15 @@ impl State {
                 None => return,
             }
         };
-        if width == 0 || self.join_next {
+        if width == 0 {
             self.combine(c, sink);
+            return;
+        }
+        // With nothing to join (a joiner at the start of a line, a full table) it is printed.
+        if std::mem::take(&mut self.join_next) && self.combine(c, sink) {
+            return;
+        }
+        if c >= FIRST_FLAG && self.join_emoji(c, sink) {
             return;
         }
         let autowrap = self.modes.contains(Modes::AUTOWRAP);
@@ -877,8 +898,9 @@ impl State {
         self.last_char = Some(c);
         let next = x + width;
         if next >= cols {
-            // Text in the last column: no padding and no fill there any more.
-            self.grid_mut().vflags_mut(y).set(RowFlags::SPILL.union(RowFlags::FILL), false);
+            // Text in the last column: no padding and no fill there any more, and what stood there
+            // went on into the next row, not this (a wrap to come says so again).
+            self.grid_mut().vflags_mut(y).set(LAST_COLUMN, false);
             self.cur.x = cols - 1;
             self.cur.pending_wrap = autowrap;
         } else {
@@ -933,7 +955,7 @@ impl State {
             self.last_cell = Some((last, y));
             self.last_char = Some(rest[n - 1] as char);
             if x + n >= cols {
-                self.grid_mut().vflags_mut(y).set(RowFlags::SPILL.union(RowFlags::FILL), false);
+                self.grid_mut().vflags_mut(y).set(LAST_COLUMN, false);
                 self.cur.x = cols - 1;
                 self.cur.pending_wrap = true;
             } else {
@@ -943,15 +965,55 @@ impl State {
         }
     }
 
-    fn combine(&mut self, c: char, sink: &mut dyn Scrollback) {
+    /// FR-VT-9: the second letter of a flag, or a skin tone, goes into the cell before it, which
+    /// then takes two columns. False when it is to be printed by itself.
+    fn join_emoji(&mut self, c: char, sink: &mut dyn Scrollback) -> bool {
+        let Some((x, y)) = self.last_cell.filter(|&(x, y)| x < self.cols && y < self.rows) else { return false };
+        let cell = self.grid().vrow(y)[x];
+        let (first, alone) = match cell.grapheme_index() {
+            Some(g) => (self.graphemes.get(g).chars().next(), false),
+            None => (cell.char(), true),
+        };
+        let Some(first) = first else { return false };
+        let widens = match crate::find::joins(first, alone, c) {
+            None => return false,
+            Some(_) if cell.kind() == CellKind::Wide => false,
+            Some(widens) => widens,
+        };
+        if !widens {
+            return cell.kind() == CellKind::Wide && self.combine(c, sink);
+        }
+        // The column after it, where the cursor is, becomes its second half.
+        let room = (self.cur.x, self.cur.y) == (x + 1, y) && !self.cur.pending_wrap;
+        if !room || self.modes.contains(Modes::INSERT) || !self.combine(c, sink) {
+            return false;
+        }
+        let cols = self.cols;
+        let row = self.grid_mut().vrow_mut(y);
+        clear_wide_overlap(row, x + 1, 1);
+        let head = row[x];
+        row[x] = head.with_kind(CellKind::Wide);
+        row[x + 1] = Cell::blank(head.style()).with_kind(CellKind::WideTail).with_link(head.link());
+        if x + 2 >= cols {
+            self.grid_mut().vflags_mut(y).set(LAST_COLUMN, false);
+            self.cur.x = cols - 1;
+            self.cur.pending_wrap = self.modes.contains(Modes::AUTOWRAP);
+        } else {
+            self.cur.x = x + 2;
+        }
+        true
+    }
+
+    /// Adds `c` to the cluster printed last; false when there is none, or it takes no more.
+    fn combine(&mut self, c: char, sink: &mut dyn Scrollback) -> bool {
         self.join_next = c == '\u{200D}';
-        let Some((x, y)) = self.last_cell else { return };
+        let Some((x, y)) = self.last_cell else { return false };
         if x >= self.cols || y >= self.rows {
-            return;
+            return false;
         }
         let cell = self.grid().vrow(y)[x];
         if cell.is_empty() {
-            return;
+            return false;
         }
         let mut s = std::mem::take(&mut self.scratch);
         s.clear();
@@ -961,7 +1023,7 @@ impl State {
         }
         if s.len() + c.len_utf8() > MAX_CLUSTER_BYTES {
             self.scratch = s;
-            return; // runaway sequence of combining marks: keep the cluster as it is
+            return false; // runaway sequence of combining marks: keep the cluster as it is
         }
         s.push(c);
         let index = self.intern_grapheme(&s, sink);
@@ -972,6 +1034,7 @@ impl State {
             self.grid_mut().vrow_mut(y)[x] = cell.with_grapheme(index);
             self.mark_dirty(y);
         }
+        index.is_some()
     }
 
     fn wrap_line(&mut self, sink: &mut dyn Scrollback) {
@@ -983,6 +1046,11 @@ impl State {
         let ends = flags.intersection(RowFlags::WRAPPED.union(RowFlags::SPILL));
         self.cur.x = 0;
         self.linefeed(sink);
+        // On the last row of the screen, below a region: the cursor stayed, and the text goes on
+        // over the row itself.
+        if self.cur.y == y && y != self.scroll_bottom {
+            self.grid_mut().vflags_mut(y).set(RowFlags::WRAPPED.union(RowFlags::SPILL), false);
+        }
         // At the bottom of a region that scrolls in place the row went up without its marks:
         // what it went on into usually stays below the region (`Grid::region_up`). This line
         // goes on in the row the region opened. The whole screen's rows keep their marks.
@@ -1060,7 +1128,8 @@ impl State {
 
     fn repeat(&mut self, n: usize, sink: &mut dyn Scrollback) {
         if let Some(c) = self.last_char {
-            for _ in 0..n.min(MAX_REPEAT) {
+            // A screen of it at most: eight bytes of output are not to scroll the history away.
+            for _ in 0..n.min(MAX_REPEAT).min(self.cols * self.rows) {
                 self.print(c, sink);
             }
         }
@@ -2075,7 +2144,12 @@ impl State {
                     self.cur.pen.link = 0;
                 } else {
                     let id = params.get(1).and_then(|p| p.split(|&b| b == b':').find_map(|kv| kv.strip_prefix(b"id=")));
-                    if uri.len() > MAX_URI_BYTES || id.is_some_and(|i| i.len() > MAX_LINK_ID_BYTES) {
+                    // The parser keeps so many parts between ";" and drops the rest without a word:
+                    // half an address is no address.
+                    if params.len() >= OSC_PARTS
+                        || uri.len() > MAX_URI_BYTES
+                        || id.is_some_and(|i| i.len() > MAX_LINK_ID_BYTES)
+                    {
                         self.cur.pen.link = 0; // oversized link: show the text without it
                     } else {
                         let link = Link { id: id.map(|i| String::from_utf8_lossy(i).into()), uri: uri.into() };
@@ -2160,20 +2234,29 @@ impl State {
                     self.events.push(Event::ClipboardWrite(bytes));
                 }
             }
-            b"10" | b"11" | b"12" if params.get(1).is_some_and(|p| *p == b"?") => {
-                let [r, g, b] = match cmd {
-                    b"10" => self.config.foreground,
-                    b"11" => self.config.background,
-                    _ => self.config.cursor,
-                };
-                let num = String::from_utf8_lossy(cmd);
+            b"10" | b"11" | b"12" => {
+                // Each further part is for the next number: `10;?;?` asks for the text and the
+                // background.
+                let colors = [self.config.foreground, self.config.background, self.config.cursor];
+                let from = usize::from(cmd[1] - b'0');
                 let end = if bell_terminated { "\x07" } else { "\x1b\\" };
-                let _ = write!(self.responses, "\x1b]{num};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}{end}");
+                for (i, _) in params[1..].iter().enumerate().filter(|(_, p)| **p == b"?") {
+                    let Some([r, g, b]) = colors.get(from + i) else { break };
+                    let num = 10 + from + i;
+                    let _ = write!(self.responses, "\x1b]{num};rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}{end}");
+                }
             }
             _ => {}
         }
     }
 }
+
+/// Parts of an OSC between ";" the parser keeps (`vte`, MAX_OSC_PARAMS).
+const OSC_PARTS: usize = 16;
+/// What text in the last column of a row takes off it.
+const LAST_COLUMN: RowFlags = RowFlags::SPILL.union(RowFlags::FILL).union(RowFlags::WRAPPED);
+/// The first character `State::join_emoji` looks at: the letters of flags, then the skin tones.
+const FIRST_FLAG: char = '\u{1F1E6}';
 
 /// Clears the halves of wide characters that writing `width` cells at `x` would split.
 #[inline]

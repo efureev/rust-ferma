@@ -27,6 +27,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - `fermactl send` to a pinned tab without a program says so instead of losing the text.
 - A tab pinned while the disk was full keeps its whole history (FR-HIS-9): after Try Again its older part was out of reach,
   and gone after the next start. An ordinary tab has its older history back too once the disk works again.
+- Flags (🇺🇸) and emoji in a skin tone (👍🏽) take one position of two columns (FR-VT-9): they were drawn as two signs, and the
+  rest of a program's row stood off.
+- Scrolled back, a link that wraps over the edge of the window is whole again: Cmd+click opened the part of the address in
+  the row under the pointer; find marks a match over the edge there too.
+- A row written over one that wrapped is no longer joined with the next when copied or when the window widens; making the
+  window lower keeps the text below the cursor; bytes that are no UTF-8 (a file in CP866) no longer move the cursor.
 - Save History writes a line of any length without gathering it in memory, saves to disks without `F_FULLFSYNC`, and
   through a link whose file is not there yet.
 

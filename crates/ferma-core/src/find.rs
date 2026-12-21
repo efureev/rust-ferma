@@ -15,17 +15,83 @@ pub fn cells(c: char) -> u8 {
     unicode_width::UnicodeWidthChar::width(c).unwrap_or(0).min(2) as u8
 }
 
-/// Cells a run of text takes as the terminal prints it: a character after a zero-width
-/// joiner joins the cell before (a family emoji is one cell of two columns).
-pub fn text_cells(s: &str) -> u32 {
-    let (mut n, mut join) = (0u32, false);
-    for c in s.chars() {
-        if !join {
-            n += cells(c) as u32;
-        }
-        join = c == '\u{200D}';
+fn is_flag_letter(c: char) -> bool {
+    ('\u{1F1E6}'..='\u{1F1FF}').contains(&c)
+}
+
+/// FR-VT-9: whether `c` goes into the cell before it, which begins with `first` (`alone`: and
+/// holds nothing else): the second letter of a flag, a skin tone after what can have one. Some(true)
+/// when that cell took one column and takes two then.
+pub fn joins(first: char, alone: bool, c: char) -> Option<bool> {
+    if is_flag_letter(c) {
+        return (alone && is_flag_letter(first)).then_some(true);
     }
-    n
+    if !('\u{1F3FB}'..='\u{1F3FF}').contains(&c) {
+        return None;
+    }
+    match first {
+        '☝' | '⛹' | '✌' | '✍' | '\u{1F3CB}' | '\u{1F3CC}' | '\u{1F574}' | '\u{1F575}' | '\u{1F590}' => {
+            Some(true)
+        }
+        '\u{270A}' | '\u{270B}' | '\u{1F385}'..='\u{1F3FA}' | '\u{1F400}'..='\u{1FAFF}' => Some(false),
+        _ => None,
+    }
+}
+
+/// Characters one after another, as the terminal puts them into cells: a combining mark, one after
+/// a zero-width joiner (a family is one cell of two columns), a skin tone and the second letter of
+/// a flag go into the cell before.
+#[derive(Clone, Copy, Default)]
+struct Cluster {
+    /// The first character of the last cell, its width, and whether it has others.
+    first: Option<char>,
+    width: u8,
+    more: bool,
+    join: bool,
+}
+
+/// What a character does to the cells of its line.
+enum Put {
+    /// A cell of its own, of so many columns (0: a mark with nothing before it).
+    Cell(u8),
+    /// Into the cell before.
+    Into,
+    /// The same, and that cell takes two columns now instead of one.
+    Widens,
+}
+
+impl Cluster {
+    fn put(&mut self, c: char) -> Put {
+        let w = cells(c);
+        let join = std::mem::replace(&mut self.join, c == '\u{200D}');
+        let into = self.first.and_then(|f| if join { Some(false) } else { joins(f, !self.more, c) });
+        if let Some(widens) = into.filter(|_| w > 0) {
+            self.more = true;
+            if widens && self.width == 1 {
+                self.width = 2;
+                return Put::Widens;
+            }
+            return Put::Into;
+        }
+        if w == 0 {
+            self.more = true;
+            return if self.first.is_some() { Put::Into } else { Put::Cell(0) };
+        }
+        (self.first, self.width, self.more) = (Some(c), w, false);
+        Put::Cell(w)
+    }
+}
+
+/// Cells a run of text takes as the terminal prints it.
+pub fn text_cells(s: &str) -> u32 {
+    let mut cluster = Cluster::default();
+    s.chars()
+        .map(|c| match cluster.put(c) {
+            Put::Cell(w) => u32::from(w),
+            Put::Into => 0,
+            Put::Widens => 1,
+        })
+        .sum()
 }
 
 /// Every character whose lower case begins with `q` (ß and ẞ, å and the Ångström sign), in
@@ -46,17 +112,20 @@ fn forms_of(q: char, out: &mut Vec<Vec<u8>>) {
 /// `first`: the cell of the character a first character of no width joins, as `Needle::find`
 /// places it.
 pub fn place(prefix: &str, first: char) -> u32 {
-    let (mut at, mut base, mut join) = (0u32, 0u32, false);
+    let (mut at, mut base, mut cluster) = (0u32, 0u32, Cluster::default());
     for c in prefix.chars() {
-        let w = if join { 0 } else { cells(c) as u32 };
-        if w > 0 {
-            base = at;
+        match cluster.put(c) {
+            Put::Cell(w) => {
+                if w > 0 {
+                    base = at;
+                }
+                at += u32::from(w);
+            }
+            Put::Into => {}
+            Put::Widens => at += 1,
         }
-        at += w;
-        join = c == '\u{200D}';
     }
-    let w = if join { 0 } else { cells(first) as u32 };
-    if w == 0 { base } else { at }
+    if matches!(cluster.put(first), Put::Cell(1..)) { at } else { base }
 }
 
 /// A query ready to match.
@@ -290,9 +359,9 @@ pub fn fold_bytes(bytes: &[u8], fold: bool, out: &mut Vec<u8>) {
 /// a frame hold rows) with their cells, appended to `out`.
 pub fn row_chars(bytes: &[u8], out: &mut Vec<(char, u8)>) {
     let mut i = 0;
-    // After a zero-width joiner the next character joins the cell before, as the terminal
-    // prints it (a family emoji is one cell of two columns).
-    let mut join = false;
+    let mut cluster = Cluster::default();
+    // Where the last cell begins in `out`.
+    let mut last = None;
     while i < bytes.len() {
         let b = bytes[i];
         if b == 0x1b && i + 1 < bytes.len() {
@@ -328,8 +397,20 @@ pub fn row_chars(bytes: &[u8], out: &mut Vec<(char, u8)>) {
         let c = bytes.get(i..i + len).and_then(|s| std::str::from_utf8(s).ok()).and_then(|s| s.chars().next());
         match c {
             Some(c) => {
-                out.push((c, if join { 0 } else { cells(c) }));
-                join = c == '\u{200D}';
+                let w = match cluster.put(c) {
+                    Put::Cell(w) => {
+                        last = Some(out.len());
+                        w
+                    }
+                    Put::Into => 0,
+                    Put::Widens => {
+                        if let Some(head) = last.and_then(|k: usize| out.get_mut(k)) {
+                            head.1 = 2;
+                        }
+                        0
+                    }
+                };
+                out.push((c, w));
             }
             None => {
                 i += 1;

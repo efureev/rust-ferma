@@ -3321,8 +3321,8 @@ fn history_view(s: &mut Session, offset: usize) -> Terminal {
         buf.extend_from_slice(&bytes);
         buf.extend_from_slice(b"\x1b[0m\x1b]8;;\x1b\\");
         t.advance(&buf, &mut NoScrollback);
-        // FR-HIS-8: the marks of commands on rows from the warm and cold tiers.
-        t.set_row_marks(y, marks);
+        // The marks of commands (FR-HIS-8) and the wraps, on rows from the warm and cold tiers.
+        t.set_view_flags(y, marks);
     }
     t.drain_events().for_each(drop);
     t.clear_responses();

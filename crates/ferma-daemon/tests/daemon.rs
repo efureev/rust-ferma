@@ -6320,3 +6320,22 @@ fn the_focus_and_the_pointer_are_not_typing() {
     let text = screen_until(&mut v, &mut m, "\nab");
     assert!(!text.contains("35;") && !text.contains("51;"), "{text}");
 }
+
+#[test]
+fn a_line_that_wraps_is_joined_in_the_deep_history_too() {
+    // FR-IN-10, FR-HIS-6: rows from the warm tier came to the window without their wraps.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let script =
+        "printf 'https://example.com/a/very/long/path/of/an/address/that/wraps\\n'; seq 1 3000; echo done; sleep 60";
+    let id = new_session(&mut c, &["sh", "-c", script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "done");
+    v.send(&Msg::Viewport { session: id, offset: u64::MAX }).unwrap();
+    screen_until(&mut v, &mut m, "https://");
+    let y = (0..m.rows).find(|&y| m.row_text(y).starts_with("https://")).unwrap();
+    assert!(m.row_flags(y).contains(ferma_core::RowFlags::WRAPPED), "{:?}", m.row_flags(y));
+    assert!(!m.row_flags(y + 1).contains(ferma_core::RowFlags::WRAPPED));
+}

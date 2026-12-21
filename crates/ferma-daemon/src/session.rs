@@ -948,7 +948,7 @@ impl Session {
     /// Encoded row `abs` from any tier, as terminal output.
     /// The row's bytes with the marks of a command on it (FR-HIS-8), read together.
     pub fn encoded_row_marked(&mut self, abs: u64, scratch: &mut Vec<u8>) -> (ferma_core::RowFlags, Vec<u8>) {
-        let marks = |f: ferma_core::RowFlags| f.intersection(ferma_core::RowFlags::MARKS);
+        let marks = |f: ferma_core::RowFlags| f.intersection(ferma_core::RowFlags::VIEW);
         let first_hot = self.term.first_abs_row();
         if abs < first_hot {
             return self
