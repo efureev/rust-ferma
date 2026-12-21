@@ -105,7 +105,7 @@ in front. Session statuses come from the agent's hooks. Install Agent Hooks… i
 install`, adds them to `~/.claude/settings.json` after showing the change (your own hooks stay; `fermactl hooks
 uninstall` takes them out); `fermactl hooks print` prints the snippet (UserPromptSubmit, PermissionRequest, Notification, Stop,
 SessionEnd; and for what the agent is doing, under the title of its tab: PreToolUse, PermissionDenied, PostToolBatch,
-Interrupt, which need Claude Code 2.1.335 or later — Install adds them only then). Its commands call `fermactl` by name (Installation, step 3), and only in Ferma's tabs: in other terminals
+Interrupt, StopFailure, which need Claude Code 2.1.335 or later — Install adds them only then). Its commands call `fermactl` by name (Installation, step 3), and only in Ferma's tabs: in other terminals
 the hooks do nothing and exit with code 0.
 
 A conversation with Claude Code that a quit or a restart cut short is offered again by a pinned tab: in a shell `claude

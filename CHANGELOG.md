@@ -16,8 +16,10 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   Ten working agents started 142–150 ms of CPU a second of hook processes, now 88–92. The line under the title also shows
   quick calls that 0.1.31 often missed: a second hook with their end came before their start. Run Install Agent Hooks… once
   more: it updates Ferma's hooks in place and takes those two out.
-- **Esc ends the agent's turn in the tab at once** (FR-AG-3): after Esc, or a "no" to its question, the tab said "working"
-  until the agent's reminder a minute later — no Stop hook comes then; the Interrupt hook now ends the turn.
+- **Esc and an API error end the agent's turn in the tab at once** (FR-AG-3): after Esc, a "no" to its question, or a
+  turn an API error ended (a rate limit, the account, a model), the tab said "working" until the agent's reminder a minute
+  later — no Stop hook comes then. The Interrupt hook and the new StopFailure hook end the turn; the notification of an
+  API error says what the agent shows of it. Run Install Agent Hooks… once more to get StopFailure.
 - **A new line under a title redraws only that tab** (FR-AG-12): the tab bar set the layers of every tab for it, a
   transaction each. With ten working agents behind a shell the window takes 4.7–5.8 ms of CPU a second instead of 11–16.
 

@@ -28,7 +28,7 @@ const TEST: &str = r#"[ -z "$FERMA_SOCKET" ] ||"#;
 
 /// The hooks of the fragment `fermactl hooks print` gives, without the guard: event and
 /// command.
-pub const OURS: [(&str, &str); 9] = [
+pub const OURS: [(&str, &str); 10] = [
     // --hook: what the agent tells goes along, the number of the conversation too (FR-AG-11).
     ("UserPromptSubmit", "fermactl status working --hook"),
     // FR-AG-1: at once and with what it asks; it says nothing back, so the agent asks the user.
@@ -44,6 +44,9 @@ pub const OURS: [(&str, &str); 9] = [
     ("PermissionDenied", "fermactl doing --hook"),
     ("PostToolBatch", "fermactl doing --hook"),
     ("Interrupt", "fermactl doing --hook"),
+    // FR-AG-3: a turn an API error ended (a rate limit, the account): no Stop comes, and the tab
+    // said "working" until the reminder a minute later. Since Claude Code 2.1.78.
+    ("StopFailure", "fermactl doing --hook"),
 ];
 
 /// FR-AG-12: the hooks of what the agent is doing. The newest of their events (Interrupt) came with

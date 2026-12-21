@@ -1036,14 +1036,15 @@ impl Daemon {
                     let changed = match step {
                         DoingStep::Start => s.doing_starts(call, &plain(text, crate::session::Doing::LINE), now),
                         DoingStep::End => s.doing.end(call),
-                        // Interrupt: Esc, or a "no" to a question. The turn ends, and no Stop comes
-                        // (journal of Claude Code 2.1.353): the tab said "working" until the
-                        // reminder a minute later (review). FR-AG-3.
+                        // Interrupt: Esc, or a "no" to a question; StopFailure: an API error, with
+                        // what the agent shows of it. The turn ends, and no Stop comes (journal of
+                        // Claude Code 2.1.353): the tab said "working" until the reminder a minute
+                        // later (review). FR-AG-3.
                         DoingStep::Stop => {
                             let cleared = s.doing.clear();
                             if matches!(s.status, Status::Working | Status::Asking) {
                                 s.idle_armed = false;
-                                turn_ended = s.set_status(Status::TurnDone, Source::Explicit, "");
+                                turn_ended = s.set_status(Status::TurnDone, Source::Explicit, &plain(text, 512));
                             }
                             cleared
                         }

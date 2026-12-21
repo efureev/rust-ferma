@@ -885,6 +885,37 @@ fn esc_ends_the_turn_at_once() {
 }
 
 #[test]
+fn an_api_error_ends_the_turn_and_says_why() {
+    // FR-AG-3: a turn an API error ended gives StopFailure, not Stop (journal of Claude Code 2.1.353
+    // with a model that does not exist); the tab said "working" until the reminder a minute later.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    assert!(hooks.iter().any(|h| h.0 == "StopFailure" && h.1.contains("fermactl doing --hook") && !h.2), "{hooks:?}");
+    let a = Agents::new(&ctl);
+    let (prompt, failed) = (command_of(&hooks, "UserPromptSubmit"), command_of(&hooks, "StopFailure"));
+    a.run(&a.by(&a.hook_of(&prompt, "UserPromptSubmit", r#","prompt":"say hi""#)));
+    a.run(&a.by(&a.hook_of(
+        &command_of(&hooks, "PreToolUse"),
+        "PreToolUse",
+        &tool("Bash", "f1", r#"{"command":"ls"}"#),
+    )));
+    let said = "There's an issue with the selected model (claude-nonexistent-model-0). It may not exist or you may not have access to it. Run /model to pick a different model.";
+    a.run(&a.by(&a.hook_of(
+        &failed,
+        "StopFailure",
+        &format!(r#","error":"model_not_found","last_assistant_message":{}"#, json(said)),
+    )));
+    assert_eq!(
+        (field(&ctl, "status"), field(&ctl, "message"), field(&ctl, "doing")),
+        ("turn-done".into(), said.into(), "null".into())
+    );
+    // Without the text, the kind of error.
+    a.run(&a.by(&a.hook_of(&prompt, "UserPromptSubmit", r#","prompt":"again""#)));
+    a.run(&a.by(&a.hook_of(&failed, "StopFailure", r#","error":"rate_limit""#)));
+    assert_eq!((field(&ctl, "status"), field(&ctl, "message")), ("turn-done".into(), "API error: rate_limit".into()));
+}
+
+#[test]
 fn a_batch_too_long_to_read_whole_ends_its_calls() {
     // FR-AG-12, review: a batch carries the answers of its calls, pictures in base64; one longer
     // than fermactl reads whole (8 MiB) did not parse, and its calls ran on in the line.

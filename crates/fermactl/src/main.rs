@@ -349,7 +349,7 @@ fn status(args: &[String]) -> io::Result<()> {
 
 /// FR-AG-12: a hook of the agent's calls (PreToolUse, PermissionDenied, PostToolBatch, Interrupt;
 /// PostToolUse and PostToolUseFailure as 0.1.31 installed them) tells the tab what the agent is
-/// doing. It runs in the background of the agent at each call: it says nothing, whatever happens,
+/// doing; Interrupt and StopFailure end its turn too (FR-AG-3). It runs in the background of the agent at each call: it says nothing, whatever happens,
 /// and fails no call.
 fn doing(args: &[String]) -> io::Result<()> {
     if std::env::var_os("FERMA_SOCKET").is_none() || !args.iter().any(|a| a == "--hook") {
@@ -387,6 +387,15 @@ fn doing(args: &[String]) -> io::Result<()> {
         // tells of them).
         Some("PostToolBatch") => (DoingStep::End, String::new()),
         Some("Interrupt") => (DoingStep::Stop, String::new()),
+        // An API error ended the turn: what the agent shows of it goes with the status, and so
+        // into the notification.
+        Some("StopFailure") => {
+            let error = text(&fields, "error").map(|e| format!("API error: {e}"));
+            (
+                DoingStep::Stop,
+                text(&fields, "last_assistant_message").filter(|m| !m.is_empty()).or(error).unwrap_or_default(),
+            )
+        }
         _ => return Ok(()),
     };
     let Some(session) = std::env::var("FERMA_SESSION").ok().and_then(|s| s.parse().ok()) else { return Ok(()) };
@@ -701,7 +710,8 @@ const HOOKS: &str = r#"{
     "PreToolUse": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook", "async": true }] }],
     "PermissionDenied": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook", "async": true }] }],
     "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook", "async": true }] }],
-    "Interrupt": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook" }] }]
+    "Interrupt": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook" }] }],
+    "StopFailure": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook" }] }]
   }
 }"#;
 
