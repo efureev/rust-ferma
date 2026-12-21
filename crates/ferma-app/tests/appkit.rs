@@ -5847,7 +5847,9 @@ fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
         until("the sheet", sheet),
         check("it says the user's status line stays, and what for", || {
             let text = front().hooks_sheet;
-            text.contains("Your own status line stays") && text.contains("FR-AG-13") && !text.contains("statusLine:")
+            text.contains("Your own status line stays")
+                && text.contains("model, context and limits")
+                && !text.contains("statusLine:")
         }),
         act("Cancel", || {
             ferma_app::platform::testing::answer_sheet(wid(), false);
