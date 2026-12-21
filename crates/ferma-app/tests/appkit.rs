@@ -5751,7 +5751,7 @@ fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
         act("Install", || {
             ferma_app::platform::testing::answer_sheet(wid(), true);
         }),
-        until("Ferma's hooks in the file", || text().contains("|| fermactl status waiting --hook\"")),
+        until("Ferma's hooks in the file", || text().contains("|| exec fermactl status waiting --hook\"")),
         check("the user's own stay", || text().contains("say done") && text().contains("\"model\": \"opus\"")),
         until("it says so", || banner().is_some_and(|b| b.contains("Agent hooks installed"))),
         act("a third time", palette),

@@ -725,11 +725,11 @@ mod tests {
     fn install_adds_what_is_missing_and_keeps_the_rest() {
         let mut v = parse(THEIRS).unwrap();
         let added = install(&mut v, true).unwrap();
-        // The five of the statuses and the six of what the agent is doing (FR-AG-12).
-        assert_eq!(added.len(), 11, "{added:?}");
+        // The five of the statuses and the four of what the agent is doing (FR-AG-12).
+        assert_eq!(added.len(), 9, "{added:?}");
         let text = to_text(&v);
         assert!(text.contains("say done") && text.contains("check.sh"), "their hooks stay");
-        assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook""#));
+        assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || exec fermactl status turn-done --hook""#));
         // The Stop event keeps its own group first, ours after it.
         assert!(text.find("say done").unwrap() < text.find("fermactl status turn-done").unwrap());
         // A second run adds nothing and changes nothing.
@@ -744,7 +744,7 @@ mod tests {
         let mut v = parse(THEIRS).unwrap();
         install(&mut v, true).unwrap();
         let removed = uninstall(&mut v).unwrap();
-        assert_eq!(removed.len(), 11);
+        assert_eq!(removed.len(), 9);
         // The file is the user's again (as written anew), their Stop hook there.
         assert_eq!(to_text(&v), to_text(&parse(THEIRS).unwrap()));
         // A file with only ours: no hooks left at all.
@@ -781,7 +781,7 @@ mod tests {
         ]}}"#;
         let mut v = parse(earlier).unwrap();
         let added = install(&mut v, true).unwrap();
-        let ours = r#"Stop: [ -z "$FERMA_SOCKET" ] || fermactl status turn-done --hook"#;
+        let ours = r#"Stop: [ -z "$FERMA_SOCKET" ] || exec fermactl status turn-done --hook"#;
         assert!(added.contains(&ours.to_string()), "{added:?}");
         let text = to_text(&v);
         assert_eq!(text.matches("turn-done").count(), 1, "updated, not doubled: {text}");
@@ -807,7 +807,7 @@ mod tests {
         assert_eq!(text.matches("turn-done").count(), 1, "the second old one went: {text}");
         let mut v = parse(
             r#"{"hooks": {"Stop": [
-                {"hooks": [{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook"}]},
+                {"hooks": [{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl status turn-done --hook"}]},
                 {"hooks": [{"type": "command", "command": "fermactl status turn-done"}]}
             ]}}"#,
         )
@@ -835,23 +835,21 @@ mod tests {
         assert_eq!(
             added,
             [
-                r#"UserPromptSubmit: [ -z "$FERMA_SOCKET" ] || fermactl status working --hook"#,
-                r#"PermissionRequest: [ -z "$FERMA_SOCKET" ] || fermactl status asking --hook"#,
-                r#"Stop: [ -z "$FERMA_SOCKET" ] || fermactl status turn-done --hook"#,
+                r#"UserPromptSubmit: [ -z "$FERMA_SOCKET" ] || exec fermactl status working --hook"#,
+                r#"PermissionRequest: [ -z "$FERMA_SOCKET" ] || exec fermactl status asking --hook"#,
+                r#"Stop: [ -z "$FERMA_SOCKET" ] || exec fermactl status turn-done --hook"#,
                 r#"SessionEnd: /opt/ferma/bin/fermactl status idle --hook"#,
-                r#"PreToolUse: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
-                r#"PostToolUse: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
-                r#"PostToolUseFailure: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
-                r#"PermissionDenied: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
-                r#"PostToolBatch: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
-                r#"Interrupt: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
+                r#"PreToolUse: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#,
+                r#"PermissionDenied: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#,
+                r#"PostToolBatch: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#,
+                r#"Interrupt: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#,
             ],
             "a full path is found everywhere and stays"
         );
         let text = to_text(&v);
         assert_eq!(text.matches("status working").count(), 1, "updated, not doubled: {text}");
         assert_eq!(text.matches("status turn-done").count(), 1, "{text}");
-        assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || fermactl status working --hook""#), "{text}");
+        assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || exec fermactl status working --hook""#), "{text}");
         assert!(text.contains("\"matcher\": \"m\"") && text.contains("\"timeout\": 5"), "{text}");
         assert!(text.find("status working").unwrap() < text.find("say go").unwrap(), "in its place: {text}");
         assert!(text.contains("\"/opt/ferma/bin/fermactl status idle --hook\""), "{text}");
@@ -862,12 +860,12 @@ mod tests {
         let mut twice = parse(
             r#"{"hooks": {"SessionEnd": [
                 {"hooks": [{"type": "command", "command": "fermactl status idle"}]},
-                {"hooks": [{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle --hook"}]}
+                {"hooks": [{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl status idle --hook"}]}
             ]}}"#,
         )
         .unwrap();
         let added = install(&mut twice, true).unwrap();
-        let said = r#"SessionEnd: [ -z "$FERMA_SOCKET" ] || fermactl status idle --hook (an older one taken out)"#;
+        let said = r#"SessionEnd: [ -z "$FERMA_SOCKET" ] || exec fermactl status idle --hook (an older one taken out)"#;
         assert!(added.iter().any(|a| a == said), "{added:?}");
         assert_eq!(to_text(&twice).matches("status idle").count(), 1, "{}", to_text(&twice));
         for before in [earlier, &text] {
@@ -895,11 +893,11 @@ mod tests {
         let mut v =
             parse(&format!(r#"{{"hooks": {{{}}}}}"#, four.iter().map(one).collect::<Vec<_>>().join(","))).unwrap();
         let added = install(&mut v, true).unwrap();
-        // And the one that tells what the agent asks is new (FR-AG-1), and the six of what it is
-        // doing (FR-AG-12).
+        // The four get `exec` where they are; the one that tells what the agent asks is new
+        // (FR-AG-1), and the four of what it is doing (FR-AG-12).
         assert_eq!(added.len(), 9, "{added:?}");
         let text = to_text(&v);
-        assert_eq!(text.matches("fermactl").count(), 11, "{text}");
+        assert_eq!(text.matches("fermactl").count(), 9, "{text}");
         for (event, command) in OURS {
             assert!(text.contains(&format!("{command}\"")), "{event}: {text}");
         }
@@ -943,7 +941,7 @@ mod tests {
         assert_eq!(added.len(), 5, "the statuses only: {added:?}");
         assert!(!to_text(&v).contains("doing"), "{}", to_text(&v));
         // Updated, it gets them by a second run.
-        assert_eq!(install(&mut v, true).unwrap().len(), 6);
+        assert_eq!(install(&mut v, true).unwrap().len(), 4);
     }
 
     /// The hooks as 0.1.31 installed them: eleven, the guard without `exec`, beside the user's own.

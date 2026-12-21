@@ -409,8 +409,8 @@ fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
         .filter_map(|l| l.trim().strip_prefix("\"command\": \"")?.trim_end_matches(',').strip_suffix('"'))
         .map(|c| c.replace("\\\"", "\""))
         .collect();
-    // Five of the statuses, six of what the agent is doing (FR-AG-12).
-    assert_eq!(commands.len(), 11, "{text}");
+    // Five of the statuses, four of what the agent is doing (FR-AG-12).
+    assert_eq!(commands.len(), 9, "{text}");
     for c in &commands {
         let out = run_hook(c, &[]);
         assert!(out.status.success(), "{c}: {:?}", out.status);
@@ -575,7 +575,7 @@ fn installed_in(file: &Path) -> Vec<(String, String, bool)> {
 /// tests have no PATH to it).
 fn command_of(hooks: &[(String, String, bool)], event: &str) -> String {
     let (_, c, _) = hooks.iter().find(|h| h.0 == event).unwrap_or_else(|| panic!("no hook for {event}: {hooks:?}"));
-    c.replace("|| fermactl ", &format!("|| {} ", env!("CARGO_BIN_EXE_fermactl")))
+    c.replace("|| exec fermactl ", &format!("|| exec {} ", env!("CARGO_BIN_EXE_fermactl")))
 }
 
 /// A field of the only session in `fermactl list --json`: a string without its quotes and
@@ -620,13 +620,22 @@ fn tool(name: &str, id: &str, input: &str) -> String {
     format!(r#","tool_name":"{name}","tool_use_id":"{id}","tool_input":{input}"#)
 }
 
+/// What PostToolBatch gives when these calls have ended: the end of a call Install hooks.
+fn batch(ids: &[&str]) -> String {
+    let calls: Vec<String> = ids
+        .iter()
+        .map(|id| format!(r#"{{"tool_name":"Read","tool_input":{{}},"tool_use_id":"{id}","tool_response":"1\tx"}}"#))
+        .collect();
+    format!(r#","tool_calls":[{}]"#, calls.join(","))
+}
+
 #[test]
 fn the_tool_hooks_tell_what_the_agent_does_and_do_not_hold_it() {
     // FR-AG-12, FR-AG-3: the hooks as Install Agent Hooks… writes them, with what Claude Code gives
     // them, through a process named as the agent.
     let ctl = Ctl::new();
     let hooks = installed(&ctl);
-    for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
+    for event in ["PreToolUse", "PermissionDenied", "PostToolBatch"] {
         assert!(
             hooks.iter().any(|h| h.0 == event && h.1.contains("fermactl doing --hook") && h.2),
             "{event}: {hooks:?}"
@@ -634,12 +643,11 @@ fn the_tool_hooks_tell_what_the_agent_does_and_do_not_hold_it() {
     }
     assert!(hooks.iter().any(|h| h.0 == "Interrupt" && h.1.contains("fermactl doing --hook")), "{hooks:?}");
     let a = Agents::new(&ctl);
-    let (pre, post, failed, interrupt) = (
-        command_of(&hooks, "PreToolUse"),
-        command_of(&hooks, "PostToolUse"),
-        command_of(&hooks, "PostToolUseFailure"),
-        command_of(&hooks, "Interrupt"),
-    );
+    // PostToolUse and PostToolUseFailure as the hooks of 0.1.31 still send them, until Install runs
+    // again: the same command.
+    let (pre, end, interrupt) =
+        (command_of(&hooks, "PreToolUse"), command_of(&hooks, "PostToolBatch"), command_of(&hooks, "Interrupt"));
+    let (post, failed) = (pre.clone(), pre.clone());
     let doing = |ctl: &Ctl| (field(ctl, "doing"), field(ctl, "doing_ms"));
     assert_eq!(field(&ctl, "doing"), "null", "nothing yet");
     a.run(&a.by(&a.hook_of(
@@ -670,6 +678,11 @@ fn the_tool_hooks_tell_what_the_agent_does_and_do_not_hold_it() {
         &format!(r#"{},"error":"Exit code 1","is_interrupt":false"#, tool("Bash", "t2", "{}")),
     )));
     assert_eq!(doing(&ctl), ("cargo test -p ferma-core …".into(), "null".into()));
+    // As the hooks of now tell an end: by the batch.
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Grep", "t2b", r#"{"pattern":"fn main"}"#))));
+    assert!(doing(&ctl).1.parse::<u32>().is_ok(), "it runs");
+    a.run(&a.by(&a.hook_of(&end, "PostToolBatch", &batch(&["t2b"]))));
+    assert_eq!(doing(&ctl).1, "null", "ended by the batch");
     // A subagent's action, with its type in front; its handing back changes nothing.
     let explore = r#","agent_id":"a4680397cb51ac0e3","agent_type":"Explore""#;
     a.run(&a.by(&a.hook_of(
@@ -745,7 +758,7 @@ fn a_late_hook_takes_no_question_away_and_brings_no_ended_call_back() {
     // one of them may come after the question that follows it, or after its own end.
     let ctl = Ctl::new();
     let hooks = installed(&ctl);
-    let (pre, post) = (command_of(&hooks, "PreToolUse"), command_of(&hooks, "PostToolUse"));
+    let (pre, end) = (command_of(&hooks, "PreToolUse"), command_of(&hooks, "PostToolBatch"));
     let a = Agents::new(&ctl);
     let rm = r#"{"command":"rm -rf node_modules"}"#;
     a.run(&a.by(&a.hook_of(
@@ -760,12 +773,12 @@ fn a_late_hook_takes_no_question_away_and_brings_no_ended_call_back() {
     assert_eq!(field(&ctl, "doing"), "rm -rf node_modules");
     // The end of a call before its start: the start that comes late is of no call that runs.
     a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Read", "r1", r#"{"file_path":"/w/a.txt"}"#))));
-    a.run(&a.by(&a.hook_of(&post, "PostToolUse", &tool("Bash", "r2", r#"{"command":"ls"}"#))));
+    a.run(&a.by(&a.hook_of(&end, "PostToolBatch", &batch(&["r2"]))));
     a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "r2", r#"{"command":"ls"}"#))));
     assert_eq!(field(&ctl, "doing"), "Reading a.txt");
     // The late end of the call before does not end the one that runs.
     a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "r3", r#"{"command":"cargo build"}"#))));
-    a.run(&a.by(&a.hook_of(&post, "PostToolUse", &tool("Read", "r1", r#"{"file_path":"/w/a.txt"}"#))));
+    a.run(&a.by(&a.hook_of(&end, "PostToolBatch", &batch(&["r1"]))));
     assert_eq!(field(&ctl, "doing"), "cargo build");
     assert!(field(&ctl, "doing_ms").parse::<u32>().is_ok(), "it still runs");
 }
@@ -794,9 +807,9 @@ fn a_start_late_after_the_turn_or_the_agent_brings_nothing_back() {
     // start after the agent itself ended.
     let ctl = Ctl::new();
     let hooks = installed(&ctl);
-    let (pre, post) = (command_of(&hooks, "PreToolUse"), command_of(&hooks, "PostToolUse"));
+    let (pre, end) = (command_of(&hooks, "PreToolUse"), command_of(&hooks, "PostToolBatch"));
     let a = Agents::new(&ctl);
-    a.run(&a.by(&a.hook_of(&post, "PostToolUse", &tool("Bash", "l1", r#"{"command":"cargo build"}"#))));
+    a.run(&a.by(&a.hook_of(&end, "PostToolBatch", &batch(&["l1"]))));
     let stop = r#","stop_hook_active":false,"last_assistant_message":"done""#;
     a.run(&a.by(&a.hook_of(&command_of(&hooks, "Stop"), "Stop", stop)));
     a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "l1", r#"{"command":"cargo build"}"#))));
@@ -831,15 +844,6 @@ fn a_denied_call_and_a_batch_end_their_calls() {
     let denied = format!(r#"{},"reason":"[Irreversible Local Destruction]""#, tool("Bash", "d1", rm));
     a.run(&a.by(&a.hook_of(&command_of(&hooks, "PermissionDenied"), "PermissionDenied", &denied)));
     assert_eq!((field(&ctl, "doing"), field(&ctl, "doing_ms")), ("rm -rf /tmp/build".into(), "null".into()));
-    let batch = |ids: &[&str]| {
-        let calls: Vec<String> = ids
-            .iter()
-            .map(|id| {
-                format!(r#"{{"tool_name":"Read","tool_input":{{}},"tool_use_id":"{id}","tool_response":"1\tx"}}"#)
-            })
-            .collect();
-        format!(r#","tool_calls":[{}]"#, calls.join(","))
-    };
     let end = command_of(&hooks, "PostToolBatch");
     a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Read", "b2", r#"{"file_path":"/home/u/.ssh/id_rsa"}"#))));
     a.run(&a.by(&a.hook_of(&end, "PostToolBatch", &batch(&["b1"]))));
@@ -856,7 +860,7 @@ fn a_big_batch_pushes_out_no_late_start() {
     let hooks = installed(&ctl);
     let a = Agents::new(&ctl);
     let build = r#"{"command":"cargo build"}"#;
-    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PostToolUse"), "PostToolUse", &tool("Bash", "x", build))));
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PostToolBatch"), "PostToolBatch", &batch(&["x"]))));
     let calls: Vec<String> = std::iter::once("x".to_string())
         .chain((0..20).map(|i| format!("c{i}")))
         .map(|id| format!(r#"{{"tool_name":"Read","tool_input":{{}},"tool_use_id":"{id}","tool_response":"1\tx"}}"#))
