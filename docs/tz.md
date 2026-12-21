@@ -487,7 +487,34 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   the tab. From one session — no more often than once every 30 seconds (configurable); the question of an agent ("needs an answer") always.
 - **FR-AG-6 (M).** The Dock icon badge — the number of sessions with the statuses "needs an answer" and "waiting for input".
 - **FR-AG-7 (M).** Cmd+J jumps to the next session with status "needs an answer", with none of those "waiting for input", cyclically.
-- **FR-AG-8 (S).** A new session in a separate git worktree with one command.
+- **FR-AG-8 (S).** Deferred 2026-12-21 (roadmap, section 2); a draft follows. An agent in a git worktree of its own: the
+  agents of one repository keep out of each other's way, each with its own branch and working copy. For any agent and any
+  command (Claude Code has a `claude --worktree` of its own).
+  - **The command.** `fermactl new --worktree BRANCH [--cwd DIR] [--name NAME] [-- COMMAND…]`. The repository is the one
+    the folder is in (the current one by default); for a folder inside a worktree, its main repository. A new worktree goes
+    beside it, in `<repository>.worktrees/<branch>` (`/` in the name of the branch becomes `-`). The tab is named after
+    the branch unless `--name`.
+  - **The branch.** Its worktree is there already: the tab opens in it. There is such a branch: it is taken as it is; only
+    on the server: it is made from that one and tracks it, as `git worktree add` does; nowhere: it is made from the HEAD of
+    the folder the command was called from. A folder outside a repository, a place taken by another branch (`feat/x` and
+    `feat-x`), or git unable to (the branch is open elsewhere): no tab opens and nothing is made; the error says why, in
+    git's words when git refused.
+  - **What is in it.** Only what is in git: no uncommitted changes, no `.env`, no dependencies, no build. Ferma does not
+    copy them.
+  - **Closing.** A tab opened with `--worktree` asks when it closes (Cmd+W, its ×, Close in its menu), always, without work
+    too. Before the question `fermad` learns from git what would be lost, off its loop and in 2 s at most.
+    - Only files git ignores would be lost: the question has "Remove the worktree <branch>" ticked, and names those files
+      (`.env`, `target/`, …).
+    - Otherwise there is no checkbox, and the question says why the worktree stays: changes not in a commit or new files;
+      commits on no branch; another tab at work in it; git does not take it away (submodules, `git worktree lock`) or did
+      not answer.
+    - The checkbox is for Close, not for Keep in Background. The worktree goes once the session has ended, without
+      `--force`; the branch always stays. The last tab closes Ferma as usual, and `fermad` leaves when it has finished. If it
+      cannot be taken away, the window says what is left on the disk.
+    - `fermactl kill`, the end of the program, `exit` in a shell, Close Other Tabs, closing the window and quitting leave
+      the worktree alone; `new --worktree` of the same branch opens a tab that asks again when it closes.
+  - `fermactl list --json`: `worktree`, its folder. The tab remembers it through an update of Ferma (FR-SES-10), Restart Tab
+    Command and Reopen Closed Tab; a pinned tab after a restart of the Mac does not, and the worktree stays.
 - **FR-AG-9 (S).** The Dock menu lists the sessions that need an answer, wait for input and work, of every window, shown or hidden; a
   click shows the session. With `menu_bar_icon = true` the same list is in the menu bar, under an item with their
   number and a dot when one waits; the item is there only while something works or waits.
