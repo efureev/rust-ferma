@@ -19,24 +19,31 @@ pub fn file(socket: &Path, run: &str, session: u32) -> PathBuf {
     socket.with_file_name(format!("agent-{run}-{session}.json"))
 }
 
-/// The files of earlier runs beside `socket`, at a start that is not a hand-over: holding the lock,
-/// this fermad is the only one and its run is new, so they are nobody's. Only names `file` makes.
+/// The files beside `socket` of runs whose fermad has gone (an agent of one left in tmux, a fermad
+/// that fell), at a start that is not a hand-over. A fermad of another socket in the same folder
+/// lives on, and so do its files. Only names `file` makes.
 pub fn remove_stale(socket: &Path) {
     let Some(entries) = socket.parent().and_then(|d| std::fs::read_dir(d).ok()) else { return };
     for e in entries.flatten() {
         let name = e.file_name();
-        if name.to_str().is_some_and(of_a_run) && e.file_type().is_ok_and(|t| t.is_file()) {
+        let gone = name.to_str().and_then(fermad_of).is_some_and(|pid| ferma_pty::process_started(pid).is_none());
+        if gone && e.file_type().is_ok_and(|t| t.is_file()) {
             let _ = std::fs::remove_file(e.path());
         }
     }
 }
 
-/// `agent-<run>-<tab>.json`, the run as fermad makes it: `<hex>-<hex>`.
-fn of_a_run(name: &str) -> bool {
-    let Some(middle) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".json")) else { return false };
+/// The process of the fermad that wrote `agent-<run>-<tab>.json`: the run is `<time>-<pid>`, in
+/// hex, as fermad makes it.
+fn fermad_of(name: &str) -> Option<i32> {
+    let middle = name.strip_prefix("agent-")?.strip_suffix(".json")?;
     let all = |s: &str, f: fn(&u8) -> bool| !s.is_empty() && s.as_bytes().iter().all(f);
     let parts: Vec<&str> = middle.split('-').collect();
-    matches!(parts[..], [at, pid, tab] if all(at, u8::is_ascii_hexdigit) && all(pid, u8::is_ascii_hexdigit) && all(tab, u8::is_ascii_digit))
+    let [at, pid, tab] = parts[..] else { return None };
+    if !(all(at, u8::is_ascii_hexdigit) && all(tab, u8::is_ascii_digit)) {
+        return None;
+    }
+    i32::from_str_radix(pid, 16).ok().filter(|&p| p > 0)
 }
 
 /// What a file told.

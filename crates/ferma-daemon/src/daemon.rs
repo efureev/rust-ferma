@@ -1055,8 +1055,12 @@ impl Daemon {
                 match self.session(session) {
                     Some(s) if agent == crate::talk::AGENT && crate::talk::is_id(id) => {
                         s.conversation = id.to_string();
-                        // Told again: `--resume`, `/resume` or `fg` go on with one that ended here.
-                        s.ended_conversation.clear();
+                        // A prompt in it (its hook set "working" just before): `--resume`,
+                        // `/resume` or `fg` go on with one that ended here. A hook of it late
+                        // after its end (a reminder) does not bring it back.
+                        if s.status == Status::Working {
+                            s.ended_conversation.clear();
+                        }
                     }
                     Some(_) => {}
                     None => return self.no_session(slot, session),

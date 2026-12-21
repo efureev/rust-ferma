@@ -1365,6 +1365,21 @@ fn the_files_of_agents_of_earlier_runs_go_when_fermad_starts() {
 }
 
 #[test]
+fn the_files_of_a_fermad_that_lives_stay_when_another_starts() {
+    // FR-AG-13, review: a fermad of another socket in the same folder lives on; its lock is not
+    // this one's, so its files stay. This test stands for it: its process is alive.
+    let ctl = Ctl::new();
+    let alive = ctl.dir.join(format!("agent-18f2a9c1e5b7d-{:x}-3.json", std::process::id()));
+    let gone = ctl.dir.join("agent-18f2a9c1e5b7d-7ffffff0-3.json");
+    std::fs::write(&alive, "{}\n").unwrap();
+    std::fs::write(&gone, "{}\n").unwrap();
+    let a = Agents::new(&ctl);
+    assert!(alive.exists(), "a living fermad's");
+    assert!(!gone.exists(), "one whose fermad has gone");
+    ctl.ok(&["kill", &a.id]);
+}
+
+#[test]
 fn what_the_agent_told_goes_and_comes_back_with_its_conversation() {
     // FR-AG-13, review (two rounds): every way a conversation of the tab's agent ends, goes on or
     // gives way, in one tab with a shell. What the file says counts only once fermad has read it.
@@ -1397,6 +1412,7 @@ fn what_the_agent_told_goes_and_comes_back_with_its_conversation() {
         let args = match event {
             "UserPromptSubmit" => "working --hook",
             "SessionEnd" => "idle --hook",
+            "Notification" => "waiting --hook",
             _ => "turn-done --hook",
         };
         and_read(&a, &a.hook(args, event, &format!(r#","session_id":"{talk}"{more}"#)));
@@ -1408,6 +1424,8 @@ fn what_the_agent_told_goes_and_comes_back_with_its_conversation() {
     assert_eq!(turn(TALK_1, 41, "UserPromptSubmit", prompt), "41");
     // `/clear`: the first ends; its file, still there, is not read.
     assert_eq!(turn(TALK_1, 41, "SessionEnd", &end("clear")), "null", "/clear");
+    let reminder = r#","notification_type":"idle_prompt","message":"waiting""#;
+    assert_eq!(turn(TALK_1, 41, "Notification", reminder), "null", "a hook of the one that ended, late");
     assert_eq!(turn(TALK_2, 2, "UserPromptSubmit", prompt), "2", "the next one");
     // `/clear`, then `/resume` of the one that ended.
     assert_eq!(turn(TALK_2, 2, "SessionEnd", &end("clear")), "null");

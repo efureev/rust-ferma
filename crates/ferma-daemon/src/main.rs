@@ -163,7 +163,7 @@ fn run(settings: Settings, foreground: bool, resume: Option<Resume>) -> io::Resu
     if let Some(root) = &settings.history_root {
         ferma_history::remove_stale(root);
     }
-    // FR-AG-13: what agents of earlier runs told of themselves.
+    // FR-AG-13: what agents of runs whose fermad has gone told of themselves.
     agent_info::remove_stale(&socket);
     settings.lock_fd = Some(std::os::fd::AsRawFd::as_raw_fd(&lock));
     let result = Daemon::new(listener, settings).and_then(|mut d| {

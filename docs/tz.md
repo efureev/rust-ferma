@@ -558,9 +558,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     file off its loop, only for a tab with an agent: a second after a hook of that tab (the agent runs its status line
     after the hook), and while the tab prints, at most once in 10 s; a tab at rest reads nothing. A file over 64 KB, not
     a plain file of the user, of another run of Ferma, or of another conversation than the tab's is not read. What a
-    conversation told goes when it ends (`/clear`) or another agent takes the tab, and comes back when the same one goes
-    on (`--resume`, `/resume`, `fg`); a window that opens later gets the limits at once. `fermad` takes away the files of
-    its earlier runs when it starts. `fermactl stats`: `agents.files_read`.
+    conversation told goes when it ends (`/clear`) or another agent takes the tab, and comes back with a prompt in the
+    same one (`--resume`, `/resume`, `fg`); a hook of it late after its end does not bring it back. A window that opens
+    later gets the limits at once. `fermad` takes away the files of runs whose `fermad` has gone when it starts.
+    `fermactl stats`: `agents.files_read`.
   - **Where it shows.** The tab: the share of context from 70% on, in place of its number (from 90% red). The tab bar:
     one mark of the account's limit at its right end, from 50% on (70% yellow, 90% red, with the time it resets). The
     session line of the tab in front: model, effort, context, limits. The session overview: model and context of each
