@@ -1344,6 +1344,8 @@ pub struct App {
     line_left: Option<Retained<objc2_quartz_core::CALayer>>,
     line_right: Option<Retained<objc2_quartz_core::CALayer>>,
     line_keys: [Option<LineKey>; 2],
+    /// FR-AG-13: how many of the account's limits the session line shows; one that resets goes.
+    line_limits: usize,
     /// The folder's span on the line in pixels: a click there shows it in Finder.
     line_path: Option<(f32, f32)>,
     line_hover: bool,
@@ -1565,6 +1567,7 @@ impl App {
             line_left: None,
             line_right: None,
             line_keys: [None, None],
+            line_limits: 0,
             line_path: None,
             line_hover: false,
             line_press: false,
@@ -5808,6 +5811,7 @@ impl App {
         let mut line = crate::status::line(&tab, &home, cols, now, &colors, self.line_hover);
         // FR-AG-13: what its agent tells of itself, and the account's limits.
         crate::status::agent(&mut line, &tab, &limit_texts(&limits), cols, &colors);
+        self.line_limits = limits_shown(&limits);
         // NFR-SEC-3: a copy of the user's own, told for a moment in place of the right side.
         if let Some((session, word, until)) = self.copied.clone() {
             if session != tab.id {
@@ -5894,8 +5898,12 @@ impl App {
         if generation == self.bar_gen {
             self.bar_due = None;
             self.bar_tabs();
-            // FR-AG-13: a limit that reset goes from the session line too (review).
-            self.place_line();
+            // FR-AG-13: a limit that reset goes from the session line too (review); the bar ticks
+            // every second of an agent's call, the line is placed again only for that.
+            let limits = self.shared.lock().unwrap().limits;
+            if limits_shown(&limits) != self.line_limits {
+                self.place_line();
+            }
         }
     }
 
@@ -7320,6 +7328,12 @@ fn bar_colors(t: &Theme) -> super::tabbar::Colors {
 
 /// FR-AG-13: the account's limits that still hold, as the session line and the overview say them:
 /// "5h 74% until 16:40" from 70% on, the rest bare.
+/// FR-AG-13: how many of the account's limits are still to show (not reset).
+fn limits_shown(l: &ferma_proto::Limits) -> usize {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    crate::tabbar::limits_now(l, now).len()
+}
+
 fn limit_texts(l: &ferma_proto::Limits) -> Vec<(String, crate::tabbar::Level)> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     crate::tabbar::limits_now(l, now)
