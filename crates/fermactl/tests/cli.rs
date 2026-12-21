@@ -868,7 +868,8 @@ fn an_agent_older_again_loses_what_it_does_not_know_and_an_odd_one_keeps_it() {
     let odd = ctl.dir.join("odd-claude");
     std::fs::write(&odd, "#!/bin/sh\necho 'Claude Code'\n").unwrap();
     let slow = ctl.dir.join("slow-claude");
-    std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").unwrap();
+    // `exec`: the program killed is the one that sleeps, and no sleep outlives the test.
+    std::fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
     for p in [&odd, &slow] {
         std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     }
