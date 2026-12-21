@@ -3810,8 +3810,13 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
     fn program() -> PathBuf {
         config_file().with_file_name("claude")
     }
-    const SOURCE: &str = "#include <stdio.h>\nint main(void) { printf(\"\\033]2;Claude Code\\007\"); fflush(stdout); while (getchar() != EOF) {} return 0; }\n";
-    /// The status line of the agent of the first tab told this, and the turn ended.
+    /// The run of Ferma the agent's tab has (`FERMA_RUN`), as the agent wrote it here.
+    fn run_file() -> PathBuf {
+        config_file().with_file_name("run")
+    }
+    const SOURCE: &str = "#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) { FILE *f = fopen(argv[1], \"w\"); fputs(getenv(\"FERMA_RUN\"), f); fclose(f); printf(\"\\033]2;Claude Code\\007\"); fflush(stdout); while (getchar() != EOF) {} return 0; }\n";
+    /// The turn of the agent of the first tab ended, and its status line told this after it, as
+    /// Claude Code runs it: 300 ms after its message.
     fn told(context: u32, five_hours: u32) -> impl Fn() {
         move || {
             use std::io::Write as _;
@@ -3820,17 +3825,19 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
                 r#"{{"session_id":"x","model":{{"display_name":"Opus 5.5"}},"effort":{{"level":"xhigh"}},"context_window":{{"used_percentage":{context}}},"rate_limits":{{"five_hour":{{"used_percentage":{five_hours},"resets_at":{soon}}},"seven_day":{{"used_percentage":31,"resets_at":{}}}}}}}"#,
                 soon + 86_400
             );
-            let socket = PathBuf::from(std::env::var_os("FERMA_SOCKET").unwrap());
-            std::fs::write(socket.with_file_name(format!("agent-{}.json", TAB.get())), json + "\n").unwrap();
+            let run = std::fs::read_to_string(run_file()).unwrap();
             let mut c = Command::new(std::env::var_os("FERMA_FERMACTL").unwrap())
                 .args(["status", "turn-done", "--hook"])
                 .env("FERMA_SESSION", TAB.get().to_string())
-                .env_remove("FERMA_RUN")
+                .env("FERMA_RUN", &run)
                 .stdin(Stdio::piped())
                 .spawn()
                 .unwrap();
             c.stdin.take().unwrap().write_all(br#"{"hook_event_name":"Stop","last_assistant_message":"ok"}"#).unwrap();
             assert!(c.wait().unwrap().success());
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let socket = PathBuf::from(std::env::var_os("FERMA_SOCKET").unwrap());
+            std::fs::write(socket.with_file_name(format!("agent-{run}-{}.json", TAB.get())), json + "\n").unwrap();
         }
     }
     let line = || front().line.unwrap_or_default();
@@ -3854,9 +3861,10 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
                 .unwrap();
             cc.stdin.take().unwrap().write_all(SOURCE.as_bytes()).unwrap();
             assert!(cc.wait().unwrap().success(), "cc did not build it");
-            type_text(&format!("'{}'\n", program().display()));
+            type_text(&format!("'{}' '{}'\n", program().display(), run_file().display()));
         }),
         until("its sign", || front().bar_agents.first() == Some(&Some(ferma_render::tabbar::AgentSign::Claude))),
+        until("its run told", || std::fs::read_to_string(run_file()).is_ok_and(|r| !r.is_empty())),
         act("the tab", || TAB.set(active())),
         act("43% of its context, 38% of the five hours", told(43, 38)),
         until("the session line tells it", move || line().0.contains("Opus 5.5 · xhigh · context 43%")),

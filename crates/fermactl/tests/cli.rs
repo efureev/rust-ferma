@@ -489,6 +489,8 @@ impl Agents<'_> {
     /// FR-AG-13: in a tab whose program is `program` after it has told its run.
     fn running<'a>(ctl: &'a Ctl, program: &str) -> Agents<'a> {
         let out = ctl.dir.join("run");
+        // A tab before this one told the run of its fermad, which may have gone with it.
+        let _ = std::fs::remove_file(&out);
         let script = format!("echo $FERMA_RUN > {}; exec {program} 60", out.display());
         let id = ctl.ok(&["new", "--", "sh", "-c", &script]).trim().to_string();
         let end = Instant::now() + Duration::from_secs(10);
@@ -1219,7 +1221,8 @@ fn what_claude_code_tells_its_status_line_shows_in_its_tab() {
     let hooks = installed(&ctl);
     let line = status_line_of(&ctl.dir.join("installed.json")).expect("a status line");
     let a = claude_tab(&ctl);
-    let env = [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref())];
+    let env =
+        [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref()), ("FERMA_RUN", a.run.as_ref())];
     let prompt = command_of(&hooks, "UserPromptSubmit");
     a.run(&a.by(&a.hook_of(&prompt, "UserPromptSubmit", r#","prompt":"go""#)));
     assert!(run_status_line(&line, &env, &status_json(TALK_1, 43, 74)).status.success());
@@ -1241,16 +1244,21 @@ fn a_tab_without_an_agent_or_of_another_conversation_reads_nothing() {
     let hooks = installed(&ctl);
     let line = status_line_of(&ctl.dir.join("installed.json")).expect("a status line");
     let stop = command_of(&hooks, "Stop");
-    let shell = ctl.ok(&["new", "--", "sleep", "60"]).trim().to_string();
-    let env = [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", shell.as_ref())];
+    let shell = Agents::new(&ctl);
+    let env = [
+        ("FERMA_SOCKET", ctl.socket.as_os_str()),
+        ("FERMA_SESSION", shell.id.as_ref()),
+        ("FERMA_RUN", shell.run.as_ref()),
+    ];
     run_status_line(&line, &env, &status_json(TALK_1, 43, 74));
     run_status_line(&stop, &env, r#"{"hook_event_name":"Stop"}"#);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(field(&ctl, "model"), "null", "a shell tab");
-    ctl.ok(&["kill", &shell]);
+    ctl.ok(&["kill", &shell.id]);
     ctl.until(&["list"], "the shell's tab gone", |l| l.trim().is_empty() || !l.contains("sleep 60"));
     let a = claude_tab(&ctl);
-    let env = [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref())];
+    let env =
+        [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref()), ("FERMA_RUN", a.run.as_ref())];
     let prompt = command_of(&hooks, "UserPromptSubmit");
     a.run(&a.by(&a.hook_of(&prompt, "UserPromptSubmit", r#","prompt":"go""#)));
     let model = |ctl: &Ctl| {
