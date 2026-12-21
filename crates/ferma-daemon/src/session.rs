@@ -136,6 +136,8 @@ pub struct Session {
     /// FR-AG-13: the number of the conversation of the tab's agent, as its hooks tell it, in
     /// any tab; empty when none told it.
     pub conversation: String,
+    /// FR-AG-13: the conversation that ended last here: its file says what is no more.
+    pub ended_conversation: String,
     /// FR-AG-13: what the agent tells of itself.
     pub agent_info: AgentInfo,
     /// What the shell was given of it.
@@ -226,6 +228,11 @@ pub struct AgentInfo {
     pub effort: String,
     pub context: Option<u8>,
     pub asked: Option<Instant>,
+    /// A read asked for a little after a hook: the agent runs its status line 300 ms after its
+    /// message, so a read at the hook itself saw what was before it (review).
+    pub due: Option<Instant>,
+    /// The first hook since the last read: hooks a moment apart put the read off, up to a limit.
+    pub due_first: Option<Instant>,
 }
 
 /// FR-AG-12: what the agent is doing, from the hooks of its calls, and what the windows know of
@@ -522,6 +529,7 @@ impl Session {
             husk: false,
             talk: None,
             conversation: String::new(),
+            ended_conversation: String::new(),
             agent_info: AgentInfo::default(),
             offer: Offer::None,
             marks: false,
@@ -684,11 +692,16 @@ impl Session {
     /// system is asked about a program once, when it comes in front. True when the agent changed.
     pub fn look_in_front(&mut self) -> (String, bool) {
         self.front_changed();
-        let had = self.seen.agent.is_some();
+        let before = self.seen.agent;
+        let had = before.is_some();
         let (name, changed) = self.look();
         // FR-AG-12: the agent has left the foreground, and what it did with it.
         if had && self.seen.agent.is_none() {
             self.doing.clear();
+        }
+        // FR-AG-13: another agent, or none: what the one before told of itself is not of it.
+        if self.seen.agent != before {
+            self.forget_agent();
         }
         if changed && (self.seen.titled.is_none() || self.seen.titled == self.seen.group) {
             // It set this one before it was known; not the shell, before it started.
@@ -837,6 +850,17 @@ impl Session {
         self.idle_armed = true;
         // FR-AG-12: and the time of the call it allowed.
         self.doing.restart(now);
+    }
+
+    /// FR-AG-13: what the agent told of itself, and the number of its conversation, forgotten: it
+    /// ended (SessionEnd: `/clear` starts another), or another took its place.
+    pub fn forget_agent(&mut self) {
+        let i = &self.agent_info;
+        let (asked, due, due_first) = (i.asked, i.due, i.due_first);
+        self.agent_info = AgentInfo { asked, due, due_first, ..AgentInfo::default() };
+        if !self.conversation.is_empty() {
+            self.ended_conversation = std::mem::take(&mut self.conversation);
+        }
     }
 
     /// FR-AG-12: a call of the agent starts. After the agent's own end (SessionEnd) or the end of

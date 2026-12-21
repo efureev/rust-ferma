@@ -123,6 +123,8 @@ pub struct Seen {
     /// limit at the end of the bar.
     pub bar_meters: Vec<String>,
     pub bar_limit: Option<String>,
+    /// The text of the last Install Agent Hooks… sheet (FR-AG-3, FR-AG-13).
+    pub hooks_sheet: String,
     pub lights: Option<(f32, f32, f32, f32)>,
     /// How many pictures the bar has asked for so far.
     pub bar_jobs: u64,
@@ -278,6 +280,7 @@ pub fn seen() -> Vec<Seen> {
                     bar_doing: a.bar_doing.clone(),
                     bar_meters: a.bar_meters.clone(),
                     bar_limit: a.bar_limit.clone(),
+                    hooks_sheet: a.hooks_sheet.clone(),
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
                     bar_layer_sets: a.bar.as_ref().map_or(0, |b| b.layer_sets()),
@@ -1325,6 +1328,8 @@ pub struct App {
     /// The shares in place of numbers and the limit's mark (the tests: FR-AG-13).
     bar_meters: Vec<String>,
     bar_limit: Option<String>,
+    /// The text of the last Install Agent Hooks… sheet (the tests).
+    hooks_sheet: String,
     /// FR-AG-12: the one timer of the lines' time, its generation and when it is due.
     bar_gen: u64,
     bar_due: Option<Instant>,
@@ -1551,6 +1556,7 @@ impl App {
             bar_doing: Vec::new(),
             bar_meters: Vec::new(),
             bar_limit: None,
+            hooks_sheet: String::new(),
             bar_gen: 0,
             bar_due: None,
             drag_window: false,
@@ -5496,12 +5502,20 @@ impl App {
         // FR-AG-12: fermactl adds the hooks of what the agent is doing only for a Claude Code that
         // knows their events, and says so.
         let older = out.lines().map(str::trim).find(|l| l.starts_with("what the agent is doing needs"));
+        // FR-AG-13: the user's own status line stays, and these data need it gone (review: the
+        // window said nothing of it).
+        let theirs = out.lines().map(str::trim).find(|l| l.starts_with("your own status line stays"));
+        let theirs_said = theirs.map_or_else(String::new, |t| format!("\n\nY{}.", t.strip_prefix('y').unwrap_or(t)));
         if wrote {
-            let text = match older {
+            let mut text = match older {
                 Some(why) => format!("Agent hooks installed: tabs of Claude Code now show working, waiting and done; {why}"),
                 None => "Agent hooks installed: tabs of Claude Code now show working, waiting and done, and what it is doing"
                     .to_string(),
             };
+            if let Some(t) = theirs {
+                text.push_str("; ");
+                text.push_str(t);
+            }
             self.banners.say(Banner::text(text).kind(Kind::Done));
             self.notices_sync();
             return;
@@ -5513,7 +5527,8 @@ impl App {
             .filter_map(|l| l.strip_prefix("+ ").or_else(|| l.starts_with("- ").then_some(l)))
             .collect();
         if adds.is_empty() {
-            self.banners.say(Banner::text(out.trim().replace("Ferma's hooks", "Agent hooks")).kind(Kind::Done));
+            let said = out.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; ");
+            self.banners.say(Banner::text(said.replace("Ferma's hooks", "Agent hooks")).kind(Kind::Done));
             self.notices_sync();
             return;
         }
@@ -5533,10 +5548,18 @@ impl App {
             Some(w) => (String::new(), format!("\n\nW{}.", w.strip_prefix('w').unwrap_or(w))),
             None => (", and what it is doing".to_string(), String::new()),
         };
-        alert.setInformativeText(&NSString::from_str(&format!(
-            "{}\n\nThe agent then tells Ferma when it works, waits for you and is done{doing}. The hooks run fermactl, which Ferma's tabs have; in other terminals they do nothing. Your own hooks and settings stay as they are.{why}",
-            adds.join("\n")
-        )));
+        let text = format!(
+            "{}\n\nThe agent then tells Ferma when it works, waits for you and is done{doing}. The hooks run fermactl, which Ferma's tabs have; in other terminals they do nothing.{line} Your own hooks and settings stay as they are.{why}{theirs_said}",
+            adds.join("\n"),
+            // FR-AG-13: the status line is no hook and runs no program.
+            line = if adds.iter().any(|a| a.contains("statusLine:")) {
+                " The status line starts no program: the shell writes what the agent tells of itself (model, context, limits) to a small file Ferma reads."
+            } else {
+                ""
+            }
+        );
+        alert.setInformativeText(&NSString::from_str(&text));
+        self.hooks_sheet = text;
         // Hooks only taken out (Ferma installs them no more): the button says so (review).
         let only_out = !adds.iter().any(|a| !a.starts_with("- "));
         alert.addButtonWithTitle(&NSString::from_str(if only_out { "Take Out" } else { "Install" }));
@@ -5871,6 +5894,8 @@ impl App {
         if generation == self.bar_gen {
             self.bar_due = None;
             self.bar_tabs();
+            // FR-AG-13: a limit that reset goes from the session line too (review).
+            self.place_line();
         }
     }
 

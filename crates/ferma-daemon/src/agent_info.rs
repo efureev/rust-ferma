@@ -3,7 +3,6 @@
 //! Agent Hooks…) is `sh` alone: it writes the JSON to `agent-<tab>.json` beside the socket. The
 //! file is read here, on a thread of its own: `fermad`'s loop waits for no disk.
 
-use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,9 +13,10 @@ use ferma_proto::Limits;
 /// A file longer than this is not read: the status line of Claude Code is 1–3 KB.
 pub const MOST: u64 = 64 << 10;
 
-/// The file of tab `session` beside the socket.
-pub fn file(socket: &Path, session: u32) -> PathBuf {
-    socket.with_file_name(format!("agent-{session}.json"))
+/// The file of tab `session` of run `run` beside the socket: an agent of an earlier run of Ferma
+/// (in tmux) writes to its own, not to the tab that has its number now.
+pub fn file(socket: &Path, run: &str, session: u32) -> PathBuf {
+    socket.with_file_name(format!("agent-{run}-{session}.json"))
 }
 
 /// What a file told.
@@ -61,18 +61,10 @@ impl Reader {
     }
 }
 
-/// The file at `path`: a plain file (no link) of at most `MOST` bytes, of one JSON object.
+/// The file at `path`: a plain file of this user (no link, no FIFO) of at most `MOST` bytes, of
+/// one JSON object.
 pub fn read(path: &Path) -> Option<Told> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
-    if !meta.file_type().is_file() || meta.len() > MOST {
-        return None;
-    }
-    let mut text = String::new();
-    std::fs::File::open(path).ok()?.take(MOST + 1).read_to_string(&mut text).ok()?;
-    if text.len() as u64 > MOST {
-        return None;
-    }
-    parse(&text)
+    parse(std::str::from_utf8(&ferma_pty::read_own(path, MOST)?).ok()?)
 }
 
 /// What Claude Code's status line JSON says (2.1.353): `session_id`, `model.display_name`,
@@ -150,6 +142,13 @@ mod tests {
         std::os::unix::fs::symlink(&good, &link).unwrap();
         assert!(read(&link).is_none());
         assert!(read(&dir.join("agent-4.json")).is_none());
+        // A FIFO in its place would hold the reader for ever (review): it is not read, at once.
+        let fifo = dir.join("agent-5.json");
+        let _ = std::fs::remove_file(&fifo);
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let t0 = std::time::Instant::now();
+        assert!(read(&fifo).is_none());
+        assert!(t0.elapsed() < std::time::Duration::from_secs(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

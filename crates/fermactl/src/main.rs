@@ -717,7 +717,7 @@ const HOOKS: &str = r#"{
     "Interrupt": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook" }] }],
     "StopFailure": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook" }] }]
   },
-  "statusLine": { "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || [ -z \"$FERMA_SESSION\" ] || { read -r j; printf '%s\\n' \"$j\" > \"${FERMA_SOCKET%/*}/agent-$FERMA_SESSION.json\"; }" }
+  "statusLine": { "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || [ -z \"$FERMA_SESSION\" ] || [ -z \"$FERMA_RUN\" ] || [ ! -O \"${FERMA_SOCKET%/*}\" ] || { read -r j; printf '%s\\n' \"$j\" > \"${FERMA_SOCKET%/*}/agent-$FERMA_RUN-$FERMA_SESSION.json\"; }" }
 }"#;
 
 fn simple(msg: Msg<'_>) -> io::Result<()> {
@@ -928,6 +928,9 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         // FR-AG-13: what the agent tells of itself.
         match hooks::install_status_line(tree)? {
             hooks::StatusLine::Added => all.push(format!("+ statusLine: {}", hooks::STATUS_LINE)),
+            hooks::StatusLine::Updated => {
+                all.push(format!("+ statusLine: {} (an older one taken out)", hooks::STATUS_LINE))
+            }
             hooks::StatusLine::Already => {}
             hooks::StatusLine::Theirs => theirs.set(true),
         }

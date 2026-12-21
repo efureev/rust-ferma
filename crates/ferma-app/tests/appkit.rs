@@ -5815,6 +5815,8 @@ fn the_history_goes_into_a_file() -> Vec<Step> {
 fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
     // FR-AG-3: Install Agent Hooks… shows what it adds on a sheet; Cancel writes nothing,
     // Install adds Ferma's hooks and leaves the user's own; a second time says they are there.
+    // FR-AG-13, review: the user's own status line stays, and the sheet and the banner say that
+    // the agent's model, context and limits need it gone.
     fn settings() -> PathBuf {
         PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude/settings.json")
     }
@@ -5831,10 +5833,14 @@ fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
         until("the prompt", prompt),
         act("the user's own settings", || {
             std::fs::create_dir_all(settings().parent().unwrap()).unwrap();
-            std::fs::write(settings(), "{\"model\": \"opus\", \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}]}}\n").unwrap();
+            std::fs::write(settings(), "{\"model\": \"opus\", \"statusLine\": {\"type\": \"command\", \"command\": \"my-line\"}, \"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"say done\"}]}]}}\n").unwrap();
         }),
         act("Install Agent Hooks…", palette),
         until("the sheet", sheet),
+        check("it says the user's status line stays, and what for", || {
+            let text = front().hooks_sheet;
+            text.contains("Your own status line stays") && text.contains("FR-AG-13") && !text.contains("statusLine:")
+        }),
         act("Cancel", || {
             ferma_app::platform::testing::answer_sheet(wid(), false);
         }),
@@ -5846,8 +5852,12 @@ fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
             ferma_app::platform::testing::answer_sheet(wid(), true);
         }),
         until("Ferma's hooks in the file", || text().contains("|| exec fermactl status waiting --hook\"")),
-        check("the user's own stay", || text().contains("say done") && text().contains("\"model\": \"opus\"")),
-        until("it says so", || banner().is_some_and(|b| b.contains("Agent hooks installed"))),
+        check("the user's own stay", || {
+            text().contains("say done") && text().contains("\"model\": \"opus\"") && text().contains("\"my-line\"")
+        }),
+        until("it says so", || {
+            banner().is_some_and(|b| b.contains("Agent hooks installed") && b.contains("your own status line stays"))
+        }),
         act("a third time", palette),
         until("they are there already", || banner().is_some_and(|b| b.contains("already"))),
         check("no sheet for that", move || !sheet()),

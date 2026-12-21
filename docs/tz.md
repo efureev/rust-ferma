@@ -554,14 +554,16 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     socket of `fermad`, and exits. Outside Ferma it does nothing. A status line of the user's own stays as it is, and
     Install says that these data need it gone; Uninstall takes out only Ferma's.
   - **Asynchronous, and nothing at rest.** Neither the agent nor `fermad` nor the window waits for it. `fermad` reads the
-    file off its loop, only for a tab with an agent: at a hook of that tab, and while the tab prints, at most once in
-    10 s; a tab at rest reads nothing. A file over 64 KB, not a plain file, or of another conversation than the tab's is
-    not read.
+    file off its loop, only for a tab with an agent: a second after a hook of that tab (the agent runs its status line
+    after the hook), and while the tab prints, at most once in 10 s; a tab at rest reads nothing. A file over 64 KB, not
+    a plain file of the user, of another run of Ferma, or of another conversation than the tab's is not read. What a
+    conversation told goes when it ends (`/clear`) or another agent takes the tab; a window that opens later gets the
+    limits at once.
   - **Where it shows.** The tab: the share of context from 70% on, in place of its number (from 90% red). The tab bar:
     one mark of the account's limit at its right end, from 50% on (70% yellow, 90% red, with the time it resets). The
     session line of the tab in front: model, effort, context, limits. The session overview: model and context of each
     agent, the limits above. `fermactl list --json`: `model`, `context`; `fermactl stats`: the limits.
-  - **Cost:** the status line adds one `sh` an agent's message (0.58 a second in a busy turn), nothing else
+  - **Cost:** the status line adds one `sh` an agent's message (0.6–0.75 a second in a busy turn), nothing else
     (`scripts/bench-agents`).
 ### 5.7 fermactl command line
 

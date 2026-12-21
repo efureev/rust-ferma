@@ -50,8 +50,12 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// as often.
 const DOING_EVERY: Duration = Duration::from_millis(100);
 /// FR-AG-13: what a working agent tells of itself is read at most this often while its tab
-/// prints; a hook that starts or ends a turn reads it at once.
+/// prints; a hook that starts or ends a turn reads it a moment after: its status line runs 300 ms
+/// after its message.
 const AGENT_INFO_EVERY: Duration = Duration::from_secs(10);
+const AGENT_INFO_AFTER: Duration = Duration::from_secs(1);
+/// Hooks a moment apart put that read off, but not past this after the first of them.
+const AGENT_INFO_LATEST: Duration = Duration::from_secs(3);
 /// Synchronized output (mode 2026) holds frames at most this long.
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// Output right after input is treated as echo, not as work (status heuristic).
@@ -515,6 +519,7 @@ impl Daemon {
             self.after_output(Instant::now());
             test_hold();
             self.maintenance(Instant::now());
+            self.agent_due(Instant::now());
             self.look_again(Instant::now());
             self.save_due(Instant::now());
             self.unload();
@@ -598,6 +603,9 @@ impl Daemon {
                 at(t);
             }
             if let Some(t) = s.doing.due {
+                at(t);
+            }
+            if let Some(t) = s.agent_info.due {
                 at(t);
             }
             if let Some(t) = s.seen.due {
@@ -919,10 +927,15 @@ impl Daemon {
                 }
                 let build = std::mem::take(&mut self.build);
                 let run = self.run_id.clone();
+                let limits = self.limits;
                 if let Some(c) = self.client(slot) {
                     c.kind = Some(kind);
                     let daemon = ferma_client::release();
                     c.send(&Msg::Welcome { version: VERSION, daemon: &daemon, build: &build, run: &run });
+                    // FR-AG-13: a window that comes later knows the account's limits too (review).
+                    if kind == ClientKind::Window && limits != Limits::default() {
+                        c.send(&Msg::SessionEvent { session: 0, event: Event::Limits(limits) });
+                    }
                 }
                 self.build = build;
             }
@@ -1014,6 +1027,11 @@ impl Daemon {
                         s.idle_armed = false;
                         // FR-AG-12: a new prompt: what the agent did before is no more.
                         let cleared = status == Status::Working && s.doing.clear();
+                        // FR-AG-13: the agent's session ended (SessionEnd; `/clear` starts another):
+                        // what it told of itself goes with it.
+                        if status == Status::Idle {
+                            s.forget_agent();
+                        }
                         Some(s.set_status(status, Source::Explicit, &msg) || cleared)
                     }
                     None => None,
@@ -1038,9 +1056,6 @@ impl Daemon {
                     Some(s) if agent == crate::talk::AGENT && crate::talk::is_id(id) => s.conversation = id.to_string(),
                     Some(_) => {}
                     None => return self.no_session(slot, session),
-                }
-                if self.pinned(session).is_none() {
-                    return self.reply(slot, &Msg::Done);
                 }
                 if agent == crate::talk::AGENT && (id.is_empty() || crate::talk::is_id(id)) {
                     let talk = Talk { id: id.to_string(), pid, started, ..Talk::default() };
@@ -1837,8 +1852,25 @@ impl Daemon {
         {
             return;
         }
+        // A turn starts or ends: the status line of its last message comes 300 ms after the hook.
+        if now_too {
+            let i = &mut s.agent_info;
+            let first = *i.due_first.get_or_insert(now);
+            i.due = Some((now + AGENT_INFO_AFTER).min(first + AGENT_INFO_LATEST));
+            return;
+        }
         s.agent_info.asked = Some(now);
-        ask_agent_file(&mut self.agent_reader, &self.waker, &self.settings.socket, s.id);
+        ask_agent_file(&mut self.agent_reader, &self.waker, &self.settings.socket, &self.run_id, s.id);
+    }
+
+    /// FR-AG-13: the reads asked for a little after a hook, once they are due.
+    fn agent_due(&mut self, now: Instant) {
+        for s in self.sessions.iter_mut().flatten() {
+            if s.agent_info.due.is_some_and(|t| t <= now) {
+                (s.agent_info.due, s.agent_info.due_first, s.agent_info.asked) = (None, None, Some(now));
+                ask_agent_file(&mut self.agent_reader, &self.waker, &self.settings.socket, &self.run_id, s.id);
+            }
+        }
     }
 
     /// FR-AG-13: what the files told, to the windows when it changes: the agent's to the window of
@@ -1850,10 +1882,10 @@ impl Daemon {
             let Some(told) = f.told else { continue };
             let Some(slot) = self.slot_of(f.session) else { continue };
             let s = self.sessions[slot].as_mut().unwrap();
-            // Of another agent (one the tab's agent started), or of a conversation before this one.
-            if s.seen.agent != Some(Agent::Claude)
-                || (!s.conversation.is_empty() && told.conversation != s.conversation)
-            {
+            // Of another agent (one the tab's agent started), or of a conversation that ended here.
+            let other = !s.conversation.is_empty() && told.conversation != s.conversation;
+            let ended = !s.ended_conversation.is_empty() && told.conversation == s.ended_conversation;
+            if s.seen.agent != Some(Agent::Claude) || other || ended {
                 continue;
             }
             let i = &mut s.agent_info;
@@ -2730,7 +2762,7 @@ impl Daemon {
                 && s.agent_info.asked.is_none_or(|t| now.saturating_duration_since(t) >= AGENT_INFO_EVERY)
             {
                 s.agent_info.asked = Some(now);
-                ask_agent_file(&mut self.agent_reader, &self.waker, &self.settings.socket, s.id);
+                ask_agent_file(&mut self.agent_reader, &self.waker, &self.settings.socket, &self.run_id, s.id);
             }
             if !s.term.responses().is_empty() {
                 // NFR-SEC-4 keeps replies free of output data; this keeps their
@@ -3063,7 +3095,7 @@ impl Daemon {
                     self.sessions[slot] = None;
                     self.more.retain(|&m| m != slot);
                     // FR-AG-13: what its agent told of itself is of no tab now.
-                    let _ = std::fs::remove_file(crate::agent_info::file(&self.settings.socket, id));
+                    let _ = std::fs::remove_file(crate::agent_info::file(&self.settings.socket, &self.run_id, id));
                     if !husk {
                         self.session_gone(id);
                     }
@@ -3513,6 +3545,7 @@ fn ask_agent_file(
     reader: &mut Option<crate::agent_info::Reader>,
     waker: &std::sync::Arc<mio::Waker>,
     socket: &std::path::Path,
+    run: &str,
     session: u32,
 ) {
     if reader.is_none() {
@@ -3525,6 +3558,6 @@ fn ask_agent_file(
         }
     }
     if let Some(r) = reader {
-        r.ask(session, crate::agent_info::file(socket, session));
+        r.ask(session, crate::agent_info::file(socket, run, session));
     }
 }

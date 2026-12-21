@@ -70,13 +70,17 @@ pub fn background(event: &str) -> bool {
 /// FR-AG-13: the status line of Claude Code, which it runs after each of its messages with what
 /// it tells of itself on stdin, one line of JSON. `sh` alone, no program: its `read` takes the
 /// line and its `printf` writes it to the tab's file beside the socket of `fermad`, which reads
-/// it when it will. Outside Ferma it does nothing and says nothing.
-pub const STATUS_LINE: &str = r#"[ -z "$FERMA_SOCKET" ] || [ -z "$FERMA_SESSION" ] || { read -r j; printf '%s\n' "$j" > "${FERMA_SOCKET%/*}/agent-$FERMA_SESSION.json"; }"#;
+/// it when it will. Outside Ferma it does nothing and says nothing. The file is of this run of
+/// Ferma (`FERMA_RUN`: an agent of an earlier one, in tmux, has its own), and only in a folder of
+/// this user (`-O`): a socket in a folder of all would let another put a link there.
+pub const STATUS_LINE: &str = r#"[ -z "$FERMA_SOCKET" ] || [ -z "$FERMA_SESSION" ] || [ -z "$FERMA_RUN" ] || [ ! -O "${FERMA_SOCKET%/*}" ] || { read -r j; printf '%s\n' "$j" > "${FERMA_SOCKET%/*}/agent-$FERMA_RUN-$FERMA_SESSION.json"; }"#;
 
 /// What Install did of the status line.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StatusLine {
     Added,
+    /// Ferma's of an earlier version, made as it is now where it is.
+    Updated,
     Already,
     /// The user's own is there: one a settings file.
     Theirs,
@@ -91,19 +95,26 @@ fn status_line_of(top: &[(String, Value)]) -> Option<String> {
     }
 }
 
+/// Ferma's status line, of this version or an earlier one: it writes the file of a tab beside the
+/// socket.
 fn ours_status_line(command: &str) -> bool {
-    command.split_whitespace().eq(STATUS_LINE.split_whitespace())
+    command.contains("FERMA_SOCKET") && command.contains("/agent-$FERMA_")
 }
 
 /// FR-AG-13: Ferma's status line put in where there is none.
 pub fn install_status_line(root: &mut Value) -> Result<StatusLine, String> {
     let Value::Object(top) = root else { return Err("the file is not a JSON object".into()) };
     if field(top, "statusLine").is_some() {
-        return Ok(if status_line_of(top).is_some_and(|c| ours_status_line(&c)) {
-            StatusLine::Already
-        } else {
-            StatusLine::Theirs
-        });
+        let Some(command) = status_line_of(top).filter(|c| ours_status_line(c)) else { return Ok(StatusLine::Theirs) };
+        if command.split_whitespace().eq(STATUS_LINE.split_whitespace()) {
+            return Ok(StatusLine::Already);
+        }
+        if let Some(Value::Object(o)) = get(top, "statusLine")
+            && let Some(c) = get(o, "command")
+        {
+            *c = Value::Raw(json_string(STATUS_LINE));
+        }
+        return Ok(StatusLine::Updated);
     }
     let line = vec![
         (quoted("type"), Value::Raw(quoted("command"))),

@@ -700,6 +700,28 @@ pub fn host_name() -> String {
     String::from_utf8_lossy(&buf[..end]).into_owned()
 }
 
+/// FR-AG-13: a plain file of this user, of at most `most` bytes: no link is followed, and what is
+/// not a plain file (a FIFO would hold the reader for ever) is not read; checked on the file opened,
+/// not on its name, so it cannot be swapped in between.
+pub fn read_own(path: &Path, most: u64) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if !meta.file_type().is_file() || meta.uid() != me || meta.len() > most {
+        return None;
+    }
+    let mut out = Vec::new();
+    file.take(most + 1).read_to_end(&mut out).ok()?;
+    (out.len() as u64 <= most).then_some(out)
+}
+
 /// A moment as the clock on the wall shows it here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalTime {

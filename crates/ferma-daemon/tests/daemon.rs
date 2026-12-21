@@ -5987,3 +5987,58 @@ fn a_view_far_back_hears_nothing_of_output_it_does_not_show() {
     frames(&mut v, &mut c, &mut m, b"");
     assert_eq!(m.row_text(9).trim_end(), "############");
 }
+
+#[test]
+fn a_window_that_comes_later_is_told_the_limits() {
+    // FR-AG-13, review: the account's limits went to the windows only when they changed; a window
+    // opened afterwards (Cmd+N, the app started again) showed none.
+    let d = Daemon::start_env(&[], "", &[("SHELL", "/bin/zsh")]);
+    // A program Ferma takes for Claude Code (FR-TAB-18): a script by that name; it tells its run.
+    let claude = d.dir.join("claude");
+    let run_file = d.dir.join("run");
+    std::fs::write(&claude, format!("#!/bin/sh\necho \"$FERMA_RUN\" > '{}'\nsleep 60\n:\n", run_file.display()))
+        .unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    w.send(&Msg::Input { session: id, bytes: format!("{}\r", claude.display()).as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+    let end = Instant::now() + Duration::from_secs(10);
+    let run = loop {
+        if let Ok(r) = std::fs::read_to_string(&run_file).map(|r| r.trim().to_string())
+            && !r.is_empty()
+        {
+            break r;
+        }
+        assert!(Instant::now() < end, "the run was not told");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut c = d.conn(ClientKind::Ctl);
+    let json = r#"{"model":{"display_name":"Opus 5.5"},"context_window":{"used_percentage":40},"rate_limits":{"five_hour":{"used_percentage":74,"resets_at":4102444800}}}"#;
+    std::fs::write(d.socket.with_file_name(format!("agent-{run}-{id}.json")), format!("{json}\n")).unwrap();
+    let limit = |c: &mut Conn| -> Option<u64> {
+        c.send(&Msg::Stats).unwrap();
+        let Msg::Counters(l) = c.recv().unwrap() else { panic!("counters") };
+        let items: Vec<(String, u64)> = l.counters().filter_map(Result::ok).map(|(k, v)| (k.to_string(), v)).collect();
+        items.iter().find(|(k, _)| k == "limits.five_hour").map(|(_, v)| *v)
+    };
+    // Until the agent is known in the tab and the file read: a hook of a turn asks for it.
+    let end = Instant::now() + Duration::from_secs(10);
+    while limit(&mut c) != Some(74) {
+        assert!(Instant::now() < end, "the limits were not read");
+        c.send(&Msg::SetStatus { session: id, status: Status::TurnDone, message: "", parts: 0 }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    let mut w = d.conn(ClientKind::Window);
+    w.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    loop {
+        match w.recv() {
+            Ok(Msg::SessionEvent { event: Event::Limits(l), .. }) => {
+                assert_eq!(l.five_hours, Some((74, 4102444800)));
+                break;
+            }
+            Ok(_) => {}
+            Err(e) => panic!("no limits for the window: {e}"),
+        }
+    }
+}

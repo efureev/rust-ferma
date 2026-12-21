@@ -1271,3 +1271,79 @@ fn a_tab_without_an_agent_or_of_another_conversation_reads_nothing() {
     a.run(&a.by(&a.hook_of(&stop, "Stop", "")));
     ctl.until(&["list", "--json"], "its own read", |l| l.contains("\"model\":\"Opus 5.5\""));
 }
+
+#[test]
+fn a_status_line_after_the_end_of_the_turn_is_read() {
+    // FR-AG-13, review: the agent runs its status line 300 ms after its message, so after the Stop
+    // hook; what it writes then is read, not only what was there at the hook.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let line = status_line_of(&ctl.dir.join("installed.json")).expect("a status line");
+    let a = claude_tab(&ctl);
+    let env =
+        [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref()), ("FERMA_RUN", a.run.as_ref())];
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "Stop"), "Stop", r#","last_assistant_message":"ok""#)));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(run_status_line(&line, &env, &status_json(TALK_1, 61, 20)).status.success());
+    ctl.until(&["list", "--json"], "what it wrote after the hook", |l| l.contains("\"context\":61"));
+}
+
+#[test]
+fn a_conversation_that_ended_leaves_nothing_behind() {
+    // FR-AG-13, review: `/clear` ends a conversation (SessionEnd) and starts another; the tab showed
+    // what the first one told until the next prompt.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let line = status_line_of(&ctl.dir.join("installed.json")).expect("a status line");
+    let a = claude_tab(&ctl);
+    let env =
+        [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref()), ("FERMA_RUN", a.run.as_ref())];
+    let context = |ctl: &Ctl| {
+        let list = ctl.ok(&["list", "--json"]);
+        list.split("\"context\":").nth(1).map(|m| m.split([',', '}']).next().unwrap().to_string()).unwrap_or_default()
+    };
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "UserPromptSubmit"), "UserPromptSubmit", r#","prompt":"go""#)));
+    run_status_line(&line, &env, &status_json(TALK_1, 93, 20));
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "Stop"), "Stop", "")));
+    ctl.until(&["list", "--json"], "93% of the first", |l| l.contains("\"context\":93"));
+    // `/clear`: the first one ends.
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "SessionEnd"), "SessionEnd", r#","reason":"clear""#)));
+    ctl.until(&["list", "--json"], "its share gone", |l| l.contains("\"context\":null"));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(context(&ctl), "null", "its file, still there, is not read again");
+    // The next one writes before its first prompt.
+    run_status_line(&line, &env, &status_json(TALK_2, 2, 20));
+    // Its hooks name it.
+    let next = format!(r#","session_id":"{TALK_2}","notification_type":"idle_prompt","message":"waiting""#);
+    a.run(&a.by(&a.hook("waiting --hook", "Notification", &next)));
+    ctl.until(&["list", "--json"], "2% of the next", |l| l.contains("\"context\":2"));
+}
+
+#[test]
+fn an_agent_of_another_run_or_a_folder_of_another_writes_nothing() {
+    // FR-AG-13, review: an agent of an earlier run of Ferma (in tmux) writes to its own file, not to
+    // the tab that has its number now; a socket in a folder of another (/tmp) gets nothing beside it.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let line = status_line_of(&ctl.dir.join("installed.json")).expect("a status line");
+    let a = claude_tab(&ctl);
+    let env = [
+        ("FERMA_SOCKET", ctl.socket.as_os_str()),
+        ("FERMA_SESSION", a.id.as_ref()),
+        ("FERMA_RUN", std::ffi::OsStr::new("0000-old")),
+    ];
+    run_status_line(&line, &env, &status_json(TALK_1, 55, 20));
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "Stop"), "Stop", "")));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(ctl.ok(&["list", "--json"]).contains("\"context\":null"), "another run's");
+    let run = format!("test-{}-{}", std::process::id(), rand());
+    let tmp = Path::new("/private/tmp");
+    let env = [
+        ("FERMA_SOCKET", tmp.join("f.sock").into_os_string()),
+        ("FERMA_SESSION", "7".into()),
+        ("FERMA_RUN", run.clone().into()),
+    ];
+    let env: Vec<(&str, &std::ffi::OsStr)> = env.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+    assert!(run_status_line(&line, &env, &status_json(TALK_1, 55, 20)).status.success());
+    assert!(!tmp.join(format!("agent-{run}-7.json")).exists(), "a folder of root's: nothing written");
+}
