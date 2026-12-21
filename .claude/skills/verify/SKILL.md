@@ -76,7 +76,8 @@ description: Проверка Ferma своими глазами перед «г�
    Слои поверх кадра (мигающий курсор, метка фоновых сессий) попадают в `FERMA_DEBUG_SNAPSHOT`, только когда рисуется
    кадр: смена одного слоя снимок не обновляет. Нужен кадр со слоем — выведи что-нибудь в активную вкладку.
 8. Обновление (FR-UPD-1) от начала до конца. Собери выпуск-«новинку» с версией выше текущей (временно поменяй
-   `version` в Cargo.toml, `SIGN_ID=… NOTARY_PROFILE=ferma scripts/bundle.sh`, верни версию), положи zip, его
+   `version` в Cargo.toml, `cargo build -q` обновит Cargo.lock, затем `ALLOW_DIRTY=1 SIGN_ID=… NOTARY_PROFILE=ferma
+   scripts/bundle.sh`: подписанную сборку из дерева с правками он иначе не делает; верни оба файла), положи zip, его
    `.sha256` и `latest.json` в формате ответа GitHub в папку scratchpad и раздай `python3 -m http.server`. Текущую
    сборку подписи Developer ID скопируй `ditto` в scratchpad (не в /Applications). Запусти её окно с
    `FERMA_SOCKET`, `FERMA_CONFIG`, `FERMA_UPDATE_API=<адрес latest.json>`, `FERMA_UPDATE_NO_LAUNCH=1` и
