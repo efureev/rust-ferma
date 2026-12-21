@@ -140,6 +140,8 @@ pub struct Renderer {
     color_shelf: Shelf,
     chars: HashMap<(char, u8), Option<Glyph>>,
     clusters: HashMap<Box<str>, [Option<Option<Glyph>>; 4]>,
+    /// Cells with a cluster in this frame.
+    clusters_drawn: usize,
     fonts: Fonts,
     font_name: String,
     font_size: f32,
@@ -233,6 +235,7 @@ impl Renderer {
             color_shelf: Shelf::new(COLOR_START),
             chars: HashMap::new(),
             clusters: HashMap::new(),
+            clusters_drawn: 0,
             fonts: Fonts::load(font, size, scale),
             font_name: font.to_string(),
             font_size: size,
@@ -285,7 +288,7 @@ impl Renderer {
         w: usize,
         h: usize,
         bg: Rgba,
-        glyph: Option<(&str, Rgba)>,
+        glyph: Option<(&str, u8, Rgba)>,
     ) -> Option<objc2_core_foundation::CFRetained<objc2_core_graphics::CGImage>> {
         use objc2_core_graphics::{
             CGBitmapContextCreate, CGBitmapContextCreateImage, CGBitmapContextGetBytesPerRow, CGBitmapContextGetData,
@@ -312,8 +315,8 @@ impl Renderer {
                 *p = [b, g, r, 255];
             }
         }
-        if let Some((text, fg)) = glyph.filter(|(t, _)| !t.trim().is_empty())
-            && let Some(ra) = self.fonts.rasterize(text, 0)
+        if let Some((text, variant, fg)) = glyph.filter(|(t, ..)| !t.trim().is_empty())
+            && let Some(ra) = self.fonts.rasterize(text, variant)
         {
             // Where Renderer::text puts the glyph: left of the cell plus its bearing,
             // baseline minus its top.
@@ -569,6 +572,14 @@ impl Renderer {
         self.glyphs.clear();
         self.lines.clear();
         self.overlays.clear();
+        // Between frames only: in the middle of one the places given before would be of an atlas
+        // that is gone. A screen with more distinct clusters than that keeps all of them.
+        let shown = std::mem::take(&mut self.clusters_drawn);
+        if self.clusters.len() >= MAX_CLUSTERS.max(shown * 2) {
+            let (m, c) = (self.mask.width(), self.color.width());
+            self.reset_atlas(m, c);
+            self.atlas_reset = false;
+        }
     }
 
     /// Pixel position of cell (0, 0).
@@ -658,7 +669,7 @@ impl Renderer {
             let light = self.fonts.underline_thickness.max((self.scale).round());
             if let Some(rects) = boxes::shapes(c, w, h, light) {
                 let (x, y) = self.cell_xy(col as f32, row as f32);
-                for [rx, ry, rw, rh, a] in rects {
+                for &[rx, ry, rw, rh, a] in rects.iter() {
                     let alpha = (fg.0[3] as f32 * a / 255.0) as u8;
                     self.glyphs.push(Instance {
                         rect: [x + rx, y + ry, rw, rh],
@@ -700,14 +711,12 @@ impl Renderer {
 
     fn cluster_glyph(&mut self, s: &str, variant: u8) -> Option<Glyph> {
         // Clusters come from program output: bounded in length (as in ferma-core)
-        // and in number, so a stream of unique clusters cannot grow the cache.
+        // and, from frame to frame, in number (`begin`), so a stream of unique clusters cannot
+        // grow the cache.
         if s.len() > MAX_CLUSTER_BYTES {
             return None;
         }
-        if self.clusters.len() >= MAX_CLUSTERS {
-            let (m, c) = (self.mask.width(), self.color.width());
-            self.reset_atlas(m, c);
-        }
+        self.clusters_drawn += 1;
         let v = (variant & 3) as usize;
         if let Some(slot) = self.clusters.get(s).and_then(|e| e[v]) {
             return slot;

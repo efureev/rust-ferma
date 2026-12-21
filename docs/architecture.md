@@ -405,7 +405,9 @@ thread, renderer and Metal layer; the main thread keeps them in a list by window
 the window they are for. Settings, the theme and the Dock badge (waiting tabs of every window) are shared; a closed
 window drops its connection, and its thread ends. Shell → New Window (Cmd+N), Window → Move Tab to New Window,
 Window → Merge All Windows. A new window cascades from the one in front; only the first keeps its place across starts. A tab dragged out of the tab bar goes into the topmost window it is let go over, or a new
-one unless it is its window's only tab. With the last window hidden, Cmd+N shows it again instead of a new one.
+one unless it is its window's only tab. With the last window hidden, Cmd+N shows it again instead of a new one. A question (`NSAlert`) and a menu run an event loop
+of their own while they are open; they open from the run loop (`from_run_loop`), not from a block of the main queue: inside
+a block the nested loop runs no other block of it, and no window would draw. Questions come one at a time.
 
 ### 6.3 Rendering (ferma-render)
 

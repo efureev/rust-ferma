@@ -16,6 +16,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   the status line 53–60 ms a second instead of 68–74. `fermad` takes 0.6 MB less.
 - **What an agent told of its work ends with it** (FR-AG-2): one that was killed no longer leaves its tab "waiting for an
   answer", and after `/exit` the shell's own commands show as working again.
+- **Programs hear of the focus and of the pointer** (FR-VT-4, FR-VT-14): the window tells that a tab got or lost the focus,
+  and follows the pointer without a button held, when the program asked for it (Claude Code, vim, tmux).
+- **A letter held down repeats**, as in other terminals, instead of opening the accents of macOS.
 - Programs in tabs can ask for other apps, the microphone, the camera, contacts, calendars and photos: macOS asks in the
   name of Ferma, as it does for other terminals.
 
@@ -37,6 +40,22 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   window lower keeps the text below the cursor; bytes that are no UTF-8 (a file in CP866) no longer move the cursor.
 - Save History writes a line of any length without gathering it in memory, saves to disks without `F_FULLFSYNC`, and
   through a link whose file is not there yet.
+- **A question or a menu no longer stops the windows** (FR-TAB-3): while "Close this tab?" was open no output was drawn and
+  no notification came.
+- Update works with a sheet open too (Install Agent Hooks…): Ferma did not quit and said nothing (FR-UPD-1). If it cannot
+  quit, the window says so and Update can be pressed again.
+- Cmd+Q and closing a window work when `fermad` went in the middle of the question; a window does not wait without end for a
+  `fermad` that keeps silent.
+- An IME composition (FR-IN-3) stands in place of the text there, not over it, and shows at the right edge; paste and IME
+  work in the name of a tab.
+- A drag after a double or triple click selects by words or lines (FR-IN-8); a wide character is selected whole; slow
+  scrolling on a trackpad is no longer lost; a button pressed in the window and released outside reaches the program.
+- The block cursor covers a bold or coloured letter under it; the line at the left of the find field stands in its place.
+- An address in quotes «» “” or before 。， opens without them (FR-IN-10).
+- Ctrl+Shift+/ and other signs with Shift name the key itself in the kitty keyboard protocol.
+- A typo in `[keys]` while the file is edited keeps the shortcut in force (FR-CFG-1); the settings window finds a line whose
+  key is in quotes.
+- A click on an old notification does not open another's tab after `fermad` was started again.
 - `fermactl hooks install` keeps what the agent saved in its settings meanwhile (FR-AG-3).
 - `fermactl attach` shows the last column, gives the terminal back after `kill`, refuses the tab it runs in and fails for a
   number that is not there; `fermactl` commands do not wait without end on a socket with nobody behind it.

@@ -126,6 +126,13 @@ const SCENARIOS: &[Scenario] = &[
     },
     Scenario { name: "tabs_open_switch_and_close", config: "", steps: tabs_open_switch_and_close },
     Scenario { name: "a_busy_tab_asks_before_it_closes", config: "", steps: a_busy_tab_asks_before_it_closes },
+    Scenario { name: "a_question_does_not_stop_the_window", config: "", steps: a_question_does_not_stop_the_window },
+    Scenario {
+        name: "a_key_with_shift_names_the_key_in_the_kitty_protocol",
+        config: "",
+        steps: a_key_with_shift_names_the_key_in_the_kitty_protocol,
+    },
+    Scenario { name: "an_update_quits_with_a_sheet_open", config: "", steps: an_update_quits_with_a_sheet_open },
     Scenario { name: "windows_take_and_merge_tabs", config: "", steps: windows_take_and_merge_tabs },
     Scenario {
         name: "key_bindings_come_before_the_menu",
@@ -2103,6 +2110,72 @@ fn update_quits_for_the_swap_and_keeps_the_sessions() -> Vec<Step> {
         act("the system terminates the app", quit),
         pause(500),
         check("asked nothing, ended nothing", move || !modal_open() && sessions() == 1),
+    ]
+}
+
+fn an_update_quits_with_a_sheet_open() -> Vec<Step> {
+    // FR-UPD-1, review: `terminate:` does nothing while a sheet is open, and says nothing: the
+    // download was in place, Ferma went on, and the button did nothing until it was started again.
+    use ferma_app::platform::update;
+    vec![
+        until("the prompt", prompt),
+        act("a newer release", || {
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            std::fs::write(home_file("swap-gives-up"), "").unwrap();
+            update::check();
+        }),
+        until("the offer", || buttons().contains(&"Update".to_string())),
+        act("Install Agent Hooks…", || {
+            app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+            app::later(|a| a.insert_text("install agent hooks"));
+            app::later(|a| a.command("insertNewline:"));
+        }),
+        until("the sheet", || app::seen().first().is_some_and(|w| w.sheet)),
+        act("Update", update::install),
+        until("AppKit asks whether Ferma may end", app::asked_to_end),
+        // The scenario goes on, as a Ferma that could not quit: the swap gives up on it.
+        until("it says so", || banner().is_some_and(|b| b.contains("did not quit in time"))),
+        check("the next Cmd+Q is a new one", || !app::quitting()),
+        act("Check for Updates…", update::check_now),
+        until("the offer again", || buttons().contains(&"Update".to_string())),
+    ]
+}
+
+fn a_key_with_shift_names_the_key_in_the_kitty_protocol() -> Vec<Step> {
+    // FR-VT-8, review: Ctrl+Shift+1 told the "!" (33) and not the key
+    // (49). A digit: it is the same key in the layouts of this Mac.
+    vec![
+        until("the prompt", prompt),
+        act("a program that asks for the protocol", || type_text("printf '\\033[>1u'; cat -v\n")),
+        pause(600),
+        act("Ctrl+Shift+1", || press("ctrl+shift+1")),
+        until("the key, not its sign", || screen().iter().any(|l| l.contains("[49;6u"))),
+    ]
+}
+
+fn a_question_does_not_stop_the_window() -> Vec<Step> {
+    // FR-TAB-3, FR-REN-5, review: while "Close this tab?" was open nothing else of the window
+    // ran: no output drew, no title changed, no notification came.
+    fn last() -> u32 {
+        screen().iter().filter_map(|l| l.strip_prefix("tick ")?.parse().ok()).max().unwrap_or(0)
+    }
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+    let then = seen.clone();
+    vec![
+        until("the prompt", prompt),
+        act("Cmd+T", || press("cmd+t")),
+        until("two tabs", || tabs().len() == 2 && active() == tabs()[1] && prompt()),
+        act("a program that prints", || {
+            type_text("i=0; while :; do i=$((i+1)); echo tick $i; sleep 0.1; done\n");
+        }),
+        until("it prints", || last() > 2),
+        act("Cmd+W", || press("cmd+w")),
+        until("the question", modal_open),
+        act("what it shows now", move || seen.set(last())),
+        until("it goes on under the question", move || modal_open() && last() > then.get() + 5),
+        act("Cancel", || answer_modal_button(2)),
+        until("the question is gone", || !modal_open()),
+        check("the tab stays", || tabs().len() == 2),
     ]
 }
 

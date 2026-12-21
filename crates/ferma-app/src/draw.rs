@@ -132,9 +132,27 @@ pub struct Selection {
     pub head: (u64, usize),
     pub rect: bool,
     pub mode: SelectMode,
+    /// What the press took: a cell, a word or a line, its first and last cells. It stays in the
+    /// selection whichever way the drag goes.
+    pub from: CellSpan,
 }
 
 impl Selection {
+    /// `a` to `b`, taken by one press.
+    pub fn new(a: (u64, usize), b: (u64, usize), mode: SelectMode) -> Selection {
+        Selection { anchor: a, head: b, rect: false, mode, from: (a, b) }
+    }
+
+    /// FR-IN-8: a drag to `to`, a cell, or the word or the line there: after a double or triple
+    /// click it goes by words or lines, forwards and back.
+    pub fn drag(&mut self, to: CellSpan) {
+        if to.0 < self.from.0 {
+            (self.anchor, self.head) = (self.from.1, to.0);
+        } else {
+            (self.anchor, self.head) = (self.from.0, to.1.max(self.from.1));
+        }
+    }
+
     pub fn ordered(&self) -> ((u64, usize), (u64, usize)) {
         if self.anchor <= self.head { (self.anchor, self.head) } else { (self.head, self.anchor) }
     }
@@ -609,6 +627,8 @@ fn draw_marks(r: &mut Renderer, f: &Frame<'_>) {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CursorKey {
     pub text: String,
+    /// The font variant of the letter.
+    pub variant: u8,
     pub w: usize,
     pub h: usize,
     pub bg: [u8; 4],
@@ -647,7 +667,14 @@ pub fn cursor_spot(m: &Mirror, l: &Layout, t: &Theme) -> Option<CursorSpot> {
         CursorShape::Underline => (0.0, l.cell_h - thick * 2.0, l.cell_w * wide, thick * 2.0, String::new()),
     };
     Some(CursorSpot {
-        key: CursorKey { text, w: px(w), h: px(h), bg: t.cursor.0, fg: t.background.0 },
+        key: CursorKey {
+            variant: if text.is_empty() { 0 } else { variant(&m.style(cell)) },
+            text,
+            w: px(w),
+            h: px(h),
+            bg: t.cursor.0,
+            fg: t.background.0,
+        },
         x: x + dx,
         y: y + dy,
     })
@@ -675,7 +702,15 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
     // FR-HIS-6: the cells under the find bar are not drawn (it is drawn over them).
     let bar_x0 = f.find.and_then(|_| find_layout(l.cols)).map_or(usize::MAX, |b| b.x0);
     let spans = f.find.map_or(&[][..], |b| b.spans);
+    let composed = composition(f.marked, m.cursor.x, cols).filter(|_| m.cursor.y < rows);
+    // The letter under a solid block is drawn with the block, in the colour of the ground; its
+    // own would stand out around it.
+    let c = m.cursor;
+    let block = c.visible && f.cursor_on && f.focused && composed.is_none() && c.shape == CursorShape::Block;
     for y in 0..rows {
+        // Columns whose text the composition covers, and the one the block does.
+        let hidden = composed.as_ref().filter(|_| y == c.y).map_or(0..0, |s| s.from..s.to);
+        let under = if block && y == c.y { c.x } else { usize::MAX };
         let abs = m.abs_row(y);
         let row = m.row(y);
         // In the top row the cells under the find bar are not drawn, nor a wide character whose
@@ -735,22 +770,18 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
         let current: Option<(usize, usize)> =
             if marking { found.iter().find(|s| s.current).map(|s| (s.from, s.to)) } else { None };
         let mut cell_text = |r: &mut Renderer, x: usize, cell: ferma_core::Cell, in_current: bool| {
+            let width = if cell.kind() == CellKind::Wide { 2 } else { 1 };
+            if x < hidden.end && x + width > hidden.start {
+                return;
+            }
             let st = m.style(cell);
             let (fg, _) = t.cell_colors(&st);
             let fg = if in_current { t.found_text } else { fg };
-            if !cell.is_empty() {
+            if !cell.is_empty() && x != under {
                 text.clear();
                 m.text(cell, &mut text);
-                let mut v = 0;
-                if st.attrs.contains(Attrs::BOLD) {
-                    v |= BOLD;
-                }
-                if st.attrs.contains(Attrs::ITALIC) {
-                    v |= ITALIC;
-                }
-                r.text(x, y, &text, v, fg);
+                r.text(x, y, &text, variant(&st), fg);
             }
-            let width = if cell.kind() == CellKind::Wide { 2 } else { 1 };
             let shape = match st.attrs.underline() {
                 // A link of the program (OSC 8) without an underline of its own.
                 UnderlineStyle::None => m.link(cell).map(|_| Underline::Single),
@@ -792,6 +823,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
             for (x, &cell) in row.iter().enumerate().take(to.min(cols)).skip(from) {
                 let st = m.style(cell);
                 if cell.kind() == CellKind::WideTail
+                    || hidden.contains(&x)
                     || st.attrs.underline() != UnderlineStyle::None
                     || m.link(cell).is_some()
                 {
@@ -804,9 +836,8 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
         }
     }
     // Cursor.
-    let c = m.cursor;
     let under_bar = c.y == 0 && c.x >= bar_x0;
-    if c.visible && f.cursor_on && c.y < rows && c.x < cols && !under_bar {
+    if c.visible && f.cursor_on && c.y < rows && c.x < cols && !under_bar && composed.is_none() {
         let (x, y) = (ox + c.x as f32 * l.cell_w, oy + c.y as f32 * l.cell_h);
         let cell = m.row(c.y)[c.x];
         let wide = if cell.kind() == CellKind::Wide { 2.0 } else { 1.0 };
@@ -824,7 +855,7 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
                     if !cell.is_empty() {
                         text.clear();
                         m.text(cell, &mut text);
-                        r.text(c.x, c.y, &text, 0, t.background);
+                        r.text(c.x, c.y, &text, variant(&m.style(cell)), t.background);
                     }
                 }
                 CursorShape::Bar => r.overlay_px(x, y, thick * 2.0, l.cell_h, t.cursor),
@@ -832,25 +863,70 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
             }
         }
     }
-    // IME composition over the cursor (FR-IN-3); wide characters take two cells.
-    if !f.marked.is_empty() && c.y < rows {
-        use unicode_width::UnicodeWidthChar;
-        let n: usize = f.marked.chars().map(|ch| ch.width().unwrap_or(1).max(1)).sum();
-        r.fill_cells(c.x, c.y, n.min(cols.saturating_sub(c.x)), t.background);
-        let mut x = c.x;
-        for ch in f.marked.chars() {
-            let w = ch.width().unwrap_or(1).max(1);
-            if x + w > cols {
-                break;
-            }
-            let mut b = [0u8; 4];
+    // IME composition over the cursor (FR-IN-3), in place of the text there.
+    if let Some(at) = composed {
+        r.fill_cells(at.from, c.y, at.to - at.from, t.background);
+        let mut x = at.from;
+        let mut b = [0u8; 4];
+        for (ch, w) in f.marked[at.skip..].chars().map(|ch| (ch, marked_width(ch))) {
             r.text(x, c.y, ch.encode_utf8(&mut b), 0, t.foreground);
             x += w;
         }
-        r.line_cells(c.x, c.y, x - c.x, false, t.foreground);
+        r.line_cells(at.from, c.y, at.to - at.from, false, t.foreground);
+        // What is typed next goes after it.
+        let thick = (l.cell_w / 8.0).ceil().max(1.0) * 2.0;
+        let end = (at.to as f32 * l.cell_w).min(cols as f32 * l.cell_w - thick);
+        r.overlay_px(ox + end, oy + c.y as f32 * l.cell_h, thick, l.cell_h, t.cursor);
     }
     if let Some(bar) = f.find {
         draw_find_bar(r, f, &bar);
+    }
+}
+
+/// The font variant of a cell.
+fn variant(st: &ferma_core::Style) -> u8 {
+    let bold = if st.attrs.contains(Attrs::BOLD) { BOLD } else { 0 };
+    bold | if st.attrs.contains(Attrs::ITALIC) { ITALIC } else { 0 }
+}
+
+/// Columns a character of an IME composition takes.
+fn marked_width(c: char) -> usize {
+    use unicode_width::UnicodeWidthChar;
+    c.width().unwrap_or(1).max(1)
+}
+
+/// Where an IME composition stands in the cursor's row.
+struct Composition {
+    from: usize,
+    to: usize,
+    /// The byte of it that is shown first.
+    skip: usize,
+}
+
+/// FR-IN-3: from the cursor on; near the right edge moved left so that all of it shows, and of
+/// one longer than the row its end, where the typing goes on.
+fn composition(marked: &str, x: usize, cols: usize) -> Option<Composition> {
+    let mut n: usize = marked.chars().map(marked_width).sum();
+    let mut skip = 0;
+    for c in marked.chars() {
+        if n <= cols {
+            break;
+        }
+        n -= marked_width(c);
+        skip += c.len_utf8();
+    }
+    let from = x.min(cols.saturating_sub(n));
+    (n > 0).then_some(Composition { from, to: from + n, skip })
+}
+
+/// The frame, drawn again when the glyph atlas started over in the middle of it: what was queued
+/// before points at old places. Each time the atlas is twice as large.
+pub fn paint(r: &mut Renderer, f: &Frame<'_>) {
+    for _ in 0..4 {
+        draw(r, f);
+        if !r.take_atlas_reset() {
+            break;
+        }
     }
 }
 
@@ -878,7 +954,8 @@ fn draw_find_bar(r: &mut Renderer, f: &Frame<'_>, bar: &FindBar<'_>) {
     let Some(at) = find_layout(cols) else { return };
     r.fill_cells(at.x0, 0, cols - at.x0, t.bar_active);
     // A line down its left edge, as between tabs.
-    r.fill_px(at.x0 as f32 * f.layout.cell_w, 0.0, 1.0, f.layout.cell_h, t.bar_dim);
+    let (ox, oy) = f.layout.grid_origin();
+    r.fill_px(ox + at.x0 as f32 * f.layout.cell_w, oy, 1.0, f.layout.cell_h, t.bar_dim);
     let mut b = [0u8; 4];
     for (x, mark) in [(at.up, "↑"), (at.down, "↓"), (at.close, "×")] {
         r.text(x, 0, mark, 0, t.bar_text);
@@ -943,27 +1020,39 @@ fn draw_find_bar(r: &mut Renderer, f: &Frame<'_>, bar: &FindBar<'_>) {
     }
 }
 
+/// The first and the last column of the character at column `x` of view row `y`: a wide one is
+/// selected whole.
+pub fn char_at(m: &Mirror, y: usize, x: usize) -> (usize, usize) {
+    let kind = |x: usize| (y < m.rows).then(|| m.row(y).get(x).map(|c| c.kind())).flatten();
+    let from = if x > 0 && kind(x) == Some(CellKind::WideTail) { x - 1 } else { x };
+    (from, from + usize::from(kind(from) == Some(CellKind::Wide)))
+}
+
 /// Word boundaries around a column (double click, FR-IN-8).
 pub fn word_at(m: &Mirror, y: usize, x: usize) -> (usize, usize) {
     if y >= m.rows || m.cols == 0 {
         return (x, x);
     }
     let row = m.row(y);
-    let is_word = |c: ferma_core::Cell| {
+    let tail = |i: usize| i > 0 && row.get(i).is_some_and(|c| c.kind() == CellKind::WideTail);
+    // The right half of a wide character is what its left half is.
+    let is_word = |i: usize| {
         let mut s = String::new();
-        m.text(c, &mut s);
+        m.text(row[if tail(i) { i - 1 } else { i }], &mut s);
         s.chars().next().is_some_and(|ch| ch.is_alphanumeric() || "_-./~:@%+".contains(ch))
-            || c.kind() == CellKind::WideTail
     };
-    if x >= row.len() || !is_word(row[x]) {
+    if x >= row.len() {
         return (x, x);
     }
-    let mut a = x;
-    while a > 0 && is_word(row[a - 1]) {
+    let mut a = if tail(x) { x - 1 } else { x };
+    let mut b = if tail(a + 1) { a + 1 } else { a };
+    if !is_word(x) {
+        return (a, b);
+    }
+    while a > 0 && is_word(a - 1) {
         a -= 1;
     }
-    let mut b = x;
-    while b + 1 < row.len() && is_word(row[b + 1]) {
+    while b + 1 < row.len() && is_word(b + 1) {
         b += 1;
     }
     (a, b)
@@ -1223,8 +1312,46 @@ mod tests {
     }
 
     #[test]
+    fn a_word_beside_a_wide_sign_ends_at_it() {
+        // Review: the right half of any wide character counted as a letter of a word.
+        let m = mirror_of("你好。世界 ✅done".as_bytes(), 40, 2);
+        // 0-1 你, 2-3 好, 4-5 。, 6-7 世, 8-9 界, 10 a space, 11-12 ✅, 13-16 done.
+        assert_eq!([6, 7, 9].map(|x| word_at(&m, 0, x)), [(6, 9); 3]);
+        assert_eq!([4, 5].map(|x| word_at(&m, 0, x)), [(4, 5); 2], "the sign itself, whole");
+        assert_eq!(word_at(&m, 0, 14), (13, 16));
+        assert_eq!(word_at(&m, 0, 0), (0, 3));
+    }
+
+    #[test]
+    fn a_wide_character_is_selected_whole() {
+        // FR-IN-8, review: a click on its right half took half of it, and Cmd+C copied nothing.
+        let m = mirror_of("a好b".as_bytes(), 10, 2);
+        assert_eq!([0, 1, 2, 3].map(|x| char_at(&m, 0, x)), [(0, 0), (1, 2), (1, 2), (3, 3)]);
+        assert_eq!((char_at(&m, 5, 1), char_at(&m, 0, 99)), ((1, 1), (99, 99)), "outside the grid");
+    }
+
+    #[test]
+    fn a_drag_after_a_double_or_triple_click_goes_by_words_or_lines() {
+        // FR-IN-8, review: dragged back, the word or the line clicked was left out.
+        let line = |r: u64| ((r, 0), (r, 79));
+        let mut s = Selection::new(line(10).0, line(10).1, SelectMode::Line);
+        s.drag(line(8));
+        assert_eq!(s.ordered(), ((8, 0), (10, 79)));
+        s.drag(line(12));
+        assert_eq!(s.ordered(), ((10, 0), (12, 79)));
+        // "one two three", a double click on "two".
+        let mut s = Selection::new((3, 4), (3, 6), SelectMode::Word);
+        s.drag(((3, 0), (3, 2)));
+        assert_eq!(s.ordered(), ((3, 0), (3, 6)));
+        s.drag(((3, 8), (3, 12)));
+        assert_eq!(s.ordered(), ((3, 4), (3, 12)));
+        s.drag(((3, 4), (3, 6)));
+        assert_eq!(s.ordered(), ((3, 4), (3, 6)), "back where it began");
+    }
+
+    #[test]
     fn selection_shapes() {
-        let s = Selection { anchor: (10, 5), head: (12, 2), rect: false, mode: SelectMode::Char };
+        let s = Selection::new((10, 5), (12, 2), SelectMode::Char);
         assert!(s.contains(10, 5) && s.contains(11, 0) && s.contains(12, 2));
         assert!(!s.contains(10, 4) && !s.contains(12, 3));
         let r = Selection { rect: true, ..s };

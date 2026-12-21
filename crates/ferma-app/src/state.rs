@@ -158,6 +158,9 @@ fn since(ms: u32) -> Option<std::time::Instant> {
     Some(now.checked_sub(std::time::Duration::from_millis(ms.into())).unwrap_or(now))
 }
 
+/// Bells and notifications of programs waiting for the main thread, at most.
+const NOTES_MOST: usize = 1000;
+
 /// A message from fermad applied to the state of its window; the main thread is
 /// woken afterwards to draw and to act on the notes.
 pub fn apply(s: &mut Shared, msg: Msg<'_>) {
@@ -272,7 +275,10 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                 Event::Notice { kind, detail } => Some(Note::Notice { session, kind, detail: detail.into() }),
                 _ => None,
             };
-            if let Some(n) = note {
+            // What a program can send without end waits for a busy main thread only so far; the
+            // window tells the newest state of a tab by itself.
+            let endless = matches!(note, Some(Note::Bell(_) | Note::Notification { .. }));
+            if let Some(n) = note.filter(|_| !endless || s.notes.len() < NOTES_MOST) {
                 s.notes.push(n);
             }
         }
@@ -556,11 +562,18 @@ impl NameEdit {
         NameEdit { id, text: title, selected }
     }
 
+    /// Typed or pasted: a name has one line, and no control characters.
     pub fn insert(&mut self, s: &str) {
         if std::mem::take(&mut self.selected) {
             self.text.clear();
         }
-        self.text.push_str(s);
+        let line = s.split(['\n', '\r']).next().unwrap_or("");
+        self.text.extend(line.chars().filter(|c| !c.is_control()));
+    }
+
+    /// The name with what the input method composes (`marked`), as it will be.
+    pub fn shown(&self, marked: &str) -> String {
+        if self.selected && !marked.is_empty() { marked.into() } else { format!("{}{marked}", self.text) }
     }
 
     pub fn backspace(&mut self) {

@@ -582,6 +582,10 @@ pub fn parse(text: &str) -> (Config, Vec<String>) {
 pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
     let mut c = Config::default();
     let keep = |c: &mut Config, full: &str| {
+        if let Some(s) = full.strip_prefix("keys.").and_then(Shortcut::parse) {
+            c.keys.extend(previous.key_action(&s).map(|a| (s.clone(), a.clone())));
+            return;
+        }
         let before = entries(previous).into_iter().find(|(k, _)| k == full).and_then(|(_, v)| v);
         if let Some(v) = before.as_deref().and_then(parse_value) {
             apply(c, full, v);
@@ -599,18 +603,11 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
             section = name.trim().to_string();
             continue;
         }
-        // A quoted key may hold "=" itself ("cmd+=" in [keys]): split after its closing quote.
-        let split = match line.strip_prefix('"').and_then(|rest| rest.find('"')) {
-            Some(end) => line[end + 2..].find('=').map(|eq| (&line[..end + 2], &line[end + 2 + eq + 1..])),
-            None => line.split_once('='),
-        };
-        let Some((key, value)) = split else {
+        let Some((key, eq)) = split_key(line) else {
             warnings.push(format!("line {at}: expected key = value"));
             continue;
         };
-        // A quoted key, as TOML wants for "cmd+shift+t" in [keys].
-        let key = key.trim();
-        let key = key.strip_prefix('"').and_then(|k| k.strip_suffix('"')).unwrap_or(key);
+        let value = &line[eq + 1..];
         let full = if section.is_empty() { key.to_string() } else { format!("{section}.{key}") };
         let Some(v) = parse_value(value) else {
             warnings.push(format!("line {at}: cannot read the value of {full}"));
@@ -984,11 +981,20 @@ fn hex(rgb: [u8; 3]) -> String {
     format!("\"#{:02x}{:02x}{:02x}\"", rgb[0], rgb[1], rgb[2])
 }
 
+/// The key of a `key = value` line without the quotes TOML wants around "cmd+shift+t", and the
+/// byte offset of its `=`: a quoted key may hold one itself ("cmd+=").
+fn split_key(line: &str) -> Option<(&str, usize)> {
+    let start = line.len() - line.trim_start().len();
+    let quoted = line[start..].strip_prefix('"').and_then(|rest| rest.find('"')).map(|end| start + end + 2);
+    let from = quoted.unwrap_or(0);
+    let eq = from + line[from..].find('=')?;
+    let key = line[..eq].trim();
+    Some((key.strip_prefix('"').and_then(|k| k.strip_suffix('"')).unwrap_or(key), eq))
+}
+
 /// The full key of a `key = value` line in `section`, and the byte offset of its `=`.
 fn line_key(section: &str, line: &str) -> Option<(String, usize)> {
-    let code = strip_comment(line);
-    let eq = code.find('=')?;
-    let key = code[..eq].trim();
+    let (key, eq) = split_key(strip_comment(line))?;
     if key.is_empty() || key.starts_with('[') {
         return None;
     }
@@ -1520,5 +1526,29 @@ mod tests {
         let lower = text.replace("16", "8");
         let (again, _) = parse_over(&lower, &c);
         assert_eq!(again.warm_total_bytes, 8 << 20, "a smaller limit applies on reload too");
+    }
+
+    #[test]
+    fn a_typo_in_a_shortcut_keeps_the_one_in_force() {
+        // FR-CFG-1, review: `"cmd+w" = "nonee"` on a reload took the binding away, and Cmd+W
+        // closed the tab again.
+        let (before, _) = parse("[keys]\n\"cmd+w\" = \"none\"\n\"cmd+j\" = \"copy\"\n");
+        let (after, warnings) = parse_over("[keys]\n\"cmd+w\" = \"nonee\"\n", &before);
+        assert_eq!(after.keys, before.keys[..1], "the other one was taken out of the file");
+        assert!(warnings.iter().any(|w| w.contains("cmd+w")), "{warnings:?}");
+    }
+
+    #[test]
+    fn a_quoted_key_is_found_when_a_setting_is_written() {
+        // Review: it was read, and the settings window did not know its line: a second one was
+        // added, and a colour could not be taken out.
+        let text = "\"font_size\" = 14 # mine\n[colors]\n\"background\" = \"#000000\"\n[keys]\n\"cmd+=\" = \"copy\"\n";
+        let (old, _) = parse(text);
+        let mut new = old.clone();
+        new.font_size = 15.0;
+        new.colors.background = None;
+        let out = edit(text, &old, &new);
+        assert_eq!(parse(&out).0, new, "{out}");
+        assert_eq!((out.matches("font_size").count(), out.contains("# mine")), (1, true), "{out}");
     }
 }

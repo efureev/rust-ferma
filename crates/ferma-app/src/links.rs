@@ -103,6 +103,9 @@ fn url_char(c: char) -> bool {
         && !"<>\"'`{}|\\^".contains(c)
         // Box drawing and blocks: the frames of TUIs (Claude Code) around a URL.
         && !('\u{2500}'..='\u{259f}').contains(&c)
+        // Quotation marks and the punctuation of Chinese and Japanese text: no part of a URL, and
+        // no space stands between them and it.
+        && !"«»“”„‘’‹›，。、；：！？（）「」『』【】《》〈〉".contains(c)
 }
 
 fn url_at(text: &str, at: usize) -> Option<(Range<usize>, Target)> {
@@ -145,7 +148,7 @@ fn url_end(text: &str, start: usize, scheme: usize) -> usize {
         (count('(') as isize - count(')') as isize, count('[') as isize - count(']') as isize);
     while let Some(last) = text[start + scheme..end].chars().next_back() {
         match last {
-            '.' | ',' | ':' | ';' | '!' | '?' => {}
+            '.' | ',' | ':' | ';' | '!' | '?' | '…' => {}
             ')' if round < 0 => round += 1,
             ']' if square < 0 => square += 1,
             _ => break,
@@ -1124,5 +1127,22 @@ mod tests {
         let mut spans = Vec::new();
         crate::find::visible(&m, &needle, None, &mut crate::find::Scratch::default(), &mut spans);
         assert_eq!(spans.iter().map(|s| (s.y, s.from, s.to)).collect::<Vec<_>>(), [(0, 16, 20), (1, 0, 6)]);
+    }
+
+    #[test]
+    fn marks_of_other_scripts_around_a_url_are_not_of_it() {
+        // FR-IN-10, review: the closing quote opened with the address.
+        for (text, rest) in [
+            ("«https://example.com/a»", ""),
+            ("“https://example.com/a”", ""),
+            ("见 https://example.com/a。", ""),
+            ("https://example.com/a，然后", ""),
+            ("https://example.com/a…", ""),
+            ("https://ru.wikipedia.org/wiki/Терминал", "Терминал"),
+        ] {
+            let at = text.find("https").unwrap() + 9;
+            let Some((_, Target::Url(url))) = find(text, at) else { panic!("{text}") };
+            assert!(url.ends_with(if rest.is_empty() { "example.com/a" } else { rest }), "{text}: {url}");
+        }
     }
 }

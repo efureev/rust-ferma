@@ -307,6 +307,20 @@ pub fn main() {
     app.run();
 }
 
+/// A letter held down repeats, as in every terminal (`j` in vim), where macOS would show its
+/// accents or do nothing. A default of the app only: what the user set for all apps or for Ferma
+/// (`defaults write … ApplePressAndHoldEnabled`) wins.
+fn keys_repeat() {
+    let off: Retained<objc2_foundation::NSNumber> = objc2_foundation::NSNumber::new_bool(false);
+    let key = objc2_foundation::NSString::from_str("ApplePressAndHoldEnabled");
+    let defaults = objc2_foundation::NSDictionary::<objc2_foundation::NSString, objc2::runtime::AnyObject>::from_slices(
+        &[&*key],
+        &[off.as_ref()],
+    );
+    // SAFETY: a dictionary of property list values.
+    unsafe { objc2_foundation::NSUserDefaults::standardUserDefaults().registerDefaults(&defaults) };
+}
+
 /// Connects to fermad (started when needed), builds the menu and opens the first window;
 /// the caller runs the app.
 pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
@@ -331,6 +345,7 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
         // the font tables are warm all the same.
         let _ = Renderer::new(&config.font, config.font_size, 2.0);
     });
+    keys_repeat();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
     super::timing::mark("appkit");
@@ -379,9 +394,12 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     super::timing::mark("connected");
     let writer = conn.writer().unwrap_or_else(|e| fatal(mtm, &e.to_string()));
     let shared = Arc::new(Mutex::new(net::Shared::default()));
+    let run = conn.run().to_string();
     net::spawn(conn, Arc::clone(&shared), 0);
     let _ = warm.join();
-    app::install(app::App::new(mtm, config, warnings, shared, writer, 0));
+    let mut first = app::App::new(mtm, config, warnings, shared, writer, 0);
+    first.run = run;
+    app::install(first);
     super::timing::mark("renderer");
     // fermad may have outlived an edit of the settings file made while Ferma was closed.
     app::with(|a| {

@@ -99,11 +99,34 @@ fn arms(c: u32) -> Option<Arms> {
     })
 }
 
+/// The rectangles of a character: two for each of its four arms at most (double lines). Not on the
+/// heap: a frame of a program that draws boxes has thousands (invariant 1).
+#[derive(Default)]
+pub struct Shapes {
+    n: usize,
+    rects: [[f32; 5]; 8],
+}
+
+impl Shapes {
+    fn push(&mut self, r: [f32; 5]) {
+        self.rects[self.n] = r;
+        self.n += 1;
+    }
+}
+
+impl std::ops::Deref for Shapes {
+    type Target = [[f32; 5]];
+
+    fn deref(&self) -> &[[f32; 5]] {
+        &self.rects[..self.n]
+    }
+}
+
 /// Rectangles (x, y, w, h, alpha 0..=255) in a cell of `w` x `h` pixels, or None
 /// when the character is not drawn here.
-pub fn shapes(c: char, w: f32, h: f32, light: f32) -> Option<Vec<[f32; 5]>> {
+pub fn shapes(c: char, w: f32, h: f32, light: f32) -> Option<Shapes> {
     let cp = c as u32;
-    let mut out = Vec::new();
+    let mut out = Shapes::default();
     if let Some(a) = arms(cp) {
         let heavy = (light * 2.0).round();
         let (cx, cy) = ((w / 2.0).floor(), (h / 2.0).floor());
@@ -201,7 +224,7 @@ mod tests {
     fn paint(c: char) -> Option<Vec<u8>> {
         let rects = shapes(c, W as f32, H as f32, LIGHT)?;
         let mut px = vec![0u8; W * H];
-        for [x, y, w, h, a] in rects {
+        for &[x, y, w, h, a] in rects.iter() {
             for py in 0..H {
                 for qx in 0..W {
                     let (cx, cy) = (qx as f32 + 0.5, py as f32 + 0.5);
@@ -222,7 +245,7 @@ mod tests {
     fn every_shape_stays_inside_its_cell() {
         for (w, h, light) in [(8.0, 16.0, 1.0), (9.0, 19.0, 1.0), (17.0, 34.0, 2.0), (W as f32, H as f32, LIGHT)] {
             for c in all() {
-                for [x, y, rw, rh, a] in shapes(c, w, h, light).unwrap_or_default() {
+                for &[x, y, rw, rh, a] in shapes(c, w, h, light).unwrap_or_default().iter() {
                     let inside = x >= 0.0 && y >= 0.0 && rw >= 0.0 && rh >= 0.0 && x + rw <= w && y + rh <= h;
                     assert!(inside, "{c:?} in {w}x{h}: [{x}, {y}, {rw}, {rh}]");
                     assert!((0.0..=255.0).contains(&a));

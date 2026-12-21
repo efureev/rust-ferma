@@ -54,10 +54,9 @@ define_class!(
         ) {
             // A click opens the tab of the session (FR-AG-5).
             let id = response.notification().request().identifier().to_string();
-            if let Some(session) =
-                id.strip_prefix("session-").and_then(|s| s.split('-').next()).and_then(|s| s.parse().ok())
-            {
-                dispatch2::DispatchQueue::main().exec_async(move || app::focus_anywhere(session));
+            if let Some((session, run)) = told_by(&id) {
+                let run = run.to_string();
+                dispatch2::DispatchQueue::main().exec_async(move || app::focus_told(session, &run));
             }
             handler.call(());
         }
@@ -96,7 +95,21 @@ pub fn setup() {
 #[cfg(feature = "appkit-tests")]
 pub static POSTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-pub fn post(session: u32, title: &str, body: &str) {
+/// The identifier of a notification: its session, when, and the run of fermad the session is of:
+/// a notification stays in Notification Center after Ferma quits, and the next fermad counts its
+/// sessions from 1 again.
+fn identifier(session: u32, stamp: u128, run: &str) -> String {
+    format!("session-{session}-{stamp}-{run}")
+}
+
+/// The session and the run of that identifier ("" in one from before 0.1.34).
+fn told_by(id: &str) -> Option<(u32, &str)> {
+    let mut parts = id.strip_prefix("session-")?.splitn(3, '-');
+    let session = parts.next()?.parse().ok()?;
+    Some((session, parts.nth(1).unwrap_or_default()))
+}
+
+pub fn post(session: u32, run: &str, title: &str, body: &str) {
     #[cfg(feature = "appkit-tests")]
     POSTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if !bundled() {
@@ -108,7 +121,7 @@ pub fn post(session: u32, title: &str, body: &str) {
     content.setBody(&NSString::from_str(body));
     content.setThreadIdentifier(&NSString::from_str(&format!("session-{session}")));
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let id = NSString::from_str(&format!("session-{session}-{stamp}"));
+    let id = NSString::from_str(&identifier(session, stamp, run));
     let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
     UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, None);
 }
@@ -118,4 +131,16 @@ pub fn set_badge(mtm: MainThreadMarker, waiting: usize) {
     let tile = NSApplication::sharedApplication(mtm).dockTile();
     let label = (waiting > 0).then(|| NSString::from_str(&waiting.to_string()));
     tile.setBadgeLabel(label.as_deref());
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_notification_names_its_session_and_run() {
+        // FR-AG-5, review: a click on yesterday's opened today's tab of the same number.
+        let id = super::identifier(3, 1_797_881_649_123, "66328ced6e2ca-16052");
+        assert_eq!(super::told_by(&id), Some((3, "66328ced6e2ca-16052")));
+        assert_eq!(super::told_by("session-3-1797881649123"), Some((3, "")));
+        assert_eq!(super::told_by("update"), None);
+    }
 }

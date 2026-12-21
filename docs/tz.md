@@ -332,7 +332,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-VT-13 (S).** Reflow of soft-wrapped lines when the width changes. A line wrapped at the bottom of a scroll
   region goes on in the row the region opens there, whether the region scrolls into the history or in place:
   reflow and copying keep it one line.
-- **FR-VT-14 (S).** Mouse reports: modes 1000, 1002, 1003, 1006.
+- **FR-VT-14 (S).** Mouse reports: modes 1000, 1002, 1003, 1006. A button pressed over the grid is released for
+  the program wherever the pointer is; in 1003 a move without a button is told once a cell.
 - **FR-VT-15 (S).** Box-drawing and block characters (U+2500–U+259F) are drawn programmatically, without gaps.
 - **FR-VT-16 (C).** Images (kitty protocol, sixel).
 - **FR-VT-17 (M).** A scroll region that begins on the screen's first row (DECSTBM; apt keeps its progress on the last
@@ -346,8 +347,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-IN-1 (M).** Key encoding as in xterm: function keys, arrows, Home/End, PgUp/PgDn
   with modifiers.
 - **FR-IN-2 (M).** Option as Meta (ESC prefix): left, right, both or neither. Left by default.
-- **FR-IN-3 (M).** macOS input methods and dead keys: the composition string is shown at the cursor,
-  the result goes to the PTY.
+- **FR-IN-3 (M).** macOS input methods and dead keys: the composition string is shown at the cursor
+  in place of the text there, moved left at the right edge; the result goes to the PTY. The name of a tab and the find
+  field take it the same way.
 - **FR-IN-4 (M).** Ctrl+V is passed to the program as 0x16 (Claude Code uses it to paste an image from the
   clipboard). Text is pasted with Cmd+V.
 - **FR-IN-5 (M).** In mode 2004 a paste is wrapped in `ESC[200~` and `ESC[201~`, and ESC characters inside

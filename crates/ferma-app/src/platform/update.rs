@@ -441,8 +441,16 @@ fn installing(r: Report) {
                 .stderr(Stdio::null())
                 .spawn();
             match spawned {
-                Ok(child) => {
-                    std::mem::forget(child);
+                Ok(mut child) => {
+                    std::mem::forget(child.stdin.take());
+                    // It ends before this app does only when it gave up on it.
+                    let _ = std::thread::Builder::new().name("ferma-swap".into()).spawn(move || {
+                        let _ = child.wait();
+                        dispatch2::DispatchQueue::main().exec_async(|| {
+                            app::quit_called_off();
+                            installing(Report::Error("Ferma did not quit in time; quit it and try again".into()));
+                        });
+                    });
                     app::quit_for_update();
                 }
                 Err(e) => installing(Report::Error(format!("cannot start the swap: {e}"))),

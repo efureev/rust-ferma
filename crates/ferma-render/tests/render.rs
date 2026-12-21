@@ -103,7 +103,7 @@ fn the_cursor_picture_is_the_block_with_the_character_in_the_background_colour()
     // Premultiplied BGRA: every pixel is the cursor colour.
     let red_bgra = [RED.0[2], RED.0[1], RED.0[0], 255];
     assert!((0..h).all(|y| (0..w).all(|x| px[y * stride + x * 4..][..4] == red_bgra)));
-    let with_b = r.cursor_picture(w, h, RED, Some(("b", CLEAR))).expect("a picture");
+    let with_b = r.cursor_picture(w, h, RED, Some(("b", 0, CLEAR))).expect("a picture");
     let (stride, px) = pixels(&with_b);
     let dark = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| {
         let p = &px[y * stride + x * 4..][..4];

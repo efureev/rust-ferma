@@ -442,10 +442,72 @@ fn run_deferred() {
     }
 }
 
+/// Runs `f` on the main thread from the run loop, not from a block of the main queue. A question
+/// (`runModal`) and a menu turn a run loop of their own until the user answers; inside a block of
+/// the main queue that loop runs no other block of it (review): no window drew, no news of fermad
+/// came, no notification went out while "Quit Ferma?" or a tab's menu was open.
+pub fn from_run_loop(f: impl FnOnce() + 'static) {
+    use objc2_core_foundation::{CFRunLoop, kCFRunLoopCommonModes};
+    let Some(main) = CFRunLoop::main() else { return };
+    let f = std::cell::Cell::new(Some(f));
+    let block = block2::RcBlock::new(move || {
+        if let Some(f) = f.take() {
+            f();
+        }
+    });
+    // SAFETY: the mode is a constant of Core Foundation; the run loop copies the block and runs it
+    // on this, the main, thread, where it was made.
+    unsafe { main.perform_block(kCFRunLoopCommonModes.map(|m| m.as_ref()), Some(&block)) };
+    main.wake_up();
+}
+
+thread_local! {
+    /// Questions not asked yet, with their windows, and whether one is open: news of fermad come
+    /// while it is, and the next question waits for its answer.
+    static ASKS: RefCell<std::collections::VecDeque<(usize, Ask)>> = const { RefCell::new(std::collections::VecDeque::new()) };
+    static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Called on the main thread when the network thread of window `wid` has news.
 pub fn wake(wid: usize) {
     let asks = with_window(wid, |a| a.on_network()).unwrap_or_default();
-    for ask in asks {
+    if asks.is_empty() {
+        return;
+    }
+    ASKS.with(|q| q.borrow_mut().extend(asks.into_iter().map(|a| (wid, a))));
+    if !ASKING.replace(true) {
+        from_run_loop(|| {
+            while let Some((wid, ask)) = ASKS.with(|q| q.borrow_mut().pop_front()) {
+                answer(wid, ask);
+            }
+            ASKING.set(false);
+        });
+    }
+}
+
+/// Asks the user and tells fermad.
+fn answer(wid: usize, ask: Ask) {
+    // It waited for the answer to another one: its tab may have gone meanwhile.
+    if let Ask::Tab { session, .. } | Ask::Pinned { session, .. } = &ask
+        && !with_window(wid, |a| a.has_tab(*session)).unwrap_or(false)
+    {
+        return;
+    }
+    // The end of all, or of the window's tabs: fermad may have gone while the question was open;
+    // then there is nobody to ask, and Ferma quits or the window closes at once.
+    let end = |all: bool, how: EndHow| {
+        let sent = with_window(wid, |a| {
+            a.end_pending = a.connected;
+            if a.connected {
+                a.send(&Msg::End { all, how });
+            }
+            a.connected
+        });
+        if sent == Some(false) {
+            if all { quit_app() } else { later_global(move |apps| close_now(apps, wid)) }
+        }
+    };
+    {
         match ask {
             Ask::Pinned { session, title, what, lines } => match confirm_close_pinned(&title, &what, lines) {
                 EndChoice::End => {
@@ -455,13 +517,11 @@ pub fn wake(wid: usize) {
                 EndChoice::Cancel => {}
             },
             Ask::Unsaved { all, tabs, error } => {
-                let yes = confirm_unsaved(all, tabs, &error);
-                with_window(wid, |a| {
-                    a.end_pending = yes;
-                    if yes {
-                        a.send(&Msg::End { all, how: EndHow::Unsaved });
-                    }
-                });
+                if confirm_unsaved(all, tabs, &error) {
+                    end(all, EndHow::Unsaved);
+                } else {
+                    with_window(wid, |a| a.end_pending = false);
+                }
             }
             Ask::Tab { session, what } => match confirm_close(&what) {
                 EndChoice::End => {
@@ -485,10 +545,10 @@ pub fn wake(wid: usize) {
                     EndChoice::Keep => EndHow::KeepBusy,
                     EndChoice::Cancel => {
                         with_window(wid, |a| a.end_pending = false);
-                        continue;
+                        return;
                     }
                 };
-                with_window(wid, |a| a.send(&Msg::End { all, how }));
+                end(all, how);
             }
         }
     }
@@ -530,6 +590,7 @@ pub enum Ask {
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// The AppKit tests watch a quit instead of having it end their process.
 static HOLD_QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ASKED_TO_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn quitting() -> bool {
     QUITTING.load(std::sync::atomic::Ordering::Relaxed)
@@ -544,7 +605,13 @@ pub fn hold_quit() {
 /// recorded, so a scenario never passes by the process ending with 0.
 pub fn may_terminate() -> bool {
     QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
+    ASKED_TO_END.store(true, std::sync::atomic::Ordering::Relaxed);
     !HOLD_QUIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// For the AppKit tests: AppKit let the quit through to the app's delegate.
+pub fn asked_to_end() -> bool {
+    ASKED_TO_END.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Quits for an update (FR-UPD-1): no question and no session ends, as after a crash; the
@@ -556,13 +623,26 @@ pub fn quit_for_update() {
 /// Quits the app; fermad follows on its own when no session and no client are left
 /// (FR-WIN-3, FR-SES-7).
 pub fn quit_app() {
-    if QUITTING.swap(true, std::sync::atomic::Ordering::Relaxed) || HOLD_QUIT.load(std::sync::atomic::Ordering::Relaxed)
-    {
+    if QUITTING.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     if let Some(mtm) = MainThreadMarker::new() {
-        NSApplication::sharedApplication(mtm).terminate(None);
+        let app = NSApplication::sharedApplication(mtm);
+        // A sheet or a question that is open would have `terminate:` do nothing, without a word:
+        // an update waited for a quit that never came. Nothing is left to ask about now.
+        for w in app.windows() {
+            w.setPreventsApplicationTerminationWhenModal(false);
+            if let Some(sheet) = w.attachedSheet() {
+                sheet.setPreventsApplicationTerminationWhenModal(false);
+            }
+        }
+        app.terminate(None);
     }
+}
+
+/// The quit for an update did not come about: this Ferma goes on, and the next Cmd+Q asks again.
+pub fn quit_called_off() {
+    QUITTING.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Cmd+Q, the Dock's Quit (FR-WIN-3): fermad is asked to end every session and says
@@ -696,7 +776,8 @@ fn open_window_with(adopt: u32, hidden: bool, cwd: String, at: Option<(u32, Plac
         let (config, dark) =
             with(|a| (a.config.clone(), a.system_dark)).unwrap_or_else(|| (ferma_config::load().0, false));
         let opened = ferma_client::Conn::connect(&ferma_client::socket_path()).and_then(|mut conn| {
-            conn.hello(ferma_proto::ClientKind::Window).map_err(std::io::Error::other)?;
+            // On the main thread: every window waits with it.
+            conn.hello_within(ferma_proto::ClientKind::Window, Duration::from_secs(3))?;
             let writer = conn.writer()?;
             Ok((conn, writer))
         });
@@ -712,10 +793,12 @@ fn open_window_with(adopt: u32, hidden: bool, cwd: String, at: Option<(u32, Plac
         };
         let shared = std::sync::Arc::new(std::sync::Mutex::new(super::net::Shared::default()));
         let wid = next_window_number();
+        let run = conn.run().to_string();
         super::net::spawn(conn, std::sync::Arc::clone(&shared), wid);
         // NSZeroPoint leaves the front window where it is and gives the next place.
         let cascade = with(|a| a.window.as_ref().map(|w| w.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0)))).flatten();
         let mut app = App::new(mtm, config, Vec::new(), shared, writer, wid);
+        app.run = run;
         app.adopt = adopt;
         app.start_hidden = hidden;
         app.start_cwd = cwd;
@@ -879,6 +962,14 @@ pub fn focus_anywhere(session: u32) {
             }
         }
     });
+}
+
+/// FR-AG-5: a click on a notification of `session` of `run`: its tab, or only Ferma when it is of
+/// a fermad that has gone.
+pub fn focus_told(session: u32, run: &str) {
+    let same = APPS.with(|c| c.try_borrow().is_ok_and(|apps| apps.iter().flatten().any(|a| a.run == run)));
+    // 0: no session has this number.
+    focus_anywhere(if same { session } else { 0 });
 }
 
 /// FR-TAB-10: a session chosen in window `wid`'s palette: one of a hidden window comes into
@@ -1509,11 +1600,30 @@ pub struct App {
     timing: Timing,
     /// An `End` of this window or of all is asked or answered (FR-WIN-3).
     end_pending: bool,
+    /// The run of fermad this window talks to (`Conn::run`).
+    pub(super) run: String,
+    /// FR-VT-4, mode 1004: the tab in front as this window last saw it, whether its program was
+    /// asked for the focus and its first screen is still to come, and the tab told that it has it.
+    focus_front: u32,
+    focus_first: bool,
+    focus_told: Option<u32>,
+    /// FR-VT-14: the cell the pointer was in at the last report of the mouse: a drag and a move
+    /// are told of when it changes.
+    mouse_cell: Option<(usize, usize)>,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
     e.modifierFlags()
 }
+
+/// Lines of a turn of a wheel with notches. macOS makes a slow turn smaller than a line (0.1):
+/// still a notch, so at least one.
+fn wheel_lines(dy: f64) -> i64 {
+    if dy != 0.0 && dy.abs() < 1.0 { dy.signum() as i64 } else { dy.round() as i64 }
+}
+
+/// The "button" of a report that the pointer moved with none held.
+const MOVED: u8 = 3;
 
 /// Device-dependent bits of NSEvent modifier flags (left and right Option).
 const LEFT_OPTION: usize = 0x20;
@@ -1671,6 +1781,11 @@ impl App {
             cascade_from: None,
             timing: Timing::default(),
             end_pending: false,
+            run: String::new(),
+            focus_front: 0,
+            focus_first: false,
+            focus_told: None,
+            mouse_cell: None,
         }
     }
 
@@ -1693,7 +1808,11 @@ impl App {
             let mut refused: Option<String>;
             let conn = loop {
                 match ferma_client::Conn::connect(&socket) {
-                    Ok(mut c) => match c.hello(ferma_proto::ClientKind::Window) {
+                    // Within the ten seconds, a fermad that takes the connection and says nothing too.
+                    Ok(mut c) => match c.hello_within(
+                        ferma_proto::ClientKind::Window,
+                        end.saturating_duration_since(std::time::Instant::now()),
+                    ) {
                         Ok(_) => break Ok(c),
                         // A refusal is fermad's own answer (Error); a closed connection is not.
                         Err(e) if e.kind() == std::io::ErrorKind::Other => refused = Some(e.to_string()),
@@ -1738,8 +1857,18 @@ impl App {
             return;
         };
         self.writer = writer;
+        let same_run = conn.run() == self.run;
+        self.run = conn.run().to_string();
         super::net::spawn(conn, std::sync::Arc::clone(&self.shared), self.wid);
         self.connected = true;
+        // fermad answers for a piece of a paste on the connection it came by: nobody will for the
+        // one under way, and it held back every later paste into its tab. The program that has its
+        // beginning (the sessions of the same run went on) hears that it ended.
+        if let Some((session, end)) = self.paste.cancel()
+            && same_run
+        {
+            self.send(&Msg::Input { session, bytes: end });
+        }
         // fermad is back (started from this window, say): the windows that gave up on it
         // connect too; a hidden one then hears whether its tabs are still there.
         later_global(|apps| {
@@ -1783,6 +1912,7 @@ impl App {
     pub fn send(&mut self, m: &Msg<'_>) {
         if self.connected && self.writer.send(m).is_err() {
             self.connected = false;
+            self.end_pending = false;
             self.banners.say(fermad_gone());
         }
     }
@@ -2080,8 +2210,46 @@ impl App {
             // FR-TAB-14: a new window opens by the tab in front in this one.
             self.send(&Msg::WindowFront);
         }
+        self.focus_tell(focused);
         self.blink_restart();
         self.redraw(false);
+    }
+
+    /// The tab in front, and whether its program asked for the focus (mode 1004); None while its
+    /// screen has not come yet.
+    fn wants_focus(&self) -> (u32, Option<bool>) {
+        let s = self.shared.lock().unwrap();
+        let known = s.active != 0 && s.mirror.session == s.active;
+        (s.active, known.then(|| s.mirror.modes.contains(Modes::FOCUS_EVENTS)))
+    }
+
+    /// FR-VT-4, mode 1004: the window got the focus (`ESC[I`) or lost it (`ESC[O`).
+    fn focus_tell(&mut self, focused: bool) {
+        let (active, wants) = self.wants_focus();
+        self.focus_told = None;
+        if wants == Some(true) {
+            self.focus_told = focused.then_some(active);
+            self.send(&Msg::Input { session: active, bytes: if focused { b"\x1b[I" } else { b"\x1b[O" } });
+        }
+    }
+
+    /// The same for a tab that comes in front or leaves it in the window with the focus. A
+    /// program that turns the mode on there is not told what it takes for granted, as in xterm.
+    fn focus_follow(&mut self) {
+        let (active, wants) = self.wants_focus();
+        if active != self.focus_front {
+            if let Some(old) = self.focus_told.take().filter(|&t| self.has_tab(t)) {
+                self.send(&Msg::Input { session: old, bytes: b"\x1b[O" });
+            }
+            (self.focus_front, self.focus_first) = (active, true);
+        }
+        let Some(wants) = wants else { return };
+        let first = std::mem::take(&mut self.focus_first);
+        if !wants || !self.focused {
+            self.focus_told = None;
+        } else if self.focus_told.replace(active) != Some(active) && first {
+            self.send(&Msg::Input { session: active, bytes: b"\x1b[I" });
+        }
     }
 
     /// FR-VT-11: with `cursor_blink` on, the cursor blinks while the window has
@@ -2210,7 +2378,8 @@ impl App {
         // While blinking the cursor lives in its own layer (NFR-IDLE-2); IME text drawn
         // at the cursor keeps it in the frame.
         // While typing goes into the find bar the terminal's cursor stands still in the frame.
-        let layered = self.blinking() && self.marked.is_empty() && !self.find.as_ref().is_some_and(|f| f.focused);
+        let composing = !self.marked.is_empty() && self.renaming.is_none();
+        let layered = self.blinking() && !composing && !self.find.as_ref().is_some_and(|f| f.focused);
         let shared = std::sync::Arc::clone(&self.shared);
         let mut guard = shared.lock().unwrap();
         let owed = std::mem::take(&mut guard.screen_pending);
@@ -2243,7 +2412,7 @@ impl App {
             selection: self.selection,
             focused: self.focused && !in_bar,
             cursor_on: !layered && !self.blink_off,
-            marked: if in_bar { "" } else { &self.marked },
+            marked: if in_bar || !composing { "" } else { &self.marked },
             link: self.hover_link.as_ref().map(|h| (h.from, h.to)),
             find: self.find.as_ref().map(|f| draw::FindBar {
                 text: &f.text,
@@ -2253,12 +2422,7 @@ impl App {
                 spans: &self.find_spans,
             }),
         };
-        draw::draw(&mut self.renderer, &frame);
-        if self.renderer.take_atlas_reset() {
-            // The glyph atlas started over mid-frame: draw it again with fresh places.
-            draw::draw(&mut self.renderer, &frame);
-            self.renderer.take_atlas_reset();
-        }
+        draw::paint(&mut self.renderer, &frame);
         let cursor = if layered { cursor_spot(&s.mirror, &self.layout, &self.theme) } else { None };
         let active = s.active;
         drop(guard);
@@ -2429,6 +2593,8 @@ impl App {
                 Note::Notice { session, kind, detail } => self.history_notice(session, kind, &detail),
                 Note::Disconnected => {
                     self.connected = false;
+                    // It will not answer for an end asked of it: Cmd+Q and the red button ask again.
+                    self.end_pending = false;
                     self.reconnect();
                     // FR-TAB-13: its tabs are not told of while it has no fermad.
                     later_global(set_badge);
@@ -2492,6 +2658,9 @@ impl App {
                 }
             }
         }
+        if screen || tabs_changed {
+            self.focus_follow();
+        }
         // The program may have asked for a steady or a blinking cursor (FR-VT-11).
         if self.blinking() != self.blink_running {
             self.blink_restart();
@@ -2522,6 +2691,11 @@ impl App {
         {
             self.drag_tab = None;
             self.drag_end();
+        }
+        // FR-TAB-6: so did the one being renamed: the keys go to the program again.
+        if self.renaming.as_ref().is_some_and(|r| !self.has_tab(r.id)) {
+            self.renaming = None;
+            self.marked.clear();
         }
         // Only a new title lays the title bar out again: the window buttons go back to its centre.
         if let Some(w) = &self.window {
@@ -2817,7 +2991,7 @@ impl App {
         let since_last = self.last_notified.get(&session).map(|t| now.duration_since(*t));
         let Some(body) = state::notification(&self.config, &tab, seen, since_last, detail, question) else { return };
         self.last_notified.insert(session, now);
-        notify::post(session, &tab.title, &body);
+        notify::post(session, &self.run, &tab.title, &body);
     }
 
     // ---- keyboard ----
@@ -3022,13 +3196,10 @@ impl App {
             }
             return KeyOutcome::Handled;
         }
-        if let Some(edit) = &mut self.renaming {
+        // While the input method composes, the keys are its (Enter takes the word, Esc drops it).
+        if let Some(edit) = self.renaming.as_mut().filter(|_| self.marked.is_empty()) {
             match e.keyCode() {
-                36 | 76 => {
-                    let (id, name) = (edit.id, edit.text.trim().to_string());
-                    self.renaming = None;
-                    self.send(&Msg::Rename { session: id, name: &name });
-                }
+                36 | 76 => self.rename_done(),
                 53 => self.renaming = None,
                 51 => edit.backspace(),
                 123 | 124 => edit.deselect(),
@@ -3148,7 +3319,14 @@ impl App {
                 }
                 // Otherwise the key as on a Latin layout, so that Meta and the kitty
                 // protocol get the same letters whatever layout is on.
-                let c = e.charactersIgnoringModifiers().and_then(|s| s.to_string().chars().next());
+                // It names the key without Shift (Ctrl+Shift+/ is 47;6, not 63;6); for Meta the
+                // character is what the key types with it.
+                let c = if kitty {
+                    e.charactersByApplyingModifiers(NSEventModifierFlags::empty())
+                } else {
+                    e.charactersIgnoringModifiers()
+                };
+                let c = c.and_then(|s| s.to_string().chars().next());
                 match c.filter(char::is_ascii).or_else(|| keys::qwerty(e.keyCode())) {
                     Some(c) => {
                         if mods.ctrl && c == 'c' {
@@ -3171,6 +3349,12 @@ impl App {
         KeyOutcome::Handled
     }
 
+    /// FR-TAB-6: Enter in the name of a tab.
+    fn rename_done(&mut self) {
+        let Some(edit) = self.renaming.take() else { return };
+        self.send(&Msg::Rename { session: edit.id, name: edit.text.trim() });
+    }
+
     pub fn insert_text(&mut self, text: &str) {
         self.user_acted();
         if self.palette.is_some() {
@@ -3178,6 +3362,7 @@ impl App {
             return;
         }
         if let Some(edit) = &mut self.renaming {
+            self.marked.clear();
             edit.insert(text);
             self.bar_sync();
             return;
@@ -3221,10 +3406,14 @@ impl App {
         // FR-TAB-6: while a tab is renamed, editing commands stay in the name field; an
         // arrow ends the selection, nothing reaches the program.
         if let Some(edit) = &mut self.renaming {
-            if selector.starts_with("move") {
-                edit.deselect();
-                self.bar_sync();
+            match selector {
+                "insertNewline:" | "insertLineBreak:" => self.rename_done(),
+                "cancelOperation:" => self.renaming = None,
+                "deleteBackward:" => edit.backspace(),
+                s if s.starts_with("move") => edit.deselect(),
+                _ => return,
             }
+            self.bar_sync();
             return;
         }
         // FR-HIS-6: the find bar keeps editing commands an input method passes on.
@@ -3263,6 +3452,12 @@ impl App {
         }
     }
 
+    /// A field of the window has the keys, not the program: the find bar, the palette, the name
+    /// of a tab.
+    fn takes_text(&self) -> bool {
+        self.renaming.is_some() || self.palette.is_some() || self.find.as_ref().is_some_and(|f| f.focused)
+    }
+
     /// The input method gives up composing: what was composed is kept (AppKit contract).
     pub fn commit_marked(&mut self) {
         let text = std::mem::take(&mut self.marked);
@@ -3270,7 +3465,8 @@ impl App {
             return;
         }
         // FR-HIS-6: what an input method was composing in the find bar ends there.
-        if self.find.as_ref().is_some_and(|f| f.focused) || self.palette.is_some() {
+        // So it is in the name of a tab (FR-TAB-6).
+        if self.takes_text() {
             self.insert_text(&text);
             return;
         }
@@ -3287,6 +3483,11 @@ impl App {
             return;
         }
         self.marked = text;
+        // FR-TAB-6: composing in the name of a tab shows there.
+        if self.renaming.is_some() {
+            self.bar_sync();
+            return;
+        }
         self.redraw(false);
     }
 
@@ -3422,13 +3623,18 @@ impl App {
         let pb = NSPasteboard::generalPasteboard();
         // SAFETY: a standard pasteboard type constant.
         let Some(text) = pb.stringForType(unsafe { NSPasteboardTypeString }) else { return };
-        // FR-HIS-6, FR-WIN-7: into the find bar or the palette's field (its first line).
-        if self.find.as_ref().is_some_and(|f| f.focused) || self.palette.is_some() {
-            self.insert_text(&text.to_string());
+        self.paste_text(&text.to_string());
+    }
+
+    fn paste_text(&mut self, text: &str) {
+        // FR-HIS-6, FR-WIN-7, FR-TAB-6: into the find bar, the palette's field or the name of a
+        // tab (the first line), never past it into the program.
+        if self.takes_text() {
+            self.insert_text(text);
             return;
         }
         let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
-        let bytes = keys::paste_bytes(&text.to_string(), bracketed);
+        let bytes = keys::paste_bytes(text, bracketed);
         self.start_paste(&bytes);
     }
 
@@ -3468,8 +3674,7 @@ impl App {
         let last = m.abs_row(m.rows - 1);
         let cols = m.cols;
         drop(s);
-        self.selection =
-            Some(Selection { anchor: (first, 0), head: (last, cols - 1), rect: false, mode: SelectMode::Line });
+        self.selection = Some(Selection::new((first, 0), (last, cols - 1), SelectMode::Line));
         self.redraw(false);
     }
 
@@ -3872,7 +4077,7 @@ impl App {
         let scale = self.scale() as f64;
         if self.cursor_key.as_ref() != Some(&spot.key) {
             let k = &spot.key;
-            let glyph = (!k.text.is_empty()).then_some((k.text.as_str(), ferma_render::Rgba(k.fg)));
+            let glyph = (!k.text.is_empty()).then_some((k.text.as_str(), k.variant, ferma_render::Rgba(k.fg)));
             let Some(image) = self.renderer.cursor_picture(k.w, k.h, ferma_render::Rgba(k.bg), glyph) else {
                 self.cursor_key = None;
                 with_no_animation(|| cl.setHidden(true));
@@ -4205,7 +4410,7 @@ impl App {
             (t.pinned, t.asleep, t.agent, t.context).hash(&mut h);
             t.running.as_ref().map(|r| &r.0).hash(&mut h);
         }
-        self.renaming.as_ref().map(|r| (r.id, &r.text, r.selected)).hash(&mut h);
+        self.renaming.as_ref().map(|r| (r.id, &r.text, r.selected, &self.marked)).hash(&mut h);
         self.bell_flash.hash(&mut h);
         self.chip.as_ref().map(|c| (&c.text, c.mark, c.waiting_from)).hash(&mut h);
         let colors = bar_colors(&self.theme);
@@ -4297,8 +4502,8 @@ impl App {
                     crate::tabbar::tab_mark(tab, self.tab_watch.news(tab.id), tab.attention && !is_active, &kinds);
                 marks.push(mark);
                 let edit = self.renaming.as_ref().filter(|r| r.id == tab.id).map(|r| ferma_render::tabbar::EditSpec {
-                    text: r.text.clone(),
-                    selected: r.selected,
+                    text: r.shown(&self.marked),
+                    selected: r.selected && self.marked.is_empty(),
                     ground: t.background,
                     border: kinds[Kind::Progress as usize],
                     selection: t.selection,
@@ -5946,7 +6151,7 @@ impl App {
                 let s = self.scale();
                 let at = NSPoint::new(f64::from(x / s), f64::from(self.layout.line_top() / s));
                 // Tracks the mouse until the menu closes: never inside the app's borrow.
-                dispatch2::DispatchQueue::main().exec_async(move || pop_line_menu(wid, at));
+                from_run_loop(move || pop_line_menu(wid, at));
             }
             _ => {}
         }
@@ -6073,6 +6278,7 @@ impl App {
             self.find_close();
         }
         self.marked.clear();
+        self.mouse_cell = None;
         self.sent_size = None;
         self.send(&Msg::TabActivate { session: id });
     }
@@ -6164,6 +6370,16 @@ impl App {
         (p.x as f32 * scale, p.y as f32 * scale)
     }
 
+    /// The program asked for the mouse: its presses, or (`motion`) its drags.
+    fn mouse_wanted(&self, motion: bool, flags: NSEventModifierFlags) -> bool {
+        let modes = self.shared.lock().unwrap().mirror.modes;
+        // Shift keeps the mouse for selection (as in xterm).
+        !flags.contains(NSEventModifierFlags::Shift)
+            && (modes.contains(Modes::MOUSE_DRAG)
+                || modes.contains(Modes::MOUSE_MOTION)
+                || !motion && modes.contains(Modes::MOUSE_CLICK))
+    }
+
     fn mouse_report(
         &mut self,
         button: u8,
@@ -6173,18 +6389,10 @@ impl App {
         motion: bool,
         flags: NSEventModifierFlags,
     ) -> bool {
-        let modes = self.shared.lock().unwrap().mirror.modes;
-        let wanted = if motion {
-            modes.contains(Modes::MOUSE_DRAG) || modes.contains(Modes::MOUSE_MOTION)
-        } else {
-            modes.contains(Modes::MOUSE_CLICK)
-                || modes.contains(Modes::MOUSE_DRAG)
-                || modes.contains(Modes::MOUSE_MOTION)
-        };
-        // Shift keeps the mouse for selection (as in xterm).
-        if !wanted || flags.contains(NSEventModifierFlags::Shift) {
+        if !self.mouse_wanted(motion, flags) {
             return false;
         }
+        let modes = self.shared.lock().unwrap().mirror.modes;
         let mut b = button as u32 + if motion { 32 } else { 0 };
         if flags.contains(NSEventModifierFlags::Option) {
             b += 8;
@@ -6202,8 +6410,30 @@ impl App {
             }
             vec![0x1b, b'[', b'M', (32 + b) as u8, (32 + x) as u8, (32 + y) as u8]
         };
-        self.input(&bytes);
+        if button == MOVED {
+            // Nobody typed: the selection, the blinking cursor and the view stay as they are.
+            let session = self.active();
+            self.send(&Msg::Input { session, bytes: &bytes });
+        } else {
+            self.input(&bytes);
+        }
         true
+    }
+
+    /// FR-VT-14, mode 1003: the pointer moves with no button held. Told of when it comes to
+    /// another cell; not over the history, whose rows are not the program's, nor with Cmd, which
+    /// looks for links.
+    fn mouse_moved(&mut self, col: usize, row: usize, flags: NSEventModifierFlags) {
+        let tell = {
+            let s = self.shared.lock().unwrap();
+            s.mirror.modes.contains(Modes::MOUSE_MOTION) && s.mirror.offset == 0
+        };
+        if tell
+            && !flags.contains(NSEventModifierFlags::Command)
+            && self.mouse_cell.replace((col, row)) != Some((col, row))
+        {
+            self.mouse_report(MOVED, col, row, true, true, flags);
+        }
     }
 
     pub fn mouse(&mut self, e: &NSEvent, kind: MouseKind) {
@@ -6277,7 +6507,15 @@ impl App {
             self.line_press = false;
             self.line_press_path = false;
         }
-        if y < self.layout.bar_h && !self.selecting {
+        if kind == MouseKind::Down {
+            self.selecting = false;
+            self.mouse_button = None;
+        }
+        // A button pressed in the terminal is the terminal's until it is let go, over the tab bar
+        // and above the window too: the selection ends, and the program hears the release.
+        let held = (self.selecting || self.mouse_button.is_some())
+            && matches!(kind, MouseKind::Drag | MouseKind::Up | MouseKind::RightUp);
+        if y < self.layout.bar_h && !held {
             if self.clear_link() {
                 self.redraw(false);
             }
@@ -6324,11 +6562,10 @@ impl App {
         // the edge row (FR-IN-8).
         let (_, top) = self.layout.grid_origin();
         let bottom = top + self.layout.rows as f32 * self.layout.cell_h;
-        let y = if self.selecting && kind == MouseKind::Drag {
-            if y < top {
-                self.scroll_by(1);
-            } else if y >= bottom {
-                self.scroll_by(-1);
+        let inside = y >= top && y < bottom;
+        let y = if held {
+            if self.selecting && kind == MouseKind::Drag && !inside {
+                self.scroll_by(if y < top { 1 } else { -1 });
             }
             y.clamp(top, bottom - 1.0)
         } else {
@@ -6350,6 +6587,9 @@ impl App {
             };
             if changed {
                 self.redraw(false);
+            }
+            if let Some((col, row)) = self.layout.cell_at(x, y) {
+                self.mouse_moved(col, row, flags);
             }
             return;
         }
@@ -6392,6 +6632,7 @@ impl App {
         if kind == MouseKind::Down {
             self.link_press = flags.contains(NSEventModifierFlags::Command) && self.link_at(col, row).is_some();
         }
+        let same_cell = self.mouse_cell.replace((col, row)) == Some((col, row));
         let report = match kind {
             MouseKind::Down | MouseKind::Drag | MouseKind::Up if self.link_press => false,
             MouseKind::Down => {
@@ -6402,6 +6643,8 @@ impl App {
                 self.mouse_button = Some(2);
                 self.mouse_report(2, col, row, true, false, flags)
             }
+            // Within a cell nothing is new to the program; the drag is still its.
+            MouseKind::Drag if same_cell && self.mouse_wanted(true, flags) => true,
             MouseKind::Drag => self.mouse_report(self.mouse_button.unwrap_or(0), col, row, true, true, flags),
             MouseKind::Up | MouseKind::RightUp => {
                 let b = self.mouse_button.take().unwrap_or(0);
@@ -6430,36 +6673,40 @@ impl App {
                 let rect = flags.contains(NSEventModifierFlags::Option);
                 self.selecting = true;
                 self.selection = match clicks {
-                    1 => Some(Selection { anchor: (abs, col), head: (abs, col), rect, mode: SelectMode::Char }),
+                    1 => {
+                        let s = self.shared.lock().unwrap();
+                        let (a, b) = draw::char_at(&s.mirror, row.min(s.mirror.rows.saturating_sub(1)), col);
+                        Some(Selection { rect, ..Selection::new((abs, a), (abs, b), SelectMode::Char) })
+                    }
                     2 => {
                         let s = self.shared.lock().unwrap();
                         let (a, b) = draw::word_at(&s.mirror, row.min(s.mirror.rows.saturating_sub(1)), col);
-                        Some(Selection { anchor: (abs, a), head: (abs, b), rect: false, mode: SelectMode::Word })
+                        Some(Selection::new((abs, a), (abs, b), SelectMode::Word))
                     }
-                    _ => Some(Selection {
-                        anchor: (abs, 0),
-                        head: (abs, m_cols.saturating_sub(1)),
-                        rect: false,
-                        mode: SelectMode::Line,
-                    }),
+                    _ => Some(Selection::new((abs, 0), (abs, m_cols.saturating_sub(1)), SelectMode::Line)),
                 };
             }
             MouseKind::Drag => {
                 if let Some(sel) = &mut self.selection {
-                    sel.head = match sel.mode {
-                        SelectMode::Line => (abs, if abs >= sel.anchor.0 { m_cols.saturating_sub(1) } else { 0 }),
-                        _ => (abs, col),
+                    let s = self.shared.lock().unwrap();
+                    let y = row.min(s.mirror.rows.saturating_sub(1));
+                    let (a, b) = match sel.mode {
+                        SelectMode::Char => draw::char_at(&s.mirror, y, col),
+                        SelectMode::Word => draw::word_at(&s.mirror, y, col),
+                        SelectMode::Line => (0, m_cols.saturating_sub(1)),
                     };
+                    sel.drag(((abs, a), (abs, b)));
                 }
             }
             MouseKind::Up => {
                 self.selecting = false;
-                if self.selection.is_some_and(|s| s.mode == SelectMode::Char && s.anchor == s.head) {
+                if self.selection.is_some_and(|s| s.mode == SelectMode::Char && (s.anchor, s.head) == s.from) {
                     self.selection = None;
                 }
                 // Cmd+click opens a link (FR-IN-10, FR-IN-11); a drag selects instead.
                 self.link_press = false;
                 if flags.contains(NSEventModifierFlags::Command)
+                    && inside
                     && self.selection.is_none()
                     && let Some(h) = self.link_at(col, row)
                 {
@@ -6489,8 +6736,7 @@ impl App {
                 let (a, b) = draw::word_at(m, row, col);
                 let blank = m.row(row).get(col).is_none_or(|c| c.is_empty() || c.char() == Some(' '));
                 if link.is_none() && !blank {
-                    let mode = SelectMode::Word;
-                    self.selection = Some(Selection { anchor: (abs, a), head: (abs, b), rect: false, mode });
+                    self.selection = Some(Selection::new((abs, a), (abs, b), SelectMode::Word));
                 }
             }
             // Find looks within a line; only one on the screen is at hand.
@@ -6513,8 +6759,7 @@ impl App {
         let (wid, s) = (self.wid, f64::from(self.scale()));
         let at = (f64::from(x) / s, f64::from(y) / s);
         // After this event: the menu keeps the mouse until it closes.
-        dispatch2::DispatchQueue::main()
-            .exec_async(move || super::overview::pop_text_menu(wid, NSPoint::new(at.0, at.1)));
+        from_run_loop(move || super::overview::pop_text_menu(wid, NSPoint::new(at.0, at.1)));
     }
 
     /// An item of that menu was chosen: it acts on what was there when the menu opened.
@@ -6707,18 +6952,18 @@ impl App {
                 // FR-TAB-13: the chip lists the sessions of hidden windows. Menus track the mouse:
                 // they open after this event, outside the app's borrow.
                 Part::Chip => {
-                    dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_background_menu(wid));
+                    from_run_loop(move || super::overview::pop_background_menu(wid));
                 }
                 Part::Sessions => {
-                    dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_sessions_menu(wid));
+                    from_run_loop(move || super::overview::pop_sessions_menu(wid));
                 }
                 // FR-AG-13: the overview tells the limits and the agents' contexts.
                 Part::Limit => self.overview_open(),
                 Part::Menu => {
-                    dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_new_menu(wid));
+                    from_run_loop(move || super::overview::pop_new_menu(wid));
                 }
                 Part::Overflow => {
-                    dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_tabs_menu(wid));
+                    from_run_loop(move || super::overview::pop_tabs_menu(wid));
                 }
                 Part::Plus => self.new_tab(),
                 // A double click on a pin: the first click made the tab an ordinary one, and its
@@ -6767,8 +7012,7 @@ impl App {
                 {
                     let s = f64::from(self.scale());
                     let at = self.pointer.map_or((0.0, 0.0), |p| (f64::from(p.0) / s, f64::from(p.1) / s));
-                    dispatch2::DispatchQueue::main()
-                        .exec_async(move || super::overview::pop_tab_menu(wid, id, NSPoint::new(at.0, at.1)));
+                    from_run_loop(move || super::overview::pop_tab_menu(wid, id, NSPoint::new(at.0, at.1)));
                 }
             }
             MouseKind::Up => self.drag_tab = None,
@@ -6799,7 +7043,7 @@ impl App {
             self.scroll_accum -= n;
             n as i64
         } else {
-            dy.round() as i64
+            wheel_lines(dy)
         };
         if lines == 0 {
             return;
@@ -7504,6 +7748,245 @@ fn schedule_blink(wid: usize, generation: u64) {
 /// Waits for a child on a small thread so that it does not stay a zombie.
 fn reap(mut child: std::process::Child) {
     let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || child.wait());
+}
+
+#[cfg(test)]
+mod windowless_tests {
+    //! The window's own logic without a window on the screen: events go in as AppKit gives them,
+    //! what the window tells fermad is read at the other end of its connection.
+    use super::*;
+    use objc2_app_kit::NSEventType;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    /// fermad's end of the connection, read by a thread of its own: a socket holds little, and
+    /// the window writes a large paste without a pause.
+    struct Far {
+        stream: UnixStream,
+        came: std::sync::mpsc::Receiver<String>,
+    }
+
+    impl Far {
+        fn new(stream: UnixStream) -> Far {
+            let (tell, came) = std::sync::mpsc::channel();
+            let mut from = stream.try_clone().unwrap();
+            std::thread::spawn(move || {
+                let mut reader = ferma_proto::FrameReader::default();
+                loop {
+                    while !reader.has_frame().unwrap() {
+                        if !matches!(reader.read_from(&mut from), Ok(1..)) {
+                            return;
+                        }
+                    }
+                    let (kind, payload) = reader.next_frame().unwrap().unwrap();
+                    let _ = tell.send(match Msg::decode(kind, payload).unwrap() {
+                        Msg::Input { session, bytes } => format!("{session}<{}", bytes.escape_ascii()),
+                        Msg::Paste { session, bytes } => format!("{session}<<{}", bytes.escape_ascii()),
+                        m => format!("{m:?}"),
+                    });
+                }
+            });
+            Far { stream, came }
+        }
+
+        /// The messages that came since the last look: input as text, others as `Debug` has them.
+        fn got(&mut self) -> Vec<String> {
+            std::iter::from_fn(|| self.came.recv_timeout(Duration::from_millis(100)).ok()).collect()
+        }
+    }
+
+    fn pair() -> (ferma_client::Conn, Far) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("ferma-app-{}-{n}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = UnixListener::bind(&path).unwrap();
+        let conn = ferma_client::Conn::connect(&path).unwrap();
+        let far = Far::new(listener.accept().unwrap().0);
+        let _ = std::fs::remove_file(&path);
+        (conn, far)
+    }
+
+    /// Tabs 1 (in front) and 2 with the focus. Its number in fermad stays unknown (0), so it does
+    /// not look for fermad by itself: a test never reaches the one in use.
+    fn app() -> (App, Far) {
+        // SAFETY: nothing here touches the screen; each test has a window state of its own.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let (conn, far) = pair();
+        let shared: SharedRef = Default::default();
+        {
+            let mut s = shared.lock().unwrap();
+            s.tabs = [1, 2].map(|id| draw::Tab { id, title: format!("t{id}"), ..Default::default() }).into();
+            (s.active, s.mirror.session) = (1, 1);
+        }
+        let mut a = App::new(mtm, Config::default(), Vec::new(), shared, conn.writer().unwrap(), 0);
+        (a.restore, a.focused) = (false, true);
+        (a, far)
+    }
+
+    fn modes(a: &App, m: Modes) {
+        a.shared.lock().unwrap().mirror.modes = m;
+    }
+
+    fn both(a: Modes, b: Modes) -> Modes {
+        Modes::from_raw(a.raw() | b.raw())
+    }
+
+    /// Without a view every event is at (0, 0): over the tab bar, unless a test takes it away.
+    fn mouse(a: &mut App, event: NSEventType, kind: MouseKind) {
+        let e = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            event, NSPoint::new(0.0, 0.0), NSEventModifierFlags::empty(), 0.0, 0, None, 0, 1, 1.0);
+        a.mouse(&e.unwrap(), kind);
+    }
+
+    #[test]
+    fn a_button_let_go_over_the_tab_bar_ends_what_it_began() {
+        // Review: a selection let go there never ended, and the bar took no click after it.
+        let (mut a, mut far) = app();
+        a.selecting = true;
+        a.selection = Some(Selection::new((3, 4), (3, 4), SelectMode::Char));
+        mouse(&mut a, NSEventType::LeftMouseUp, MouseKind::Up);
+        assert!(!a.selecting);
+        // The program that has the press hears the release (FR-VT-14).
+        modes(&a, both(Modes::MOUSE_CLICK, Modes::MOUSE_SGR));
+        a.mouse_button = Some(0);
+        mouse(&mut a, NSEventType::LeftMouseUp, MouseKind::Up);
+        assert_eq!((far.got(), a.mouse_button), (vec!["1<\\x1b[<0;1;1m".to_string()], None));
+        // A press there is the bar's.
+        mouse(&mut a, NSEventType::LeftMouseDown, MouseKind::Down);
+        assert_eq!((far.got(), a.mouse_button, a.selecting), (Vec::new(), None, false));
+    }
+
+    #[test]
+    fn the_pointer_is_told_of_when_it_comes_to_another_cell() {
+        // FR-VT-14, mode 1003: a move with no button was never told, and a drag at every event.
+        let (mut a, mut far) = app();
+        (a.layout.bar_h, a.layout.line_h) = (0.0, 0.0);
+        modes(&a, both(Modes::MOUSE_MOTION, Modes::MOUSE_SGR));
+        a.selection = Some(Selection::new((3, 4), (3, 9), SelectMode::Char));
+        let moved = |a: &mut App| mouse(a, NSEventType::MouseMoved, MouseKind::Move);
+        moved(&mut a);
+        moved(&mut a);
+        assert_eq!(far.got(), ["1<\\x1b[<35;1;1M"]);
+        assert!(a.selection.is_some(), "nobody typed");
+        a.mouse_button = Some(0);
+        for _ in 0..3 {
+            mouse(&mut a, NSEventType::LeftMouseDragged, MouseKind::Drag);
+        }
+        assert_eq!(far.got(), Vec::<String>::new(), "still in that cell");
+        a.mouse_cell = None;
+        mouse(&mut a, NSEventType::LeftMouseDragged, MouseKind::Drag);
+        assert_eq!(far.got(), ["1<\\x1b[<32;1;1M"]);
+        // Not over the history, whose rows are not the program's; nor to one that asked for drags.
+        a.mouse_button = None;
+        (a.mouse_cell, a.shared.lock().unwrap().mirror.offset) = (None, 5);
+        moved(&mut a);
+        a.shared.lock().unwrap().mirror.offset = 0;
+        modes(&a, both(Modes::MOUSE_DRAG, Modes::MOUSE_SGR));
+        moved(&mut a);
+        assert_eq!(far.got(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_program_hears_of_the_focus() {
+        // FR-VT-4, mode 1004 (Claude Code asks for it): nobody told it.
+        let (mut a, mut far) = app();
+        let told = |far: &mut Far| far.got().into_iter().filter(|m| m.contains('<')).collect::<Vec<_>>();
+        // Turned on in the window with the focus: that goes without saying, as in xterm.
+        a.focus_follow();
+        modes(&a, Modes::FOCUS_EVENTS);
+        a.focus_follow();
+        assert_eq!(told(&mut far), Vec::<String>::new());
+        a.focus_changed(false);
+        a.focus_changed(true);
+        assert_eq!(told(&mut far), ["1<\\x1b[O", "1<\\x1b[I"]);
+        // Another tab comes in front, its screen a moment later; its program has the mode on.
+        a.shared.lock().unwrap().active = 2;
+        a.focus_follow();
+        assert_eq!(told(&mut far), ["1<\\x1b[O"]);
+        a.shared.lock().unwrap().mirror.session = 2;
+        a.focus_follow();
+        a.focus_follow();
+        assert_eq!(told(&mut far), ["2<\\x1b[I"]);
+        // One that did not ask hears nothing.
+        modes(&a, Modes::default());
+        a.focus_changed(false);
+        assert_eq!(told(&mut far), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_name_of_a_tab_keeps_what_is_typed_into_it() {
+        // FR-TAB-6, review: Cmd+V, and what an input method composed, went to the program: a
+        // pasted line ran in the shell.
+        let (mut a, mut far) = app();
+        let name = |a: &App| a.renaming.as_ref().map(|r| r.text.clone());
+        a.renaming = Some(state::NameEdit::new(2, "old".into()));
+        a.paste_text("build\u{7}\nrm -rf x\n");
+        assert_eq!(name(&a).as_deref(), Some("build"));
+        a.set_marked("´".into());
+        a.insert_text("é");
+        assert_eq!((name(&a).as_deref(), a.marked.as_str()), (Some("buildé"), ""));
+        a.set_marked("か".into());
+        assert_eq!(a.renaming.as_ref().unwrap().shown(&a.marked), "buildéか");
+        a.commit_marked();
+        a.command("deleteBackward:");
+        assert_eq!((name(&a).as_deref(), far.got()), (Some("buildé"), Vec::new()));
+        a.command("insertNewline:");
+        let sent = far.got();
+        assert!(sent.len() == 1 && sent[0].contains("Rename") && sent[0].contains("buildé"), "{sent:?}");
+        // Its tab goes: the keys are the program's again.
+        a.renaming = Some(state::NameEdit::new(2, "old".into()));
+        {
+            let mut s = a.shared.lock().unwrap();
+            s.tabs.pop();
+            s.tabs_changed = true;
+        }
+        a.on_network();
+        a.insert_text("ls");
+        assert!(far.got().contains(&"1<ls".to_string()));
+    }
+
+    #[test]
+    fn a_fermad_that_went_answers_for_nothing() {
+        // Review: Cmd+Q and the red button did nothing for good when fermad went before it
+        // answered; a paste whose piece it took held back every later one into that tab.
+        let (mut a, mut far) = app();
+        modes(&a, Modes::BRACKETED_PASTE);
+        a.run = "one".into();
+        a.end_pending = true;
+        a.paste_text(&"x".repeat(200_000));
+        assert_eq!(far.got().len(), 1, "a piece");
+        a.shared.lock().unwrap().notes.push(Note::Disconnected);
+        a.on_network();
+        assert!(!a.end_pending);
+        // The same run (a hand-over): the program has the beginning of the paste, and hears its end.
+        let answer = |far: &mut Far, run: &str| {
+            let mut out = Vec::new();
+            Msg::Welcome { version: ferma_proto::VERSION, daemon: "", build: "", run }.encode(&mut out);
+            std::io::Write::write_all(&mut far.stream, &out).unwrap();
+        };
+        let again = |a: &mut App, run: &str| {
+            let (mut conn, mut far) = pair();
+            answer(&mut far, run);
+            conn.hello(ferma_proto::ClientKind::Window).unwrap();
+            a.reconnected(Ok(conn));
+            a.paste_text("next");
+            far.got().into_iter().filter(|m| m.contains('<')).collect::<Vec<_>>()
+        };
+        assert_eq!(again(&mut a, "one"), ["1<\\x1b[201~", "1<<\\x1b[200~next\\x1b[201~"]);
+        // Another run: tab 1 there is not that program.
+        a.paste.push(1, b"\x1b[200~more");
+        a.paste.taken(1);
+        a.paste.next_piece();
+        assert_eq!(again(&mut a, "two"), ["1<<\\x1b[200~next\\x1b[201~"]);
+        assert_eq!(a.run, "two");
+    }
+
+    #[test]
+    fn a_slow_notch_of_a_wheel_is_a_line() {
+        // Review: macOS makes a slow turn 0.1 of a line; it was rounded to nothing.
+        let turns = [0.0, 0.1, -0.1, 1.0, -1.4, 3.6];
+        assert_eq!(turns.map(wheel_lines), [0, 1, -1, 1, -1, 4]);
+    }
 }
 
 #[cfg(test)]

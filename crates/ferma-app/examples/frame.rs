@@ -35,12 +35,7 @@ fn main() {
     let width = cols as f32 * cell.0 + 2.0 * probe.pad;
     let height = rows as f32 * cell.1 + probe.bar_h + 2.0 * probe.pad;
     let layout = Layout::new(width, height, cell, scale);
-    let sel = Selection {
-        anchor: (mirror.abs_row(2), 4),
-        head: (mirror.abs_row(3), 20),
-        rect: false,
-        mode: SelectMode::Char,
-    };
+    let sel = Selection::new((mirror.abs_row(2), 4), (mirror.abs_row(3), 20), SelectMode::Char);
     // FR-HIS-6: the find bar and its marks, the first match the current one.
     let query = std::env::var("FERMA_FRAME_FIND").ok();
     let needle = query.as_deref().and_then(ferma_core::find::Needle::new);
