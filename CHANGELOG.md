@@ -16,6 +16,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   Ten working agents started 142–150 ms of CPU a second of hook processes, now 88–92. The line under the title also shows
   quick calls that 0.1.31 often missed: a second hook with their end came before their start. Run Install Agent Hooks… once
   more: it updates Ferma's hooks in place and takes those two out.
+- **A new line under a title redraws only that tab** (FR-AG-12): the tab bar set the layers of every tab for it, a
+  transaction each. With ten working agents behind a shell the window takes 4.7–5.8 ms of CPU a second instead of 11–16.
 
 ## [0.1.31] — 2026-12-21
 

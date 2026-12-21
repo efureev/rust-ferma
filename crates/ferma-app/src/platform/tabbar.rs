@@ -242,6 +242,9 @@ struct Slot {
     spec: Option<TabSpec>,
     job: u64,
     strip: Option<StripLayers>,
+    /// What its layers were last set from (`digest`), 0 for nothing: a tab whose place, state and
+    /// colours stay is not touched (a new line under its title is a new picture only).
+    applied: u64,
 }
 
 /// A picture of the tabs' buttons, one for every tab.
@@ -265,6 +268,8 @@ struct Picture {
     laid: f64,
     /// The width the key asks for was drawn.
     drawn: bool,
+    /// What its layers were last set from, 0 for nothing (as `Slot::applied`).
+    applied: u64,
 }
 
 pub struct Bar {
@@ -284,6 +289,17 @@ pub struct Bar {
     scale: f64,
     jobs: u64,
     flipped: bool,
+    /// What the bar's own layers were last set from (as `Slot::applied`).
+    applied: u64,
+    /// For the tests: how many times layers of a tab, a button or the bar itself were set.
+    layer_sets: u64,
+}
+
+/// A digest of what a group of layers is set from: the same digest, nothing to set.
+fn digest(of: impl std::hash::Hash) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    // Not 0: that is "never set".
+    BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().hash_one(of) | 1
 }
 
 fn button_at(w: Which) -> usize {
@@ -374,7 +390,17 @@ impl Bar {
                 // SAFETY: a constant of Core Animation.
                 layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
                 still(|| ground.setHidden(true));
-                Picture { which, ground, layer, key: String::new(), job: 0, width: 0.0, laid: 0.0, drawn: false }
+                Picture {
+                    which,
+                    ground,
+                    layer,
+                    key: String::new(),
+                    job: 0,
+                    width: 0.0,
+                    laid: 0.0,
+                    drawn: false,
+                    applied: 0,
+                }
             })
             .collect();
         Bar {
@@ -390,6 +416,8 @@ impl Bar {
             scale: 1.0,
             jobs: 0,
             flipped: parent.isGeometryFlipped(),
+            applied: 0,
+            layer_sets: 0,
         }
     }
 
@@ -414,6 +442,19 @@ impl Bar {
     /// thread, put in place by `drawn`). Nothing changes when nothing did.
     pub fn sync(&mut self, s: &State<'_>, spawn: &mut dyn FnMut(Vec<Job>)) {
         let mut jobs = Vec::new();
+        // One transaction for the bar: what changed goes to the render server in one message.
+        // A transaction a group of layers sent some forty for a new line under one title, about
+        // 1 ms of the window each time (FR-AG-12, scripts/bench-agents).
+        CATransaction::begin();
+        self.lay_out(s, &mut jobs);
+        CATransaction::commit();
+        if !jobs.is_empty() {
+            spawn(jobs);
+        }
+    }
+
+    /// `sync` inside its transaction.
+    fn lay_out(&mut self, s: &State<'_>, jobs: &mut Vec<Job>) {
         let c = s.colors;
         self.scale = s.scale;
         let parent = self.root.superlayer();
@@ -423,22 +464,31 @@ impl Bar {
         // A y from the top of the bar, as its layers place it.
         let y = |top: f64, h: f64| if flipped { top } else { BAR - top - h };
         let hair = 1.0 / s.scale.max(1.0);
-        still(|| {
-            self.root.setHidden(false);
-            self.root.setFrame(rect(0.0, if flipped { 0.0 } else { parent_h - BAR }, s.width, BAR));
-            self.root.setBackgroundColor(Some(&color(c.bar)));
-            self.rule.setFrame(rect(0.0, y(BAR - hair, hair), s.width, hair));
-            self.rule.setBackgroundColor(Some(&color(c.rule)));
-            // As the tabs do, over the line under the bar: no scrap of it shows between them.
-            let border = s.geo.border();
-            self.gap.setHidden(border.is_none());
-            if let Some((x0, x1)) = border {
-                self.gap.setFrame(rect(x0, 0.0, x1 - x0, BAR));
-                self.gap.setBackgroundColor(Some(&color(c.bar)));
-                self.gap_line.setFrame(rect(x1 - x0 - hair, 0.0, hair, BAR));
-                self.gap_line.setBackgroundColor(Some(&color(c.separator)));
-            }
-        });
+        // As the tabs do, over the line under the bar: no scrap of it shows between them.
+        let border = s.geo.border();
+        let own = digest((
+            (s.width.to_bits(), parent_h.to_bits(), hair.to_bits(), flipped),
+            (c.bar.0, c.rule.0, c.separator.0),
+            border.map(|(x0, x1)| (x0.to_bits(), x1.to_bits())),
+        ));
+        if self.applied != own {
+            self.applied = own;
+            self.layer_sets += 1;
+            still(|| {
+                self.root.setHidden(false);
+                self.root.setFrame(rect(0.0, if flipped { 0.0 } else { parent_h - BAR }, s.width, BAR));
+                self.root.setBackgroundColor(Some(&color(c.bar)));
+                self.rule.setFrame(rect(0.0, y(BAR - hair, hair), s.width, hair));
+                self.rule.setBackgroundColor(Some(&color(c.rule)));
+                self.gap.setHidden(border.is_none());
+                if let Some((x0, x1)) = border {
+                    self.gap.setFrame(rect(x0, 0.0, x1 - x0, BAR));
+                    self.gap.setBackgroundColor(Some(&color(c.bar)));
+                    self.gap_line.setFrame(rect(x1 - x0 - hair, 0.0, hair, BAR));
+                    self.gap_line.setBackgroundColor(Some(&color(c.separator)));
+                }
+            });
+        }
         // The pictures of the tabs' buttons, one of each for every tab; a pin's only once there
         // is a pinned tab.
         let pins: Vec<u32> = s.tabs.iter().filter(|t| t.pinned).map(|t| t.id).collect();
@@ -502,6 +552,7 @@ impl Bar {
                         spec: None,
                         job: 0,
                         strip: None,
+                        applied: 0,
                     });
                     owner.push(None);
                     self.slots.len() - 1
@@ -526,6 +577,7 @@ impl Bar {
                 }
                 slot.spec = None;
                 slot.id = 0;
+                slot.applied = 0;
                 // A picture still on its way is for no one now.
                 slot.job = 0;
                 continue;
@@ -556,70 +608,81 @@ impl Bar {
                 let put = || set_image(&slot.close, image, s.scale);
                 if other || s.reduce_motion { still(put) } else { soft(put) }
             }
-            // It slides only to another place at the same width: a resize sets tabs at once (their
-            // titles are drawn for the new width at once too).
-            let same_width = (slot.ground.bounds().size.width - (x1 - x0)).abs() < 0.5;
-            let was_there = !slot.ground.isHidden() && !other && (same_width || repinned);
-            slot.id = t.id;
-            // A dragged tab follows the pointer; the others slide to their places.
-            let frame = rect(dragged.map_or(x0, |d| d.1), 0.0, w, BAR);
-            if was_there && dragged.is_none() && !s.reduce_motion {
-                still(|| slot.ground.setHidden(false));
-                glide(|| slot.ground.setFrame(frame));
-            } else {
+            // Everything the layers below are set from goes into it: what is left out is not set again
+            // when it changes.
+            let applied = digest((
+                (t.id, dragged.map_or(x0, |d| d.1).to_bits(), w.to_bits(), hair.to_bits(), flipped),
+                (show_close, t.active, t.pinned, t.hover, close_hover, dragged.map(|d| d.2)),
+                (ground.0, close_ground.map(|g| g.0), c.active.0, c.accent.0, c.separator.0, c.lift.0),
+            ));
+            if other || slot.applied != applied {
+                slot.applied = applied;
+                self.layer_sets += 1;
+                // It slides only to another place at the same width: a resize sets tabs at once (their
+                // titles are drawn for the new width at once too).
+                let same_width = (slot.ground.bounds().size.width - (x1 - x0)).abs() < 0.5;
+                let was_there = !slot.ground.isHidden() && !other && (same_width || repinned);
+                slot.id = t.id;
+                // A dragged tab follows the pointer; the others slide to their places.
+                let frame = rect(dragged.map_or(x0, |d| d.1), 0.0, w, BAR);
+                if was_there && dragged.is_none() && !s.reduce_motion {
+                    still(|| slot.ground.setHidden(false));
+                    glide(|| slot.ground.setFrame(frame));
+                } else {
+                    still(|| {
+                        slot.ground.setHidden(false);
+                        slot.ground.setFrame(frame);
+                    });
+                }
+                if dragged.is_some() && slot.ground.zPosition() == 0.0 {
+                    // Lifted: last among its siblings, drawn over the others whatever reads zPosition.
+                    let root = self.root.clone();
+                    still(|| root.addSublayer(&slot.ground));
+                }
                 still(|| {
-                    slot.ground.setHidden(false);
-                    slot.ground.setFrame(frame);
+                    slot.label.setFrame(rect(0.0, 0.0, w, BAR));
+                    let cx = w - TAB_PAD_RIGHT - TAB_CLOSE;
+                    slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), TAB_CLOSE, TAB_CLOSE));
+                    slot.close.setHidden(!show_close);
+                    // Wide enough to hide the number, as high as the button.
+                    let cover_w = TAB_CLOSE + 12.0;
+                    slot.cover.setFrame(rect(
+                        w - TAB_PAD_RIGHT - cover_w,
+                        y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE),
+                        cover_w,
+                        TAB_CLOSE,
+                    ));
+                    // A pinned tab has no number under its pin.
+                    slot.cover.setHidden(!show_close || t.active || t.pinned);
+                    slot.accent.setFrame(rect(0.0, y(0.0, 2.0), w, 2.0));
+                    slot.accent.setBackgroundColor(Some(&color(c.accent)));
+                    // The line of the tab in front goes while it is lifted (its corners are round).
+                    slot.accent.setHidden(!t.active || dragged.is_some());
+                    slot.separator.setFrame(rect(w - hair, 0.0, hair, BAR));
+                    slot.separator.setBackgroundColor(Some(&color(c.separator)));
+                    slot.separator.setHidden(dragged.is_some());
+                    if let Some(s) = &slot.strip {
+                        s.track.setHidden(dragged.is_some());
+                    }
+                    // Lifted while dragged: above the others, a shadow, round corners; carried out of
+                    // the window: pale, its copy goes with the pointer.
+                    slot.ground.setZPosition(if dragged.is_some() { 5.0 } else { 0.0 });
+                    slot.ground.setCornerRadius(if dragged.is_some() { 7.0 } else { 0.0 });
+                    // A quiet outline in the theme's colour of progress: the lifted tab reads in any
+                    // theme, its round corners too.
+                    slot.ground.setBorderWidth(if dragged.is_some() { 1.0 } else { 0.0 });
+                    slot.ground.setBorderColor(Some(&color(c.lift)));
+                    slot.ground.setShadowOpacity(if dragged.is_some_and(|d| !d.2) { 0.35 } else { 0.0 });
+                    slot.ground.setShadowRadius(8.0);
+                    slot.ground.setShadowOffset(CGSize::new(0.0, if flipped { 3.0 } else { -3.0 }));
+                    slot.ground.setOpacity(if dragged.is_some_and(|d| d.2) { 0.35 } else { 1.0 });
+                });
+                soft(|| {
+                    slot.ground.setBackgroundColor(Some(&color(if dragged.is_some() { c.active } else { ground })));
+                    slot.close.setBackgroundColor(close_ground.map(color).as_deref());
+                    slot.cover.setBackgroundColor(Some(&color(ground)));
                 });
             }
-            if dragged.is_some() && slot.ground.zPosition() == 0.0 {
-                // Lifted: last among its siblings, drawn over the others whatever reads zPosition.
-                let root = self.root.clone();
-                still(|| root.addSublayer(&slot.ground));
-            }
-            still(|| {
-                slot.label.setFrame(rect(0.0, 0.0, w, BAR));
-                let cx = w - TAB_PAD_RIGHT - TAB_CLOSE;
-                slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), TAB_CLOSE, TAB_CLOSE));
-                slot.close.setHidden(!show_close);
-                // Wide enough to hide the number, as high as the button.
-                let cover_w = TAB_CLOSE + 12.0;
-                slot.cover.setFrame(rect(
-                    w - TAB_PAD_RIGHT - cover_w,
-                    y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE),
-                    cover_w,
-                    TAB_CLOSE,
-                ));
-                // A pinned tab has no number under its pin.
-                slot.cover.setHidden(!show_close || t.active || t.pinned);
-                slot.accent.setFrame(rect(0.0, y(0.0, 2.0), w, 2.0));
-                slot.accent.setBackgroundColor(Some(&color(c.accent)));
-                // The line of the tab in front goes while it is lifted (its corners are round).
-                slot.accent.setHidden(!t.active || dragged.is_some());
-                slot.separator.setFrame(rect(w - hair, 0.0, hair, BAR));
-                slot.separator.setBackgroundColor(Some(&color(c.separator)));
-                slot.separator.setHidden(dragged.is_some());
-                if let Some(s) = &slot.strip {
-                    s.track.setHidden(dragged.is_some());
-                }
-                // Lifted while dragged: above the others, a shadow, round corners; carried out of
-                // the window: pale, its copy goes with the pointer.
-                slot.ground.setZPosition(if dragged.is_some() { 5.0 } else { 0.0 });
-                slot.ground.setCornerRadius(if dragged.is_some() { 7.0 } else { 0.0 });
-                // A quiet outline in the theme's colour of progress: the lifted tab reads in any
-                // theme, its round corners too.
-                slot.ground.setBorderWidth(if dragged.is_some() { 1.0 } else { 0.0 });
-                slot.ground.setBorderColor(Some(&color(c.lift)));
-                slot.ground.setShadowOpacity(if dragged.is_some_and(|d| !d.2) { 0.35 } else { 0.0 });
-                slot.ground.setShadowRadius(8.0);
-                slot.ground.setShadowOffset(CGSize::new(0.0, if flipped { 3.0 } else { -3.0 }));
-                slot.ground.setOpacity(if dragged.is_some_and(|d| d.2) { 0.35 } else { 1.0 });
-            });
-            soft(|| {
-                slot.ground.setBackgroundColor(Some(&color(if dragged.is_some() { c.active } else { ground })));
-                slot.close.setBackgroundColor(close_ground.map(color).as_deref());
-                slot.cover.setBackgroundColor(Some(&color(ground)));
-            });
             if other {
                 // Nor its strip: from another tab's width it would glide to this one's.
                 if let Some(s) = slot.strip.as_mut() {
@@ -653,6 +716,7 @@ impl Bar {
                 if !p.ground.isHidden() {
                     still(|| p.ground.setHidden(true));
                 }
+                p.applied = 0;
                 continue;
             };
             let (h, key, job) = match which {
@@ -680,12 +744,17 @@ impl Bar {
             let w = x1 - x0;
             p.laid = w;
             let hovered = s.hover == Some(part) && which != Which::Chip;
-            still(|| {
-                p.ground.setHidden(false);
-                p.ground.setFrame(rect(x0, y((BAR - h) / 2.0, h), w, h));
-                p.layer.setFrame(rect(0.0, 0.0, w, h));
-            });
-            soft(|| p.ground.setBackgroundColor(hovered.then(|| color(c.hover)).as_deref()));
+            let applied = digest(((x0.to_bits(), w.to_bits(), h.to_bits(), flipped), hovered, c.hover.0));
+            if p.applied != applied {
+                p.applied = applied;
+                self.layer_sets += 1;
+                still(|| {
+                    p.ground.setHidden(false);
+                    p.ground.setFrame(rect(x0, y((BAR - h) / 2.0, h), w, h));
+                    p.layer.setFrame(rect(0.0, 0.0, w, h));
+                });
+                soft(|| p.ground.setBackgroundColor(hovered.then(|| color(c.hover)).as_deref()));
+            }
             if p.key != key {
                 self.jobs += 1;
                 p.key = key;
@@ -697,9 +766,6 @@ impl Bar {
                     j => j,
                 });
             }
-        }
-        if !jobs.is_empty() {
-            spawn(jobs);
         }
     }
 
@@ -876,6 +942,11 @@ impl Bar {
     /// For the tests: how many pictures the bar has asked for so far.
     pub fn jobs(&self) -> u64 {
         self.jobs
+    }
+
+    /// For the tests: how many times layers of a tab, a button or the bar itself were set.
+    pub fn layer_sets(&self) -> u64 {
+        self.layer_sets
     }
 
     /// For the tests: the bar's frame, and how many tabs have their picture in place.

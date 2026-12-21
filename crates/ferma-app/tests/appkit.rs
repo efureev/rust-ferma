@@ -375,6 +375,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_tab_with_an_agent_has_its_sign", config: "", steps: a_tab_with_an_agent_has_its_sign },
     Scenario { name: "a_tab_shows_what_its_agent_does", config: "", steps: a_tab_shows_what_its_agent_does },
     Scenario {
+        name: "a_new_line_under_a_title_sets_no_layer",
+        config: "",
+        steps: a_new_line_under_a_title_sets_no_layer,
+    },
+    Scenario {
         name: "an_older_agent_gets_the_statuses_and_a_word_to_update",
         config: "",
         steps: an_older_agent_gets_the_statuses_and_a_word_to_update,
@@ -5757,6 +5762,65 @@ fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
         act("a third time", palette),
         until("they are there already", || banner().is_some_and(|b| b.contains("already"))),
         check("no sheet for that", move || !sheet()),
+    ]
+}
+
+fn a_new_line_under_a_title_sets_no_layer() -> Vec<Step> {
+    // FR-AG-12, roadmap (cheaper hooks): a working agent changes the line under its title a few
+    // times a second, in every tab of the bar. The bar set the layers of every tab and of itself
+    // for each, a transaction each, about 1 ms of the window: now the tab's picture alone changes.
+    thread_local! {
+        static TAB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static MARK: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+    }
+    fn hook(input: String) {
+        use std::io::Write as _;
+        let mut c = Command::new(std::env::var_os("FERMA_FERMACTL").unwrap())
+            .args(["doing", "--hook"])
+            .env("FERMA_SESSION", TAB.get().to_string())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        assert!(c.wait().unwrap().success());
+    }
+    fn start(id: &'static str, command: &'static str) -> impl Fn() {
+        move || {
+            hook(format!(
+                r#"{{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"{id}","tool_input":{{"command":"{command}"}}}}"#
+            ))
+        }
+    }
+    fn line(want: &str) -> bool {
+        front().bar_doing.first().is_some_and(|l| l == want)
+    }
+    let mark = || MARK.set((front().bar_layer_sets, front().bar_jobs, front().frames));
+    vec![
+        until("the prompt", prompt),
+        act("the first tab", || TAB.set(active())),
+        act("two more tabs", || press("cmd+t")),
+        until("the second", || tabs().len() == 2),
+        act("the third", || press("cmd+t")),
+        until("three tabs, the agent's in the back", || tabs().len() == 3 && active() == tabs()[2]),
+        pause(1500),
+        act("what the bar has done so far", mark),
+        act("a command starts", start("c1", "cargo build")),
+        until("its line", || line("cargo build")),
+        pause(300),
+        check("no layer set, one picture, no frame", || {
+            let (sets, jobs, frames) = MARK.get();
+            let f = front();
+            f.bar_layer_sets == sets && f.bar_jobs - jobs <= 2 && f.frames == frames
+        }),
+        act("and again", mark),
+        act("another starts", start("c2", "cargo test")),
+        until("its line", || line("cargo test")),
+        pause(300),
+        check("no layer set again", || front().bar_layer_sets == MARK.get().0),
+        // The count is alive: a tab brought to the front sets the layers of two tabs.
+        act("the agent's tab in front", || press("cmd+1")),
+        until("in front", || active() == tabs()[0]),
+        check("its layers set", || front().bar_layer_sets > MARK.get().0),
     ]
 }
 

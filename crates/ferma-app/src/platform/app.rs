@@ -122,6 +122,9 @@ pub struct Seen {
     pub lights: Option<(f32, f32, f32, f32)>,
     /// How many pictures the bar has asked for so far.
     pub bar_jobs: u64,
+    /// How many times the bar set layers of a tab, a button or its own (FR-AG-12: a new line
+    /// under a title sets none).
+    pub bar_layer_sets: u64,
     /// A drag on the view may move the window (AppKit asks the view).
     pub view_moves_window: bool,
     /// The tab being dragged: its frame (pixels) and whether it is lifted; the copy that
@@ -271,6 +274,7 @@ pub fn seen() -> Vec<Seen> {
                     bar_doing: a.bar_doing.clone(),
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
+                    bar_layer_sets: a.bar.as_ref().map_or(0, |b| b.layer_sets()),
                     view_moves_window: a.view.as_ref().is_some_and(|v| v.mouseDownCanMoveWindow()),
                     dragged: a.drag_tab.and_then(|id| a.bar.as_ref()?.tab_frame(id, f64::from(a.scale()))),
                     ghost: a.ghost.as_ref().filter(|g| g.0.isVisible()).map(|g| {
