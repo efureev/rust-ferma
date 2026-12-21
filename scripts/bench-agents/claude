@@ -17,7 +17,9 @@ import time
 
 # A tab gets the environment of fermad, not of the window: the run is told by a file.
 run = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.json")))
-ASYNC = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "PostToolBatch"}
+# The hooks Claude Code does not wait for; nor for its status line (FR-AG-13), whose output it
+# shows when it comes.
+ASYNC = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "PostToolBatch", "StatusLine"}
 GAP = 2.0  # between turns, as a person reads and types the next prompt
 
 plan = open(run["plan"]).read().split()
@@ -41,8 +43,9 @@ t_up = next(e["t"] for e in events if e["tag"] == "UserPromptSubmit")
 t_stop = next(e["t"] for e in events if e["tag"] == "Stop")
 # The start of Claude Code once, then the turn from the prompt to its Stop again and again.
 start = [(t - chunks[0][0], "out", b) for t, b in chunks if t < t_up]
+# By time alone, steady: two hooks of one moment (a status line beside a hook) keep their order.
 turn = sorted([(t - t_up, "out", b) for t, b in chunks if t_up <= t <= t_stop + 0.5]
-              + [(e["t"] - t_up, "hook", e) for e in events if t_up <= e["t"] <= t_stop])
+              + [(e["t"] - t_up, "hook", e) for e in events if t_up <= e["t"] <= t_stop], key=lambda x: x[0])
 running = []
 # The fermactl of the Ferma measured first: a tab has Ferma's folder at the end of its PATH, after
 # any other fermactl installed.

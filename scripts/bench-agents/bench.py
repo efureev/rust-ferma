@@ -9,8 +9,8 @@ of the window, of fermad and of the hooks' processes is counted for a minute.
 
 Cases (the last tab to start is the one in front): one-front — one agent in front; one-back — one
 agent behind a shell; ten-front — ten agents, one of them in front; ten-back — ten agents behind a
-shell; idle — eleven shells. Hooks: status — those of the statuses only (as before FR-AG-12), all —
-every hook `fermactl hooks print` gives, none. The cases and hooks run in turns, round after round.
+shell; idle — eleven shells. Hooks: status — those of the statuses only (as before FR-AG-12), calls —
+every hook `fermactl hooks print` gives but the status line (FR-AG-13), all — all of them, none. The cases and hooks run in turns, round after round.
 Results: a table, and target/bench/agents/results.jsonl.
 
 CPU and wakeups are proc_pid_rusage of the processes; the hooks' CPU is the children's CPU of the
@@ -75,8 +75,12 @@ def pgrep(pattern):
 
 
 def hook_commands(ctl, env):
-    out = subprocess.run([ctl, "hooks", "print"], env=env, capture_output=True, text=True, check=True).stdout
-    return {e: g[0]["hooks"][0]["command"] for e, g in json.loads(out)["hooks"].items()}
+    out = json.loads(subprocess.run([ctl, "hooks", "print"], env=env, capture_output=True, text=True, check=True).stdout)
+    commands = {e: g[0]["hooks"][0]["command"] for e, g in out["hooks"].items()}
+    # FR-AG-13: the status line, run as a hook of its own name.
+    if "statusLine" in out:
+        commands["StatusLine"] = out["statusLine"]["command"]
+    return commands
 
 
 def one(app, case, hooks, seconds):
@@ -91,7 +95,12 @@ def one(app, case, hooks, seconds):
     env = dict(os.environ, FERMA_SOCKET=str(sock), FERMA_CONFIG=str(config))
     env.pop("FERMA_RUN", None)
     commands = hook_commands(ctl, env)
-    events = {"none": [], "status": STATUS, "all": list(commands)}[hooks]
+    events = {
+        "none": [],
+        "status": STATUS,
+        "calls": [e for e in commands if e != "StatusLine"],
+        "all": list(commands),
+    }[hooks]
     (run / "run.json").write_text(json.dumps({"turn": str(HERE / "turn"), "commands": commands, "events": events,
                                               "plan": str(plan), "bin": str(app / "Contents/MacOS")}))
     actions = "\n".join(["new_tab"] * (len(CASES[case]) - 1))

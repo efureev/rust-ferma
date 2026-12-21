@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Records one working turn of a real Claude Code for bench.py: its output with the time of each
-read (turn/out.bin: a double time, a u32 length, the bytes) and the JSON of each hook with its time
-(turn/hooks.jsonl). Prints the CPU Claude Code itself takes during the turn.
+read (turn/out.bin: a double time, a u32 length, the bytes) and the JSON of each hook and of each
+run of its status line with its time (turn/hooks.jsonl). Prints the CPU Claude Code itself takes
+during the turn.
 
     scripts/bench-agents/record.py <empty folder> [--model haiku]
 
@@ -74,7 +75,9 @@ def main():
     (root / "log.py").write_text(LOG)
     hooks = {e: [{"hooks": [dict({"type": "command", "command": f"python3 {root / 'log.py'} {e}"},
                                  **({"async": True} if asy else {}))]}] for e, asy in EVENTS.items()}
-    (root / "settings.json").write_text(json.dumps({"hooks": hooks}, indent=1))
+    # The status line too (FR-AG-13): its runs are logged as the hooks are.
+    status_line = {"type": "command", "command": f"python3 {root / 'log.py'} StatusLine"}
+    (root / "settings.json").write_text(json.dumps({"hooks": hooks, "statusLine": status_line}, indent=1))
     log = root / "hooks.jsonl"
     out = open(root / "out.bin", "wb")
     env = {k: v for k, v in os.environ.items() if not k.startswith("FERMA_")}
