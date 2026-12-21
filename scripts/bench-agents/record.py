@@ -7,8 +7,10 @@ read (turn/out.bin: a double time, a u32 length, the bytes) and the JSON of each
 
 Claude Code runs in a pseudo-terminal of 199x56 (a full-size Ferma window) in a copy of a small
 Python project, with tools allowed only for that folder. It spends a turn of the model, on your
-account. Before the recording goes into the repository, take out of it the paths of your home folder:
-the hooks carry them (transcript_path, cwd).
+account. Before the recording goes into the repository, take out of it what tells about you: the paths
+of your home folder (the hooks carry them: transcript_path, cwd) and the line of the account under
+Claude Code's banner ("Haiku 5.5 · <your plan>") — the same length, so that its boxes stay. Then
+look at the screen of the recording, not only grep it.
 """
 import argparse
 import fcntl
