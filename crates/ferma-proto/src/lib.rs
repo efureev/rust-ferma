@@ -217,10 +217,14 @@ mod tests {
             l.push_session(&s);
             assert_eq!(l.as_list().sessions().next().unwrap().unwrap(), s);
         }
-        // One this version does not know.
+        // One this version does not know: its byte comes before what the agent is doing.
         let mut bytes = Vec::new();
         SessionInfo::default().encode(&mut bytes);
-        *bytes.last_mut().unwrap() = 200;
+        let mut doing = Vec::new();
+        crate::wire::put_str(&mut doing, "");
+        crate::wire::put_u32(&mut doing, u32::MAX);
+        let at = bytes.len() - doing.len() - 1;
+        bytes[at] = 200;
         assert!(List { count: 1, data: &bytes }.sessions().next().unwrap().is_err());
     }
 

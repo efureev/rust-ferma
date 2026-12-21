@@ -6086,6 +6086,10 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
         .env("FERMA_TEXT_REAL", daemon.with_file_name("ferma-text"))
         .env("FERMA_APPKIT_SCENARIO", s.name)
         .env("FERMA_SOCKET", &socket)
+        // Run from a tab of Ferma (an agent runs these tests), the scenario would be that tab:
+        // fermactl speaks for no tab of another run.
+        .env_remove("FERMA_RUN")
+        .env_remove("FERMA_SESSION")
         .env("FERMA_CONFIG", &config)
         .env("FERMA_DAEMON", daemon)
         .env("FERMA_FERMACTL", daemon.with_file_name("fermactl"))

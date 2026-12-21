@@ -356,10 +356,12 @@ fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
     let text = std::fs::read_to_string(&file).unwrap();
     let commands: Vec<String> = text
         .lines()
-        .filter_map(|l| l.trim().strip_prefix("\"command\": \"")?.strip_suffix('"'))
+        // A hook of the background has "async" after its command.
+        .filter_map(|l| l.trim().strip_prefix("\"command\": \"")?.trim_end_matches(',').strip_suffix('"'))
         .map(|c| c.replace("\\\"", "\""))
         .collect();
-    assert_eq!(commands.len(), 5, "{text}");
+    // Five of the statuses, four of what the agent is doing (FR-AG-12).
+    assert_eq!(commands.len(), 9, "{text}");
     for c in &commands {
         let out = run_hook(c, &[]);
         assert!(out.status.success(), "{c}: {:?}", out.status);
