@@ -190,8 +190,9 @@ ferma ──► Центр уведомлений macOS, значок в Dock
 если `FERMA_RUN` в окружении не того запуска `fermad`, что отвечает (`Welcome`): агент в tmux пережил Ferma, и под его номером
 теперь чужая вкладка.
 
-`fermactl hooks install` ставит эти хуки, только если Claude Code не старше 2.1.335 (`claude --version`: `FERMA_CLAUDE`,
-`PATH`, места его установщиков); старее показал бы на каждом запуске окно о незнакомом событии.
+`fermactl hooks install` ставит эти хуки, только если Claude Code не старше 2.1.335 (первая строка `claude --version` за
+5 с: `FERMA_CLAUDE`, `PATH`, места его установщиков), и снимает их у Claude Code, который точно старше: тот показал бы на
+каждом запуске окно о незнакомом событии.
 `fermactl doing --hook` (FR-AG-12) запускают хуки вызовов агента: PreToolUse, PostToolUse, PostToolUseFailure,
 PermissionDenied и PostToolBatch (конец каждого вызова пачки) в фоне (`async`), Interrupt — обычно. Строку вызова он делает сам (команда Bash, «Editing term.rs», тип субагента впереди), шлёт `Doing`
 (на пачку — по одному на вызов) и молчит, что бы ни случилось. `fermad` держит её отдельно от статуса: строка, `tool_use_id` вызова,

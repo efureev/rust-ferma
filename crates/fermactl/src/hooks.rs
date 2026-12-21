@@ -513,12 +513,21 @@ pub fn install(root: &mut Value, with_doing: bool) -> Result<Vec<String>, String
 
 /// Ferma's hooks taken out of `root`; what emptied because of it goes too. The ones taken.
 pub fn uninstall(root: &mut Value) -> Result<Vec<String>, String> {
+    take_out(root, |_| true)
+}
+
+/// FR-AG-12: only the hooks of what the agent is doing, for an agent too old for their events.
+pub fn uninstall_doing(root: &mut Value) -> Result<Vec<String>, String> {
+    take_out(root, doing)
+}
+
+fn take_out(root: &mut Value, which: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
     let Value::Object(top) = root else { return Err("the file is not a JSON object".into()) };
     let Some(hooks_v) = get(top, "hooks") else { return Ok(Vec::new()) };
     let Value::Object(hooks) = hooks_v else { return Err("\"hooks\" in the file is not an object".into()) };
     let mut removed = Vec::new();
     // Ours as they are and as earlier versions installed them.
-    for &(event, command) in OURS.iter().chain(LEGACY.iter()) {
+    for &(event, command) in OURS.iter().chain(LEGACY.iter()).filter(|(e, c)| which(e) && !c.is_empty()) {
         let Some(Value::Array(groups)) = get(hooks, event) else { continue };
         // The groups this emptied go; an empty one the user made stays.
         let mut emptied = vec![false; groups.len()];

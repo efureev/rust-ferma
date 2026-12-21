@@ -375,6 +375,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_tab_with_an_agent_has_its_sign", config: "", steps: a_tab_with_an_agent_has_its_sign },
     Scenario { name: "a_tab_shows_what_its_agent_does", config: "", steps: a_tab_shows_what_its_agent_does },
     Scenario {
+        name: "an_older_agent_gets_the_statuses_and_a_word_to_update",
+        config: "",
+        steps: an_older_agent_gets_the_statuses_and_a_word_to_update,
+    },
+    Scenario {
         name: "a_right_click_on_the_text_opens_its_menu",
         config: "",
         steps: a_right_click_on_the_text_opens_its_menu,
@@ -5755,6 +5760,54 @@ fn agent_hooks_go_in_after_a_yes() -> Vec<Step> {
     ]
 }
 
+fn an_older_agent_gets_the_statuses_and_a_word_to_update() -> Vec<Step> {
+    // FR-AG-12, review: a Claude Code older than 2.1.335 shows a dialog at each start for an event it
+    // does not know: Install Agent Hooks… gives it the statuses only, says why, and takes out those
+    // of what the agent is doing that it has; updated, it gets them.
+    fn home(name: &str) -> PathBuf {
+        PathBuf::from(std::env::var_os("HOME").unwrap()).join(name)
+    }
+    fn text() -> String {
+        std::fs::read_to_string(home(".claude/settings.json")).unwrap_or_default()
+    }
+    fn version(v: &'static str) -> impl Fn() {
+        move || std::fs::write(home("claude-version"), format!("{v} (Claude Code)\n")).unwrap()
+    }
+    let palette = || {
+        app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        app::later(|a| a.insert_text("install agent hooks"));
+        app::later(|a| a.command("insertNewline:"));
+    };
+    let sheet = || app::seen().first().is_some_and(|w| w.sheet);
+    let install = || {
+        ferma_app::platform::testing::answer_sheet(wid(), true);
+    };
+    vec![
+        until("the prompt", prompt),
+        act("Claude Code 2.1.334", version("2.1.334")),
+        act("Install Agent Hooks…", palette),
+        until("the sheet", sheet),
+        act("Install", install),
+        until("the statuses in the file", || text().contains("fermactl status waiting --hook")),
+        check("none of what it is doing", || !text().contains("fermactl doing")),
+        until("it says why", || {
+            banner().is_some_and(|b| b.contains("needs Claude Code 2.1.335") && b.contains("2.1.334"))
+        }),
+        act("updated", version("2.1.353")),
+        act("Install again", palette),
+        until("the sheet again", sheet),
+        act("Install", install),
+        until("what it is doing in the file", || text().contains("fermactl doing --hook")),
+        until("it says so", || banner().is_some_and(|b| b.contains("and what it is doing"))),
+        act("an older one again", version("2.1.330")),
+        act("Install once more", palette),
+        until("the sheet of what goes out", sheet),
+        act("Install", install),
+        until("what it is doing taken out", || !text().contains("fermactl doing")),
+        check("the statuses stay", || text().contains("fermactl status waiting --hook")),
+    ]
+}
+
 fn a_muted_tab_flashes_without_a_sound() -> Vec<Step> {
     // FR-AG-10: Mute Tab from the palette; a BEL then lights the tab but plays no sound;
     // Unmute Tab brings the sound back. fermad keeps the flag.
@@ -6080,6 +6133,12 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
     let text = dir.join("text-window");
     std::fs::write(&text, TEXT_WINDOW).unwrap();
     std::fs::set_permissions(&text, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    // FR-AG-12: the Claude Code Install asks: its version as $HOME/claude-version says (new by
+    // default), not the one of the machine.
+    let claude = dir.join("claude-agent");
+    std::fs::write(&claude, "#!/bin/sh\ncat \"$HOME/claude-version\" 2>/dev/null || echo '2.1.353 (Claude Code)'\n")
+        .unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap())
         .env("FERMA_UPDATER", &updater)
         .env("FERMA_TEXT", &text)
@@ -6093,6 +6152,7 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
         .env("FERMA_CONFIG", &config)
         .env("FERMA_DAEMON", daemon)
         .env("FERMA_FERMACTL", daemon.with_file_name("fermactl"))
+        .env("FERMA_CLAUDE", &claude)
         // fermad, its log, its history and the shells live in the scenario folder, not in
         // the user's home (~/.sh_history, ~/Library/Logs/Ferma).
         .env("HOME", &dir)
@@ -6133,12 +6193,6 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
 }
 
 /// fermad of the scenario ends with it.
-    // FR-AG-12: the Claude Code Install asks: its version as $HOME/claude-version says (new by
-    // default), not the one of the machine.
-    let claude = dir.join("claude-agent");
-    std::fs::write(&claude, "#!/bin/sh\ncat \"$HOME/claude-version\" 2>/dev/null || echo '2.1.353 (Claude Code)'\n")
-        .unwrap();
-    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 fn shutdown(socket: &Path) {
     if let Ok(mut c) = ferma_client::Conn::connect(socket)
         && c.hello(ferma_proto::ClientKind::Ctl).is_ok()
@@ -6152,7 +6206,6 @@ fn shutdown(socket: &Path) {
 fn fermad() -> PathBuf {
     let profile = Path::new(env!("CARGO_BIN_EXE_ferma")).parent().expect("target/<profile>");
     let target = profile.parent().expect("target folder");
-        .env("FERMA_CLAUDE", &claude)
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let ok = Command::new(&cargo)
         .args(["build", "-q", "-p", "ferma-daemon", "--bin", "fermad", "--target-dir"])

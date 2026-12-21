@@ -686,6 +686,11 @@ fn run(args: &[String]) -> io::Result<()> {
         "stats" => stats(json),
         "hooks" if rest.first().map(String::as_str) == Some("print") => {
             println!("{HOOKS}");
+            // FR-AG-12: on stderr, so that the fragment stays JSON.
+            let (a, b, c) = hooks::DOING_SINCE;
+            eprintln!(
+                "the hooks of `fermactl doing` need Claude Code {a}.{b}.{c} or later: leave them out for an older one"
+            );
             Ok(())
         }
         "hooks" if matches!(rest.first().map(String::as_str), Some("install" | "uninstall")) => {
@@ -737,25 +742,72 @@ fn run(args: &[String]) -> io::Result<()> {
     }
 }
 
-/// FR-AG-12: the version of the Claude Code the user runs: `FERMA_CLAUDE`, else `claude` in PATH or
-/// where its installers put it (the window of Ferma has a short PATH).
-fn claude_version() -> Option<(u32, u32, u32)> {
+/// FR-AG-12: the Claude Code the user runs, by what `--version` says.
+enum Claude {
+    Of((u32, u32, u32)),
+    /// Found, and what it said has no version (or it said nothing in time).
+    Unknown(PathBuf),
+    Missing,
+}
+
+/// `FERMA_CLAUDE`, else `claude` in PATH or where its installers put it: the window of Ferma has a
+/// short PATH, and npm under nvm, volta or bun puts it in folders of their own.
+fn claude() -> Claude {
+    use std::io::BufRead as _;
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    let named = std::env::var_os("FERMA_CLAUDE").map(PathBuf::from);
-    let in_path =
-        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join("claude")).collect::<Vec<_>>());
-    let usual = [
-        home.join(".local/bin/claude"),
-        home.join(".claude/local/claude"),
-        PathBuf::from("/opt/homebrew/bin/claude"),
-        PathBuf::from("/usr/local/bin/claude"),
-    ];
-    let program = match named {
-        Some(p) => p,
-        None => in_path.into_iter().flatten().chain(usual).find(|p| p.is_file())?,
+    let found = match std::env::var_os("FERMA_CLAUDE").map(PathBuf::from) {
+        Some(p) => Some(p),
+        None => {
+            let in_path = std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).map(|d| d.join("claude")).collect::<Vec<_>>())
+                .unwrap_or_default();
+            // nvm keeps a folder a Node version; the newest name last.
+            let mut nvm: Vec<PathBuf> = std::fs::read_dir(home.join(".nvm/versions/node"))
+                .map(|d| d.flatten().map(|e| e.path().join("bin/claude")).collect())
+                .unwrap_or_default();
+            nvm.sort();
+            let usual = [
+                ".local/bin/claude",
+                ".claude/local/claude",
+                ".npm-global/bin/claude",
+                ".bun/bin/claude",
+                ".volta/bin/claude",
+                ".local/share/mise/shims/claude",
+                ".asdf/shims/claude",
+            ]
+            .map(|p| home.join(p));
+            let system = ["/opt/homebrew/bin/claude", "/usr/local/bin/claude"].map(PathBuf::from);
+            in_path.into_iter().chain(usual).chain(nvm.into_iter().rev()).chain(system).find(|p| p.is_file())
+        }
     };
-    let out = std::process::Command::new(program).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
-    hooks::claude_version(&String::from_utf8_lossy(&out.stdout))
+    let Some(program) = found else { return Claude::Missing };
+    let Ok(mut child) = std::process::Command::new(&program)
+        .arg("--version")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return Claude::Unknown(program);
+    };
+    // Its first line, at most 5 s: a program that hangs, or leaves a child with the pipe open,
+    // holds no Install.
+    let out = child.stdout.take();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        if let Some(o) = out {
+            let _ = std::io::BufReader::new(o.take(4096)).read_line(&mut line);
+        }
+        let _ = tx.send(line);
+    });
+    let line = rx.recv_timeout(Duration::from_secs(5)).ok();
+    let _ = child.kill();
+    let _ = child.wait();
+    match line.as_deref().and_then(hooks::claude_version) {
+        Some(v) => Claude::Of(v),
+        None => Claude::Unknown(program),
+    }
 }
 
 /// FR-AG-3: Ferma's hooks into an agent's settings file, or out of it, after showing what
@@ -778,18 +830,32 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         i += 1;
     }
     let mut tree = hooks::read(&file).map_err(io::Error::other)?;
-    // FR-AG-12: the hooks of what the agent is doing only for an agent that knows their events.
-    let claude = install.then(claude_version).flatten();
-    let with_doing = claude.is_some_and(|v| v >= hooks::DOING_SINCE);
-    let changes = if install { hooks::install(&mut tree, with_doing) } else { hooks::uninstall(&mut tree) }
-        .map_err(io::Error::other)?;
+    // FR-AG-12: the hooks of what the agent is doing only for an agent that knows their events;
+    // one known to be older does not keep them (it shows a dialog at each start for them).
+    let claude = if install { claude() } else { Claude::Missing };
+    let with_doing = matches!(claude, Claude::Of(v) if v >= hooks::DOING_SINCE);
+    let too_old = matches!(claude, Claude::Of(v) if v < hooks::DOING_SINCE);
+    let change = |tree: &mut hooks::Value| -> Result<Vec<String>, String> {
+        if !install {
+            return Ok(hooks::uninstall(tree)?.into_iter().map(|c| format!("- {c}")).collect());
+        }
+        let mut all: Vec<String> = hooks::install(tree, with_doing)?.into_iter().map(|c| format!("+ {c}")).collect();
+        if too_old {
+            all.extend(hooks::uninstall_doing(tree)?.into_iter().map(|c| format!("- {c}")));
+        }
+        Ok(all)
+    };
+    let changes = change(&mut tree).map_err(io::Error::other)?;
     if install && !with_doing {
         let (a, b, c) = hooks::DOING_SINCE;
-        let found =
-            claude.map_or("no Claude Code found".to_string(), |(x, y, z)| format!("Claude Code is {x}.{y}.{z}"));
-        println!(
-            "what the agent is doing needs Claude Code {a}.{b}.{c} or later ({found}): update it and install again"
-        );
+        let why = match &claude {
+            Claude::Of((x, y, z)) => format!("(Claude Code is {x}.{y}.{z}): update it and install again"),
+            Claude::Unknown(p) => {
+                format!("(no version in what {} --version says): check it and install again", p.display())
+            }
+            Claude::Missing => "and none was found here: run `fermactl hooks install` in a tab of Ferma".to_string(),
+        };
+        println!("what the agent is doing needs Claude Code {a}.{b}.{c} or later {why}");
     }
     let shown = file.display();
     if changes.is_empty() {
@@ -803,9 +869,10 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         );
         return Ok(());
     }
-    println!("{} {shown}:", if install { "to add to" } else { "to take out of" });
+    let adds = changes.iter().any(|c| c.starts_with('+'));
+    println!("{} {shown}:", if adds { "to add to" } else { "to take out of" });
     for c in &changes {
-        println!("  {} {c}", if install { "+" } else { "-" });
+        println!("  {c}");
     }
     if dry {
         return Ok(());
@@ -818,7 +885,7 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         // and so does the list it is about.
         if !io::stdout().is_terminal() {
             for c in &changes {
-                eprintln!("  {} {c}", if install { "+" } else { "-" });
+                eprintln!("  {c}");
             }
         }
         eprint!("write it? [y/N] ");
@@ -832,8 +899,7 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         // The file as it is now: what the agent saved while the question was open stays
         // (the change shown is made again on it).
         tree = hooks::read(&file).map_err(io::Error::other)?;
-        let again = if install { hooks::install(&mut tree, with_doing) } else { hooks::uninstall(&mut tree) }
-            .map_err(io::Error::other)?;
+        let again = change(&mut tree).map_err(io::Error::other)?;
         if again.is_empty() {
             println!("nothing to write: the file has it already");
             return Ok(());
@@ -842,7 +908,7 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         if again != changes {
             println!("the file changed meanwhile; written now:");
             for c in &again {
-                println!("  {} {c}", if install { "+" } else { "-" });
+                println!("  {c}");
             }
         }
     }

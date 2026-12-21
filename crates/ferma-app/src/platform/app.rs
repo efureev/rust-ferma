@@ -5442,19 +5442,28 @@ impl App {
             self.notices_sync();
             return;
         }
-        let adds: Vec<&str> = out.lines().filter_map(|l| l.trim().strip_prefix("+ ")).collect();
+        // What goes in, and (FR-AG-12: for a Claude Code found to be older) what goes out, with its "-".
+        let adds: Vec<&str> = out
+            .lines()
+            .map(str::trim)
+            .filter_map(|l| l.strip_prefix("+ ").or_else(|| l.starts_with("- ").then_some(l)))
+            .collect();
         if adds.is_empty() {
             self.banners.say(Banner::text(out.trim().replace("Ferma's hooks", "Agent hooks")).kind(Kind::Done));
             self.notices_sync();
             return;
         }
         let Some(window) = self.window.clone() else { return };
-        let file = out
+        let (verb, file) = out
             .lines()
-            .find_map(|l| l.strip_prefix("to add to "))
-            .map_or("~/.claude/settings.json", |f| f.trim_end_matches(':'));
+            .find_map(|l| {
+                l.strip_prefix("to add to ")
+                    .map(|f| ("Add Ferma's hooks to", f))
+                    .or_else(|| l.strip_prefix("to take out of ").map(|f| ("Take Ferma's hooks out of", f)))
+            })
+            .map_or(("Add Ferma's hooks to", "~/.claude/settings.json"), |(v, f)| (v, f.trim_end_matches(':')));
         let alert = NSAlert::new(self.mtm);
-        alert.setMessageText(&NSString::from_str(&format!("Add Ferma's hooks to {file}?")));
+        alert.setMessageText(&NSString::from_str(&format!("{verb} {file}?")));
         let (doing, why) = match older {
             // "what the agent is doing needs Claude Code …": a sentence of its own.
             Some(w) => (String::new(), format!("\n\nW{}.", w.strip_prefix('w').unwrap_or(w))),

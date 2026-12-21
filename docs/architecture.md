@@ -191,8 +191,9 @@ Called by an agent with another agent above it in the chain of processes up to `
 agent), it exits without a word: the tab is not its own. So it does when `FERMA_RUN` in its environment is not of the run of
 `fermad` that answers (`Welcome`): an agent in tmux has outlived Ferma, and its number is another tab's now.
 
-`fermactl hooks install` adds these hooks only for a Claude Code of 2.1.335 or later (`claude --version`: `FERMA_CLAUDE`,
-`PATH`, the places its installers use); an older one would show a dialog about an unknown event at each start.
+`fermactl hooks install` adds these hooks only for a Claude Code of 2.1.335 or later (the first line of `claude --version`
+within 5 s: `FERMA_CLAUDE`, `PATH`, the places its installers use) and takes them out for one known to be older: it would
+show a dialog about an unknown event at each start.
 `fermactl doing --hook` (FR-AG-12) runs from the hooks of the agent's calls: PreToolUse, PostToolUse, PostToolUseFailure,
 PermissionDenied and PostToolBatch (an end for each call of the batch) in the background (`async`), Interrupt as usual. It makes the line of a call itself (the command of Bash, "Editing term.rs", a
 subagent's type in front), sends a `Doing` (for a batch, one a call) and says nothing whatever happens. `fermad` keeps it apart from the status:

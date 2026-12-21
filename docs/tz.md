@@ -533,9 +533,12 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     that is shown, a window off the screen draws nothing. `fermactl doing --hook` stays within NFR-PERF-11.
   - Hooks installed before give no line until Install Agent Hooks… runs again: it adds the new ones. It adds them only when
     the user's Claude Code is 2.1.335 or later (the Interrupt event came with it): an older one shows a dialog about the
-    unknown event at each start, and one older than 2.1.101 ignores the whole settings file. The version is what
-    `claude --version` says, of the one found in `PATH` or where its installers put it (Ferma's window has a short `PATH`).
-    Without such a one only the hooks of the statuses go in, and Install says to update Claude Code and run it again.
+    unknown event at each start, and one older than 2.1.101 ignores the whole settings file. The version is the first
+    line of `claude --version` within 5 s, of the one found in `PATH` or where its installers put it, npm under nvm, volta
+    or bun too (Ferma's window has a short `PATH`). An older version gets only the hooks of the statuses, and those of the
+    line it has are taken out; Install says to update Claude Code and run it again. A version that cannot be read neither
+    adds nor takes them out; no Claude Code found — Install suggests `fermactl hooks install` in a tab of Ferma.
+    `fermactl hooks print` says the version on stderr: its fragment is pasted by hand.
 
 ### 5.7 fermactl command line
 

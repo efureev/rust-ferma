@@ -850,6 +850,54 @@ fn an_older_agent_gets_no_hooks_it_does_not_know() {
 }
 
 #[test]
+fn an_agent_older_again_loses_what_it_does_not_know_and_an_odd_one_keeps_it() {
+    // FR-AG-12, third review: Claude Code made older keeps no hooks it shows a dialog for; one whose
+    // version is not known (it says something else, or nothing in time) takes nothing away.
+    let ctl = Ctl::new();
+    let file = ctl.dir.join("s.json");
+    let path = file.to_string_lossy().into_owned();
+    let install = |claude: &Path| {
+        let out =
+            ctl.command(&["hooks", "install", "--yes", "--file", &path]).env("FERMA_CLAUDE", claude).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("fermactl doing"));
+    // Something else than a version, a program that hangs: the hooks stay, it says why.
+    let odd = ctl.dir.join("odd-claude");
+    std::fs::write(&odd, "#!/bin/sh\necho 'Claude Code'\n").unwrap();
+    let slow = ctl.dir.join("slow-claude");
+    std::fs::write(&slow, "#!/bin/sh\nsleep 30\n").unwrap();
+    for p in [&odd, &slow] {
+        std::fs::set_permissions(p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let said = install(&odd);
+    assert!(said.contains("no version in what") && said.contains("odd-claude"), "{said}");
+    let t0 = Instant::now();
+    let said = install(&slow);
+    assert!(t0.elapsed() < Duration::from_secs(10), "it waited {:?}", t0.elapsed());
+    assert!(said.contains("no version in what"), "{said}");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("fermactl doing"), "kept");
+    // Older again: they go, the statuses stay.
+    let said = install(&agent_of_version(&ctl.dir, "older-claude", "2.1.330"));
+    assert!(said.contains("- PreToolUse"), "{said}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("fermactl doing") && text.contains("fermactl status turn-done --hook"), "{text}");
+}
+
+#[test]
+fn the_printed_hooks_say_what_they_need() {
+    // FR-AG-12, third review: the fragment of `hooks print` is pasted by hand; the version is said
+    // beside it, on stderr, so that what it prints stays JSON.
+    let ctl = Ctl::new();
+    let out = ctl.run(&["hooks", "print"]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("2.1.335 or later"));
+    assert!(String::from_utf8_lossy(&out.stdout).trim_start().starts_with('{'));
+}
+
+#[test]
 fn an_address_with_a_password_shows_only_its_host() {
     // FR-AG-12, review: the line is in the bar and in `fermactl list`.
     let ctl = Ctl::new();
