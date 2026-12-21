@@ -360,8 +360,8 @@ fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
         .filter_map(|l| l.trim().strip_prefix("\"command\": \"")?.trim_end_matches(',').strip_suffix('"'))
         .map(|c| c.replace("\\\"", "\""))
         .collect();
-    // Five of the statuses, four of what the agent is doing (FR-AG-12).
-    assert_eq!(commands.len(), 9, "{text}");
+    // Five of the statuses, six of what the agent is doing (FR-AG-12).
+    assert_eq!(commands.len(), 11, "{text}");
     for c in &commands {
         let out = run_hook(c, &[]);
         assert!(out.status.success(), "{c}: {:?}", out.status);

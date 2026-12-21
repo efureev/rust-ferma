@@ -703,7 +703,8 @@ mod tests {
         assert!((64..70).contains(&ran), "{ran}");
         (s.tabs_changed, s.doing_changed) = (false, false);
         let event = |text, running_ms| Msg::SessionEvent { session: 3, event: Event::Doing { text, running_ms } };
-        apply(&mut s, event("cargo test", Some(70_000)));
+        // The same call told again a moment later: its start is the one known.
+        apply(&mut s, event("cargo test", Some(65_200)));
         assert!(!s.doing_changed, "it runs on");
         apply(&mut s, event("cargo test", None));
         assert!(s.doing_changed && !s.tabs_changed && s.notes.is_empty() && !s.screen_pending);

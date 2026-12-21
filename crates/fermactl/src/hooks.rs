@@ -660,8 +660,8 @@ mod tests {
     fn install_adds_what_is_missing_and_keeps_the_rest() {
         let mut v = parse(THEIRS).unwrap();
         let added = install(&mut v).unwrap();
-        // The five of the statuses and the four of what the agent is doing (FR-AG-12).
-        assert_eq!(added.len(), 9, "{added:?}");
+        // The five of the statuses and the six of what the agent is doing (FR-AG-12).
+        assert_eq!(added.len(), 11, "{added:?}");
         let text = to_text(&v);
         assert!(text.contains("say done") && text.contains("check.sh"), "their hooks stay");
         assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook""#));
@@ -679,7 +679,7 @@ mod tests {
         let mut v = parse(THEIRS).unwrap();
         install(&mut v).unwrap();
         let removed = uninstall(&mut v).unwrap();
-        assert_eq!(removed.len(), 9);
+        assert_eq!(removed.len(), 11);
         // The file is the user's again (as written anew), their Stop hook there.
         assert_eq!(to_text(&v), to_text(&parse(THEIRS).unwrap()));
         // A file with only ours: no hooks left at all.
@@ -777,6 +777,8 @@ mod tests {
                 r#"PreToolUse: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
                 r#"PostToolUse: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
                 r#"PostToolUseFailure: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
+                r#"PermissionDenied: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
+                r#"PostToolBatch: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
                 r#"Interrupt: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
             ],
             "a full path is found everywhere and stays"
@@ -828,11 +830,11 @@ mod tests {
         let mut v =
             parse(&format!(r#"{{"hooks": {{{}}}}}"#, four.iter().map(one).collect::<Vec<_>>().join(","))).unwrap();
         let added = install(&mut v).unwrap();
-        // And the one that tells what the agent asks is new (FR-AG-1), and the four of what it is
+        // And the one that tells what the agent asks is new (FR-AG-1), and the six of what it is
         // doing (FR-AG-12).
-        assert_eq!(added.len(), 7, "{added:?}");
+        assert_eq!(added.len(), 9, "{added:?}");
         let text = to_text(&v);
-        assert_eq!(text.matches("fermactl").count(), 9, "{text}");
+        assert_eq!(text.matches("fermactl").count(), 11, "{text}");
         for (event, command) in OURS {
             assert!(text.contains(&format!("{command}\"")), "{event}: {text}");
         }
