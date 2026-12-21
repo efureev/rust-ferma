@@ -728,8 +728,9 @@ mod tests {
     fn install_adds_what_is_missing_and_keeps_the_rest() {
         let mut v = parse(THEIRS).unwrap();
         let added = install(&mut v, true).unwrap();
-        // The five of the statuses and the four of what the agent is doing (FR-AG-12).
-        assert_eq!(added.len(), 9, "{added:?}");
+        // The five of the statuses, the four of what the agent is doing (FR-AG-12) and StopFailure
+        // (FR-AG-3).
+        assert_eq!(added.len(), 10, "{added:?}");
         let text = to_text(&v);
         assert!(text.contains("say done") && text.contains("check.sh"), "their hooks stay");
         assert!(text.contains(r#""[ -z \"$FERMA_SOCKET\" ] || exec fermactl status turn-done --hook""#));
@@ -747,7 +748,7 @@ mod tests {
         let mut v = parse(THEIRS).unwrap();
         install(&mut v, true).unwrap();
         let removed = uninstall(&mut v).unwrap();
-        assert_eq!(removed.len(), 9);
+        assert_eq!(removed.len(), 10);
         // The file is the user's again (as written anew), their Stop hook there.
         assert_eq!(to_text(&v), to_text(&parse(THEIRS).unwrap()));
         // A file with only ours: no hooks left at all.
@@ -846,6 +847,7 @@ mod tests {
                 r#"PermissionDenied: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#,
                 r#"PostToolBatch: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#,
                 r#"Interrupt: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#,
+                r#"StopFailure: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#,
             ],
             "a full path is found everywhere and stays"
         );
@@ -897,10 +899,10 @@ mod tests {
             parse(&format!(r#"{{"hooks": {{{}}}}}"#, four.iter().map(one).collect::<Vec<_>>().join(","))).unwrap();
         let added = install(&mut v, true).unwrap();
         // The four get `exec` where they are; the one that tells what the agent asks is new
-        // (FR-AG-1), and the four of what it is doing (FR-AG-12).
-        assert_eq!(added.len(), 9, "{added:?}");
+        // (FR-AG-1), the four of what it is doing (FR-AG-12) and StopFailure (FR-AG-3).
+        assert_eq!(added.len(), 10, "{added:?}");
         let text = to_text(&v);
-        assert_eq!(text.matches("fermactl").count(), 9, "{text}");
+        assert_eq!(text.matches("fermactl").count(), 10, "{text}");
         for (event, command) in OURS {
             assert!(text.contains(&format!("{command}\"")), "{event}: {text}");
         }
@@ -919,7 +921,8 @@ mod tests {
         )
         .unwrap();
         let added = install(&mut v, true).unwrap();
-        assert!(!added.iter().any(|a| a.starts_with("Stop")), "{added:?}");
+        // "Stop:", not "StopFailure:".
+        assert!(!added.iter().any(|a| a.starts_with("Stop:")), "{added:?}");
         let text = to_text(&v);
         assert_eq!(text.matches("turn-done").count(), 1, "not added twice: {text}");
         assert!(!text.contains("\"hooks\": {"), "no second hooks object beside the escaped key: {text}");
@@ -944,7 +947,7 @@ mod tests {
         assert_eq!(added.len(), 5, "the statuses only: {added:?}");
         assert!(!to_text(&v).contains("doing"), "{}", to_text(&v));
         // Updated, it gets them by a second run.
-        assert_eq!(install(&mut v, true).unwrap().len(), 4);
+        assert_eq!(install(&mut v, true).unwrap().len(), 5);
     }
 
     /// The hooks as 0.1.31 installed them: eleven, the guard without `exec`, beside the user's own.
@@ -986,8 +989,9 @@ mod tests {
         // `fermactl`; `exec` saves one, and PostToolUse and PostToolUseFailure told what
         // PostToolBatch tells anyway.
         let mut v = parse(&of_0_1_31()).unwrap();
+        // Nine updated in place, StopFailure new (FR-AG-3).
         let updated = install(&mut v, true).unwrap();
-        assert_eq!(updated.len(), 9, "{updated:?}");
+        assert_eq!(updated.len(), 10, "{updated:?}");
         assert!(updated.iter().all(|u| u.contains(r#"[ -z "$FERMA_SOCKET" ] || exec fermactl "#)), "{updated:?}");
         let gone = retire(&mut v).unwrap();
         assert_eq!(
@@ -998,8 +1002,8 @@ mod tests {
             ]
         );
         let text = to_text(&v);
-        assert_eq!(text.matches("fermactl").count(), 9, "{text}");
-        assert_eq!(text.matches("|| exec fermactl").count(), 9, "{text}");
+        assert_eq!(text.matches("fermactl").count(), 10, "{text}");
+        assert_eq!(text.matches("|| exec fermactl").count(), 10, "{text}");
         assert_eq!(text.matches(r#""async": true"#).count(), 3, "PreToolUse, PermissionDenied, PostToolBatch: {text}");
         // The user's hook of PostToolUse and the rest of the file stay.
         assert!(text.contains("fmt.sh") && text.contains(r#""model": "opus""#), "{text}");
@@ -1018,7 +1022,7 @@ mod tests {
         }
         // A full path of the user's stays as it is: no guard is needed for it.
         let mut v = parse(r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/opt/f/fermactl status turn-done --hook"}]}]}}"#).unwrap();
-        assert!(!install(&mut v, true).unwrap().iter().any(|a| a.starts_with("Stop")));
+        assert!(!install(&mut v, true).unwrap().iter().any(|a| a.starts_with("Stop:")));
         assert!(to_text(&v).contains(r#""/opt/f/fermactl status turn-done --hook""#));
     }
 

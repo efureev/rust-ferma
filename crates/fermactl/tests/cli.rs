@@ -348,7 +348,7 @@ fn run_hook(command: &str, env: &[(&str, &std::ffi::OsStr)]) -> Output {
 }
 
 #[test]
-fn install_over_the_hooks_of_0_1_31_leaves_nine_and_says_which_go() {
+fn install_over_the_hooks_of_0_1_31_updates_them_and_says_which_go() {
     // FR-AG-12, roadmap (cheaper hooks): `exec` in each command, in its place; PostToolUse and
     // PostToolUseFailure out; what changes is shown before it is written.
     let ctl = Ctl::new();
@@ -377,7 +377,8 @@ fn install_over_the_hooks_of_0_1_31_leaves_nine_and_says_which_go() {
     assert!(said.contains(r#"- PostToolUse: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#), "{said}");
     assert!(said.contains(r#"- PostToolUseFailure: "#), "{said}");
     let hooks = installed_in(&file);
-    assert_eq!(hooks.len(), 9, "{hooks:?}");
+    // Nine of 0.1.31 and StopFailure (FR-AG-3).
+    assert_eq!(hooks.len(), 10, "{hooks:?}");
     assert!(hooks.iter().all(|h| h.1.starts_with(r#"[ -z "$FERMA_SOCKET" ] || exec fermactl "#)), "{hooks:?}");
     assert!(!hooks.iter().any(|h| h.0.starts_with("PostToolUse")), "{hooks:?}");
     let again = ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
@@ -409,8 +410,8 @@ fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
         .filter_map(|l| l.trim().strip_prefix("\"command\": \"")?.trim_end_matches(',').strip_suffix('"'))
         .map(|c| c.replace("\\\"", "\""))
         .collect();
-    // Five of the statuses, four of what the agent is doing (FR-AG-12).
-    assert_eq!(commands.len(), 9, "{text}");
+    // Five of the statuses, four of what the agent is doing (FR-AG-12), StopFailure (FR-AG-3).
+    assert_eq!(commands.len(), 10, "{text}");
     for c in &commands {
         let out = run_hook(c, &[]);
         assert!(out.status.success(), "{c}: {:?}", out.status);
