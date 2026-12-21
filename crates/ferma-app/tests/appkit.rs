@@ -6133,6 +6133,12 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
 }
 
 /// fermad of the scenario ends with it.
+    // FR-AG-12: the Claude Code Install asks: its version as $HOME/claude-version says (new by
+    // default), not the one of the machine.
+    let claude = dir.join("claude-agent");
+    std::fs::write(&claude, "#!/bin/sh\ncat \"$HOME/claude-version\" 2>/dev/null || echo '2.1.353 (Claude Code)'\n")
+        .unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 fn shutdown(socket: &Path) {
     if let Ok(mut c) = ferma_client::Conn::connect(socket)
         && c.hello(ferma_proto::ClientKind::Ctl).is_ok()
@@ -6146,6 +6152,7 @@ fn shutdown(socket: &Path) {
 fn fermad() -> PathBuf {
     let profile = Path::new(env!("CARGO_BIN_EXE_ferma")).parent().expect("target/<profile>");
     let target = profile.parent().expect("target folder");
+        .env("FERMA_CLAUDE", &claude)
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let ok = Command::new(&cargo)
         .args(["build", "-q", "-p", "ferma-daemon", "--bin", "fermad", "--target-dir"])
