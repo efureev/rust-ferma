@@ -347,8 +347,8 @@ fn status(args: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-/// FR-AG-12: a hook of the agent's calls (PreToolUse, PostToolUse, PostToolUseFailure, Interrupt)
-/// tells the tab what the agent is doing. It runs in the background of the agent at each call: it
+/// FR-AG-12: a hook of the agent's calls (PreToolUse, PostToolUse, PostToolUseFailure,
+/// PermissionDenied, PostToolBatch, Interrupt) tells the tab what the agent is doing. It runs in the background of the agent at each call: it
 /// says nothing, whatever happens, and fails no call.
 fn doing(args: &[String]) -> io::Result<()> {
     if std::env::var_os("FERMA_SOCKET").is_none() || !args.iter().any(|a| a == "--hook") {
@@ -737,6 +737,27 @@ fn run(args: &[String]) -> io::Result<()> {
     }
 }
 
+/// FR-AG-12: the version of the Claude Code the user runs: `FERMA_CLAUDE`, else `claude` in PATH or
+/// where its installers put it (the window of Ferma has a short PATH).
+fn claude_version() -> Option<(u32, u32, u32)> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let named = std::env::var_os("FERMA_CLAUDE").map(PathBuf::from);
+    let in_path =
+        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).map(|d| d.join("claude")).collect::<Vec<_>>());
+    let usual = [
+        home.join(".local/bin/claude"),
+        home.join(".claude/local/claude"),
+        PathBuf::from("/opt/homebrew/bin/claude"),
+        PathBuf::from("/usr/local/bin/claude"),
+    ];
+    let program = match named {
+        Some(p) => p,
+        None => in_path.into_iter().flatten().chain(usual).find(|p| p.is_file())?,
+    };
+    let out = std::process::Command::new(program).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
+    hooks::claude_version(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// FR-AG-3: Ferma's hooks into an agent's settings file, or out of it, after showing what
 /// changes and a yes (`--yes`, or typed at a terminal); `--dry-run` only shows it.
 fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
@@ -757,8 +778,19 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         i += 1;
     }
     let mut tree = hooks::read(&file).map_err(io::Error::other)?;
-    let changes =
-        if install { hooks::install(&mut tree) } else { hooks::uninstall(&mut tree) }.map_err(io::Error::other)?;
+    // FR-AG-12: the hooks of what the agent is doing only for an agent that knows their events.
+    let claude = install.then(claude_version).flatten();
+    let with_doing = claude.is_some_and(|v| v >= hooks::DOING_SINCE);
+    let changes = if install { hooks::install(&mut tree, with_doing) } else { hooks::uninstall(&mut tree) }
+        .map_err(io::Error::other)?;
+    if install && !with_doing {
+        let (a, b, c) = hooks::DOING_SINCE;
+        let found =
+            claude.map_or("no Claude Code found".to_string(), |(x, y, z)| format!("Claude Code is {x}.{y}.{z}"));
+        println!(
+            "what the agent is doing needs Claude Code {a}.{b}.{c} or later ({found}): update it and install again"
+        );
+    }
     let shown = file.display();
     if changes.is_empty() {
         println!(
@@ -800,8 +832,8 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         // The file as it is now: what the agent saved while the question was open stays
         // (the change shown is made again on it).
         tree = hooks::read(&file).map_err(io::Error::other)?;
-        let again =
-            if install { hooks::install(&mut tree) } else { hooks::uninstall(&mut tree) }.map_err(io::Error::other)?;
+        let again = if install { hooks::install(&mut tree, with_doing) } else { hooks::uninstall(&mut tree) }
+            .map_err(io::Error::other)?;
         if again.is_empty() {
             println!("nothing to write: the file has it already");
             return Ok(());
@@ -839,7 +871,7 @@ mod tests {
     fn print_and_install_are_the_same_hooks() {
         // FR-AG-3: what `hooks print` shows is what `hooks install` adds.
         let mut printed = hooks::parse(HOOKS).unwrap();
-        assert!(hooks::install(&mut printed).unwrap().is_empty(), "nothing missing from the printed fragment");
+        assert!(hooks::install(&mut printed, true).unwrap().is_empty(), "nothing missing from the printed fragment");
     }
 
     #[test]

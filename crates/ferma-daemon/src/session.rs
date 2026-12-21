@@ -234,8 +234,9 @@ pub struct Doing {
 }
 
 impl Doing {
-    /// Calls remembered as ended before they started.
-    const ENDED: usize = 16;
+    /// Calls remembered as ended before they started: as many as a batch tells at most
+    /// (`fermactl` sends 64), so that one batch does not push out the call whose start is late.
+    const ENDED: usize = 64;
     /// The most of a call's number that is kept: Claude Code's are 30 characters.
     const CALL: usize = 64;
     /// The most of a line, in characters (FR-AG-12).
@@ -272,6 +273,10 @@ impl Doing {
         if self.since.is_some() && self.call == call {
             self.since = None;
             return true;
+        }
+        // A batch names again the calls whose own end came: once is enough.
+        if self.ended.iter().any(|c| c == call) {
+            return false;
         }
         if self.ended.len() == Self::ENDED {
             self.ended.pop_front();

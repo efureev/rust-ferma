@@ -16,7 +16,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   An action that runs over a minute shows its time ("cargo test · 2m"); while the agent asks, its question takes the line;
   the end of its turn takes it away. The palette and the session overview show it before the folder, `fermactl list --json`
   as `doing`. The hooks run in the background: the agent does not wait for them. Run Install Agent Hooks… once more to get
-  them.
+  them; they need Claude Code 2.1.335 or later, and Install says so for an older one.
 
 ## [0.1.30] — 2026-12-18
 

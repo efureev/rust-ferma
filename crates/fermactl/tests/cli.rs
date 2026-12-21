@@ -807,6 +807,49 @@ fn a_denied_call_and_a_batch_end_their_calls() {
 }
 
 #[test]
+fn a_big_batch_pushes_out_no_late_start() {
+    // FR-AG-12, second review: a batch names every call of it again, those whose end came too;
+    // twenty of them pushed out the call whose start was still to come.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let a = Agents::new(&ctl);
+    let build = r#"{"command":"cargo build"}"#;
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PostToolUse"), "PostToolUse", &tool("Bash", "x", build))));
+    let calls: Vec<String> = std::iter::once("x".to_string())
+        .chain((0..20).map(|i| format!("c{i}")))
+        .map(|id| format!(r#"{{"tool_name":"Read","tool_input":{{}},"tool_use_id":"{id}","tool_response":"1\tx"}}"#))
+        .collect();
+    let batch = format!(r#","tool_calls":[{}]"#, calls.join(","));
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PostToolBatch"), "PostToolBatch", &batch)));
+    let stop = r#","stop_hook_active":false,"last_assistant_message":"done""#;
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "Stop"), "Stop", stop)));
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PreToolUse"), "PreToolUse", &tool("Bash", "x", build))));
+    assert_eq!(field(&ctl, "doing"), "null");
+}
+
+#[test]
+fn an_older_agent_gets_no_hooks_it_does_not_know() {
+    // FR-AG-12, review: Interrupt came with Claude Code 2.1.335; an older one shows a dialog at each
+    // start for it, and one older than 2.1.101 ignores the whole settings file.
+    let ctl = Ctl::new();
+    let file = ctl.dir.join("old.json");
+    let old = agent_of_version(&ctl.dir, "old-claude", "2.1.334");
+    let out = ctl
+        .command(&["hooks", "install", "--yes", "--file", &file.to_string_lossy()])
+        .env("FERMA_CLAUDE", &old)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("needs Claude Code 2.1.335 or later (Claude Code is 2.1.334)"), "{said}");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("fermactl status working --hook") && !text.contains("doing"), "{text}");
+    // Updated, the same install adds them.
+    ctl.ok(&["hooks", "install", "--yes", "--file", &file.to_string_lossy()]);
+    assert!(std::fs::read_to_string(&file).unwrap().contains("\"Interrupt\""));
+}
+
+#[test]
 fn an_address_with_a_password_shows_only_its_host() {
     // FR-AG-12, review: the line is in the bar and in `fermactl list`.
     let ctl = Ctl::new();

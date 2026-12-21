@@ -5429,11 +5429,16 @@ impl App {
                 return;
             }
         };
+        // FR-AG-12: fermactl adds the hooks of what the agent is doing only for a Claude Code that
+        // knows their events, and says so.
+        let older = out.lines().map(str::trim).find(|l| l.starts_with("what the agent is doing needs"));
         if wrote {
-            self.banners.say(
-                Banner::text("Agent hooks installed: tabs of Claude Code now show working, waiting and done, and what it is doing")
-                    .kind(Kind::Done),
-            );
+            let text = match older {
+                Some(why) => format!("Agent hooks installed: tabs of Claude Code now show working, waiting and done; {why}"),
+                None => "Agent hooks installed: tabs of Claude Code now show working, waiting and done, and what it is doing"
+                    .to_string(),
+            };
+            self.banners.say(Banner::text(text).kind(Kind::Done));
             self.notices_sync();
             return;
         }
@@ -5446,13 +5451,17 @@ impl App {
         let Some(window) = self.window.clone() else { return };
         let file = out
             .lines()
-            .next()
-            .and_then(|l| l.strip_prefix("to add to "))
+            .find_map(|l| l.strip_prefix("to add to "))
             .map_or("~/.claude/settings.json", |f| f.trim_end_matches(':'));
         let alert = NSAlert::new(self.mtm);
         alert.setMessageText(&NSString::from_str(&format!("Add Ferma's hooks to {file}?")));
+        let (doing, why) = match older {
+            // "what the agent is doing needs Claude Code …": a sentence of its own.
+            Some(w) => (String::new(), format!("\n\nW{}.", w.strip_prefix('w').unwrap_or(w))),
+            None => (", and what it is doing".to_string(), String::new()),
+        };
         alert.setInformativeText(&NSString::from_str(&format!(
-            "{}\n\nThe agent then tells Ferma when it works, waits for you and is done. The hooks run fermactl, which Ferma's tabs have; in other terminals they do nothing. Your own hooks and settings stay as they are.",
+            "{}\n\nThe agent then tells Ferma when it works, waits for you and is done{doing}. The hooks run fermactl, which Ferma's tabs have; in other terminals they do nothing. Your own hooks and settings stay as they are.{why}",
             adds.join("\n")
         )));
         alert.addButtonWithTitle(&NSString::from_str("Install"));

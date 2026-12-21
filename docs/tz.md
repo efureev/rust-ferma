@@ -474,7 +474,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     (`fermactl status …` with no check) gets the check from Install where it is; one with a full path to `fermactl` is
     found everywhere and stays.
   - **Uninstall** (`fermactl hooks uninstall`, the same options): removes only Ferma's hooks — the `fermactl status …`
-    commands of the fragment; groups, events and `hooks` left empty go only when they emptied because of it.
+    and `fermactl doing …` commands of the fragment; groups, events and `hooks` left empty go only when they emptied because of it.
   - **Palette** (FR-WIN-7): Install Agent Hooks… shows on a sheet of the window what it adds, and installs after
     Install; when all is there already it says so. The window parses no JSON: it asks `fermactl` (`--dry-run`, then
     `--yes`) off the main thread.
@@ -510,8 +510,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   action: a Bash command (its first line), "Editing term.rs", "Writing term.rs", "Reading term.rs", "Searching "two"",
   "Finding *.rs", "Fetching docs.rs", "Searching the web: <query>", "Agent: <description>", "Skill: <name>", "<server>: <tool>"
   for MCP, otherwise the name of the tool; a
-  subagent's action with its type in front ("Explore: ls -1"). Bookkeeping calls (TodoWrite, ToolSearch, a subagent handing
-  its answer back, a question, a plan) leave the line as it is. The line is at most 80 characters; invisible characters and
+  subagent's action with its type in front ("Explore: ls -1"). Bookkeeping calls (TodoWrite, the Task… ones, ToolSearch, a
+  subagent handing its answer back, a question, a plan) leave the line as it is. The line is at most 80 characters; invisible characters and
   those that change the direction of text become "�", as in "asking".
   - The source is the hooks PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied (auto mode denied the call),
     PostToolBatch (a batch of calls has ended, those a rule or a hook denied too) and Interrupt (FR-AG-3). All but Interrupt
@@ -531,7 +531,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - Not a frame of the terminal: only the picture of the tab changes, and only when the line does; the window hears of the
     line at most 10 times a second a tab, and the last word always comes; the time changes once a minute and only on a tab
     that is shown, a window off the screen draws nothing. `fermactl doing --hook` stays within NFR-PERF-11.
-  - Hooks installed before give no line until Install Agent Hooks… runs again: it adds the new ones.
+  - Hooks installed before give no line until Install Agent Hooks… runs again: it adds the new ones. It adds them only when
+    the user's Claude Code is 2.1.335 or later (the Interrupt event came with it): an older one shows a dialog about the
+    unknown event at each start, and one older than 2.1.101 ignores the whole settings file. The version is what
+    `claude --version` says, of the one found in `PATH` or where its installers put it (Ferma's window has a short `PATH`).
+    Without such a one only the hooks of the statuses go in, and Install says to update Claude Code and run it again.
 
 ### 5.7 fermactl command line
 

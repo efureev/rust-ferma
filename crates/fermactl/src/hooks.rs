@@ -41,6 +41,25 @@ pub const OURS: [(&str, &str); 11] = [
     ("Interrupt", "fermactl doing --hook"),
 ];
 
+/// FR-AG-12: the hooks of what the agent is doing. The newest of their events (Interrupt) came with
+/// Claude Code 2.1.335; an older one shows a dialog at each start for an event it does not know, and
+/// one older than 2.1.101 ignores the whole settings file. Install adds them only for this or later.
+pub const DOING_SINCE: (u32, u32, u32) = (2, 1, 335);
+
+pub fn doing(event: &str) -> bool {
+    OURS.iter().any(|&(e, c)| e == event && c.starts_with("fermactl doing"))
+}
+
+/// The version `claude --version` prints ("2.1.353 (Claude Code)").
+pub fn claude_version(out: &str) -> Option<(u32, u32, u32)> {
+    let word = out.split_whitespace().next()?;
+    let mut n = word.split('.').map(|p| p.parse::<u32>().ok());
+    match (n.next()??, n.next()??, n.next()??, n.next()) {
+        (a, b, c, None) => Some((a, b, c)),
+        _ => None,
+    }
+}
+
 /// FR-AG-12: hooks the agent runs in the background (`"async": true`): it does not wait for them
 /// at each call. Interrupt ignores the key.
 pub fn background(event: &str) -> bool {
@@ -393,8 +412,9 @@ fn runs(group: &Value, command: &str) -> bool {
     matches!(field(g, "hooks"), Some(Value::Array(hs)) if hs.iter().any(|h| current(h, command)))
 }
 
-/// Ferma's hooks added to `root` where missing; the ones added, as "Event: command".
-pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
+/// Ferma's hooks added to `root` where missing; the ones added, as "Event: command". Those of what
+/// the agent is doing only `with_doing` (an agent that knows their events).
+pub fn install(root: &mut Value, with_doing: bool) -> Result<Vec<String>, String> {
     let Value::Object(top) = root else { return Err("the file is not a JSON object".into()) };
     if get(top, "hooks").is_none() {
         top.push((quoted("hooks"), Value::Object(Vec::new())));
@@ -404,13 +424,14 @@ pub fn install(root: &mut Value) -> Result<Vec<String>, String> {
     };
     // Every event is checked before anything changes: a file that cannot take them all
     // takes none.
-    for (event, _) in OURS {
+    let ours: Vec<(&str, &str)> = OURS.into_iter().filter(|&(e, _)| with_doing || !doing(e)).collect();
+    for &(event, _) in &ours {
         if get(hooks, event).is_some_and(|v| !matches!(v, Value::Array(_))) {
             return Err(format!("\"hooks\".\"{event}\" in the file is not a list"));
         }
     }
     let mut added = Vec::new();
-    for (event, command) in OURS {
+    for (event, command) in ours {
         if get(hooks, event).is_none() {
             hooks.push((quoted(event), Value::Array(Vec::new())));
         }
@@ -659,7 +680,7 @@ mod tests {
     #[test]
     fn install_adds_what_is_missing_and_keeps_the_rest() {
         let mut v = parse(THEIRS).unwrap();
-        let added = install(&mut v).unwrap();
+        let added = install(&mut v, true).unwrap();
         // The five of the statuses and the six of what the agent is doing (FR-AG-12).
         assert_eq!(added.len(), 11, "{added:?}");
         let text = to_text(&v);
@@ -670,21 +691,21 @@ mod tests {
         // A second run adds nothing and changes nothing.
         let again = parse(&text).unwrap();
         let mut v2 = again.clone();
-        assert!(install(&mut v2).unwrap().is_empty());
+        assert!(install(&mut v2, true).unwrap().is_empty());
         assert_eq!(to_text(&v2), text);
     }
 
     #[test]
     fn uninstall_takes_only_ours_and_what_emptied_by_it() {
         let mut v = parse(THEIRS).unwrap();
-        install(&mut v).unwrap();
+        install(&mut v, true).unwrap();
         let removed = uninstall(&mut v).unwrap();
         assert_eq!(removed.len(), 11);
         // The file is the user's again (as written anew), their Stop hook there.
         assert_eq!(to_text(&v), to_text(&parse(THEIRS).unwrap()));
         // A file with only ours: no hooks left at all.
         let mut only = Value::Object(Vec::new());
-        install(&mut only).unwrap();
+        install(&mut only, true).unwrap();
         uninstall(&mut only).unwrap();
         assert_eq!(to_text(&only), "{}\n");
         // An empty "hooks" the user made stays: it did not empty because of us.
@@ -715,7 +736,7 @@ mod tests {
             {"hooks": [{"type": "command", "command": "say done"}]}
         ]}}"#;
         let mut v = parse(earlier).unwrap();
-        let added = install(&mut v).unwrap();
+        let added = install(&mut v, true).unwrap();
         let ours = r#"Stop: [ -z "$FERMA_SOCKET" ] || fermactl status turn-done --hook"#;
         assert!(added.contains(&ours.to_string()), "{added:?}");
         let text = to_text(&v);
@@ -723,7 +744,7 @@ mod tests {
         assert!(text.find("\"matcher\": \"m\"").unwrap() < text.find("turn-done --hook").unwrap());
         assert!(text.find("turn-done --hook").unwrap() < text.find("say done").unwrap(), "in its place: {text}");
         let mut again = parse(&text).unwrap();
-        assert!(install(&mut again).unwrap().is_empty(), "a second run changes nothing");
+        assert!(install(&mut again, true).unwrap().is_empty(), "a second run changes nothing");
         let mut old = parse(earlier).unwrap();
         uninstall(&mut old).unwrap();
         let text = to_text(&old);
@@ -736,7 +757,7 @@ mod tests {
             ]}}"#,
         )
         .unwrap();
-        install(&mut v).unwrap();
+        install(&mut v, true).unwrap();
         let text = to_text(&v);
         assert!(text.contains("\"/opt/ferma/bin/fermactl status turn-done --hook\""), "{text}");
         assert_eq!(text.matches("turn-done").count(), 1, "the second old one went: {text}");
@@ -747,7 +768,7 @@ mod tests {
             ]}}"#,
         )
         .unwrap();
-        let added = install(&mut v).unwrap();
+        let added = install(&mut v, true).unwrap();
         assert!(added.contains(&format!("{ours} (an older one taken out)")), "said: {added:?}");
         assert_eq!(to_text(&v).matches("turn-done").count(), 1, "{}", to_text(&v));
     }
@@ -766,7 +787,7 @@ mod tests {
             "SessionEnd": [{"hooks": [{"type": "command", "command": "/opt/ferma/bin/fermactl status idle"}]}]
         }}"#;
         let mut v = parse(earlier).unwrap();
-        let added = install(&mut v).unwrap();
+        let added = install(&mut v, true).unwrap();
         assert_eq!(
             added,
             [
@@ -792,7 +813,7 @@ mod tests {
         assert!(text.contains("\"/opt/ferma/bin/fermactl status idle --hook\""), "{text}");
         assert!(text.contains("\"/opt/ferma/bin/fermactl status waiting --hook\""), "{text}");
         let mut again = parse(&text).unwrap();
-        assert!(install(&mut again).unwrap().is_empty(), "a second run changes nothing");
+        assert!(install(&mut again, true).unwrap().is_empty(), "a second run changes nothing");
         // Install of an older Ferma after this one put its bare hook beside ours: it goes.
         let mut twice = parse(
             r#"{"hooks": {"SessionEnd": [
@@ -801,7 +822,7 @@ mod tests {
             ]}}"#,
         )
         .unwrap();
-        let added = install(&mut twice).unwrap();
+        let added = install(&mut twice, true).unwrap();
         let said = r#"SessionEnd: [ -z "$FERMA_SOCKET" ] || fermactl status idle --hook (an older one taken out)"#;
         assert!(added.iter().any(|a| a == said), "{added:?}");
         assert_eq!(to_text(&twice).matches("status idle").count(), 1, "{}", to_text(&twice));
@@ -829,7 +850,7 @@ mod tests {
         };
         let mut v =
             parse(&format!(r#"{{"hooks": {{{}}}}}"#, four.iter().map(one).collect::<Vec<_>>().join(","))).unwrap();
-        let added = install(&mut v).unwrap();
+        let added = install(&mut v, true).unwrap();
         // And the one that tells what the agent asks is new (FR-AG-1), and the six of what it is
         // doing (FR-AG-12).
         assert_eq!(added.len(), 9, "{added:?}");
@@ -838,7 +859,7 @@ mod tests {
         for (event, command) in OURS {
             assert!(text.contains(&format!("{command}\"")), "{event}: {text}");
         }
-        assert!(install(&mut v).unwrap().is_empty());
+        assert!(install(&mut v, true).unwrap().is_empty());
     }
 
     #[test]
@@ -852,7 +873,7 @@ mod tests {
             ]}}"#,
         )
         .unwrap();
-        let added = install(&mut v).unwrap();
+        let added = install(&mut v, true).unwrap();
         assert!(!added.iter().any(|a| a.starts_with("Stop")), "{added:?}");
         let text = to_text(&v);
         assert_eq!(text.matches("turn-done").count(), 1, "not added twice: {text}");
@@ -864,11 +885,29 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_too_old_for_the_events_gets_none_of_them() {
+        // FR-AG-12, review: an older Claude Code shows a dialog at each start for an event it does
+        // not know, and one older than 2.1.101 ignores the whole file.
+        assert_eq!(claude_version("2.1.353 (Claude Code)\n"), Some((2, 1, 353)));
+        assert_eq!(claude_version("2.1.335"), Some((2, 1, 335)));
+        for bad in ["", "Claude Code", "2.1", "2.1.x (Claude Code)", "2.1.3.4"] {
+            assert_eq!(claude_version(bad), None, "{bad:?}");
+        }
+        assert!((2, 1, 334) < DOING_SINCE && (2, 1, 353) >= DOING_SINCE && (3, 0, 0) >= DOING_SINCE);
+        let mut v = parse("{}").unwrap();
+        let added = install(&mut v, false).unwrap();
+        assert_eq!(added.len(), 5, "the statuses only: {added:?}");
+        assert!(!to_text(&v).contains("doing"), "{}", to_text(&v));
+        // Updated, it gets them by a second run.
+        assert_eq!(install(&mut v, true).unwrap().len(), 6);
+    }
+
+    #[test]
     fn a_file_it_cannot_take_is_left_alone() {
         for bad in [r#"[]"#, r#"{"hooks": []}"#, r#"{"hooks": {"Stop": {}}}"#] {
             let mut v = parse(bad).unwrap();
             let before = v.clone();
-            assert!(install(&mut v).is_err(), "{bad}");
+            assert!(install(&mut v, true).is_err(), "{bad}");
             assert_eq!(v, before, "nothing changed: {bad}");
         }
     }
@@ -886,7 +925,7 @@ mod tests {
         let link = dir.join("settings.json");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let mut v = read(&link).unwrap();
-        install(&mut v).unwrap();
+        install(&mut v, true).unwrap();
         write_file(&link, &v).unwrap();
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert!(std::fs::read_to_string(&real).unwrap().contains("fermactl status idle"));
@@ -904,7 +943,7 @@ mod tests {
         // No file: made.
         let none = dir.join("sub/new.json");
         let mut v = read(&none).unwrap();
-        install(&mut v).unwrap();
+        install(&mut v, true).unwrap();
         write_file(&none, &v).unwrap();
         assert!(std::fs::read_to_string(&none).unwrap().contains("fermactl status working"));
         std::fs::remove_dir_all(&dir).unwrap();
