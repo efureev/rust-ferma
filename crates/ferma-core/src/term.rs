@@ -722,6 +722,8 @@ struct State {
     last_output: Option<(u64, u64)>,
     /// Cell the last printable went to, for combining marks.
     last_cell: Option<(usize, usize)>,
+    /// The row that goes on into the next and was written over to its last column.
+    rewritten: Option<usize>,
     /// The previous codepoint was ZWJ: the next one joins the same cluster.
     join_next: bool,
     /// Refused table inserts to skip before compacting again (see `relieve_tables`).
@@ -775,6 +777,7 @@ impl State {
             command_starts: 0,
             last_output: None,
             last_cell: None,
+            rewritten: None,
             join_next: false,
             compaction_cooldown: 0,
             compactions: 0,
@@ -879,6 +882,9 @@ impl State {
             self.insert_chars(width);
         }
         let (x, y, cols) = (self.cur.x, self.cur.y, self.cols);
+        if x == 0 && self.rewritten.is_some() {
+            self.starts_row(y);
+        }
         let pen = self.cur.pen;
         let row = self.grid_mut().vrow_mut(y);
         clear_wide_overlap(row, x, width);
@@ -894,9 +900,7 @@ impl State {
         self.last_char = Some(c);
         let next = x + width;
         if next >= cols {
-            // Text in the last column: no padding and no fill there any more, and what stood there
-            // went on into the next row, not this (a wrap to come says so again).
-            self.grid_mut().vflags_mut(y).set(LAST_COLUMN, false);
+            self.last_column(y);
             self.cur.x = cols - 1;
             self.cur.pending_wrap = autowrap;
         } else {
@@ -931,6 +935,9 @@ impl State {
             }
             let (x, y, cols) = (self.cur.x, self.cur.y, self.cols);
             let n = rest.len().min(cols - x);
+            if x == 0 && self.rewritten.is_some() {
+                self.starts_row(y);
+            }
             let pen = self.cur.pen;
             let base = Cell::blank(pen.id).with_link(pen.link).raw();
             // Up to the cell after the run: the edge of a wide character may be cleared there.
@@ -951,13 +958,36 @@ impl State {
             self.last_cell = Some((last, y));
             self.last_char = Some(rest[n - 1] as char);
             if x + n >= cols {
-                self.grid_mut().vflags_mut(y).set(LAST_COLUMN, false);
+                self.last_column(y);
                 self.cur.x = cols - 1;
                 self.cur.pending_wrap = true;
             } else {
                 self.cur.x = x + n;
             }
             rest = &rest[n..];
+        }
+    }
+
+    /// Text in the last column of row `y`: no padding and no fill there any more. A row that went
+    /// on into the next may do so still: fish draws the first row of a long command again and
+    /// leaves the others.
+    fn last_column(&mut self, y: usize) {
+        let flags = self.grid_mut().vflags_mut(y);
+        flags.set(RowFlags::SPILL.union(RowFlags::FILL), false);
+        if flags.contains(RowFlags::WRAPPED) {
+            self.rewritten = Some(y);
+        }
+    }
+
+    /// FR-VT-13: text at the start of row `y`, not by a wrap: the row above, written over to its
+    /// end, is a line of its own.
+    #[cold]
+    #[inline(never)]
+    fn starts_row(&mut self, y: usize) {
+        if self.rewritten.is_some_and(|r| r + 1 == y) {
+            self.rewritten = None;
+            self.grid_mut().vflags_mut(y - 1).set(RowFlags::WRAPPED.union(RowFlags::SPILL), false);
+            self.mark_dirty(y - 1);
         }
     }
 
@@ -999,7 +1029,7 @@ impl State {
         row[x] = head.with_kind(CellKind::Wide);
         row[x + 1] = Cell::blank(head.style()).with_kind(CellKind::WideTail).with_link(head.link());
         if x + 2 >= cols {
-            self.grid_mut().vflags_mut(y).set(LAST_COLUMN, false);
+            self.last_column(y);
             self.cur.x = cols - 1;
             self.cur.pending_wrap = self.modes.contains(Modes::AUTOWRAP);
         } else {
@@ -1043,6 +1073,7 @@ impl State {
 
     fn wrap_line(&mut self, sink: &mut dyn Scrollback) {
         let y = self.cur.y;
+        self.rewritten = None;
         // The line goes on: its row has no end to fill (FR-VT-13).
         let flags = self.grid_mut().vflags_mut(y);
         flags.set(RowFlags::WRAPPED, true);
@@ -1160,6 +1191,7 @@ impl State {
     }
 
     fn scroll_up(&mut self, n: usize, sink: &mut dyn Scrollback) {
+        self.rewritten = None;
         let (top, bottom) = (self.scroll_top, self.scroll_bottom);
         let n = n.min(bottom + 1 - top);
         let fill = self.cur.pen.erase;
@@ -1192,6 +1224,7 @@ impl State {
     }
 
     fn scroll_down(&mut self, n: usize) {
+        self.rewritten = None;
         let (top, bottom) = (self.scroll_top, self.scroll_bottom);
         let fill = self.cur.pen.erase;
         self.grid_mut().region_down(top, bottom, n, fill);
@@ -1258,6 +1291,7 @@ impl State {
     }
 
     fn insert_lines(&mut self, n: usize) {
+        self.rewritten = None;
         let y = self.cur.y;
         if y < self.scroll_top || y > self.scroll_bottom {
             return;
@@ -1271,6 +1305,7 @@ impl State {
     }
 
     fn delete_lines(&mut self, n: usize) {
+        self.rewritten = None;
         let y = self.cur.y;
         if y < self.scroll_top || y > self.scroll_bottom {
             return;
@@ -1579,6 +1614,7 @@ impl State {
     // ---- screens and modes ----
 
     fn enter_alt(&mut self) {
+        self.rewritten = None;
         if self.alt.is_some() {
             return;
         }
@@ -1588,6 +1624,7 @@ impl State {
     }
 
     fn exit_alt(&mut self) {
+        self.rewritten = None;
         if self.alt.take().is_none() {
             return;
         }
@@ -1806,6 +1843,7 @@ impl State {
         }
         self.dirty = vec![!0; rows.div_ceil(64)];
         self.last_cell = None;
+        self.rewritten = None;
     }
 
     // ---- tables ----
@@ -2257,8 +2295,6 @@ impl State {
 
 /// Parts of an OSC between ";" the parser keeps (`vte`, MAX_OSC_PARAMS).
 const OSC_PARTS: usize = 16;
-/// What text in the last column of a row takes off it.
-const LAST_COLUMN: RowFlags = RowFlags::SPILL.union(RowFlags::FILL).union(RowFlags::WRAPPED);
 /// The first character `State::join_emoji` looks at: the letters of flags, then the skin tones.
 const FIRST_FLAG: char = '\u{1F1E6}';
 

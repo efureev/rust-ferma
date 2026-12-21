@@ -355,6 +355,19 @@ pub fn session_members(sid: i32) -> Vec<(i32, i32)> {
     out
 }
 
+/// Processes of the group `pgid`: one system call, not a pass over all there are.
+pub fn group_members(pgid: i32) -> Vec<i32> {
+    // sys/proc_info.h; not in libc.
+    const PROC_PGRP_ONLY: u32 = 2;
+    let mut pids = vec![0i32; 64];
+    let bytes = std::mem::size_of_val(pids.as_slice()) as libc::c_int;
+    // SAFETY: proc_listpids writes at most `bytes` bytes of pids and returns how many it wrote.
+    let got = unsafe { libc::proc_listpids(PROC_PGRP_ONLY, pgid as u32, pids.as_mut_ptr().cast(), bytes) };
+    pids.truncate(usize::try_from(got).unwrap_or(0) / std::mem::size_of::<i32>());
+    pids.retain(|&pid| pid > 0);
+    pids
+}
+
 /// Process groups with live processes in the session `sid`.
 pub fn session_groups(sid: i32) -> Vec<i32> {
     let mut groups: Vec<i32> = session_members(sid).into_iter().map(|(_, g)| g).collect();

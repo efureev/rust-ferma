@@ -650,7 +650,15 @@ impl Session {
 
     /// The tab's own shell has the keys: no program is in front of it.
     pub fn shell_in_front(&self) -> bool {
-        self.default_shell && self.pty.foreground_group() == Some(self.pty.pid())
+        let pid = self.pty.pid();
+        // By its name too: a program started with `exec` stands in the shell's place. And alone in
+        // its group: a script, a shell that reads its startup files run programs in their own.
+        self.default_shell
+            && self.pty.foreground_group() == Some(pid)
+            && ferma_pty::process_name(pid).is_none_or(|name| crate::talk::is_shell(&name))
+            && !ferma_pty::group_members(pid)
+                .into_iter()
+                .any(|p| p != pid && ferma_pty::process_name(p).is_some_and(|name| !prompt_helper(&name)))
     }
 
     /// Name of the foreground process when it is not the session's own process.

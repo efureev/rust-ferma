@@ -304,7 +304,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 ### 5.3 Terminal emulation
 
 - **FR-VT-1 (M).** Parsing of UTF-8 and ECMA-48/xterm control sequences. Invalid bytes
-  are displayed as U+FFFD.
+  are displayed as U+FFFD; so are the C1 controls (U+0080–U+009F), as a byte or in UTF-8: only their forms with ESC
+  control anything.
 - **FR-VT-2 (M).** Cursor and editing: CUU, CUD, CUF, CUB, CUP, HVP, CHA, VPA, CNL, CPL, ED (0–3), EL,
   ICH, DCH, ECH, IL, DL, SU, SD, DECSTBM, IND, NEL, RI, HTS, TBC, CHT, CBT, DECSC, DECRC, REP, RIS, DECSTR.
 - **FR-VT-3 (M).** SGR: bold, faint, italic, underline (single, double, curly, dotted,

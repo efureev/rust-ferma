@@ -110,6 +110,11 @@ SCENARIOS = {
                  "printf '\\033[1;31mbold red\\033[0m \\033[4:3munder\\033[0m \\033[38;2;10;200;30mrgb\\033[0m\\n'; "
                  "printf '\\033]8;;https://example.com\\033\\\\link\\033]8;;\\033\\\\\\n'; sleep 2"], [1.0]),
     "claude-start": (["claude"], [6.0, b"/", 1.5]),
+    # FR-VT-13: a letter put in at the start of a command of three rows: fish draws the rows anew,
+    # then the first one once more to its last column, and the command is one line all the same.
+    "fish-edit": (["fish", "--no-config", "-C", "function fish_prompt; echo -n '$ '; end; function fish_right_prompt; end; "
+                   "function fish_title; end; set fish_autosuggestion_enabled 0; set fish_greeting; cd /"],
+                  [1.5, b"echo " + b"abcdefghijklmnopqrstuvwxyz" * 9 + b" END", 1.0, b"\x01", 0.5, b"X", 1.0]),
     "apt-progress": (["python3", "-c", APT_PROGRESS], [2.0]),
     "header-log": (["python3", "-c", HEADER_LOG], [1.0]),
     # FR-IN-11: places in files as tools print them, in the project of make_project().

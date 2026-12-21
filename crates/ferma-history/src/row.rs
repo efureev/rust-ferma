@@ -53,6 +53,28 @@ fn sgr(out: &mut Vec<u8>, s: &Style) {
     out.push(b'm');
 }
 
+/// Whether the character of cell `i`, one that may join, would go into the cell before when the row
+/// is printed again (a skin tone, a letter of a flag, an emoji after a joiner, put there by a cursor
+/// move): an SGR between them keeps them apart (FR-VT-9).
+#[cold]
+#[inline(never)]
+fn stands_apart(row: &EvictedRow<'_>, i: usize) -> bool {
+    // The first character, whether it is alone, whether the next one joins it whatever it is.
+    let head = |i: usize| {
+        let cell = row.cells[i];
+        match cell.grapheme_index().map(|g| row.graphemes.get(g)) {
+            Some(text) => text.chars().next().map(|c| (c, false, text.ends_with('\u{200D}'))),
+            None => cell.char().map(|c| (c, true, false)),
+        }
+    };
+    let Some(mut before) = i.checked_sub(1) else { return false };
+    if row.cells[before].kind() == CellKind::WideTail {
+        before = before.saturating_sub(1);
+    }
+    let (Some((c, ..)), Some((first, alone, joiner))) = (head(i), head(before)) else { return false };
+    joiner || ferma_core::find::joins(first, alone, c).is_some()
+}
+
 /// Appends one encoded row: varint length, flags, bytes.
 pub fn encode_row(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>) {
     scratch.clear();
@@ -77,7 +99,8 @@ pub fn encode_row(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>
         (mask, want)
     };
     let (mut mask, mut want) = plain(style, link);
-    for &cell in &cells[..end] {
+    let mut left = cells[..end].iter();
+    while let Some(&cell) = left.next() {
         let raw = cell.raw();
         if raw & mask == want && raw & 0x7F != 0 {
             scratch.push(raw as u8);
@@ -86,7 +109,7 @@ pub fn encode_row(row: &EvictedRow<'_>, out: &mut Vec<u8>, scratch: &mut Vec<u8>
         if cell.kind() == CellKind::WideTail {
             continue;
         }
-        if cell.style() != style {
+        if cell.style() != style || cell.may_join() && stands_apart(row, end - left.len() - 1) {
             style = cell.style();
             sgr(scratch, row.styles.get(style));
             (mask, want) = plain(style, link);

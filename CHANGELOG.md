@@ -38,6 +38,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   the row under the pointer; find marks a match over the edge there too.
 - A row written over one that wrapped is no longer joined with the next when copied or when the window widens; making the
   window lower keeps the text below the cursor; bytes that are no UTF-8 (a file in CP866) no longer move the cursor.
+- A copy from the older history takes what was selected after a composed emoji (👩‍💻) too: it began a couple of characters to
+  the left.
 - Save History writes a line of any length without gathering it in memory, saves to disks without `F_FULLFSYNC`, and
   through a link whose file is not there yet.
 - **A question or a menu no longer stops the windows** (FR-TAB-3): while "Close this tab?" was open no output was drawn and
@@ -55,6 +57,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - Ctrl+Shift+/ and other signs with Shift name the key itself in the kitty keyboard protocol.
 - A typo in `[keys]` while the file is edited keeps the shortcut in force (FR-CFG-1); the settings window finds a line whose
   key is in quotes.
+- A `fermad` that answers and closes the connection at once (tabs handed to a new version) is no longer taken for a
+  refusal, "Invalid argument" (FR-SES-10).
 - A click on an old notification does not open another's tab after `fermad` was started again.
 - `fermactl hooks install` keeps what the agent saved in its settings meanwhile (FR-AG-3).
 - `fermactl attach` shows the last column, gives the terminal back after `kill`, refuses the tab it runs in and fails for a

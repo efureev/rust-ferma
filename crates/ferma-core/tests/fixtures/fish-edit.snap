@@ -1,0 +1,39 @@
+size 100x30
+cursor 3,0 visible=true shape=Block
+modes app-keypad autowrap bracketed-paste
+kitty-keyboard 0
+history 0 rows
+--- screen
+   0+$ Xecho abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmn
+   1+opqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghij
+   2|klmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz END
+   3|
+   4|
+   5|
+   6|
+   7|
+   8|
+   9|
+  10|
+  11|
+  12|
+  13|
+  14|
+  15|
+  16|
+  17|
+  18|
+  19|
+  20|
+  21|
+  22|
+  23|
+  24|
+  25|
+  26|
+  27|
+  28|
+  29|
+--- styles
+--- links
+--- wide

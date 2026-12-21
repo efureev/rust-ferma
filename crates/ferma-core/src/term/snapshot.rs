@@ -111,6 +111,9 @@ fn write_rows(out: &mut Vec<u8>, st: &State, grid: &Grid, count: usize, sequenti
         let mut skip = 0usize;
         // The last character printed was ZWJ: the next one would join its cell.
         let mut joins = false;
+        // The first character of the cell before and whether it is alone there: a skin tone or a
+        // letter of a flag in a cell of its own would go into it (FR-VT-9).
+        let mut before: Option<(char, bool)> = None;
         let row = grid.row(i);
         let mut x = 0;
         while x < row.len() {
@@ -149,6 +152,7 @@ fn write_rows(out: &mut Vec<u8>, st: &State, grid: &Grid, count: usize, sequenti
                 }
                 let _ = write!(out, "\x1b[{n}X\x1b[{n}C");
                 joins = false;
+                before = None;
                 x += n;
                 continue;
             }
@@ -156,8 +160,11 @@ fn write_rows(out: &mut Vec<u8>, st: &State, grid: &Grid, count: usize, sequenti
                 let _ = write!(out, "\x1b[{skip}C");
                 skip = 0;
                 joins = false;
+                before = None;
             }
             let first = text.and_then(|t| t.chars().next()).or(ch).unwrap_or(' ');
+            joins |= before.is_some_and(|(b, alone)| crate::find::joins(b, alone, first).is_some());
+            before = Some((first, text.is_none()));
             if cell.style() != style || joins || first.width() == Some(0) {
                 // Any CSI ends joining; the same SGR again changes nothing else.
                 style = cell.style();

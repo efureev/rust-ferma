@@ -1275,7 +1275,7 @@ impl Daemon {
                         s.paste_waiters.push(slot);
                     }
                     s.last_input = Instant::now();
-                    if s.source == Source::Terminal {
+                    if s.source == Source::Terminal && !told {
                         // The user answered: the terminal signal no longer holds.
                         s.source = Source::Heuristic;
                     }
@@ -1283,7 +1283,7 @@ impl Daemon {
                     if paste && s.status == Status::Asking {
                         s.typing = s.typing.saturating_add(bytes.len().min(usize::from(u16::MAX)) as u16);
                     }
-                    let answered = !paste && s.status == Status::Asking && s.answer(bytes);
+                    let answered = !paste && !told && s.status == Status::Asking && s.answer(bytes);
                     if answered {
                         s.answered(Instant::now());
                     }
@@ -3479,6 +3479,7 @@ pub fn copy_text(s: &mut Session, span: Span) -> String {
     const MAX_BYTES: usize = 12 << 20;
     let (lo, hi) = (from.1.min(to.1), from.1.max(to.1));
     let mut out = String::new();
+    let mut chars = Vec::new();
     let mut row = from.0.max(s.oldest_row());
     while row <= to.0 && row < last {
         let (line, wrapped) = if row < first_hot {
@@ -3489,13 +3490,20 @@ pub fn copy_text(s: &mut Session, span: Span) -> String {
             } else {
                 (if row == from.0 { from.1 } else { 0 }, if row == to.0 { to.1 + 1 } else { usize::MAX })
             };
-            // Columns as cells: wide characters take two, combining marks none.
-            use unicode_width::UnicodeWidthChar;
+            // Columns as the terminal gave them: a wide character takes two, one in a skin tone
+            // or a family too, combining marks none.
             let mut col = 0;
+            // A mark, a tone, the second letter of a flag goes with the cell it is in.
+            let mut taken = false;
             let mut line = String::new();
-            for ch in ferma_history::row::row_text(&bytes).chars() {
-                let w = ch.width().unwrap_or(0);
-                if col >= a && col < b || (w == 0 && col > a && col <= b) {
+            chars.clear();
+            ferma_core::find::row_chars(&bytes, &mut chars);
+            for &(ch, w) in &chars {
+                let w = usize::from(w);
+                if w > 0 || col == 0 {
+                    taken = col >= a && col < b;
+                }
+                if taken {
                     line.push(ch);
                 }
                 col += w;

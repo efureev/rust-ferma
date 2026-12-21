@@ -3,7 +3,10 @@
 mod common;
 
 use common::{Collect, feed, screen, term, term_with_history};
-use ferma_core::{Attrs, CellKind, Color, CursorShape, Event, Modes, NoScrollback, Progress, RowFlags, UnderlineStyle};
+use ferma_core::{
+    Attrs, CellKind, Color, Config, CursorShape, Event, Modes, NoScrollback, Progress, RowFlags, Terminal,
+    UnderlineStyle,
+};
 
 #[test]
 fn prints_text_and_crlf() {
@@ -752,6 +755,19 @@ fn a_flag_and_a_skin_tone_are_one_position() {
 }
 
 #[test]
+fn a_snapshot_keeps_apart_what_stands_apart() {
+    // FR-SES-10, FR-VT-9, review: a hand's tone put into a cell of its own by a cursor move went
+    // into the hand's when the tab was handed over, and the rest of the row moved.
+    for text in ["👍x\x1b[1;3H🏽|end", "🇺x\x1b[1;2H🇸|end", "👍🏽🏽|", "🇺🇸🇩🇪|"] {
+        let mut a = term(20, 3);
+        feed(&mut a, text);
+        let b = Terminal::restore(Config::default(), &a.snapshot(), &mut NoScrollback).unwrap();
+        let bar = |t: &Terminal| t.row(0).iter().position(|c| c.char() == Some('|'));
+        assert_eq!((bar(&b), screen(&b)), (bar(&a), screen(&a)), "{text:?}");
+    }
+}
+
+#[test]
 fn a_joiner_with_nothing_before_it_takes_no_character_away() {
     let mut t = term(10, 3);
     feed(&mut t, "\u{200D}Hello\r\n\u{200D}you\x1b[m\u{200D}!");
@@ -764,6 +780,14 @@ fn a_byte_that_is_no_utf8_is_not_a_control() {
     let mut t = term(10, 3);
     t.advance(b"a\x80b\x84c\x85d\x8de", &mut NoScrollback);
     assert_eq!(screen(&t), "a\u{FFFD}b\u{FFFD}c\u{FFFD}d\u{FFFD}e");
+}
+
+#[test]
+fn a_c1_control_in_utf8_controls_nothing() {
+    // FR-VT-1: the same characters as valid UTF-8 (U+0084, U+0085, U+008D, U+009B).
+    let mut t = term(12, 3);
+    feed(&mut t, "a\u{84}b\u{85}c\u{8D}d\u{9B}2Je");
+    assert_eq!(screen(&t), "a\u{FFFD}b\u{FFFD}c\u{FFFD}d\u{FFFD}2Je");
 }
 
 #[test]
@@ -787,6 +811,28 @@ fn a_row_written_anew_does_not_go_on_into_the_next() {
     let mut t = term(10, 4);
     feed(&mut t, "\x1b[1;2r\x1b[4;1H0123456789abc");
     assert!(!t.row_flags(3).contains(RowFlags::WRAPPED));
+}
+
+#[test]
+fn a_row_drawn_again_still_goes_on_into_the_next() {
+    // FR-VT-13, review: after an edit in a long command fish draws the rows anew, then the first one
+    // once more, to its last column, and goes back; copied, the command was cut there.
+    let text = "0123456789abcdefghijXY";
+    let whole = |t: &Terminal| (0..3).map(|y| t.row_flags(y).contains(RowFlags::WRAPPED)).collect::<Vec<_>>();
+    let mut t = term(10, 4);
+    feed(&mut t, text);
+    feed(&mut t, "\r\x1b[A\x1b[A0123456789\r\x1b[C");
+    assert_eq!(whole(&t), [true, true, false]);
+    // Its cursor keys and End go down with line feeds.
+    feed(&mut t, "\r\n\r\n\x1b[2CZ");
+    assert_eq!(whole(&t), [true, true, false]);
+    // Text of its own on the next row, a wide sign first or not.
+    for next in ["next", "你好"] {
+        let mut t = term(10, 4);
+        feed(&mut t, text);
+        feed(&mut t, &format!("\x1b[1;1HSTATUSLINE\r\n{next}"));
+        assert_eq!(whole(&t), [false, true, false], "{next}");
+    }
 }
 
 #[test]

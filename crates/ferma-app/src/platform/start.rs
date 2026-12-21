@@ -15,6 +15,10 @@ use ferma_render::Renderer;
 
 use super::{about, app, net, notify, settings, view};
 
+/// How long the start waits for fermad to say hello after a hand-over: then it says why it ends
+/// instead of a window that never comes.
+const HELLO: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn item(
     mtm: MainThreadMarker,
     title: &str,
@@ -369,7 +373,7 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     if stale {
         drop(conn);
         conn = match ferma_client::upgrade(&socket, &daemon).and_then(|()| Conn::connect(&socket)) {
-            Ok(mut c) => match c.hello(ClientKind::Window) {
+            Ok(mut c) => match c.hello_within(ClientKind::Window, HELLO) {
                 Ok(_) => c,
                 Err(e) => fatal(mtm, &e.to_string()),
             },
@@ -378,7 +382,7 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
             Err(e) => {
                 let same_protocol = hello.is_ok();
                 let again = Conn::connect(&socket).ok().filter(|_| same_protocol).and_then(|mut c| {
-                    c.hello(ClientKind::Window).ok()?;
+                    c.hello_within(ClientKind::Window, HELLO).ok()?;
                     Some(c)
                 });
                 match again {

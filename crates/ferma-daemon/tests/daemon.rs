@@ -6352,3 +6352,104 @@ fn a_line_that_wraps_is_joined_in_the_deep_history_too() {
     assert!(m.row_flags(y).contains(ferma_core::RowFlags::WRAPPED), "{:?}", m.row_flags(y));
     assert!(!m.row_flags(y + 1).contains(ferma_core::RowFlags::WRAPPED));
 }
+
+#[test]
+fn a_copy_from_the_deep_history_is_the_copy_from_the_screen() {
+    // FR-IN-8, FR-VT-9, review: a sign in a skin tone, a family took four columns there, and the
+    // copy began two characters too far to the left; then the tone went with the text after it. The
+    // last one: a tone put beside a hand by a cursor move stands in a cell of its own.
+    let d = Daemon::start_with(&[], "[history]\nhot_rows = 100\n");
+    let mut c = d.conn(ClientKind::Ctl);
+    let rows = ["👍🏽abc", "👩‍💻abc", "🇺🇸abc", "你abc", "e\u{301}abc", "x👍🏽 y", "👍x\\033[3G🏽abc", "👩‍x\\033[3G💻abc"];
+    let script = format!("printf '{}\\n'; read x; seq 1 3000; echo done; sleep 60", rows.join("\\n"));
+    let id = new_session(&mut c, &["sh", "-c", &script]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 12 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "x👍🏽 y");
+    let mut copies = |what: &str| {
+        let mut all = Vec::new();
+        for (row, text) in rows.iter().enumerate() {
+            for (from, to) in (0..8u16).flat_map(|a| (a..8).map(move |b| (a, b))) {
+                let row = row as u64;
+                let span = ferma_proto::Span { from_row: row, from_col: from, to_row: row, to_col: to, rect: false };
+                c.send(&Msg::Copy { request: 9, session: id, span }).unwrap();
+                match c.recv().unwrap() {
+                    Msg::Text { request: 9, utf8 } => all.push(format!("{text} {from}..={to} {utf8:?}")),
+                    other => panic!("{what}: {other:?}"),
+                }
+            }
+        }
+        all
+    };
+    let hot = copies("hot");
+    assert!(hot.contains(&"👍🏽abc 2..=4 \"abc\"".to_string()), "{hot:#?}");
+    v.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    screen_until(&mut v, &mut m, "done");
+    let deep = copies("deep");
+    let other: Vec<_> = hot.iter().zip(&deep).filter(|(h, d)| h != d).collect();
+    assert!(other.is_empty(), "{} of {}: {other:#?}", other.len(), hot.len());
+}
+
+#[test]
+fn the_focus_and_the_pointer_are_no_answer() {
+    // FR-AG-2, review: a tab that rang "waits for an answer"; the window's report of its focus or of
+    // the pointer took that away with the program's next output.
+    let d = Daemon::start(&["--idle-after", "0.5"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let status = |c: &mut Conn, id: u32| list(c).iter().find(|r| r.id == id).unwrap().status;
+    let ids = [&b""[..], b"\x1b[O", b"\x1b[<35;3;4M"].map(|bytes| {
+        let script = "stty -echo raw; printf 'up\\a'; sleep 1.5; printf x; sleep 60";
+        let id = new_session(&mut c, &["sh", "-c", script]);
+        wait_for("the bell", Duration::from_secs(5), || status(&mut c, id) == Status::Waiting);
+        if !bytes.is_empty() {
+            c.send(&Msg::Input { session: id, bytes }).unwrap();
+        }
+        id
+    });
+    // The output came and the quiet after it.
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(ids.map(|id| status(&mut c, id)), [Status::Waiting; 3]);
+}
+
+#[test]
+fn a_program_in_the_shells_place_hears_the_focus() {
+    // FR-VT-4, review: started with `exec`, it has the shell's process, and what the window tells a
+    // shell nobody asked was dropped.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "$");
+    let line =
+        "stty raw -echo; exec perl -e '$|=1; print \"rea\".\"dy\"; read(STDIN,$b,3); print \"he\".\"ard\"; sleep 60'\r";
+    v.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
+    screen_until(&mut v, &mut m, "ready");
+    v.send(&Msg::Input { session: id, bytes: b"\x1b[I" }).unwrap();
+    screen_until(&mut v, &mut m, "heard");
+}
+
+#[test]
+fn a_program_a_script_runs_hears_the_focus() {
+    // FR-VT-4, review: `command` is a script, or .bashrc starts tmux: the program is in the group of
+    // that shell, which seemed to be in front.
+    let d = Daemon::start(&[]);
+    let dir = d.dir.join("script");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("work.sh");
+    let program = "$|=1; print \"rea\".\"dy\"; read(STDIN,$b,3); print \"he\".\"ard\"; sleep 60";
+    std::fs::write(&script, format!("#!/bin/sh\nstty raw -echo\nperl -e '{program}'\necho after\n")).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let d = Daemon::start_with(&[], &format!("command = [\"{}\"]\n", script.display()));
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &[]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 60, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "ready");
+    v.send(&Msg::Input { session: id, bytes: b"\x1b[I" }).unwrap();
+    screen_until(&mut v, &mut m, "heard");
+}

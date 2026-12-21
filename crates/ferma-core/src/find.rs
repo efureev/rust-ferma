@@ -372,6 +372,8 @@ pub fn row_chars(bytes: &[u8], out: &mut Vec<(char, u8)>) {
                         i += 1;
                     }
                     i += 1;
+                    // As in the terminal: nothing after it joins the cell before.
+                    cluster = Cluster::default();
                 }
                 b']' => {
                     i += 2;

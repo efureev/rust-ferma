@@ -151,21 +151,37 @@ impl Conn {
     }
 
     pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
-        self.stream.set_read_timeout(t)
+        or_gone(self.stream.set_read_timeout(t))
     }
 
     /// Nothing sent takes longer than this: for a hook, which must never hold its agent.
     pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
-        self.stream.set_write_timeout(t)
+        or_gone(self.stream.set_write_timeout(t))
     }
 
     /// `hello` that waits no longer than `limit`: a fermad that is there and does not answer holds
     /// nobody for good.
     pub fn hello_within(&mut self, kind: ClientKind, limit: Duration) -> io::Result<String> {
         self.set_read_timeout(Some(limit.max(Duration::from_millis(1))))?;
-        let daemon = self.hello(kind)?;
+        let daemon = self.hello(kind).map_err(silent)?;
         self.set_read_timeout(None)?;
         Ok(daemon)
+    }
+}
+
+/// macOS refuses a time limit (EINVAL) on a connection the other side has closed. It needs none:
+/// what came before is read, then its end, and nothing waits. Taken for a failure, it hid that a
+/// hand-over had been answered, and that fermad was leaving (`closed`).
+fn or_gone(r: io::Result<()>) -> io::Result<()> {
+    const EINVAL: i32 = 22;
+    r.or_else(|e| if e.raw_os_error() == Some(EINVAL) { Ok(()) } else { Err(e) })
+}
+
+/// The time limit ran out: in words, not "Resource temporarily unavailable (os error 35)".
+fn silent(e: io::Error) -> io::Error {
+    match e.kind() {
+        kind @ (io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => io::Error::new(kind, "fermad does not answer"),
+        _ => e,
     }
 }
 
@@ -261,16 +277,16 @@ pub fn upgrade(socket: &Path, daemon: &Path) -> io::Result<()> {
     let want = build_of(&daemon);
     let mut c = Conn::connect(socket)?;
     let path = daemon.to_str().ok_or_else(|| io::Error::other("the program path is not UTF-8"))?;
-    c.send(&Msg::Upgrade { path })?;
     // It comes to rest and writes the state of its sessions first: seconds. Not without end.
     c.set_read_timeout(Some(Duration::from_secs(30)))?;
-    match c.recv()? {
+    c.send(&Msg::Upgrade { path })?;
+    match c.recv().map_err(silent)? {
         Msg::Done => {}
         Msg::Error { text } => return Err(io::Error::other(text.to_string())),
         other => return Err(io::Error::other(format!("unexpected reply {other:?}"))),
     }
     // The exec closes this connection: only then does a new hello reach the new program.
-    c.stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    c.set_read_timeout(Some(Duration::from_secs(10)))?;
     loop {
         match c.recv() {
             Ok(Msg::Error { text }) => return Err(io::Error::other(text.to_string())),
@@ -284,7 +300,10 @@ pub fn upgrade(socket: &Path, daemon: &Path) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         std::thread::sleep(Duration::from_millis(20));
+        // One that takes the connection and says nothing holds it no longer than the rest.
+        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
         if let Ok(mut c) = Conn::connect(socket)
+            && c.set_read_timeout(Some(left)).is_ok()
             && let Ok((_, build)) = c.hello_build(ClientKind::Ctl)
             && build == want
         {

@@ -76,6 +76,14 @@ impl Cell {
         }
     }
 
+    /// Whether its character may go into the cell before: a letter of a flag, a skin tone or
+    /// anything above them, and a cluster, which may begin with one. One comparison, for loops over
+    /// cells; `find::joins` decides.
+    #[inline]
+    pub fn may_join(self) -> bool {
+        self.0 & (GRAPHEME_BIT | CP_MASK) >= 0x1F1E6
+    }
+
     /// Index into the grapheme table when the cell holds a multi-codepoint cluster.
     #[inline]
     pub const fn grapheme_index(self) -> Option<u32> {
