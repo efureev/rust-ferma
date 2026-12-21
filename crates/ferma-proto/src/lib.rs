@@ -6,8 +6,8 @@ pub mod screen;
 pub mod wire;
 
 pub use msg::{
-    Agent, ClientKind, EndHow, Event, Frame, List, ListBuf, Msg, Notice, Progress, STOPPING, SessionInfo, Span, Status,
-    VERSION,
+    Agent, ClientKind, DoingStep, EndHow, Event, Frame, List, ListBuf, Msg, Notice, Progress, STOPPING, SessionInfo,
+    Span, Status, VERSION,
 };
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};
@@ -86,6 +86,9 @@ mod tests {
             },
             Msg::Conversation { session: 5, agent: "claude", id: "", pid: 0, started: 0 },
             Msg::TabContinue { session: 5, cols: 120, rows: 40 },
+            Msg::Doing { session: 5, step: DoingStep::Start, call: "toolu_01", text: "Editing term.rs" },
+            Msg::Doing { session: 5, step: DoingStep::End, call: "toolu_01", text: "" },
+            Msg::Doing { session: 5, step: DoingStep::Stop, call: "", text: "" },
             Msg::TabReopen { cols: 120, rows: 40 },
             Msg::CopyLastOutput { request: 9, session: 2 },
             Msg::TurnText { session: 2, text: "Готово 😀\n```rust\nfn main() {}\n```" },
@@ -189,6 +192,20 @@ mod tests {
         let mut l = ListBuf::default();
         l.push_session(&SessionInfo { progress: Progress::Share(101), ..SessionInfo::default() });
         assert!(l.as_list().sessions().next().unwrap().is_err());
+    }
+
+    #[test]
+    fn what_the_agent_is_doing_roundtrips() {
+        // FR-AG-12.
+        for (doing, doing_ms) in
+            [("", None), ("cargo test", Some(0)), ("Explore: ls -1 /tmp", Some(125_000)), ("x", None)]
+        {
+            let s = SessionInfo { id: 5, doing, doing_ms, ..SessionInfo::default() };
+            let mut l = ListBuf::default();
+            l.push_session(&s);
+            assert_eq!(l.as_list().sessions().next().unwrap().unwrap(), s);
+            roundtrip(&Msg::SessionEvent { session: 5, event: Event::Doing { text: doing, running_ms: doing_ms } });
+        }
     }
 
     #[test]

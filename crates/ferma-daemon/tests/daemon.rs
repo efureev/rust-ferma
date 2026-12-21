@@ -5,7 +5,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use ferma_client::Conn;
-use ferma_proto::{Agent, ClientKind, EndHow, Event, ListBuf, Mirror, Msg, Progress, Status, VERSION};
+use ferma_proto::{Agent, ClientKind, DoingStep, EndHow, Event, ListBuf, Mirror, Msg, Progress, Status, VERSION};
 
 struct Daemon {
     child: Child,
@@ -5638,6 +5638,56 @@ fn a_flood_of_progress_is_told_ten_times_a_second_with_the_last_word() {
     assert!(f64::from(told) <= secs * 10.0 + 2.0, "{told} told in {secs:.2} s");
     // Its status went to Working and to Idle: not a list for each step.
     assert!(lists <= 4, "{lists} tab lists");
+}
+
+#[test]
+fn a_flood_of_calls_is_told_ten_times_a_second_with_the_last_word() {
+    // FR-AG-12, NFR-IDLE: an agent's calls a millisecond apart do not wake the window as often;
+    // what it does last always comes, also when nothing else happens after it; no tab list goes
+    // with it; a hook that changes nothing tells nothing.
+    let d = Daemon::start(&[]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut w = d.conn(ClientKind::Window);
+    w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let id = new_session(&mut c, &["sleep", "60"]);
+    w.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    while w.recv().is_ok() {
+        w.send(&Msg::FrameReady).unwrap();
+    }
+    let doing = |c: &mut Conn, step, call: &str, text: &str| {
+        c.send(&Msg::Doing { session: id, step, call, text }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    let t0 = Instant::now();
+    for i in 0..500 {
+        let call = format!("toolu_{i}");
+        doing(&mut c, DoingStep::Start, &call, &format!("Reading file{i}.rs"));
+        doing(&mut c, DoingStep::End, &call, "");
+    }
+    doing(&mut c, DoingStep::Start, "toolu_last", "cargo test");
+    let (mut told, mut lists, mut last, mut until) = (0u32, 0u32, (String::new(), None), t0);
+    loop {
+        match w.recv() {
+            Ok(Msg::SessionEvent { session, event: Event::Doing { text, running_ms } }) => {
+                assert_eq!(session, id);
+                (told, last, until) = (told + 1, (text.to_string(), running_ms), Instant::now());
+            }
+            Ok(Msg::WindowState { .. }) => lists += 1,
+            Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let secs = (until - t0).as_secs_f64();
+    assert_eq!(last.0, "cargo test", "{told} told in {secs:.2} s");
+    assert!(last.1.is_some(), "it runs");
+    assert!(f64::from(told) <= secs * 10.0 + 2.0, "{told} told in {secs:.2} s");
+    assert_eq!(lists, 0, "no tab list for it");
+    // The same again, and the end of another call: nothing new to tell.
+    doing(&mut c, DoingStep::Start, "toolu_last", "cargo test");
+    doing(&mut c, DoingStep::End, "toolu_other", "");
+    w.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
+    assert!(!matches!(w.recv(), Ok(Msg::SessionEvent { event: Event::Doing { .. }, .. })), "told again");
 }
 
 // ---- output that changes nothing on the screen (NFR-IDLE-3, NFR-PERF-7) ----

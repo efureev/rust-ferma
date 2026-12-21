@@ -191,6 +191,15 @@ Called by an agent with another agent above it in the chain of processes up to `
 agent), it exits without a word: the tab is not its own. So it does when `FERMA_RUN` in its environment is not of the run of
 `fermad` that answers (`Welcome`): an agent in tmux has outlived Ferma, and its number is another tab's now.
 
+`fermactl doing --hook` (FR-AG-12) runs from the hooks of the agent's calls: PreToolUse, PostToolUse and PostToolUseFailure in
+the background (`async`), Interrupt as usual. It makes the line of a call itself (the command of Bash, "Editing term.rs", a
+subagent's type in front), sends one `Doing` and says nothing whatever happens. `fermad` keeps it apart from the status:
+the line, the call's `tool_use_id`, when it started, and the last 16 calls whose end came first (a late start of one is
+dropped). The end of a turn, a new prompt, "waiting", "idle", the end of the session and the agent leaving the foreground
+clear it. The window hears of it as of the progress of a program: `SessionEvent` `Doing` to the window of the tab only, at most
+once in 100 ms, the last word always; the tab list carries `doing` and `doing_ms` too. The window draws it as a second line of
+the tab's picture, with the time once a call has run a minute: one timer for all tabs, while the window can be seen.
+
 A conversation (`talk.rs`, `daemon/talks.rs`) is a field of a session and of a tab asleep. A shell that starts under a saved
 screen is given `claude --resume <number>` once it is at its prompt: the mark OSC 133;A has come (when the shell gives them), the
 terminal gives keys and not lines (`tcgetattr` on the master, `ICANON`), and nobody else is in the group of the shell. The first
@@ -261,6 +270,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: the rows of the last command's output (from its OSC 133;C to its D, kept by `Terminal::last_output`, also when the prompt went to the warm tier) as text from every tier, through `copy_text`; answered by `Text` or by `Error` saying why there is none |
 | `TurnText { session, text }` | FR-HIS-8: the agent's last answer, from its Stop hook (`fermactl status turn-done --hook` reads `last_assistant_message`); fermad keeps the last one a session (256 KB at most, control characters out, with `Terminal::command_starts` then) for `CopyLastOutput`, which gives it while no command started after it (a count, not a row: a reflow renumbers rows) |
+| `Doing { session, step, call, text }` | FR-AG-12: a hook of the agent tells of one of its calls: `Start` with its line, `End` (PostToolUse, PostToolUseFailure), `Stop` (Interrupt); `call` is its `tool_use_id`. Answered by `Done` (protocol 31) |
 | `TabReopen { cols, rows }` | FR-TAB-3, Reopen Closed Tab: the newest tab the user closed in this window (fermad keeps at most 10 and 64 KB, in memory) comes back in its place, its arguments in its folder, with its name and Mute Tab; nothing kept or its folder gone: `Error` |
 | `CloseOthers { session, force, asked }` | FR-TAB-3, Close Other Tabs: every tab of the session's window but this one closes; without `force`, work in any of them is answered by `ConfirmOthers { session, what, asked }` (one string a session, and the ids asked about) and nothing closes; with it, only the tabs `asked` names (a tab that came while the question was open stays) |
 | `TabRestart { session, cols, rows }` | FR-SES-5, Restart Tab Command: an ended session's arguments again (kept by fermad, handed over in format 3) in its folder, in its tab's place and with its name; the ended session goes. A session still running, or handed over without its arguments, is answered by `Error` |
@@ -294,7 +304,7 @@ is sent instead, so that the receiver does not drop the connection.
 |---|---|
 | `Welcome` | Protocol and `fermad` versions |
 | `WindowState { window, active, unclaimed, tabs }` | Tabs of this window: id, title, status, activity and attention marks; for the session line their folder, git branch, the command running and the last one ended (FR-WIN-6, ADR-0018; protocol 15); the agent in the foreground (FR-TAB-18, `agent.rs`; protocol 30); how many windows wait to be opened |
-| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered), the progress of a program (FR-TAB-17: only to the window of its tab, at most once in 100 ms, the last value always comes) |
+| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered), the progress of a program (FR-TAB-17: only to the window of its tab, at most once in 100 ms, the last value always comes), what the agent is doing (FR-AG-12: `Doing { text, running_ms }`, the same way) |
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
 | `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |

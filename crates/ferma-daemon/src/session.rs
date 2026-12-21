@@ -149,6 +149,8 @@ pub struct Session {
     pub look_again: Option<Instant>,
     /// FR-TAB-17: how far its program says it is.
     pub progress: Progress,
+    /// FR-AG-12: what the agent is doing, by its hooks.
+    pub doing: Doing,
     /// FR-TAB-18: the agent in the foreground. Not handed over: the next list looks again.
     pub seen: crate::agent::Seen,
     /// FR-AG-1: the answers the question of the agent still takes. Not handed over: after an
@@ -208,6 +210,102 @@ impl Progress {
 
     pub fn over(&mut self) {
         self.now = ferma_proto::Progress::None;
+    }
+}
+
+/// FR-AG-12: what the agent is doing, from the hooks of its calls, and what the windows know of
+/// it. The hooks run in the background, so they may come in any order: a call's start, its end,
+/// a question, the end of the turn. Not handed over (FR-SES-10): the agent's next call says it.
+#[derive(Default)]
+pub struct Doing {
+    /// The line of its latest call ("" when nothing), and the call's number.
+    pub text: String,
+    call: String,
+    /// When that call started; None once it has ended.
+    since: Option<Instant>,
+    /// Calls whose end came before their start: the start that comes late is of no call that
+    /// runs. At most `ENDED`, newest last.
+    ended: VecDeque<String>,
+    /// What the windows were told (the line and whether it runs), when, and when they are told
+    /// next, if they wait for it.
+    told: (String, bool),
+    pub told_at: Option<Instant>,
+    pub due: Option<Instant>,
+}
+
+impl Doing {
+    /// Calls remembered as ended before they started.
+    const ENDED: usize = 16;
+    /// The most of a call's number that is kept: Claude Code's are 30 characters.
+    const CALL: usize = 64;
+    /// The most of a line, in characters (FR-AG-12).
+    pub const LINE: usize = 80;
+
+    fn call(call: &str) -> &str {
+        let mut end = call.len().min(Self::CALL);
+        while !call.is_char_boundary(end) {
+            end -= 1;
+        }
+        &call[..end]
+    }
+
+    /// A call starts with this line (made plain and short already). True when that changes what
+    /// is shown.
+    pub fn start(&mut self, call: &str, line: &str, now: Instant) -> bool {
+        let call = Self::call(call);
+        if !call.is_empty() && self.ended.iter().any(|c| c == call) {
+            return false;
+        }
+        let changed = self.text != line || self.since.is_none();
+        self.text.clear();
+        self.text.push_str(line);
+        self.call.clear();
+        self.call.push_str(call);
+        self.since = Some(now);
+        changed
+    }
+
+    /// A call ended: the one shown runs no more; another one's start, if it comes late, is no
+    /// call that runs.
+    pub fn end(&mut self, call: &str) -> bool {
+        let call = Self::call(call);
+        if self.since.is_some() && self.call == call {
+            self.since = None;
+            return true;
+        }
+        if self.ended.len() == Self::ENDED {
+            self.ended.pop_front();
+        }
+        self.ended.push_back(call.to_string());
+        false
+    }
+
+    /// Nothing runs and nothing is shown. True when something was.
+    pub fn clear(&mut self) -> bool {
+        let was = !self.text.is_empty();
+        self.text.clear();
+        self.call.clear();
+        self.since = None;
+        self.ended.clear();
+        was
+    }
+
+    /// How long the call shown has run, None once it has ended.
+    pub fn running_ms(&self) -> Option<u32> {
+        self.since.map(|t| u32::try_from(t.elapsed().as_millis()).unwrap_or(u32::MAX - 1))
+    }
+
+    /// The windows do not know this yet.
+    pub fn untold(&self) -> bool {
+        self.told.0 != self.text || self.told.1 != self.since.is_some()
+    }
+
+    /// The windows know it now.
+    pub fn told(&mut self) {
+        self.told.0.clear();
+        self.told.0.push_str(&self.text);
+        self.told.1 = self.since.is_some();
+        self.due = None;
     }
 }
 
@@ -401,6 +499,7 @@ impl Session {
             entered: None,
             look_again: None,
             progress: Progress::default(),
+            doing: Doing::default(),
             seen: crate::agent::Seen::default(),
             answers_left: 1,
             typing: 0,
@@ -553,7 +652,12 @@ impl Session {
     /// system is asked about a program once, when it comes in front. True when the agent changed.
     pub fn look_in_front(&mut self) -> (String, bool) {
         self.front_changed();
+        let had = self.seen.agent.is_some();
         let (name, changed) = self.look();
+        // FR-AG-12: the agent has left the foreground, and what it did with it.
+        if had && self.seen.agent.is_none() {
+            self.doing.clear();
+        }
         if changed && (self.seen.titled.is_none() || self.seen.titled == self.seen.group) {
             // It set this one before it was known; not the shell, before it started.
             let told = std::mem::take(&mut self.title);
@@ -617,6 +721,8 @@ impl Session {
             resumable: self.resumable(fg),
             progress: self.progress.now,
             agent: self.seen.agent,
+            doing: &self.doing.text,
+            doing_ms: self.doing.running_ms(),
         }
     }
 
@@ -634,7 +740,10 @@ impl Session {
         if rank(source) < rank(self.source) {
             return false;
         }
-        let changed = self.status != status || self.status_message != message;
+        // FR-AG-12: the turn ended, nothing more is to come of it, or the session ended.
+        let cleared =
+            matches!(status, Status::TurnDone | Status::Waiting | Status::Idle | Status::Exited) && self.doing.clear();
+        let changed = self.status != status || self.status_message != message || cleared;
         self.status = status;
         self.source = source;
         self.status_message.clear();

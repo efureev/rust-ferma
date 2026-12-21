@@ -96,6 +96,10 @@ pub struct Tab {
     pub asks: String,
     /// FR-TAB-18: the agent in the foreground: its sign before the title.
     pub agent: Option<ferma_proto::Agent>,
+    /// FR-AG-12: what its agent is doing, empty when nothing; when that call started, None once
+    /// it has ended.
+    pub doing: String,
+    pub doing_since: Option<std::time::Instant>,
 }
 
 /// Where a tab is in the bar, for mouse hits.

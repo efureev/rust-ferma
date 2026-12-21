@@ -373,6 +373,7 @@ const SCENARIOS: &[Scenario] = &[
         steps: the_progress_of_a_program_is_a_strip_of_its_tab,
     },
     Scenario { name: "a_tab_with_an_agent_has_its_sign", config: "", steps: a_tab_with_an_agent_has_its_sign },
+    Scenario { name: "a_tab_shows_what_its_agent_does", config: "", steps: a_tab_shows_what_its_agent_does },
     Scenario {
         name: "a_right_click_on_the_text_opens_its_menu",
         config: "",
@@ -3780,6 +3781,85 @@ int main(void) {
         check("its sign turned and nothing was drawn", || MARK.get() == (front().frames, front().bar_jobs)),
         act("Ctrl+C", || press("ctrl+c")),
         until("the agent gone, and its sign", || front().bar_agents == [None]),
+    ]
+}
+
+fn a_tab_shows_what_its_agent_does() -> Vec<Step> {
+    // FR-AG-12: the agent's latest action as a line under the title of its tab, of a tab in the
+    // back too; while it asks, what it asks; the end of the turn takes it away. The line is a
+    // picture of the bar: no frame of the terminal, and a hook that changes nothing draws nothing.
+    thread_local! {
+        static TAB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        static MARK: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    /// A hook of the agent in the first tab, as Claude Code runs it: its input on stdin.
+    fn hook(args: &'static [&'static str], input: &'static str) -> impl Fn() {
+        move || {
+            use std::io::Write as _;
+            let mut c = Command::new(std::env::var_os("FERMA_FERMACTL").unwrap())
+                .args(args)
+                .env("FERMA_SESSION", TAB.get().to_string())
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            assert!(c.wait().unwrap().success(), "{args:?}");
+        }
+    }
+    fn line(want: &str) -> bool {
+        front().bar_doing.first().is_some_and(|l| l == want)
+    }
+    const PRE: &[&str] = &["doing", "--hook"];
+    vec![
+        until("the prompt", prompt),
+        act("the first tab", || TAB.set(active())),
+        check("no line", || line("")),
+        act(
+            "a command starts",
+            hook(
+                PRE,
+                r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"cargo test"}}"#,
+            ),
+        ),
+        until("the line under its title", || line("cargo test")),
+        act("another tab in front", || press("cmd+t")),
+        until("two tabs, the agent in the back", || tabs().len() == 2 && active() == tabs()[1] && line("cargo test")),
+        pause(1500),
+        act("frames and pictures so far", || MARK.set((front().frames, front().bar_jobs))),
+        act(
+            "the command ends: nothing to show of it before a minute",
+            hook(
+                PRE,
+                r#"{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"t1","tool_input":{},"duration_ms":900}"#,
+            ),
+        ),
+        pause(500),
+        check("nothing drawn", || MARK.get() == (front().frames, front().bar_jobs)),
+        act(
+            "an edit",
+            hook(
+                PRE,
+                r#"{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_use_id":"t2","tool_input":{"file_path":"/w/term.rs"}}"#,
+            ),
+        ),
+        until("its line", || line("Editing term.rs")),
+        check("one picture of the bar, no frame", || {
+            let (frames, jobs) = MARK.get();
+            front().frames == frames && front().bar_jobs - jobs <= 2
+        }),
+        act(
+            "it asks",
+            hook(
+                &["status", "asking", "--hook"],
+                r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"rm -rf x"}}"#,
+            ),
+        ),
+        until("what it asks, in the line", || line("Allow Bash: rm -rf x")),
+        act(
+            "the turn ends",
+            hook(&["status", "turn-done", "--hook"], r#"{"hook_event_name":"Stop","last_assistant_message":"done"}"#),
+        ),
+        until("no line", || line("")),
     ]
 }
 

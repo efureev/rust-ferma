@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ferma_client::Conn;
-use ferma_proto::{ClientKind, ListBuf, Msg, SessionInfo, Status};
+use ferma_proto::{ClientKind, DoingStep, ListBuf, Msg, SessionInfo, Status};
 use ferma_pty::Program;
 
 const USAGE: &str = "usage: fermactl <command>
@@ -25,10 +25,13 @@ const USAGE: &str = "usage: fermactl <command>
                                         set the agent status: working, waiting,
                                         turn-done, asking, idle (--hook reads the message
                                         from the hook JSON on stdin)
+  doing --hook                          what the agent is doing, from the hook JSON of
+                                        its calls on stdin (under the title of its tab)
   send ID TEXT                          type TEXT into a session
   attach ID                             show a session here; Ctrl+] detaches
   stats [--json]                        memory, output, frames, wakeups
-  hooks print                           Claude Code hook settings for statuses
+  hooks print                           Claude Code hook settings for statuses and what
+                                        the agent is doing
   hooks install|uninstall [--file FILE] [--yes] [--dry-run]
                                         add Ferma's hooks to ~/.claude/settings.json
                                         (or take them out), showing the change first
@@ -123,7 +126,7 @@ fn list(json: bool) -> io::Result<()> {
             .iter()
             .map(|s| {
                 format!(
-                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"message\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{},\"agent\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"message\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{},\"agent\":{},\"doing\":{},\"doing_ms\":{}}}",
                     s.id,
                     json_str(s.name),
                     json_str(&s.display_title()),
@@ -140,7 +143,9 @@ fn list(json: bool) -> io::Result<()> {
                     s.pinned,
                     s.asleep,
                     if s.conversation.is_empty() { "null".into() } else { json_str(s.conversation) },
-                    s.agent.map_or("null".into(), |a| json_str(a.name()))
+                    s.agent.map_or("null".into(), |a| json_str(a.name())),
+                    if s.doing.is_empty() { "null".into() } else { json_str(s.doing) },
+                    s.doing_ms.map_or("null".into(), |ms| ms.to_string())
                 )
             })
             .collect();
@@ -342,6 +347,97 @@ fn status(args: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+/// FR-AG-12: a hook of the agent's calls (PreToolUse, PostToolUse, PostToolUseFailure, Interrupt)
+/// tells the tab what the agent is doing. It runs in the background of the agent at each call: it
+/// says nothing, whatever happens, and fails no call.
+fn doing(args: &[String]) -> io::Result<()> {
+    if std::env::var_os("FERMA_SOCKET").is_none() || !args.iter().any(|a| a == "--hook") {
+        return Ok(());
+    }
+    // A Write carries the whole file.
+    let mut input = String::new();
+    let _ = io::stdin().take(8 << 20).read_to_string(&mut input);
+    let Ok(hooks::Value::Object(fields)) = hooks::parse(&input) else { return Ok(()) };
+    let call = text(&fields, "tool_use_id").unwrap_or_default();
+    let (step, line) = match text(&fields, "hook_event_name").as_deref() {
+        Some("PreToolUse") => {
+            let tool = text(&fields, "tool_name").unwrap_or_default();
+            let agent = text(&fields, "agent_type").filter(|a| !a.is_empty());
+            match doing_line(&tool, hooks::field(&fields, "tool_input"), agent.as_deref()) {
+                Some(line) => (DoingStep::Start, line),
+                None => return Ok(()),
+            }
+        }
+        Some("PostToolUse" | "PostToolUseFailure") => (DoingStep::End, String::new()),
+        Some("Interrupt") => (DoingStep::Stop, String::new()),
+        _ => return Ok(()),
+    };
+    let Some(session) = std::env::var("FERMA_SESSION").ok().and_then(|s| s.parse().ok()) else { return Ok(()) };
+    // FR-AG-11: an agent started by an agent is not the tab's.
+    if caller(&ferma_pty::programs_above()).0 == Caller::Nested {
+        return Ok(());
+    }
+    let tell = || -> io::Result<()> {
+        let mut c = Conn::connect(&socket())?;
+        c.set_read_timeout(Some(Duration::from_secs(2)))?;
+        let run = c.hello_run(ClientKind::Ctl)?;
+        // Ferma has quit since and numbers its tabs anew: the tab of this number is another's.
+        if std::env::var("FERMA_RUN").is_ok_and(|r| r != run) {
+            return Ok(());
+        }
+        c.send(&Msg::Doing { session, step, call: &call, text: &line })?;
+        expect_done(&mut c)
+    };
+    let _ = tell();
+    Ok(())
+}
+
+/// FR-AG-12: the line of a call of `tool` with its input, by a subagent of `agent` type when one
+/// makes it; None for bookkeeping, which leaves the line as it is.
+fn doing_line(tool: &str, input: Option<&hooks::Value>, agent: Option<&str>) -> Option<String> {
+    let none = Vec::new();
+    let input = if let Some(hooks::Value::Object(o)) = input { o } else { &none };
+    let file = |key: &str| {
+        text(input, key).map(|p| Path::new(&p).file_name().map_or(p.clone(), |n| n.to_string_lossy().into_owned()))
+    };
+    let said = |key: &str, words: &str| text(input, key).map(|t| format!("{words}{}", line_of(&t)));
+    let line = match tool {
+        "TodoWrite" | "ToolSearch" | "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode" | "SubagentHandback" => {
+            return None;
+        }
+        "Bash" | "PowerShell" => text(input, "command").map(|c| line_of(&c)),
+        "Edit" | "MultiEdit" => file("file_path").map(|f| format!("Editing {f}")),
+        "NotebookEdit" => file("notebook_path").map(|f| format!("Editing {f}")),
+        "Write" => file("file_path").map(|f| format!("Writing {f}")),
+        "Read" => file("file_path").map(|f| format!("Reading {f}")),
+        "Grep" => text(input, "pattern").map(|p| format!("Searching \"{}\"", line_of(&p))),
+        "Glob" => said("pattern", "Finding "),
+        "WebFetch" => text(input, "url").map(|u| {
+            let host = u.split_once("://").map_or(u.as_str(), |(_, rest)| rest);
+            format!("Fetching {}", host.split(['/', '?', '#']).next().unwrap_or(host))
+        }),
+        "WebSearch" => said("query", "Searching the web: "),
+        "Agent" | "Task" => said("description", "Agent: "),
+        "Skill" => said("skill", "Skill: "),
+        // "mcp__server__tool" as "server: tool".
+        t if t.starts_with("mcp__") => {
+            let mut parts = t.splitn(3, "__").skip(1);
+            match (parts.next(), parts.next()) {
+                (Some(server), Some(name)) => Some(format!("{server}: {name}")),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let line = line.filter(|l| !l.trim().is_empty()).unwrap_or_else(|| tool.to_string());
+    let line = match agent {
+        Some(a) => format!("{a}: {line}"),
+        None => line,
+    };
+    // At most 80 characters, as fermad keeps them.
+    Some(if line.chars().count() <= 80 { line } else { line.chars().take(79).chain(['…']).collect() })
+}
+
 /// What a hook of the agent was given on stdin: the fields Ferma uses, their escapes undone.
 #[derive(Debug, Default)]
 struct Hook {
@@ -518,7 +614,11 @@ const HOOKS: &str = r#"{
     "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status asking --hook" }] }],
     "Notification": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status waiting --hook" }] }],
     "Stop": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook" }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle --hook" }] }]
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle --hook" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
+    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
+    "Interrupt": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook" }] }]
   }
 }"#;
 
@@ -543,6 +643,7 @@ fn run(args: &[String]) -> io::Result<()> {
         "pin" | "unpin" => simple(Msg::SetPinned { session: parse_id(rest.first())?, pinned: cmd == "pin" }),
         "focus" => simple(Msg::Focus { session: parse_id(rest.first())? }),
         "status" => status(rest),
+        "doing" => doing(rest),
         "send" => {
             let id = parse_id(rest.first())?;
             let text = rest.get(1..).unwrap_or_default().join(" ");

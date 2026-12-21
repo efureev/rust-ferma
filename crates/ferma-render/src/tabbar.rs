@@ -67,6 +67,10 @@ pub struct TabSpec {
     pub agent: Option<(AgentSign, Vec<Rgba>)>,
     pub title: String,
     pub title_color: Rgba,
+    /// FR-AG-12: a line under the title, smaller (what the agent is doing); empty for none. The
+    /// title goes up for it.
+    pub doing: String,
+    pub doing_color: Rgba,
     /// The number of Cmd+1…9, when it has one.
     pub number: Option<usize>,
     pub number_color: Rgba,
@@ -159,6 +163,17 @@ fn centred(h: f64, (a, d): (f64, f64)) -> f64 {
     ((h - (a + d)) / 2.0 + d).round()
 }
 
+/// The baseline that puts the middle of a line of these metrics at `mid` (from the bottom).
+fn around(mid: f64, (a, d): (f64, f64)) -> f64 {
+    (mid - (a + d) / 2.0 + d).round()
+}
+
+/// FR-AG-12: the size of the line under the title, and where the middles of the two lines are
+/// from the middle of the tab.
+const DOING_SIZE: f64 = 10.5;
+const TITLE_UP: f64 = 6.5;
+const DOING_DOWN: f64 = 7.5;
+
 /// Draws a tab's mark, title and number (or its name being typed) on a clear ground, leaving
 /// room for the close button on the right. Thread-safe: Core Graphics and Core Text only.
 pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
@@ -166,16 +181,19 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
     let ctx = context(w, h, s.scale)?;
     let c = &*ctx;
     let small = font(SMALL_SIZE, false)?;
+    // FR-AG-12: with a line under it, the title goes up, and what stands beside it with it.
+    let doing = !s.doing.is_empty() && !s.pinned && s.edit.is_none();
+    let mid = if doing { (h / 2.0 + TITLE_UP).round() } else { (h / 2.0).round() };
     let mark = line(if s.mark == ASLEEP { "○" } else { s.mark }, &small)?;
     let mark_w = if s.pinned || s.mark == ASKS { MARK } else { width_of(&mark).ceil() };
     let mut x = TAB_PAD_LEFT;
     if s.mark == ASLEEP {
         // A font's ◌ is a letter's base: too large and too faint here.
-        asleep(c, x + width_of(&mark) / 2.0, (h / 2.0).round(), s.mark_color);
+        asleep(c, x + width_of(&mark) / 2.0, mid, s.mark_color);
     } else if s.mark == ASKS {
-        asks(c, x + MARK / 2.0, (h / 2.0).round(), s.mark_color)?;
+        asks(c, x + MARK / 2.0, mid, s.mark_color)?;
     } else if !s.mark.trim().is_empty() {
-        draw_at(c, &mark, x, centred(h, metrics(&mark)), s.mark_color);
+        draw_at(c, &mark, x, around(mid, metrics(&mark)), s.mark_color);
     }
     x += mark_w + TAB_GAP;
     let right = if s.close_room { w - TAB_PAD_RIGHT - TAB_CLOSE - TAB_GAP } else { w - TAB_PAD_RIGHT - 2.0 };
@@ -207,7 +225,7 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
         if let Some(n) = s.number.filter(|_| w >= NUMBER_MIN_WIDTH) {
             let num = line(&format!("⌘{n}"), &small)?;
             let nw = width_of(&num).ceil();
-            draw_at(c, &num, right - nw, centred(h, metrics(&num)), s.number_color);
+            draw_at(c, &num, right - nw, around(mid, metrics(&num)), s.number_color);
             end = right - nw - TAB_GAP;
         }
         let title = line(&s.title, &title_font)?;
@@ -219,9 +237,17 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
         // The sign and the title are one: in the middle together.
         let left = sign_w + if s.pinned { x.round() } else { (x + (room - tw) / 2.0).round() };
         if let Some((sign, inks)) = agent {
-            signs::draw(c, *sign, left - sign_w, (h / 2.0).round(), inks);
+            signs::draw(c, *sign, left - sign_w, mid, inks);
         }
-        draw_at(c, &title, left, centred(h, metrics(&title)), s.title_color);
+        draw_at(c, &title, left, around(mid, metrics(&title)), s.title_color);
+        if doing {
+            let f = font(DOING_SIZE, false)?;
+            let room = (end - x).max(0.0);
+            let l = fit(line(&s.doing, &f)?, room, &f, false);
+            let lw = width_of(&l).min(room);
+            let lx = (x + (room - lw) / 2.0).round();
+            draw_at(c, &l, lx, around((h / 2.0 - DOING_DOWN).round(), metrics(&l)), s.doing_color);
+        }
     }
     CGBitmapContextCreateImage(Some(c))
 }
@@ -361,6 +387,8 @@ mod tests {
             agent: None,
             title: title.into(),
             title_color: Rgba::rgb(0xd8, 0xd8, 0xd8),
+            doing: String::new(),
+            doing_color: Rgba::rgb(0x8c, 0x93, 0x9e),
             number: Some(1),
             number_color: Rgba::rgb(0x5c, 0x63, 0x70),
             strong: true,
@@ -398,6 +426,32 @@ mod tests {
         let lit = |i: &usize| px[i * 4..i * 4 + 3].iter().any(|&v| v > 40);
         let at: Vec<usize> = (0..px.len() / 4).filter(lit).map(|i| i % w).collect();
         (at.len(), at.iter().copied().min().unwrap_or(0), at.iter().copied().max().unwrap_or(0))
+    }
+
+    /// The rows of a picture with any ink, from the top: the first and the last.
+    fn rows(p: &CGImage) -> (usize, usize) {
+        let (w, _, px) = crate::notice::rgba_over(p, [0, 0, 0]).unwrap();
+        let lit = |i: &usize| px[i * 4..i * 4 + 3].iter().any(|&v| v > 40);
+        let at: Vec<usize> = (0..px.len() / 4).filter(lit).map(|i| i / w).collect();
+        (at.iter().copied().min().unwrap_or(0), at.iter().copied().max().unwrap_or(0))
+    }
+
+    #[test]
+    fn what_the_agent_does_is_a_line_under_the_title() {
+        // FR-AG-12: the title goes up for the line; a pinned tab has none.
+        let h = (BAR * 2.0) as usize;
+        let plain = rows(&tab_picture(&spec("ferma", 200.0)).unwrap());
+        let doing = TabSpec { doing: "cargo test -p ferma-core".into(), ..spec("ferma", 200.0) };
+        let two = rows(&tab_picture(&doing).unwrap());
+        assert!(plain.0 > h / 4 && plain.1 < h * 3 / 4, "one line in the middle: {plain:?}");
+        assert!(two.0 < plain.0, "the title goes up: {two:?} {plain:?}");
+        assert!(two.1 > h * 3 / 4 - 4, "the line under it: {two:?}");
+        let pinned = TabSpec { pinned: true, number: None, ..doing.clone() };
+        let one = rows(&tab_picture(&pinned).unwrap());
+        assert!(one.1 < h * 3 / 4, "a pinned tab has no line: {one:?}");
+        // A long line is cut, not wider than the tab.
+        let long = TabSpec { doing: "x".repeat(300), ..spec("ferma", 200.0) };
+        assert!(tab_picture(&long).is_some());
     }
 
     #[test]

@@ -256,6 +256,31 @@ impl Watch {
     }
 }
 
+/// FR-AG-12: the line about a tab's agent: what it asks while it asks, otherwise what it is doing,
+/// with how long that has run from a minute on ("cargo test · 2m"). Empty when there is nothing.
+pub fn agent_line(t: &crate::draw::Tab, now: std::time::Instant) -> String {
+    if t.status == ferma_proto::Status::Asking && !t.asks.is_empty() {
+        return t.asks.clone();
+    }
+    match t.doing_since.map(|since| now.saturating_duration_since(since).as_secs() / 60) {
+        _ if t.doing.is_empty() => String::new(),
+        Some(m @ 1..60) => format!("{} · {m}m", t.doing),
+        Some(m @ 60..) => format!("{} · {}h {}m", t.doing, m / 60, m % 60),
+        _ => t.doing.clone(),
+    }
+}
+
+/// FR-AG-12: when the line of a tab changes by itself: its time, at the next whole minute. None
+/// while nothing runs.
+pub fn agent_tick(t: &crate::draw::Tab, now: std::time::Instant) -> Option<std::time::Duration> {
+    let since = t.doing_since.filter(|_| !t.doing.is_empty())?;
+    if t.status == ferma_proto::Status::Asking && !t.asks.is_empty() {
+        return None;
+    }
+    let run = now.saturating_duration_since(since);
+    Some(std::time::Duration::from_secs((run.as_secs() / 60 + 1) * 60).saturating_sub(run))
+}
+
 /// A tab's mark and its colour from the theme's colours of kinds (`draw::Kind as usize`),
 /// the most urgent first: an agent that asks, one that waits for the user, a program that failed, news, a bell, at
 /// work (a command running, or output coming), at rest.
@@ -324,6 +349,33 @@ mod tests {
 
     fn tab(id: u32, last: Option<(&str, i32, u32)>) -> crate::draw::Tab {
         crate::draw::Tab { id, last: last.map(|(n, c, ms)| (n.to_string(), c, ms)), ..Default::default() }
+    }
+
+    #[test]
+    fn the_line_of_an_agent_tells_its_time_from_a_minute_on_and_what_it_asks() {
+        // FR-AG-12.
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let ago = |s: u64| now.checked_sub(Duration::from_secs(s));
+        let doing = |since| crate::draw::Tab { doing: "cargo test".into(), doing_since: since, ..tab(1, None) };
+        assert_eq!(agent_line(&tab(1, None), now), "");
+        assert_eq!(agent_line(&doing(ago(59)), now), "cargo test");
+        assert_eq!(agent_line(&doing(ago(61)), now), "cargo test · 1m");
+        assert_eq!(agent_line(&doing(ago(3725)), now), "cargo test · 1h 2m");
+        assert_eq!(agent_line(&doing(None), now), "cargo test", "it ended: no time");
+        // The next change: the next whole minute; none for a call that ended.
+        assert_eq!(agent_tick(&doing(ago(59)), now), Some(Duration::from_secs(1)));
+        assert_eq!(agent_tick(&doing(ago(61)), now), Some(Duration::from_secs(59)));
+        assert_eq!(agent_tick(&doing(None), now), None);
+        assert_eq!(agent_tick(&tab(1, None), now), None);
+        // While it asks: what it asks, and no time goes on.
+        let asking = crate::draw::Tab {
+            status: ferma_proto::Status::Asking,
+            asks: "Allow Bash: rm -rf x".into(),
+            ..doing(ago(300))
+        };
+        assert_eq!(agent_line(&asking, now), "Allow Bash: rm -rf x");
+        assert_eq!(agent_tick(&asking, now), None);
     }
 
     #[test]

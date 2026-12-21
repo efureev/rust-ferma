@@ -456,7 +456,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   text typed or pasted (for "no, and say why") a digit is part of the text, and Enter is the answer.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
   "needs an answer" (the hook only tells: the user answers as before), Notification →
-  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle". The number of the
+  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PostToolUse, PostToolUseFailure and Interrupt → what the agent is doing (FR-AG-12). The number of the
   conversation comes with them (FR-AG-11).
   `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
   - **Install** (`fermactl hooks install [--file FILE] [--yes] [--dry-run]`, `~/.claude/settings.json` by default): prints
@@ -506,6 +506,28 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     conversation.
   - An agent started inside an agent changes neither the conversation of the tab nor its status. While the agent of a tab
     lives (tmux, screen, Ctrl+Z) its conversation is not offered; one that outlived Ferma does not touch another tab.
+- **FR-AG-12 (S).** What the agent is doing. While Claude Code works in a tab, a line under its title tells its latest
+  action: a Bash command (its first line), "Editing term.rs", "Writing term.rs", "Reading term.rs", "Searching "two"",
+  "Finding *.rs", "Fetching docs.rs", "Searching the web: <query>", "Agent: <description>", "Skill: <name>", "<server>: <tool>"
+  for MCP, otherwise the name of the tool; a
+  subagent's action with its type in front ("Explore: ls -1"). Bookkeeping calls (TodoWrite, ToolSearch, a subagent handing
+  its answer back, a question, a plan) leave the line as it is. The line is at most 80 characters; invisible characters and
+  those that change the direction of text become "�", as in "asking".
+  - The source is the hooks PreToolUse, PostToolUse, PostToolUseFailure and Interrupt (FR-AG-3). The first three run in the
+    background (`async`): the agent does not wait for them. The start and the end of a call are tied by its number
+    (`tool_use_id`): a late end does not dim the next call, a late start does not bring back one that has ended. The line
+    does not change the status: a late hook does not take "asking" away.
+  - An action that runs over a minute shows its time too ("cargo test · 2m"); when it ends, the time goes and the line stays
+    until the next action. The line goes when the turn ends or is interrupted (Stop, Interrupt), with a new prompt, with
+    "waiting" and "idle", when the agent leaves the foreground, and with the end of the session. While the agent asks, what
+    it asks is in its place.
+  - Where it shows: under the title of the tab, of a tab in the back too (not of a pinned one: it has too little room); in
+    the palette, the session overview and the menus of sessions before the folder, like the agent's question; in `fermactl list --json` as the
+    fields `doing` and `doing_ms` (how long it has run, `null` once it has ended).
+  - Not a frame of the terminal: only the picture of the tab changes, and only when the line does; the window hears of the
+    line at most 10 times a second a tab, and the last word always comes; the time changes once a minute and only on a tab
+    that is shown, a window off the screen draws nothing. `fermactl doing --hook` stays within NFR-PERF-11.
+  - Hooks installed before give no line until Install Agent Hooks… runs again: it adds the new ones.
 
 ### 5.7 fermactl command line
 
@@ -514,7 +536,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-CLI-2 (M).** `fermactl new [--cwd DIR] [--name NAME] [-- COMMAND…]` — a new session in a tab if the window
   is open, otherwise in the background. While `fermad` stops, the command waits and starts the session in the next one.
   `fermactl shutdown` comes back when `fermad` has left.
-- **FR-CLI-3 (M).** `fermactl status STATE [--message TEXT] [--session ID]`.
+- **FR-CLI-3 (M).** `fermactl status STATE [--message TEXT] [--session ID]`; for the agent's hooks also `fermactl doing --hook` (FR-AG-12).
 - **FR-CLI-4 (M).** `fermactl kill ID`, `rename ID NAME`, `focus ID`, `pin ID`, `unpin ID` (FR-TAB-15).
 - **FR-CLI-5 (M).** `fermactl stats`: memory by tier and session, throughput, frame count,
   wakeups. Needed to verify non-functional requirements.

@@ -35,7 +35,7 @@ pub struct Item {
     /// FR-TAB-15, FR-SES-12.
     pub pinned: bool,
     pub asleep: bool,
-    /// FR-AG-1: what its agent asks.
+    /// FR-AG-1, FR-AG-12: what its agent asks, otherwise what it is doing.
     pub asks: String,
 }
 

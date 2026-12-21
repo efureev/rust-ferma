@@ -9,6 +9,15 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **See what an agent is doing** (FR-AG-12): under the title of a tab with Claude Code, a line tells its latest action, also on a
+  tab in the back: the command it runs, "Editing term.rs", "Reading README.md", a subagent's with its type ("Explore: ls -1").
+  An action that runs over a minute shows its time ("cargo test · 2m"); while the agent asks, its question takes the line;
+  the end of its turn takes it away. The palette and the session overview show it before the folder, `fermactl list --json`
+  as `doing`. The hooks run in the background: the agent does not wait for them. Run Install Agent Hooks… once more to get
+  them.
+
 ## [0.1.30] — 2026-12-18
 
 ### Added

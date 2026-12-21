@@ -489,6 +489,231 @@ impl Agents<'_> {
     }
 }
 
+// ---- FR-AG-12: what the agent is doing ----
+
+/// The hooks `fermactl hooks install` writes into a new file: event, command, and whether it runs
+/// in the background (`"async": true`). The file is as fermactl writes it: two spaces a level.
+fn installed(ctl: &Ctl) -> Vec<(String, String, bool)> {
+    let file = ctl.dir.join("installed.json");
+    let path = file.to_string_lossy().into_owned();
+    let _ = std::fs::remove_file(&file);
+    ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut hooks: Vec<(String, String, bool)> = Vec::new();
+    let mut event = String::new();
+    for line in text.lines() {
+        let t = line.trim();
+        if line.starts_with("    \"") && t.ends_with("\": [") {
+            event = t.trim_end_matches("\": [").trim_start_matches('"').to_string();
+        } else if let Some(c) = t.strip_prefix("\"command\": \"") {
+            let c = c.trim_end_matches(',').trim_end_matches('"').replace("\\\"", "\"");
+            hooks.push((event.clone(), c, false));
+        } else if t.trim_end_matches(',') == "\"async\": true" {
+            hooks.last_mut().expect("async after a command").2 = true;
+        }
+    }
+    hooks
+}
+
+/// The command installed for `event`, as the agent runs it (fermactl by its full path: the
+/// tests have no PATH to it).
+fn command_of(hooks: &[(String, String, bool)], event: &str) -> String {
+    let (_, c, _) = hooks.iter().find(|h| h.0 == event).unwrap_or_else(|| panic!("no hook for {event}: {hooks:?}"));
+    c.replace("|| fermactl ", &format!("|| {} ", env!("CARGO_BIN_EXE_fermactl")))
+}
+
+/// A field of the only session in `fermactl list --json`: a string without its quotes and
+/// escapes, or the value as written (`null`, a number).
+fn field(ctl: &Ctl, key: &str) -> String {
+    let list = ctl.ok(&["list", "--json"]);
+    let at = list.find(&format!("\"{key}\":")).unwrap_or_else(|| panic!("no {key} in {list}")) + key.len() + 3;
+    let rest = &list[at..];
+    let Some(s) = rest.strip_prefix('"') else { return rest.split([',', '}']).next().unwrap().to_string() };
+    let (mut out, mut chars) = (String::new(), s.chars());
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => break,
+            '\\' => match chars.next() {
+                Some('u') => {
+                    let hex: String = chars.by_ref().take(4).collect();
+                    out.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap_or('\u{FFFD}'));
+                }
+                Some('n') => out.push('\n'),
+                Some(e) => out.push(e),
+                None => {}
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+impl Agents<'_> {
+    /// `command` with the agent's input for `event` on stdin; nothing it prints.
+    fn hook_of(&self, command: &str, event: &str, more: &str) -> String {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let json = self.ctl.dir.join(format!("tool-{n}.json"));
+        std::fs::write(&json, format!(r#"{{"cwd":"/tmp","hook_event_name":"{event}"{TALK}{more}}}"#)).unwrap();
+        format!("test -z \"$({command} < {})\"", json.display())
+    }
+}
+
+/// What PreToolUse gives for a call (the shape Claude Code 2.1.353 gave in the journal).
+fn tool(name: &str, id: &str, input: &str) -> String {
+    format!(r#","tool_name":"{name}","tool_use_id":"{id}","tool_input":{input}"#)
+}
+
+#[test]
+fn the_tool_hooks_tell_what_the_agent_does_and_do_not_hold_it() {
+    // FR-AG-12, FR-AG-3: the hooks as Install Agent Hooks… writes them, with what Claude Code gives
+    // them, through a process named as the agent.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    for event in ["PreToolUse", "PostToolUse", "PostToolUseFailure"] {
+        assert!(
+            hooks.iter().any(|h| h.0 == event && h.1.contains("fermactl doing --hook") && h.2),
+            "{event}: {hooks:?}"
+        );
+    }
+    assert!(hooks.iter().any(|h| h.0 == "Interrupt" && h.1.contains("fermactl doing --hook")), "{hooks:?}");
+    let a = Agents::new(&ctl);
+    let (pre, post, failed, interrupt) = (
+        command_of(&hooks, "PreToolUse"),
+        command_of(&hooks, "PostToolUse"),
+        command_of(&hooks, "PostToolUseFailure"),
+        command_of(&hooks, "Interrupt"),
+    );
+    let doing = |ctl: &Ctl| (field(ctl, "doing"), field(ctl, "doing_ms"));
+    assert_eq!(field(&ctl, "doing"), "null", "nothing yet");
+    a.run(&a.by(&a.hook_of(
+        &pre,
+        "PreToolUse",
+        &tool("Edit", "t1", r#"{"file_path":"/w/crates/term.rs","old_string":"a","new_string":"b"}"#),
+    )));
+    let (text, ms) = doing(&ctl);
+    assert_eq!(text, "Editing term.rs");
+    assert!(ms.parse::<u32>().is_ok(), "it runs: {ms}");
+    // It ended: the line stays, its time goes.
+    a.run(&a.by(&a.hook_of(
+        &post,
+        "PostToolUse",
+        &format!(r#"{},"tool_response":{{"filePath":"/w/crates/term.rs"}},"duration_ms":4"#, tool("Edit", "t1", "{}")),
+    )));
+    assert_eq!(doing(&ctl), ("Editing term.rs".into(), "null".into()));
+    // A command: its first line.
+    a.run(&a.by(&a.hook_of(
+        &pre,
+        "PreToolUse",
+        &tool("Bash", "t2", r#"{"command":"cargo test -p ferma-core\n  --release","description":"Run the tests"}"#),
+    )));
+    assert_eq!(field(&ctl, "doing"), "cargo test -p ferma-core …");
+    a.run(&a.by(&a.hook_of(
+        &failed,
+        "PostToolUseFailure",
+        &format!(r#"{},"error":"Exit code 1","is_interrupt":false"#, tool("Bash", "t2", "{}")),
+    )));
+    assert_eq!(doing(&ctl), ("cargo test -p ferma-core …".into(), "null".into()));
+    // A subagent's action, with its type in front; its handing back changes nothing.
+    let explore = r#","agent_id":"a4680397cb51ac0e3","agent_type":"Explore""#;
+    a.run(&a.by(&a.hook_of(
+        &pre,
+        "PreToolUse",
+        &format!("{explore}{}", tool("Bash", "t3", r#"{"command":"ls -1 /tmp"}"#)),
+    )));
+    assert_eq!(field(&ctl, "doing"), "Explore: ls -1 /tmp");
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &format!("{explore}{}", tool("SubagentHandback", "t4", "{}")))));
+    assert_eq!(field(&ctl, "doing"), "Explore: ls -1 /tmp");
+    // Esc in the middle of a command: no end of it comes, the Interrupt hook does.
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "t5", r#"{"command":"sleep 20"}"#))));
+    assert_eq!(field(&ctl, "doing"), "sleep 20");
+    a.run(&a.by(&a.hook_of(&interrupt, "Interrupt", r#","reason":"stop""#)));
+    assert_eq!(field(&ctl, "doing"), "null", "interrupted");
+    // The end of the turn, a new prompt, "waiting": the line goes.
+    for (event, more) in [
+        ("Stop", r#","stop_hook_active":false,"last_assistant_message":"done""#),
+        ("UserPromptSubmit", r#","prompt":"go on""#),
+        ("Notification", r#","notification_type":"idle_prompt","message":"Claude is waiting for your input""#),
+    ] {
+        a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Read", "t6", r#"{"file_path":"/w/README.md"}"#))));
+        assert_eq!(field(&ctl, "doing"), "Reading README.md");
+        a.run(&a.by(&a.hook_of(&command_of(&hooks, event), event, more)));
+        assert_eq!(field(&ctl, "doing"), "null", "{event}");
+    }
+}
+
+#[test]
+fn each_tool_is_told_in_a_short_line() {
+    // FR-AG-12: the words of the line for each kind of call; at most 80 characters; what would
+    // turn the text round or hide in it shows as "�".
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let pre = command_of(&hooks, "PreToolUse");
+    let a = Agents::new(&ctl);
+    let long = "x".repeat(200);
+    let cases: Vec<(&str, String, String)> = vec![
+        ("Edit", r#"{"file_path":"/a/b/term.rs"}"#.into(), "Editing term.rs".into()),
+        ("NotebookEdit", r#"{"notebook_path":"/a/x.ipynb"}"#.into(), "Editing x.ipynb".into()),
+        ("Write", r#"{"file_path":"/a/new.rs","content":"fn main() {}"}"#.into(), "Writing new.rs".into()),
+        ("Read", r#"{"file_path":"/a/README.md"}"#.into(), "Reading README.md".into()),
+        ("Grep", r#"{"pattern":"fn main","path":"/a"}"#.into(), "Searching \"fn main\"".into()),
+        ("Glob", r#"{"pattern":"**/*.rs"}"#.into(), "Finding **/*.rs".into()),
+        ("WebFetch", r#"{"url":"https://docs.rs/vte/latest/vte/","prompt":"x"}"#.into(), "Fetching docs.rs".into()),
+        ("WebSearch", r#"{"query":"rust vte parser"}"#.into(), "Searching the web: rust vte parser".into()),
+        (
+            "Agent",
+            r#"{"description":"List the files","prompt":"…","subagent_type":"Explore"}"#.into(),
+            "Agent: List the files".into(),
+        ),
+        ("Skill", r#"{"skill":"release"}"#.into(), "Skill: release".into()),
+        ("mcp__github__create_issue", r#"{"title":"x"}"#.into(), "github: create_issue".into()),
+        ("LSP", "{}".into(), "LSP".into()),
+        ("Bash", format!(r#"{{"command":"echo {long}"}}"#), format!("echo {}…", "x".repeat(74))),
+        ("Bash", r#"{"command":"ls \u202efr\u200b x"}"#.into(), "ls \u{FFFD}fr\u{FFFD} x".into()),
+    ];
+    for (n, (name, input, want)) in cases.iter().enumerate() {
+        a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool(name, &format!("c{n}"), input))));
+        assert_eq!(&field(&ctl, "doing"), want, "{name} {input}");
+        assert!(want.chars().count() <= 80);
+    }
+    // Bookkeeping leaves the line as it is.
+    for name in ["TodoWrite", "ToolSearch", "AskUserQuestion", "ExitPlanMode", "SubagentHandback"] {
+        a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool(name, &format!("b-{name}"), "{}"))));
+        assert_eq!(field(&ctl, "doing"), "ls \u{FFFD}fr\u{FFFD} x", "{name}");
+    }
+}
+
+#[test]
+fn a_late_hook_takes_no_question_away_and_brings_no_ended_call_back() {
+    // FR-AG-12, FR-AG-1: the tool hooks run in the background, and the agent goes on without them:
+    // one of them may come after the question that follows it, or after its own end.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let (pre, post) = (command_of(&hooks, "PreToolUse"), command_of(&hooks, "PostToolUse"));
+    let a = Agents::new(&ctl);
+    let rm = r#"{"command":"rm -rf node_modules"}"#;
+    a.run(&a.by(&a.hook_of(
+        &command_of(&hooks, "PermissionRequest"),
+        "PermissionRequest",
+        &format!(r#","tool_name":"Bash","tool_input":{rm}"#),
+    )));
+    let asks = (field(&ctl, "status"), field(&ctl, "message"));
+    assert_eq!(asks, ("asking".into(), "Allow Bash: rm -rf node_modules".into()));
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "q1", rm))));
+    assert_eq!((field(&ctl, "status"), field(&ctl, "message")), asks, "the question stays");
+    assert_eq!(field(&ctl, "doing"), "rm -rf node_modules");
+    // The end of a call before its start: the start that comes late is of no call that runs.
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Read", "r1", r#"{"file_path":"/w/a.txt"}"#))));
+    a.run(&a.by(&a.hook_of(&post, "PostToolUse", &tool("Bash", "r2", r#"{"command":"ls"}"#))));
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "r2", r#"{"command":"ls"}"#))));
+    assert_eq!(field(&ctl, "doing"), "Reading a.txt");
+    // The late end of the call before does not end the one that runs.
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "r3", r#"{"command":"cargo build"}"#))));
+    a.run(&a.by(&a.hook_of(&post, "PostToolUse", &tool("Read", "r1", r#"{"file_path":"/w/a.txt"}"#))));
+    assert_eq!(field(&ctl, "doing"), "cargo build");
+    assert!(field(&ctl, "doing_ms").parse::<u32>().is_ok(), "it still runs");
+}
+
 const TALK: &str = r#","session_id":"3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55""#;
 const OTHER: &str = r#","session_id":"0b54d7aa-1111-4222-8333-123456789abc""#;
 

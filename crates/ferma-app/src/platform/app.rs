@@ -117,6 +117,8 @@ pub struct Seen {
     pub bar_titles: Vec<String>,
     /// FR-TAB-18: the signs of agents before them.
     pub bar_agents: Vec<Option<ferma_render::tabbar::AgentSign>>,
+    /// FR-AG-12: the lines under them, "" for none.
+    pub bar_doing: Vec<String>,
     pub lights: Option<(f32, f32, f32, f32)>,
     /// How many pictures the bar has asked for so far.
     pub bar_jobs: u64,
@@ -266,6 +268,7 @@ pub fn seen() -> Vec<Seen> {
                     place_told: a.frame_told.map(|f| (f.x, f.y, f.w, f.h)),
                     bar_titles: a.bar_titles.clone(),
                     bar_agents: a.bar_agents.clone(),
+                    bar_doing: a.bar_doing.clone(),
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
                     view_moves_window: a.view.as_ref().is_some_and(|v| v.mouseDownCanMoveWindow()),
@@ -1307,6 +1310,11 @@ pub struct App {
     bar_titles: Vec<String>,
     /// The signs before them (the tests: FR-TAB-18).
     bar_agents: Vec<Option<ferma_render::tabbar::AgentSign>>,
+    /// The lines under them (the tests: FR-AG-12).
+    bar_doing: Vec<String>,
+    /// FR-AG-12: the one timer of the lines' time, its generation and when it is due.
+    bar_gen: u64,
+    bar_due: Option<Instant>,
     pub drag_window: bool,
     /// The press now coming was the first click of a window that was not key (AppKit asked
     /// `acceptsFirstMouse`): the user saw no close button on a tab in the back.
@@ -1527,6 +1535,9 @@ impl App {
             tab_marks: Vec::new(),
             bar_titles: Vec::new(),
             bar_agents: Vec::new(),
+            bar_doing: Vec::new(),
+            bar_gen: 0,
+            bar_due: None,
             drag_window: false,
             first_click: false,
             watch_seen: None,
@@ -2248,12 +2259,13 @@ impl App {
 
     /// News from the network thread. Returns tab close confirmations to ask about.
     pub fn on_network(&mut self) -> Vec<Ask> {
-        let (notes, tabs_changed, progress, screen) = {
+        let (notes, tabs_changed, progress, doing, screen) = {
             let mut s = self.shared.lock().unwrap();
             let notes = std::mem::take(&mut s.notes);
             let tabs = std::mem::take(&mut s.tabs_changed);
             let progress = std::mem::take(&mut s.progress_changed);
-            (notes, tabs, progress, s.screen_pending)
+            let doing = std::mem::take(&mut s.doing_changed);
+            (notes, tabs, progress, doing, s.screen_pending)
         };
         // Output, scrolling or another tab may have put another row under the pointer.
         if self.tip_row.is_some() {
@@ -2427,8 +2439,14 @@ impl App {
             // ADR-0020: the bar is layers of its own: a change of tabs (a status, a title, in
             // another window too) puts them right with no frame; nothing when it shows the same.
             self.bar_sync();
-        } else if progress {
-            self.bar_progress();
+        } else {
+            if progress {
+                self.bar_progress();
+            }
+            // FR-AG-12: the picture of a tab, nothing else.
+            if doing {
+                self.bar_tabs();
+            }
         }
         if screen || tabs_changed {
             self.sync_size();
@@ -4032,7 +4050,8 @@ impl App {
                 hidden: !self.window_shown,
                 pinned: t.pinned,
                 asleep: t.asleep,
-                asks: t.asks.clone(),
+                // FR-AG-12: what its agent asks or does, before the folder.
+                asks: crate::tabbar::agent_line(t, Instant::now()),
             })
             .collect()
     }
@@ -4128,8 +4147,23 @@ impl App {
         let lights = !self.window.as_ref().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen));
         let shared = std::sync::Arc::clone(&self.shared);
         let s = shared.lock().unwrap();
+        // FR-AG-12: the lines under the titles, with their time; a pinned tab has none.
+        let now = Instant::now();
+        let doing: Vec<String> =
+            s.tabs.iter().map(|t| if t.pinned { String::new() } else { crate::tabbar::agent_line(t, now) }).collect();
+        // Its next change by itself, while the window can be seen; one timer for all tabs.
+        if let Some(after) = s.tabs.iter().filter(|t| !t.pinned).filter_map(|t| crate::tabbar::agent_tick(t, now)).min()
+        {
+            let due = now + after;
+            if self.bar_due.is_none_or(|d| d > due + Duration::from_millis(20)) {
+                self.bar_gen = self.bar_gen.wrapping_add(1);
+                self.bar_due = Some(due);
+                schedule_bar(self.wid, self.bar_gen, after);
+            }
+        }
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover).hash(&mut h);
+        doing.hash(&mut h);
         (self.drag_tab, self.drag_at.map(|(x, out)| (x.to_bits(), out)), self.menu_tab).hash(&mut h);
         for t in &s.tabs {
             (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, t.muted, &t.last).hash(&mut h);
@@ -4233,6 +4267,8 @@ impl App {
                         agent: tab.agent.map(|a| crate::tabbar::agent_sign(a, t)),
                         title: bar_title(tab),
                         title_color: if is_active || tab.activity { t.bar_text } else { t.bar_dim },
+                        doing: doing.get(i).cloned().unwrap_or_default(),
+                        doing_color: t.bar_dim,
                         // Cmd+1…8 go to those tabs, Cmd+9 to the last one.
                         number: if i < pin_count {
                             None
@@ -4260,6 +4296,7 @@ impl App {
         {
             self.bar_titles = views.iter().map(|v| v.spec.title.clone()).collect();
             self.bar_agents = views.iter().map(|v| v.spec.agent.as_ref().map(|a| a.0)).collect();
+            self.bar_doing = views.iter().map(|v| v.spec.doing.clone()).collect();
         }
         let drag = self.drag_tab.zip(self.drag_at).map(|(id, (x, out))| (id, x, out));
         let reduce_motion = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
@@ -5742,6 +5779,14 @@ impl App {
         }
     }
 
+    /// FR-AG-12: the time of a line under a title is due.
+    pub fn bar_tick(&mut self, generation: u64) {
+        if generation == self.bar_gen {
+            self.bar_due = None;
+            self.bar_tabs();
+        }
+    }
+
     pub fn line_tick(&mut self, generation: u64) {
         if generation == self.line_gen {
             self.line_due = None;
@@ -7215,6 +7260,12 @@ const OVERVIEW_EVERY: Duration = Duration::from_secs(2);
 fn schedule_rest(wid: usize, after: Duration) {
     if let Ok(t) = dispatch2::DispatchTime::try_from(after) {
         let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, |a| a.rest_tick()));
+    }
+}
+
+fn schedule_bar(wid: usize, generation: u64, after: Duration) {
+    if let Ok(t) = dispatch2::DispatchTime::try_from(after) {
+        let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, move |a| a.bar_tick(generation)));
     }
 }
 

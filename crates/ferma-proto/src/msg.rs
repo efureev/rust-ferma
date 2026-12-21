@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 30;
+pub const VERSION: u16 = 31;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -153,6 +153,10 @@ pub struct SessionInfo<'a> {
     pub progress: Progress,
     /// FR-TAB-18: the agent in the foreground.
     pub agent: Option<Agent>,
+    /// FR-AG-12: what the agent is doing (its latest call), empty when nothing; how long that
+    /// call has run, in ms, None once it has ended.
+    pub doing: &'a str,
+    pub doing_ms: Option<u32>,
 }
 
 /// An agent Ferma knows by its program (FR-TAB-18). A new one is a variant here and in `ALL`; the
@@ -229,6 +233,29 @@ impl Agent {
     }
 }
 
+/// FR-AG-12: what a hook of the agent tells of one of its calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DoingStep {
+    /// A call starts (PreToolUse): its line.
+    Start = 1,
+    /// A call ended (PostToolUse, PostToolUseFailure).
+    End = 2,
+    /// The turn was interrupted (Interrupt): nothing runs.
+    Stop = 3,
+}
+
+impl DoingStep {
+    fn from_u8(v: u8) -> Result<DoingStep> {
+        Ok(match v {
+            1 => DoingStep::Start,
+            2 => DoingStep::End,
+            3 => DoingStep::Stop,
+            _ => return Err(ProtoError::BadValue),
+        })
+    }
+}
+
 /// How far a program says it is (FR-TAB-17); shares are 0 to 100.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Progress {
@@ -298,6 +325,8 @@ impl<'a> SessionInfo<'a> {
         put_str(out, self.conversation);
         self.progress.encode(out);
         put_u8(out, self.agent.map_or(0, |a| a as u8));
+        put_str(out, self.doing);
+        put_u32(out, self.doing_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
     }
 
     fn decode(d: &mut Dec<'a>) -> Result<Self> {
@@ -316,6 +345,7 @@ impl<'a> SessionInfo<'a> {
         let conversation = d.str()?;
         let progress = Progress::decode(d)?;
         let agent = Agent::decode(d.u8()?)?;
+        let (doing, doing_ms) = (d.str()?, some(d.u32()?));
         Ok(SessionInfo {
             id,
             pid,
@@ -346,6 +376,8 @@ impl<'a> SessionInfo<'a> {
             resumable: flags & 32 != 0,
             progress,
             agent,
+            doing,
+            doing_ms,
         })
     }
 
@@ -503,6 +535,12 @@ pub enum Event<'a> {
     /// FR-TAB-17: how far the program says it is. An event of its own, not a whole tab list
     /// (which asks the system about the processes of every tab), at most ten a second a tab.
     Progress(Progress),
+    /// FR-AG-12: what the agent is doing, as `SessionInfo::doing` and `doing_ms` say it; to the
+    /// window of the tab only, at most ten a second a tab.
+    Doing {
+        text: &'a str,
+        running_ms: Option<u32>,
+    },
 }
 
 /// What a `Notice` is about; the window words it and offers what to do.
@@ -586,6 +624,11 @@ impl<'a> Event<'a> {
                 put_u8(out, 12);
                 p.encode(out);
             }
+            Event::Doing { text, running_ms } => {
+                put_u8(out, 13);
+                put_str(out, text);
+                put_u32(out, running_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
+            }
         }
     }
 
@@ -603,6 +646,11 @@ impl<'a> Event<'a> {
             10 => Event::Focus,
             11 => Event::Notice { kind: Notice::from_u8(d.u8()?)?, detail: d.str()? },
             12 => Event::Progress(Progress::decode(d)?),
+            13 => {
+                let text = d.str()?;
+                let ms = d.u32()?;
+                Event::Doing { text, running_ms: (ms != u32::MAX).then_some(ms) }
+            }
             _ => return Err(ProtoError::BadValue),
         })
     }
@@ -791,6 +839,14 @@ pub enum Msg<'a> {
     },
     /// FR-AG-11, Continue Conversation: a shell gets the command on its line, a command of the
     /// tab's own runs.
+    /// FR-AG-12: a hook of the agent tells of one of its calls (`call` is its `tool_use_id`,
+    /// `text` the line of a start); answered by `Done`.
+    Doing {
+        session: u32,
+        step: DoingStep,
+        call: &'a str,
+        text: &'a str,
+    },
     TabContinue {
         session: u32,
         cols: u16,
@@ -1040,6 +1096,7 @@ mod ty {
     pub const WINDOW_FRAME: u16 = 49;
     pub const CONVERSATION: u16 = 50;
     pub const TAB_CONTINUE: u16 = 51;
+    pub const DOING: u16 = 52;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -1110,6 +1167,7 @@ impl<'a> Msg<'a> {
             Msg::TurnText { .. } => TURN_TEXT,
             Msg::Conversation { .. } => CONVERSATION,
             Msg::TabContinue { .. } => TAB_CONTINUE,
+            Msg::Doing { .. } => DOING,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
@@ -1253,6 +1311,12 @@ impl<'a> Msg<'a> {
                 put_str(out, id);
                 put_i32(out, pid);
                 put_u64(out, started);
+            }
+            Msg::Doing { session, step, call, text } => {
+                put_u32(out, session);
+                put_u8(out, step as u8);
+                put_str(out, call);
+                put_str(out, text);
             }
             Msg::TabContinue { session, cols, rows } => {
                 put_u32(out, session);
@@ -1477,6 +1541,9 @@ impl<'a> Msg<'a> {
                 Msg::Conversation { session: d.u32()?, agent: d.str()?, id: d.str()?, pid: d.i32()?, started: d.u64()? }
             }
             TAB_CONTINUE => Msg::TabContinue { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
+            DOING => {
+                Msg::Doing { session: d.u32()?, step: DoingStep::from_u8(d.u8()?)?, call: d.str()?, text: d.str()? }
+            }
             CLOSE_OTHERS => Msg::CloseOthers { session: d.u32()?, force: d.bool()?, asked: List::decode(d)? },
             CONFIRM_OTHERS => Msg::ConfirmOthers { session: d.u32()?, what: List::decode(d)?, asked: List::decode(d)? },
             HISTORY_SAVED => Msg::HistorySaved {

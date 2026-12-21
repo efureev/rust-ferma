@@ -14,8 +14,8 @@ use signal_hook_mio::v1_0::Signals;
 use ferma_core::{CursorView, Event as CoreEvent, Modes, NoScrollback, Terminal};
 use ferma_history::{Budgets, Worker};
 use ferma_proto::{
-    ClientKind, Event, FrameReader, ListBuf, Msg, Progress, STOPPING, Span, Status, TableMark, VERSION, ViewInfo,
-    encode_screen,
+    ClientKind, DoingStep, Event, FrameReader, ListBuf, Msg, Progress, STOPPING, Span, Status, TableMark, VERSION,
+    ViewInfo, encode_screen,
 };
 
 use crate::session::{NewSession, Session, Source};
@@ -46,6 +46,9 @@ const MAX_REPLY_QUEUE: usize = 1024 * 1024;
 const LOSSY_BACKLOG: usize = 1024 * 1024;
 /// FR-TAB-17: the windows are told the progress of a tab at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+/// FR-AG-12: the same for what an agent is doing: a call a millisecond does not wake the window
+/// as often.
+const DOING_EVERY: Duration = Duration::from_millis(100);
 /// Synchronized output (mode 2026) holds frames at most this long.
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// Output right after input is treated as echo, not as work (status heuristic).
@@ -584,6 +587,9 @@ impl Daemon {
             if let Some(t) = s.progress.due {
                 at(t);
             }
+            if let Some(t) = s.doing.due {
+                at(t);
+            }
             if let Some(t) = s.seen.due {
                 at(t);
             }
@@ -996,7 +1002,9 @@ impl Daemon {
                             s.asked(parts);
                         }
                         s.idle_armed = false;
-                        Some(s.set_status(status, Source::Explicit, &msg))
+                        // FR-AG-12: a new prompt: what the agent did before is no more.
+                        let cleared = status == Status::Working && s.doing.clear();
+                        Some(s.set_status(status, Source::Explicit, &msg) || cleared)
                     }
                     None => None,
                 };
@@ -1019,6 +1027,23 @@ impl Daemon {
                 }
                 self.reply(slot, &Msg::Done);
             }
+            // FR-AG-12: a hook of the agent of a tab tells of one of its calls.
+            Msg::Doing { session, step, call, text } => match self.slot_of(session) {
+                Some(at) => {
+                    let now = Instant::now();
+                    let s = self.sessions[at].as_mut().unwrap();
+                    let changed = match step {
+                        DoingStep::Start => s.doing.start(call, &plain(text, crate::session::Doing::LINE), now),
+                        DoingStep::End => s.doing.end(call),
+                        DoingStep::Stop => s.doing.clear(),
+                    };
+                    if changed {
+                        self.tell_doing(at, now);
+                    }
+                    self.reply(slot, &Msg::Done);
+                }
+                None => self.no_session(slot, session),
+            },
             Msg::TabContinue { session, cols, rows } => {
                 if let Err(e) = self.go_on(session, cols, rows) {
                     self.reply_error(slot, &e);
@@ -1733,6 +1758,32 @@ impl Daemon {
         }
     }
 
+    /// FR-AG-12: what the agent of a session does, to its window, now or once the last word is
+    /// `DOING_EVERY` old. Only the window of the tab: the others show nothing of it.
+    fn tell_doing(&mut self, slot: usize, now: Instant) {
+        let Some(s) = self.sessions[slot].as_mut() else { return };
+        let d = &mut s.doing;
+        d.due = None;
+        if !d.untold() {
+            return;
+        }
+        if let Some(t) = d.told_at.map(|t| t + DOING_EVERY).filter(|t| *t > now) {
+            d.due = Some(t);
+            return;
+        }
+        d.told_at = Some(now);
+        d.told();
+        let (id, text, running_ms) = (s.id, d.text.clone(), d.running_ms());
+        let client = self.window_of(id).and_then(|w| self.windows[w].client);
+        let Some(c) = client.and_then(|c| self.clients[c].as_mut()) else { return };
+        if c.out.len() - c.sent <= LOSSY_BACKLOG {
+            c.send(&Msg::SessionEvent { session: id, event: Event::Doing { text: &text, running_ms } });
+        } else {
+            // Far behind: the tab list it gets once it has caught up says it.
+            c.state_pending = true;
+        }
+    }
+
     fn status_changed(&mut self, id: u32) {
         let Some(slot) = self.slot_of(id) else { return };
         let s = self.sessions[slot].as_ref().unwrap();
@@ -1919,6 +1970,8 @@ impl Daemon {
             // FR-TAB-17: the list says the progress too: the window knows it now.
             for s in self.sessions.iter_mut().flatten().filter(|s| tabs.contains(&s.id)) {
                 (s.progress.told, s.progress.due) = (s.progress.now, None);
+                // FR-AG-12: and what the agent is doing.
+                s.doing.told();
             }
             let c = self.clients[slot].as_mut().unwrap();
             c.state_pending = false;
@@ -2964,6 +3017,9 @@ impl Daemon {
             }
             if silent || s.progress.due.is_some_and(|t| now >= t) {
                 self.tell_progress(slot, now);
+            }
+            if self.sessions[slot].as_ref().is_some_and(|s| s.doing.due.is_some_and(|t| now >= t)) {
+                self.tell_doing(slot, now);
             }
         }
         self.window_state_dirty |= named;

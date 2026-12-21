@@ -131,6 +131,8 @@ pub struct Shared {
     pub tabs_changed: bool,
     /// FR-TAB-17: only the progress of a tab changed: its strip, nothing else.
     pub progress_changed: bool,
+    /// FR-AG-12: only what the agent of a tab is doing changed: its picture in the bar.
+    pub doing_changed: bool,
     pub notes: Vec<Note>,
     /// The tab group of this window in fermad and windows no one shows (FR-WIN-4).
     pub window: u32,
@@ -144,6 +146,12 @@ pub struct Shared {
 pub type Places = (Frame, Vec<(u32, Frame)>);
 
 pub type SharedRef = Arc<Mutex<Shared>>;
+
+/// When something that has run `ms` started.
+fn since(ms: u32) -> Option<std::time::Instant> {
+    let now = std::time::Instant::now();
+    Some(now.checked_sub(std::time::Duration::from_millis(ms.into())).unwrap_or(now))
+}
 
 /// A message from fermad applied to the state of its window; the main thread is
 /// woken afterwards to draw and to act on the notes.
@@ -193,9 +201,24 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     last: t.last_ms.map(|ms| (t.last.to_string(), t.last_exit, ms)),
                     progress: t.progress,
                     asks: if t.status == Status::Asking { t.status_message.to_string() } else { String::new() },
+                    doing: t.doing.to_string(),
+                    doing_since: t.doing_ms.and_then(since),
                 })
                 .collect();
             s.tabs_changed = true;
+        }
+        Msg::SessionEvent { session, event: Event::Doing { text, running_ms } } => {
+            if let Some(t) = s.tabs.iter_mut().find(|t| t.id == session) {
+                let since = running_ms.and_then(since);
+                // A call that runs on: its start as told before stays (no new tick).
+                let same = t.doing == text && t.doing_since.is_some() == since.is_some();
+                if !same {
+                    t.doing.clear();
+                    t.doing.push_str(text);
+                    t.doing_since = since;
+                    s.doing_changed = true;
+                }
+            }
         }
         Msg::SessionEvent { session, event: Event::Progress(p) } => {
             if let Some(t) = s.tabs.iter_mut().find(|t| t.id == session && t.progress != p) {
@@ -656,6 +679,33 @@ mod tests {
         assert_eq!((s.window, s.active, s.unclaimed, s.tabs_changed), (2, 5, 1, true));
         let got: Vec<_> = s.tabs.iter().map(|t| (t.id, t.title.as_str(), t.status, t.activity, t.attention)).collect();
         assert_eq!(got, [(3, "agent", Status::Waiting, false, true), (5, "vim", Status::Working, true, false)]);
+    }
+
+    #[test]
+    fn what_an_agent_does_changes_only_its_tab() {
+        // FR-AG-12: from a tab list and from an event of its own, which asks for nothing but the
+        // picture of the tab; the same again, or the time of a call that runs on, asks for nothing.
+        let mut list = ListBuf::default();
+        list.push_session(&SessionInfo { id: 3, doing: "cargo test", doing_ms: Some(65_000), ..Default::default() });
+        let mut s = Shared::default();
+        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, tabs: list.as_list() });
+        let t = &s.tabs[0];
+        assert_eq!(t.doing, "cargo test");
+        let ran = t.doing_since.unwrap().elapsed().as_secs();
+        assert!((64..70).contains(&ran), "{ran}");
+        (s.tabs_changed, s.doing_changed) = (false, false);
+        let event = |text, running_ms| Msg::SessionEvent { session: 3, event: Event::Doing { text, running_ms } };
+        apply(&mut s, event("cargo test", Some(70_000)));
+        assert!(!s.doing_changed, "it runs on");
+        apply(&mut s, event("cargo test", None));
+        assert!(s.doing_changed && !s.tabs_changed && s.notes.is_empty() && !s.screen_pending);
+        assert_eq!((s.tabs[0].doing.as_str(), s.tabs[0].doing_since), ("cargo test", None));
+        s.doing_changed = false;
+        apply(&mut s, event("Editing term.rs", Some(0)));
+        assert!(s.doing_changed && s.tabs[0].doing_since.is_some());
+        s.doing_changed = false;
+        apply(&mut s, Msg::SessionEvent { session: 9, event: Event::Doing { text: "x", running_ms: None } });
+        assert!(!s.doing_changed, "a tab of another window");
     }
 
     #[test]
