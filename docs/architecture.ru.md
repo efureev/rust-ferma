@@ -193,8 +193,9 @@ ferma ──► Центр уведомлений macOS, значок в Dock
 `fermactl hooks install` ставит эти хуки, только если Claude Code не старше 2.1.335 (первая строка `claude --version` за
 5 с: `FERMA_CLAUDE`, `PATH`, места его установщиков), и снимает их у Claude Code, который точно старше: тот показал бы на
 каждом запуске окно о незнакомом событии.
-`fermactl doing --hook` (FR-AG-12) запускают хуки вызовов агента: PreToolUse, PostToolUse, PostToolUseFailure,
-PermissionDenied и PostToolBatch (конец каждого вызова пачки) в фоне (`async`), Interrupt — обычно. Строку вызова он делает сам (команда Bash, «Editing term.rs», тип субагента впереди), шлёт `Doing`
+`fermactl doing --hook` (FR-AG-12) запускают хуки вызовов агента: PreToolUse, PermissionDenied и PostToolBatch (конец
+каждого вызова пачки) в фоне (`async`), Interrupt — обычно; PostToolUse и PostToolUseFailure из 0.1.31 тоже принимаются, а
+установка их убирает: процесс на вызов ради конца, о котором и так скажет пачка. Строку вызова он делает сам (команда Bash, «Editing term.rs», тип субагента впереди), шлёт `Doing`
 (на пачку — по одному на вызов) и молчит, что бы ни случилось. `fermad` держит её отдельно от статуса: строка, `tool_use_id` вызова,
 когда он начался (заново — с ответом на вопрос), и последние 64 вызова, чей конец пришёл раньше начала (опоздавшее начало
 такого отбрасывается, и после конца хода тоже; после SessionEnd начала не принимаются). Конец хода, новый запрос,
@@ -272,7 +273,7 @@ Unix-сокет. Кадр: `u32 длина | u16 тип | данные`, little-
 | `TabNewWith { cols, rows, cwd, argv }` | Новая вкладка с `argv` (через login-шелл; пусто — шелл) в `cwd` (пусто — папка вкладки впереди), сразу активная: New Claude Code Tab Here и New Tab in Folder… палитры (FR-WIN-7). `cwd`, в которой нельзя начать сессию (проверка как в FR-TAB-14), ничего не открывает, ответ — `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: строки вывода последней команды (от её OSC 133;C до D, их помнит `Terminal::last_output`, и когда промпт ушёл в тёплый уровень) текстом со всех уровней, через `copy_text`; ответ — `Text` или `Error` с причиной |
 | `TurnText { session, text }` | FR-HIS-8: последний ответ агента от его хука Stop (`fermactl status turn-done --hook` читает `last_assistant_message`); fermad помнит последний на сессию (не больше 256 КБ, без управляющих символов, с `Terminal::command_starts` в тот момент) для `CopyLastOutput`, который отдаёт его, пока после него не началась команда (счёт, а не строка: перекладка перенумеровывает строки) |
-| `Doing { session, step, call, text }` | FR-AG-12: хук агента сообщает об одном из его вызовов: `Start` со строкой, `End` (PostToolUse, PostToolUseFailure), `Stop` (Interrupt); `call` — его `tool_use_id`. Ответ — `Done` (протокол 31) |
+| `Doing { session, step, call, text }` | FR-AG-12: хук агента сообщает об одном из его вызовов: `Start` со строкой, `End` (PostToolBatch, по одному на вызов; PermissionDenied; PostToolUse и PostToolUseFailure из 0.1.31), `Stop` (Interrupt); `call` — его `tool_use_id`. Ответ — `Done` (протокол 31) |
 | `TabReopen { cols, rows }` | FR-TAB-3, Reopen Closed Tab: последняя вкладка, которую пользователь закрыл в этом окне (fermad помнит не больше 10 и 64 КБ, в памяти), возвращается на своё место — её аргументы в её папке, с её именем и Mute Tab; нечего вернуть или папки нет — `Error` |
 | `CloseOthers { session, force, asked }` | FR-TAB-3, Close Other Tabs: закрываются все вкладки окна сессии, кроме этой; без `force` на работу в любой из них ответ — `ConfirmOthers { session, what, asked }` (строка на сессию и номера, о которых спросили), и ничего не закрывается; с ним — только вкладки из `asked` (появившаяся, пока шёл вопрос, остаётся) |
 | `TabRestart { session, cols, rows }` | FR-SES-5, Restart Tab Command: аргументы завершённой сессии снова (их помнит fermad и передаёт в формате 3) в её папке, на месте её вкладки и с её именем; завершённая сессия уходит. На сессию, которая ещё работает или передана без аргументов, ответ — `Error` |

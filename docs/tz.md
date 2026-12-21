@@ -469,10 +469,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     could be left half written), and the error offers `fermactl hooks print`. A file that is not JSON (by the grammar; a
     key twice in one object; a BOM), or whose `hooks` is not an object, is left as it is, and the error says so. No file
     — it is made.
-  - **The command.** `[ -z "$FERMA_SOCKET" ] || fermactl status …`: the agent runs its hooks in every terminal, and only
-    Ferma's tabs have `fermactl` in `PATH`; elsewhere the shell stops at the check (FR-AG-4). A hook installed before this
-    (`fermactl status …` with no check) gets the check from Install where it is; one with a full path to `fermactl` is
-    found everywhere and stays.
+  - **The command.** `[ -z "$FERMA_SOCKET" ] || exec fermactl status …`: the agent runs its hooks in every terminal, and
+    only Ferma's tabs have `fermactl` in `PATH`; elsewhere the shell stops at the check (FR-AG-4). `exec`: the shell becomes
+    `fermactl`, a process fewer a call. A hook installed before this (`fermactl status …` with no check, or the check
+    without `exec`) gets them from Install where it is; one with a full path to `fermactl` is found everywhere and stays.
+    Hooks Ferma installs no more (PostToolUse and PostToolUseFailure of 0.1.31) Install takes out, and says so.
   - **Uninstall** (`fermactl hooks uninstall`, the same options): removes only Ferma's hooks — the `fermactl status …`
     and `fermactl doing …` commands of the fragment; groups, events and `hooks` left empty go only when they emptied because of it.
   - **Palette** (FR-WIN-7): Install Agent Hooks… shows on a sheet of the window what it adds, and installs after
@@ -513,8 +514,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   subagent's action with its type in front ("Explore: ls -1"). Bookkeeping calls (TodoWrite, the Task… ones, ToolSearch, a
   subagent handing its answer back, a question, a plan) leave the line as it is. The line is at most 80 characters; invisible characters and
   those that change the direction of text become "�", as in "asking".
-  - The source is the hooks PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied (auto mode denied the call),
-    PostToolBatch (a batch of calls has ended, those a rule or a hook denied too) and Interrupt (FR-AG-3). All but Interrupt
+  - The source is the hooks PreToolUse, PermissionDenied (auto mode denied the call), PostToolBatch (a batch of calls has
+    ended: after an error, a "yes" to a question, a rule's or a hook's denial too) and Interrupt (Esc, a "no" to a
+    question) (FR-AG-3): every end of a call comes by one of them, and the agent starts a process a hook — PostToolUse and
+    PostToolUseFailure would tell the end once more (`scripts/bench-agents`: 17–19 ms of CPU a second an agent with
+    them). `fermactl doing` still takes them, as 0.1.31 installed them. All but Interrupt
     run in the background (`async`): the agent does not wait for them. The start and the end of a call are tied by its
     number (`tool_use_id`): a late end does not dim the next call, a late start does not bring back one that has ended — after
     the end of the turn too. After the agent's session ended (SessionEnd) no new start is taken. The line does not change the

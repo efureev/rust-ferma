@@ -9,6 +9,14 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- **The hooks of what the agent is doing take 40% less CPU** (FR-AG-12): each hook command runs `fermactl` with `exec` (a
+  process fewer a call), and the end of a call comes from PostToolBatch alone, without PostToolUse and PostToolUseFailure.
+  Ten working agents started 142–150 ms of CPU a second of hook processes, now 88–92. The line under the title also shows
+  quick calls that 0.1.31 often missed: a second hook with their end came before their start. Run Install Agent Hooks… once
+  more: it updates Ferma's hooks in place and takes those two out.
+
 ## [0.1.31] — 2026-12-21
 
 ### Added

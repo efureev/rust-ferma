@@ -18,12 +18,17 @@ pub enum Value {
 
 /// Before every command of ours: the agent runs its hooks in any terminal, and only Ferma's
 /// tabs have `fermactl` in PATH. Elsewhere the shell would say "command not found" at each
-/// event, before the check of `fermactl status` itself (FR-AG-4).
-const GUARD: &str = r#"[ -z "$FERMA_SOCKET" ] || "#;
+/// event, before the check of `fermactl status` itself (FR-AG-4). `exec`: the shell becomes
+/// `fermactl` instead of starting it, a process fewer a call (FR-AG-12, scripts/bench-agents:
+/// 3.4 ms of CPU a call instead of 3.95).
+const GUARD: &str = r#"[ -z "$FERMA_SOCKET" ] || exec "#;
+
+/// The test of the guard: 0.1.23–0.1.31 wrote it without `exec`.
+const TEST: &str = r#"[ -z "$FERMA_SOCKET" ] ||"#;
 
 /// The hooks of the fragment `fermactl hooks print` gives, without the guard: event and
 /// command.
-pub const OURS: [(&str, &str); 11] = [
+pub const OURS: [(&str, &str); 9] = [
     // --hook: what the agent tells goes along, the number of the conversation too (FR-AG-11).
     ("UserPromptSubmit", "fermactl status working --hook"),
     // FR-AG-1: at once and with what it asks; it says nothing back, so the agent asks the user.
@@ -32,10 +37,10 @@ pub const OURS: [(&str, &str); 11] = [
     // The agent's last answer as well (FR-HIS-8, Copy Last Command Output).
     ("Stop", "fermactl status turn-done --hook"),
     ("SessionEnd", "fermactl status idle --hook"),
-    // FR-AG-12: what the agent is doing, call by call.
+    // FR-AG-12: what the agent is doing, call by call. A call ends by PostToolBatch (after an error
+    // and a "yes" too), Interrupt (Esc, a "no" in the dialog) or PermissionDenied (auto mode):
+    // PostToolUse and PostToolUseFailure would tell it once more, a process a call (RETIRED).
     ("PreToolUse", "fermactl doing --hook"),
-    ("PostToolUse", "fermactl doing --hook"),
-    ("PostToolUseFailure", "fermactl doing --hook"),
     ("PermissionDenied", "fermactl doing --hook"),
     ("PostToolBatch", "fermactl doing --hook"),
     ("Interrupt", "fermactl doing --hook"),
@@ -63,7 +68,7 @@ pub fn claude_version(out: &str) -> Option<(u32, u32, u32)> {
 /// FR-AG-12: hooks the agent runs in the background (`"async": true`): it does not wait for them
 /// at each call. Interrupt ignores the key.
 pub fn background(event: &str) -> bool {
-    matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" | "PostToolBatch")
+    matches!(event, "PreToolUse" | "PermissionDenied" | "PostToolBatch")
 }
 
 /// Ferma's hooks as earlier versions installed them: Install updates them in place, Uninstall
@@ -73,6 +78,12 @@ pub const LEGACY: [(&str, &str); 3] = [
     ("Stop", "fermactl status turn-done"),
     ("SessionEnd", "fermactl status idle"),
 ];
+
+/// Hooks of ours Ferma installs no more: Install takes them out, Uninstall too. 0.1.31 ended a
+/// call by PostToolUse and PostToolUseFailure as well as by PostToolBatch: a process a call for
+/// what the batch tells anyway (FR-AG-12, roadmap: cheaper hooks).
+pub const RETIRED: [(&str, &str); 2] =
+    [("PostToolUse", "fermactl doing --hook"), ("PostToolUseFailure", "fermactl doing --hook")];
 
 /// `s` as a JSON string, escaped.
 fn json_string(s: &str) -> String {
@@ -366,12 +377,19 @@ pub fn field<'a>(obj: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
     obj.iter().find(|(name, _)| decode(name) == key).map(|(_, v)| v)
 }
 
+/// A command's words after the guard, with or without its `exec`; None without the guard.
+fn behind_guard(command: &str) -> Option<Vec<&str>> {
+    let all: Vec<&str> = command.split_whitespace().collect();
+    let test: Vec<&str> = TEST.split_whitespace().collect();
+    let rest = all.strip_prefix(&test[..])?;
+    Some(rest.strip_prefix(&["exec"][..]).unwrap_or(rest).to_vec())
+}
+
 /// A command as words, without the guard, the program by its name:
 /// `/usr/local/bin/fermactl  status idle` is `fermactl status idle`.
 fn words(command: &str) -> Vec<String> {
     let all: Vec<&str> = command.split_whitespace().collect();
-    let guard: Vec<&str> = GUARD.split_whitespace().collect();
-    let mut w: Vec<String> = all.strip_prefix(&guard[..]).unwrap_or(&all).iter().map(|s| s.to_string()).collect();
+    let mut w: Vec<String> = behind_guard(command).unwrap_or(all).iter().map(|s| s.to_string()).collect();
     if let Some(first) = w.first_mut()
         && let Some(name) = Path::new(first.as_str()).file_name()
     {
@@ -400,9 +418,19 @@ fn unguarded(command: &str) -> bool {
     command.split_whitespace().next() == Some("fermactl")
 }
 
+/// A command of ours as Install writes it now: behind the guard with `exec` when it had the guard
+/// or calls `fermactl` by its bare name; by a full path with no guard as it is (found everywhere).
+fn as_now(command: &str) -> String {
+    match behind_guard(command) {
+        Some(rest) => format!("{GUARD}{}", rest.join(" ")),
+        None if unguarded(command) => format!("{GUARD}{}", command.trim()),
+        None => command.to_string(),
+    }
+}
+
 /// Whether a hook is `command` as Install writes it now, or by a full path.
 fn current(hook: &Value, command: &str) -> bool {
-    is(hook, command) && command_of(hook).is_some_and(|c| !unguarded(&c))
+    is(hook, command) && command_of(hook).is_some_and(|c| as_now(&c) == c)
 }
 
 /// Whether a group of an event (`{"matcher": …, "hooks": [{"type": "command", "command": …}]}`)
@@ -468,9 +496,8 @@ pub fn install(root: &mut Value, with_doing: bool) -> Result<Vec<String>, String
                     if legacy {
                         now.push_str(" --hook");
                     }
-                    if unguarded(&now) {
-                        now.insert_str(0, GUARD);
-                    }
+                    // The guard before a bare name, `exec` after an old guard.
+                    let now = as_now(&now);
                     *c = Value::Raw(json_string(&now));
                     written = now;
                     has = true;
@@ -521,13 +548,20 @@ pub fn uninstall_doing(root: &mut Value) -> Result<Vec<String>, String> {
     take_out(root, doing)
 }
 
+/// The hooks Ferma installs no more (RETIRED) taken out: Install does it after adding.
+pub fn retire(root: &mut Value) -> Result<Vec<String>, String> {
+    take_out(root, |e| RETIRED.iter().any(|&(r, _)| r == e))
+}
+
 fn take_out(root: &mut Value, which: impl Fn(&str) -> bool) -> Result<Vec<String>, String> {
     let Value::Object(top) = root else { return Err("the file is not a JSON object".into()) };
     let Some(hooks_v) = get(top, "hooks") else { return Ok(Vec::new()) };
     let Value::Object(hooks) = hooks_v else { return Err("\"hooks\" in the file is not an object".into()) };
     let mut removed = Vec::new();
     // Ours as they are and as earlier versions installed them.
-    for &(event, command) in OURS.iter().chain(LEGACY.iter()).filter(|(e, c)| which(e) && !c.is_empty()) {
+    for &(event, command) in
+        OURS.iter().chain(LEGACY.iter()).chain(RETIRED.iter()).filter(|(e, c)| which(e) && !c.is_empty())
+    {
         let Some(Value::Array(groups)) = get(hooks, event) else { continue };
         // The groups this emptied go; an empty one the user made stays.
         let mut emptied = vec![false; groups.len()];
@@ -547,7 +581,8 @@ fn take_out(root: &mut Value, which: impl Fn(&str) -> bool) -> Result<Vec<String
                 emptied[i] = hs.is_empty();
             }
         }
-        let changed = emptied.iter().any(|&e| e) || removed.iter().any(|r| r.starts_with(event));
+        // "PostToolUse:" — not "PostToolUseFailure: …".
+        let changed = emptied.iter().any(|&e| e) || removed.iter().any(|r| r.starts_with(&format!("{event}:")));
         let mut i = 0;
         groups.retain(|_| {
             i += 1;
@@ -909,6 +944,81 @@ mod tests {
         assert!(!to_text(&v).contains("doing"), "{}", to_text(&v));
         // Updated, it gets them by a second run.
         assert_eq!(install(&mut v, true).unwrap().len(), 6);
+    }
+
+    /// The hooks as 0.1.31 installed them: eleven, the guard without `exec`, beside the user's own.
+    pub(crate) fn of_0_1_31() -> String {
+        let old = [
+            ("UserPromptSubmit", "status working", false),
+            ("PermissionRequest", "status asking", false),
+            ("Notification", "status waiting", false),
+            ("Stop", "status turn-done", false),
+            ("SessionEnd", "status idle", false),
+            ("PreToolUse", "doing", true),
+            ("PostToolUse", "doing", true),
+            ("PostToolUseFailure", "doing", true),
+            ("PermissionDenied", "doing", true),
+            ("PostToolBatch", "doing", true),
+            ("Interrupt", "doing", false),
+        ];
+        let events: Vec<String> = old
+            .iter()
+            .map(|(event, what, background)| {
+                let ours = format!(
+                    r#"{{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl {what} --hook"{}}}"#,
+                    if *background { r#", "async": true"# } else { "" }
+                );
+                let theirs = if *event == "PostToolUse" {
+                    r#"{"matcher": "Edit", "hooks": [{"type": "command", "command": "fmt.sh"}]}, "#
+                } else {
+                    ""
+                };
+                format!(r#""{event}": [{theirs}{{"hooks": [{ours}]}}]"#)
+            })
+            .collect();
+        format!(r#"{{"model": "opus", "hooks": {{{}}}}}"#, events.join(", "))
+    }
+
+    #[test]
+    fn the_hooks_of_0_1_31_get_exec_where_they_are_and_two_of_them_go() {
+        // FR-AG-12, roadmap (cheaper hooks): a call of a hook is a process of `sh` and one of
+        // `fermactl`; `exec` saves one, and PostToolUse and PostToolUseFailure told what
+        // PostToolBatch tells anyway.
+        let mut v = parse(&of_0_1_31()).unwrap();
+        let updated = install(&mut v, true).unwrap();
+        assert_eq!(updated.len(), 9, "{updated:?}");
+        assert!(updated.iter().all(|u| u.contains(r#"[ -z "$FERMA_SOCKET" ] || exec fermactl "#)), "{updated:?}");
+        let gone = retire(&mut v).unwrap();
+        assert_eq!(
+            gone,
+            [
+                r#"PostToolUse: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#,
+                r#"PostToolUseFailure: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#
+            ]
+        );
+        let text = to_text(&v);
+        assert_eq!(text.matches("fermactl").count(), 9, "{text}");
+        assert_eq!(text.matches("|| exec fermactl").count(), 9, "{text}");
+        assert_eq!(text.matches(r#""async": true"#).count(), 3, "PreToolUse, PermissionDenied, PostToolBatch: {text}");
+        // The user's hook of PostToolUse and the rest of the file stay.
+        assert!(text.contains("fmt.sh") && text.contains(r#""model": "opus""#), "{text}");
+        assert!(!text.contains("PostToolUseFailure"), "the event emptied by it goes: {text}");
+        // A second run changes nothing.
+        let mut again = parse(&text).unwrap();
+        assert!(install(&mut again, true).unwrap().is_empty());
+        assert!(retire(&mut again).unwrap().is_empty());
+        assert_eq!(to_text(&again), text);
+        // Uninstall knows every one of them, in both files.
+        for file in [of_0_1_31(), text] {
+            let mut v = parse(&file).unwrap();
+            uninstall(&mut v).unwrap();
+            let left = to_text(&v);
+            assert!(!left.contains("fermactl") && left.contains("fmt.sh"), "{left}");
+        }
+        // A full path of the user's stays as it is: no guard is needed for it.
+        let mut v = parse(r#"{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "/opt/f/fermactl status turn-done --hook"}]}]}}"#).unwrap();
+        assert!(!install(&mut v, true).unwrap().iter().any(|a| a.starts_with("Stop")));
+        assert!(to_text(&v).contains(r#""/opt/f/fermactl status turn-done --hook""#));
     }
 
     #[test]

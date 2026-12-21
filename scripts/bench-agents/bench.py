@@ -123,6 +123,10 @@ def one(app, case, hooks, seconds):
         s0 = snap()
         time.sleep(seconds)
         s1 = snap()
+        # The longest a call shown runs now: no call of the turn runs over 10 s, so more is an end
+        # that never came (FR-AG-12).
+        listed = subprocess.run([ctl, "list", "--json"], env=env, capture_output=True, text=True).stdout
+        longest = max([t.get("doing_ms") or 0 for t in json.loads(listed or "[]")], default=0)
         dt = s1["t"] - s0["t"]
         per_s = lambda a, b: round((b - a) / dt, 2)
         counter = lambda k: per_s(int(s0["s"].get(k, 0)), int(s1["s"].get(k, 0)))
@@ -139,6 +143,7 @@ def one(app, case, hooks, seconds):
             "frames_s": counter("frames.sent"),
             "output_kb_s": round(counter("output.bytes") / 1024, 1),
             "sessions": s1["s"].get("daemon.sessions"),
+            "longest_call_s": round(longest / 1000, 1),
             "load": round(os.getloadavg()[0], 2),
         }
     finally:
@@ -166,7 +171,7 @@ def main():
     out = ROOT / "target/bench/agents/results.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     cols = ["window_ms_s", "window_wakeups_s", "window_mb", "fermad_ms_s", "fermad_mb", "hooks_ms_s", "frames_s",
-            "sessions", "load"]
+            "sessions", "longest_call_s", "load"]
     print(f"{'case':10} {'hooks':6} {'agents':>6} " + " ".join(f"{c.replace('_s', '/s'):>14}" for c in cols))
     for _ in range(a.rounds):
         for case in cases:

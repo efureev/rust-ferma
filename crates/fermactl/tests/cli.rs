@@ -348,6 +348,43 @@ fn run_hook(command: &str, env: &[(&str, &std::ffi::OsStr)]) -> Output {
 }
 
 #[test]
+fn install_over_the_hooks_of_0_1_31_leaves_nine_and_says_which_go() {
+    // FR-AG-12, roadmap (cheaper hooks): `exec` in each command, in its place; PostToolUse and
+    // PostToolUseFailure out; what changes is shown before it is written.
+    let ctl = Ctl::new();
+    let file = ctl.dir.join("s.json");
+    let hook = |event: &str, what: &str, background: bool| {
+        format!(
+            r#""{event}": [{{"hooks": [{{"type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl {what} --hook"{}}}]}}]"#,
+            if background { r#", "async": true"# } else { "" }
+        )
+    };
+    let old: Vec<String> = [
+        ("UserPromptSubmit", "status working", false),
+        ("Stop", "status turn-done", false),
+        ("PreToolUse", "doing", true),
+        ("PostToolUse", "doing", true),
+        ("PostToolUseFailure", "doing", true),
+        ("PostToolBatch", "doing", true),
+    ]
+    .iter()
+    .map(|&(e, w, b)| hook(e, w, b))
+    .collect();
+    std::fs::write(&file, format!(r#"{{"hooks": {{{}}}}}"#, old.join(", "))).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let said = ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
+    assert!(said.contains(r#"+ PreToolUse: [ -z "$FERMA_SOCKET" ] || exec fermactl doing --hook"#), "{said}");
+    assert!(said.contains(r#"- PostToolUse: [ -z "$FERMA_SOCKET" ] || fermactl doing --hook"#), "{said}");
+    assert!(said.contains(r#"- PostToolUseFailure: "#), "{said}");
+    let hooks = installed_in(&file);
+    assert_eq!(hooks.len(), 9, "{hooks:?}");
+    assert!(hooks.iter().all(|h| h.1.starts_with(r#"[ -z "$FERMA_SOCKET" ] || exec fermactl "#)), "{hooks:?}");
+    assert!(!hooks.iter().any(|h| h.0.starts_with("PostToolUse")), "{hooks:?}");
+    let again = ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
+    assert!(again.contains("already"), "{again}");
+}
+
+#[test]
 fn installed_hooks_are_silent_in_other_terminals_and_work_in_ferma() {
     // FR-AG-3, FR-AG-4: the settings file is the agent's everywhere, and other terminals have
     // no fermactl in PATH: "command not found" at every prompt there.
@@ -512,7 +549,12 @@ fn installed(ctl: &Ctl) -> Vec<(String, String, bool)> {
     let path = file.to_string_lossy().into_owned();
     let _ = std::fs::remove_file(&file);
     ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
-    let text = std::fs::read_to_string(&file).unwrap();
+    installed_in(&file)
+}
+
+/// The hooks of a settings file Install wrote: event, command, async.
+fn installed_in(file: &Path) -> Vec<(String, String, bool)> {
+    let text = std::fs::read_to_string(file).unwrap();
     let mut hooks: Vec<(String, String, bool)> = Vec::new();
     let mut event = String::new();
     for line in text.lines() {

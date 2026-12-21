@@ -347,9 +347,10 @@ fn status(args: &[String]) -> io::Result<()> {
     Ok(())
 }
 
-/// FR-AG-12: a hook of the agent's calls (PreToolUse, PostToolUse, PostToolUseFailure,
-/// PermissionDenied, PostToolBatch, Interrupt) tells the tab what the agent is doing. It runs in the background of the agent at each call: it
-/// says nothing, whatever happens, and fails no call.
+/// FR-AG-12: a hook of the agent's calls (PreToolUse, PermissionDenied, PostToolBatch, Interrupt;
+/// PostToolUse and PostToolUseFailure as 0.1.31 installed them) tells the tab what the agent is
+/// doing. It runs in the background of the agent at each call: it says nothing, whatever happens,
+/// and fails no call.
 fn doing(args: &[String]) -> io::Result<()> {
     if std::env::var_os("FERMA_SOCKET").is_none() || !args.iter().any(|a| a == "--hook") {
         return Ok(());
@@ -370,7 +371,7 @@ fn doing(args: &[String]) -> io::Result<()> {
                 None => return Ok(()),
             }
         }
-        // Denied by auto mode: it does not run.
+        // Ended, as the hooks of 0.1.31 tell it; or denied by auto mode: it does not run.
         Some("PostToolUse" | "PostToolUseFailure" | "PermissionDenied") => (DoingStep::End, String::new()),
         // Every call of the batch has ended, those a rule or a hook denied too (no other event
         // tells of them).
@@ -631,17 +632,15 @@ fn caller(above: &[Program]) -> (Caller, Option<&Program>) {
 
 const HOOKS: &str = r#"{
   "hooks": {
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status working --hook" }] }],
-    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status asking --hook" }] }],
-    "Notification": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status waiting --hook" }] }],
-    "Stop": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status turn-done --hook" }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl status idle --hook" }] }],
-    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
-    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
-    "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
-    "PermissionDenied": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
-    "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
-    "Interrupt": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook" }] }]
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl status working --hook" }] }],
+    "PermissionRequest": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl status asking --hook" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl status waiting --hook" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl status turn-done --hook" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl status idle --hook" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook", "async": true }] }],
+    "PermissionDenied": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook", "async": true }] }],
+    "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook", "async": true }] }],
+    "Interrupt": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook" }] }]
   }
 }"#;
 
@@ -840,6 +839,8 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
             return Ok(hooks::uninstall(tree)?.into_iter().map(|c| format!("- {c}")).collect());
         }
         let mut all: Vec<String> = hooks::install(tree, with_doing)?.into_iter().map(|c| format!("+ {c}")).collect();
+        // What Ferma installs no more goes (0.1.31's PostToolUse and PostToolUseFailure).
+        all.extend(hooks::retire(tree)?.into_iter().map(|c| format!("- {c}")));
         if too_old {
             all.extend(hooks::uninstall_doing(tree)?.into_iter().map(|c| format!("- {c}")));
         }
