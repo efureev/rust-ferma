@@ -93,7 +93,7 @@ def one(app, case, hooks, seconds):
     commands = hook_commands(ctl, env)
     events = {"none": [], "status": STATUS, "all": list(commands)}[hooks]
     (run / "run.json").write_text(json.dumps({"turn": str(HERE / "turn"), "commands": commands, "events": events,
-                                              "plan": str(plan)}))
+                                              "plan": str(plan), "bin": str(app / "Contents/MacOS")}))
     actions = "\n".join(["new_tab"] * (len(CASES[case]) - 1))
     window = re.escape(str(app / "Contents/MacOS/ferma")) + "$"
     before = set(pgrep(window))
@@ -124,7 +124,8 @@ def one(app, case, hooks, seconds):
         time.sleep(seconds)
         s1 = snap()
         # The longest a call shown runs now: no call of the turn runs over 10 s, so more is an end
-        # that never came (FR-AG-12).
+        # that never came (FR-AG-12). One look at the end: an end lost in the middle of the run is
+        # covered by the next start a second later, and is not seen here.
         listed = subprocess.run([ctl, "list", "--json"], env=env, capture_output=True, text=True).stdout
         longest = max([t.get("doing_ms") or 0 for t in json.loads(listed or "[]")], default=0)
         dt = s1["t"] - s0["t"]

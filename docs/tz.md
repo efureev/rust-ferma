@@ -456,7 +456,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   text typed or pasted (for "no, and say why") a digit is part of the text, and Enter is the answer.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
   "needs an answer" (the hook only tells: the user answers as before), Notification →
-  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied, PostToolBatch and Interrupt → what the agent is doing (FR-AG-12). The number of the
+  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PermissionDenied, PostToolBatch and Interrupt → what the agent is doing (FR-AG-12). Interrupt (Esc, a "no" to a question) also ends the turn: "working" or "needs an answer" become "turn finished" — no Stop comes after it. The number of the
   conversation comes with them (FR-AG-11).
   `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
   - **Install** (`fermactl hooks install [--file FILE] [--yes] [--dry-run]`, `~/.claude/settings.json` by default): prints
@@ -518,11 +518,14 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     ended: after an error, a "yes" to a question, a rule's or a hook's denial too) and Interrupt (Esc, a "no" to a
     question) (FR-AG-3): every end of a call comes by one of them, and the agent starts a process a hook — PostToolUse and
     PostToolUseFailure would tell the end once more (`scripts/bench-agents`: 17–19 ms of CPU a second an agent with
-    them). `fermactl doing` still takes them, as 0.1.31 installed them. All but Interrupt
+    them). `fermactl doing` still takes them, as 0.1.31 installed them. A batch longer than `fermactl` reads whole (8 MiB:
+    pictures in base64 in the answers of its calls) is read to its end a piece at a time for the numbers of its calls.
+    Calls run in parallel end together, with their batch: the line names the call that started last, and its time is the
+    batch's. All but Interrupt
     run in the background (`async`): the agent does not wait for them. The start and the end of a call are tied by its
     number (`tool_use_id`): a late end does not dim the next call, a late start does not bring back one that has ended — after
     the end of the turn too. After the agent's session ended (SessionEnd) no new start is taken. The line does not change the
-    status: a late hook does not take "asking" away. A subagent is a call with the number of an agent (`agent_id`); a
+    status: a late hook does not take "asking" away (Interrupt does, as the end of the turn: FR-AG-3). A subagent is a call with the number of an agent (`agent_id`); a
     session started with `--agent` is no subagent.
   - An action that runs over a minute shows its time too ("cargo test · 2m"); a call that waited for an answer to a
     permission counts from the answer; when it ends, the time goes and the line stays

@@ -1032,11 +1032,25 @@ impl Daemon {
                 Some(at) => {
                     let now = Instant::now();
                     let s = self.sessions[at].as_mut().unwrap();
+                    let mut turn_ended = false;
                     let changed = match step {
                         DoingStep::Start => s.doing_starts(call, &plain(text, crate::session::Doing::LINE), now),
                         DoingStep::End => s.doing.end(call),
-                        DoingStep::Stop => s.doing.clear(),
+                        // Interrupt: Esc, or a "no" to a question. The turn ends, and no Stop comes
+                        // (journal of Claude Code 2.1.353): the tab said "working" until the
+                        // reminder a minute later (review). FR-AG-3.
+                        DoingStep::Stop => {
+                            let cleared = s.doing.clear();
+                            if matches!(s.status, Status::Working | Status::Asking) {
+                                s.idle_armed = false;
+                                turn_ended = s.set_status(Status::TurnDone, Source::Explicit, "");
+                            }
+                            cleared
+                        }
                     };
+                    if turn_ended {
+                        self.status_changed(session);
+                    }
                     if changed {
                         self.tell_doing(at, now);
                     }

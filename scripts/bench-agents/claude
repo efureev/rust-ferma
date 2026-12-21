@@ -5,7 +5,7 @@ with their JSON, started as Claude Code starts them. Ferma takes it for Claude C
 
 run.json beside it (bench.py writes it): turn (the folder of out.bin and hooks.jsonl), commands
 (event -> the hook's command), events (those to run), plan (a file of words, one a tab in the order
-the tabs start: agent or idle; an idle tab is a shell).
+the tabs start: agent or idle; an idle tab is a shell), bin (the folder of the Ferma's programs).
 """
 import fcntl
 import json
@@ -44,6 +44,9 @@ start = [(t - chunks[0][0], "out", b) for t, b in chunks if t < t_up]
 turn = sorted([(t - t_up, "out", b) for t, b in chunks if t_up <= t <= t_stop + 0.5]
               + [(e["t"] - t_up, "hook", e) for e in events if t_up <= e["t"] <= t_stop])
 running = []
+# The fermactl of the Ferma measured first: a tab has Ferma's folder at the end of its PATH, after
+# any other fermactl installed.
+HOOK_ENV = dict(os.environ, PATH=run["bin"] + ":" + os.environ.get("PATH", ""))
 
 
 def drain():
@@ -59,7 +62,7 @@ def hook(e):
     # posix_spawn, as Bun (Claude Code) starts a hook: a fork of this Python would charge the hook
     # milliseconds of its own.
     r, w = os.pipe()
-    pid = os.posix_spawn("/bin/sh", ["/bin/sh", "-c", run["commands"][ev]], os.environ,
+    pid = os.posix_spawn("/bin/sh", ["/bin/sh", "-c", run["commands"][ev]], HOOK_ENV,
                          file_actions=[(os.POSIX_SPAWN_DUP2, r, 0), (os.POSIX_SPAWN_CLOSE, w),
                                        (os.POSIX_SPAWN_OPEN, 1, "/dev/null", os.O_WRONLY, 0),
                                        (os.POSIX_SPAWN_OPEN, 2, "/dev/null", os.O_WRONLY, 0)])

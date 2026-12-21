@@ -239,9 +239,11 @@ impl Agent {
 pub enum DoingStep {
     /// A call starts (PreToolUse): its line.
     Start = 1,
-    /// A call ended (PostToolUse, PostToolUseFailure).
+    /// A call ended (PostToolBatch, a call at a time; PermissionDenied; PostToolUse and
+    /// PostToolUseFailure of 0.1.31).
     End = 2,
-    /// The turn was interrupted (Interrupt): nothing runs.
+    /// The turn was interrupted (Interrupt: Esc, a "no" to a question): nothing runs, and the turn
+    /// is done.
     Stop = 3,
 }
 

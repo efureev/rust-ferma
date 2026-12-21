@@ -853,6 +853,69 @@ fn a_denied_call_and_a_batch_end_their_calls() {
 }
 
 #[test]
+fn esc_ends_the_turn_at_once() {
+    // FR-AG-3, FR-AG-12, review: Esc, or a "no" to a question, gives only Interrupt — no Stop. The
+    // tab said "working" until the reminder of the agent a minute later.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let a = Agents::new(&ctl);
+    let (pre, interrupt) = (command_of(&hooks, "PreToolUse"), command_of(&hooks, "Interrupt"));
+    let status = |ctl: &Ctl| field(ctl, "status");
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "UserPromptSubmit"), "UserPromptSubmit", r#","prompt":"build it""#)));
+    assert_eq!(status(&ctl), "working");
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "e1", r#"{"command":"sleep 20"}"#))));
+    a.run(&a.by(&a.hook_of(&interrupt, "Interrupt", r#","reason":"stop""#)));
+    assert_eq!((status(&ctl), field(&ctl, "doing")), ("turn-done".into(), "null".into()), "Esc in the middle of work");
+    // A question, then "no".
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "UserPromptSubmit"), "UserPromptSubmit", r#","prompt":"go on""#)));
+    a.run(&a.by(&a.hook_of(
+        &command_of(&hooks, "PermissionRequest"),
+        "PermissionRequest",
+        r#","tool_name":"Bash","tool_input":{"command":"touch c4.txt"}"#,
+    )));
+    assert_eq!(status(&ctl), "asking");
+    a.run(&a.by(&a.hook_of(&interrupt, "Interrupt", r#","reason":"stop""#)));
+    assert_eq!(status(&ctl), "turn-done", "a no to the question");
+    // The agent waits for the user already: an Interrupt changes nothing of it.
+    let waits = r#","notification_type":"idle_prompt","message":"Claude is waiting for your input""#;
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "Notification"), "Notification", waits)));
+    assert_eq!(status(&ctl), "waiting");
+    a.run(&a.by(&a.hook_of(&interrupt, "Interrupt", r#","reason":"stop""#)));
+    assert_eq!(status(&ctl), "waiting");
+}
+
+#[test]
+fn a_batch_too_long_to_read_whole_ends_its_calls() {
+    // FR-AG-12, review: a batch carries the answers of its calls, pictures in base64; one longer
+    // than fermactl reads whole (8 MiB) did not parse, and its calls ran on in the line.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let a = Agents::new(&ctl);
+    let pre = command_of(&hooks, "PreToolUse");
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Read", "p3", r#"{"file_path":"/w/shot.png"}"#))));
+    assert!(field(&ctl, "doing_ms").parse::<u32>().is_ok(), "it runs");
+    let picture = "QUJD".repeat(9 << 18); // 9 MiB of base64
+    let call = |id: &str, answer: &str| {
+        format!(
+            r#"{{"tool_name":"Read","tool_input":{{"file_path":"/w/{id}.png"}},"tool_use_id":"{id}","tool_response":{answer}}}"#
+        )
+    };
+    // An answer that names a number of its own, in a string: not a call of the batch.
+    let batch = format!(
+        r#","tool_calls":[{},{},{}]"#,
+        call("p1", &format!(r#"[{{"type":"image","source":{{"data":"{picture}"}}}}]"#)),
+        call("p2", r#""{\"tool_use_id\":\"zz\"}""#),
+        call("p3", r#""ok""#)
+    );
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PostToolBatch"), "PostToolBatch", &batch)));
+    assert_eq!(
+        (field(&ctl, "doing"), field(&ctl, "doing_ms")),
+        ("Reading shot.png".into(), "null".into()),
+        "the call after 9 MiB ended"
+    );
+}
+
+#[test]
 fn a_big_batch_pushes_out_no_late_start() {
     // FR-AG-12, second review: a batch names every call of it again, those whose end came too;
     // twenty of them pushed out the call whose start was still to come.

@@ -5477,7 +5477,9 @@ impl App {
             "{}\n\nThe agent then tells Ferma when it works, waits for you and is done{doing}. The hooks run fermactl, which Ferma's tabs have; in other terminals they do nothing. Your own hooks and settings stay as they are.{why}",
             adds.join("\n")
         )));
-        alert.addButtonWithTitle(&NSString::from_str("Install"));
+        // Hooks only taken out (Ferma installs them no more): the button says so (review).
+        let only_out = !adds.iter().any(|a| !a.starts_with("- "));
+        alert.addButtonWithTitle(&NSString::from_str(if only_out { "Take Out" } else { "Install" }));
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
         let wid = self.wid;
         let done = block2::RcBlock::new(move |response: isize| {

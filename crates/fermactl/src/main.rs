@@ -355,10 +355,20 @@ fn doing(args: &[String]) -> io::Result<()> {
     if std::env::var_os("FERMA_SOCKET").is_none() || !args.iter().any(|a| a == "--hook") {
         return Ok(());
     }
-    // A Write carries the whole file.
-    let mut input = String::new();
-    let _ = io::stdin().take(8 << 20).read_to_string(&mut input);
-    let Ok(hooks::Value::Object(fields)) = hooks::parse(&input) else { return Ok(()) };
+    // A Write carries the whole file; a batch, the answers of its calls (pictures in base64).
+    const WHOLE: u64 = 8 << 20;
+    let mut stdin = io::stdin().lock();
+    let mut bytes = Vec::new();
+    let _ = (&mut stdin).take(WHOLE).read_to_end(&mut bytes);
+    let fields = if (bytes.len() as u64) < WHOLE {
+        let Ok(hooks::Value::Object(fields)) = hooks::parse(&String::from_utf8_lossy(&bytes)) else { return Ok(()) };
+        fields
+    } else {
+        // Longer: only a batch is of use, by the numbers of its calls (review: one of 9 MB ended
+        // none of them, and its last call ran on in the line until the next).
+        let Some(fields) = long_batch(&bytes, &mut stdin) else { return Ok(()) };
+        fields
+    };
     let call = text(&fields, "tool_use_id").unwrap_or_default();
     let (step, line) = match text(&fields, "hook_event_name").as_deref() {
         Some("PreToolUse") => {
@@ -409,6 +419,57 @@ fn doing(args: &[String]) -> io::Result<()> {
     };
     let _ = tell();
     Ok(())
+}
+
+/// FR-AG-12: a PostToolBatch longer than is read whole, as the event and the numbers of its calls
+/// (at most 64), read to its end a piece at a time. Each call has its number before its answer; a
+/// number inside an answer is in a string there, its quotes escaped, and is not taken.
+fn long_batch(head: &[u8], rest: &mut impl Read) -> Option<Vec<(String, hooks::Value)>> {
+    let calls_at = head.windows(12).position(|w| w == b"\"tool_calls\"")?;
+    let event = br#""hook_event_name":"PostToolBatch""#;
+    if !head[..calls_at].windows(event.len()).any(|w| w == event) {
+        return None;
+    }
+    let mut ids = Vec::new();
+    let mut text = head[calls_at..].to_vec();
+    let mut piece = vec![0u8; 64 << 10];
+    loop {
+        call_numbers(&text, &mut ids);
+        // A number cut between two pieces is whole in the next: a tail longer than one goes on.
+        let tail = text.len().saturating_sub(256);
+        text.drain(..tail);
+        match rest.read(&mut piece) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => text.extend_from_slice(&piece[..n]),
+        }
+    }
+    let calls = ids
+        .into_iter()
+        .map(|id| hooks::Value::Object(vec![("\"tool_use_id\"".into(), hooks::Value::Raw(format!("\"{id}\"")))]))
+        .collect();
+    Some(vec![
+        ("\"hook_event_name\"".into(), hooks::Value::Raw("\"PostToolBatch\"".into())),
+        ("\"tool_calls\"".into(), hooks::Value::Array(calls)),
+    ])
+}
+
+/// The numbers `"tool_use_id": "…"` in `text` not in `ids` yet, up to 64 in all.
+fn call_numbers(text: &[u8], ids: &mut Vec<String>) {
+    const KEY: &[u8] = b"\"tool_use_id\"";
+    let mut i = 0;
+    while let Some(at) = text[i..].windows(KEY.len()).position(|w| w == KEY) {
+        i += at + KEY.len();
+        let Some(value) = text[i..].trim_ascii_start().strip_prefix(b":") else { continue };
+        let Some(value) = value.trim_ascii_start().strip_prefix(b"\"") else { continue };
+        let Some(end) = value.iter().position(|&c| c == b'"') else { continue };
+        let id = &value[..end];
+        if (1..=64).contains(&id.len()) && id.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
+            let id = String::from_utf8_lossy(id).into_owned();
+            if ids.len() < 64 && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
 }
 
 /// FR-AG-12: the line of a call of `tool` with its input, by a subagent of `agent` type when one
