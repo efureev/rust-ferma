@@ -335,7 +335,8 @@ pub struct TabItem {
     /// The folder as the window shows it (with ~), and the status in a word.
     pub folder: String,
     pub status: String,
-    /// FR-AG-1: what its agent asks; told before the folder, which may take all the room.
+    /// FR-AG-1, FR-AG-12: what its agent asks, otherwise what it is doing; told before the
+    /// folder, which may take all the room.
     pub asks: String,
     pub waiting: bool,
     /// FR-TAB-12: seconds the session has run, and what its process tree uses (the overview

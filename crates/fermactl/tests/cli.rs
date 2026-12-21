@@ -716,6 +716,95 @@ fn a_late_hook_takes_no_question_away_and_brings_no_ended_call_back() {
     assert!(field(&ctl, "doing_ms").parse::<u32>().is_ok(), "it still runs");
 }
 
+#[test]
+fn a_call_that_waited_for_an_answer_runs_from_the_answer() {
+    // FR-AG-12, review: PreToolUse comes before the question; the time was the question's too.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let a = Agents::new(&ctl);
+    let input = r#"{"command":"cargo test"}"#;
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PreToolUse"), "PreToolUse", &tool("Bash", "w1", input))));
+    let asks = format!(r#","tool_name":"Bash","tool_input":{input}"#);
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PermissionRequest"), "PermissionRequest", &asks)));
+    assert_eq!(field(&ctl, "status"), "asking");
+    std::thread::sleep(Duration::from_millis(1500));
+    ctl.ok(&["send", &a.id, "1"]);
+    ctl.until(&["list", "--json"], "the answer", |l| l.contains("\"working\""));
+    let ms: u32 = field(&ctl, "doing_ms").parse().unwrap();
+    assert!(ms < 1000, "it runs from the answer: {ms} ms");
+}
+
+#[test]
+fn a_start_late_after_the_turn_or_the_agent_brings_nothing_back() {
+    // FR-AG-12, review: a call's end came first, then the end of the turn, then its start; and a
+    // start after the agent itself ended.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let (pre, post) = (command_of(&hooks, "PreToolUse"), command_of(&hooks, "PostToolUse"));
+    let a = Agents::new(&ctl);
+    a.run(&a.by(&a.hook_of(&post, "PostToolUse", &tool("Bash", "l1", r#"{"command":"cargo build"}"#))));
+    let stop = r#","stop_hook_active":false,"last_assistant_message":"done""#;
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "Stop"), "Stop", stop)));
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "l1", r#"{"command":"cargo build"}"#))));
+    assert_eq!(field(&ctl, "doing"), "null", "after the turn");
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "SessionEnd"), "SessionEnd", r#","reason":"prompt_input_exit""#)));
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Read", "l2", r#"{"file_path":"/w/a.txt"}"#))));
+    assert_eq!(field(&ctl, "doing"), "null", "after the agent");
+}
+
+#[test]
+fn a_session_of_an_agent_type_is_no_subagent() {
+    // FR-AG-12, review: `claude --agent X` gives its own calls `agent_type` too; a subagent has a
+    // number besides it.
+    let ctl = Ctl::new();
+    let pre = command_of(&installed(&ctl), "PreToolUse");
+    let a = Agents::new(&ctl);
+    let own = format!(r#","agent_type":"security-reviewer"{}"#, tool("Bash", "s1", r#"{"command":"cargo test"}"#));
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &own)));
+    assert_eq!(field(&ctl, "doing"), "cargo test");
+}
+
+#[test]
+fn a_denied_call_and_a_batch_end_their_calls() {
+    // FR-AG-12, review: auto mode denies a call (PermissionDenied); a rule or a hook denies one, and
+    // only the end of the batch names it (PostToolBatch).
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let pre = command_of(&hooks, "PreToolUse");
+    let a = Agents::new(&ctl);
+    let rm = r#"{"command":"rm -rf /tmp/build"}"#;
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Bash", "d1", rm))));
+    let denied = format!(r#"{},"reason":"[Irreversible Local Destruction]""#, tool("Bash", "d1", rm));
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PermissionDenied"), "PermissionDenied", &denied)));
+    assert_eq!((field(&ctl, "doing"), field(&ctl, "doing_ms")), ("rm -rf /tmp/build".into(), "null".into()));
+    let batch = |ids: &[&str]| {
+        let calls: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                format!(r#"{{"tool_name":"Read","tool_input":{{}},"tool_use_id":"{id}","tool_response":"1\tx"}}"#)
+            })
+            .collect();
+        format!(r#","tool_calls":[{}]"#, calls.join(","))
+    };
+    let end = command_of(&hooks, "PostToolBatch");
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("Read", "b2", r#"{"file_path":"/home/u/.ssh/id_rsa"}"#))));
+    a.run(&a.by(&a.hook_of(&end, "PostToolBatch", &batch(&["b1"]))));
+    assert!(field(&ctl, "doing_ms").parse::<u32>().is_ok(), "another batch: it still runs");
+    a.run(&a.by(&a.hook_of(&end, "PostToolBatch", &batch(&["b1", "b2"]))));
+    assert_eq!((field(&ctl, "doing"), field(&ctl, "doing_ms")), ("Reading id_rsa".into(), "null".into()));
+}
+
+#[test]
+fn an_address_with_a_password_shows_only_its_host() {
+    // FR-AG-12, review: the line is in the bar and in `fermactl list`.
+    let ctl = Ctl::new();
+    let pre = command_of(&installed(&ctl), "PreToolUse");
+    let a = Agents::new(&ctl);
+    let input = r#"{"url":"https://user:s3cret@example.com:8443/a?token=x","prompt":"x"}"#;
+    a.run(&a.by(&a.hook_of(&pre, "PreToolUse", &tool("WebFetch", "f1", input))));
+    assert_eq!(field(&ctl, "doing"), "Fetching example.com:8443");
+}
+
 const TALK: &str = r#","session_id":"3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55""#;
 const OTHER: &str = r#","session_id":"0b54d7aa-1111-4222-8333-123456789abc""#;
 

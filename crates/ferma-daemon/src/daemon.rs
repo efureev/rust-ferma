@@ -1033,7 +1033,7 @@ impl Daemon {
                     let now = Instant::now();
                     let s = self.sessions[at].as_mut().unwrap();
                     let changed = match step {
-                        DoingStep::Start => s.doing.start(call, &plain(text, crate::session::Doing::LINE), now),
+                        DoingStep::Start => s.doing_starts(call, &plain(text, crate::session::Doing::LINE), now),
                         DoingStep::End => s.doing.end(call),
                         DoingStep::Stop => s.doing.clear(),
                     };

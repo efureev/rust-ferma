@@ -35,8 +35,8 @@ pub struct Item {
     /// FR-TAB-15, FR-SES-12.
     pub pinned: bool,
     pub asleep: bool,
-    /// FR-AG-1, FR-AG-12: what its agent asks, otherwise what it is doing.
-    pub asks: String,
+    /// FR-AG-1, FR-AG-12: what its agent asks, otherwise what it is doing: its line.
+    pub line: String,
 }
 
 impl Item {
@@ -48,8 +48,8 @@ impl Item {
     /// The folder and the status, as the menus of tabs show them.
     fn detail(&self) -> String {
         let pinned = if self.pinned { " · pinned" } else { "" };
-        if !self.asks.is_empty() && !self.asleep {
-            return format!("{} · {}{pinned}", self.asks, folder(&self.cwd));
+        if !self.line.is_empty() && !self.asleep {
+            return format!("{} · {}{pinned}", self.line, folder(&self.cwd));
         }
         format!("{} · {}{pinned}", folder(&self.cwd), self.word())
     }
@@ -475,7 +475,7 @@ fn fill_live(menu: &NSMenu, mtm: MainThreadMarker, show_ferma: bool) -> usize {
         }
         menu.addItem(&header(mtm, head));
         for it in part {
-            let detail = if it.asks.is_empty() { folder(&it.cwd) } else { it.detail() };
+            let detail = if it.line.is_empty() { folder(&it.cwd) } else { it.detail() };
             menu.addItem(&session_item(mtm, it, &detail, sel!(focusSession:)));
         }
     }

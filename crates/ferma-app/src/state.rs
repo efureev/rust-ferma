@@ -210,8 +210,16 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         Msg::SessionEvent { session, event: Event::Doing { text, running_ms } } => {
             if let Some(t) = s.tabs.iter_mut().find(|t| t.id == session) {
                 let since = running_ms.and_then(since);
-                // A call that runs on: its start as told before stays (no new tick).
-                let same = t.doing == text && t.doing_since.is_some() == since.is_some();
+                // A call that runs on: its start as told before stays (no new tick); one that
+                // waited for an answer runs from then (more than the drift of a second apart).
+                let near = |a: std::time::Instant, b: std::time::Instant| {
+                    a.max(b).duration_since(a.min(b)) < std::time::Duration::from_secs(1)
+                };
+                let same = t.doing == text
+                    && match (t.doing_since, since) {
+                        (Some(a), Some(b)) => near(a, b),
+                        (a, b) => a.is_none() && b.is_none(),
+                    };
                 if !same {
                     t.doing.clear();
                     t.doing.push_str(text);
@@ -706,6 +714,22 @@ mod tests {
         s.doing_changed = false;
         apply(&mut s, Msg::SessionEvent { session: 9, event: Event::Doing { text: "x", running_ms: None } });
         assert!(!s.doing_changed, "a tab of another window");
+    }
+
+    #[test]
+    fn a_call_that_runs_from_its_answer_is_taken_anew() {
+        // FR-AG-12, review: the call waited for the user; fermad counts it from the answer.
+        let mut list = ListBuf::default();
+        list.push_session(&SessionInfo { id: 3, doing: "cargo test", doing_ms: Some(600_000), ..Default::default() });
+        let mut s = Shared::default();
+        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, tabs: list.as_list() });
+        s.doing_changed = false;
+        apply(
+            &mut s,
+            Msg::SessionEvent { session: 3, event: Event::Doing { text: "cargo test", running_ms: Some(20) } },
+        );
+        assert!(s.doing_changed);
+        assert!(s.tabs[0].doing_since.unwrap().elapsed().as_secs() < 2, "from the answer");
     }
 
     #[test]

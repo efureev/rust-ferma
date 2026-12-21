@@ -23,7 +23,7 @@ const GUARD: &str = r#"[ -z "$FERMA_SOCKET" ] || "#;
 
 /// The hooks of the fragment `fermactl hooks print` gives, without the guard: event and
 /// command.
-pub const OURS: [(&str, &str); 9] = [
+pub const OURS: [(&str, &str); 11] = [
     // --hook: what the agent tells goes along, the number of the conversation too (FR-AG-11).
     ("UserPromptSubmit", "fermactl status working --hook"),
     // FR-AG-1: at once and with what it asks; it says nothing back, so the agent asks the user.
@@ -36,13 +36,15 @@ pub const OURS: [(&str, &str); 9] = [
     ("PreToolUse", "fermactl doing --hook"),
     ("PostToolUse", "fermactl doing --hook"),
     ("PostToolUseFailure", "fermactl doing --hook"),
+    ("PermissionDenied", "fermactl doing --hook"),
+    ("PostToolBatch", "fermactl doing --hook"),
     ("Interrupt", "fermactl doing --hook"),
 ];
 
 /// FR-AG-12: hooks the agent runs in the background (`"async": true`): it does not wait for them
 /// at each call. Interrupt ignores the key.
 pub fn background(event: &str) -> bool {
-    matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure")
+    matches!(event, "PreToolUse" | "PostToolUse" | "PostToolUseFailure" | "PermissionDenied" | "PostToolBatch")
 }
 
 /// Ferma's hooks as earlier versions installed them: Install updates them in place, Uninstall

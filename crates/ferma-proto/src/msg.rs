@@ -837,8 +837,6 @@ pub enum Msg<'a> {
         pid: i32,
         started: u64,
     },
-    /// FR-AG-11, Continue Conversation: a shell gets the command on its line, a command of the
-    /// tab's own runs.
     /// FR-AG-12: a hook of the agent tells of one of its calls (`call` is its `tool_use_id`,
     /// `text` the line of a start); answered by `Done`.
     Doing {
@@ -847,6 +845,8 @@ pub enum Msg<'a> {
         call: &'a str,
         text: &'a str,
     },
+    /// FR-AG-11, Continue Conversation: a shell gets the command on its line, a command of the
+    /// tab's own runs.
     TabContinue {
         session: u32,
         cols: u16,

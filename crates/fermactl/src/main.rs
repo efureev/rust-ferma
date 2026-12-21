@@ -362,13 +362,19 @@ fn doing(args: &[String]) -> io::Result<()> {
     let (step, line) = match text(&fields, "hook_event_name").as_deref() {
         Some("PreToolUse") => {
             let tool = text(&fields, "tool_name").unwrap_or_default();
-            let agent = text(&fields, "agent_type").filter(|a| !a.is_empty());
+            // A subagent (or a teammate) has its number; a session started with `--agent` has
+            // its type alone, and its calls are no subagent's.
+            let agent = text(&fields, "agent_type").filter(|a| !a.is_empty() && text(&fields, "agent_id").is_some());
             match doing_line(&tool, hooks::field(&fields, "tool_input"), agent.as_deref()) {
                 Some(line) => (DoingStep::Start, line),
                 None => return Ok(()),
             }
         }
-        Some("PostToolUse" | "PostToolUseFailure") => (DoingStep::End, String::new()),
+        // Denied by auto mode: it does not run.
+        Some("PostToolUse" | "PostToolUseFailure" | "PermissionDenied") => (DoingStep::End, String::new()),
+        // Every call of the batch has ended, those a rule or a hook denied too (no other event
+        // tells of them).
+        Some("PostToolBatch") => (DoingStep::End, String::new()),
         Some("Interrupt") => (DoingStep::Stop, String::new()),
         _ => return Ok(()),
     };
@@ -385,8 +391,20 @@ fn doing(args: &[String]) -> io::Result<()> {
         if std::env::var("FERMA_RUN").is_ok_and(|r| r != run) {
             return Ok(());
         }
-        c.send(&Msg::Doing { session, step, call: &call, text: &line })?;
-        expect_done(&mut c)
+        // A batch: each of its calls.
+        let calls: Vec<String> = match hooks::field(&fields, "tool_calls") {
+            Some(hooks::Value::Array(all)) => all
+                .iter()
+                .take(64)
+                .filter_map(|c| if let hooks::Value::Object(o) = c { text(o, "tool_use_id") } else { None })
+                .collect(),
+            _ => vec![call.clone()],
+        };
+        for call in &calls {
+            c.send(&Msg::Doing { session, step, call, text: &line })?;
+            expect_done(&mut c)?;
+        }
+        Ok(())
     };
     let _ = tell();
     Ok(())
@@ -402,7 +420,8 @@ fn doing_line(tool: &str, input: Option<&hooks::Value>, agent: Option<&str>) -> 
     };
     let said = |key: &str, words: &str| text(input, key).map(|t| format!("{words}{}", line_of(&t)));
     let line = match tool {
-        "TodoWrite" | "ToolSearch" | "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode" | "SubagentHandback" => {
+        "TodoWrite" | "ToolSearch" | "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode" | "SubagentHandback"
+        | "TaskCreate" | "TaskUpdate" | "TaskList" | "TaskGet" | "TaskOutput" => {
             return None;
         }
         "Bash" | "PowerShell" => text(input, "command").map(|c| line_of(&c)),
@@ -413,8 +432,10 @@ fn doing_line(tool: &str, input: Option<&hooks::Value>, agent: Option<&str>) -> 
         "Grep" => text(input, "pattern").map(|p| format!("Searching \"{}\"", line_of(&p))),
         "Glob" => said("pattern", "Finding "),
         "WebFetch" => text(input, "url").map(|u| {
-            let host = u.split_once("://").map_or(u.as_str(), |(_, rest)| rest);
-            format!("Fetching {}", host.split(['/', '?', '#']).next().unwrap_or(host))
+            let rest = u.split_once("://").map_or(u.as_str(), |(_, rest)| rest);
+            let place = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+            // Without a name and password the address may carry: the bar is no place for them.
+            format!("Fetching {}", place.rsplit_once('@').map_or(place, |(_, host)| host))
         }),
         "WebSearch" => said("query", "Searching the web: "),
         "Agent" | "Task" => said("description", "Agent: "),
@@ -618,6 +639,8 @@ const HOOKS: &str = r#"{
     "PreToolUse": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
     "PostToolUse": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
     "PostToolUseFailure": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
+    "PermissionDenied": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
+    "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook", "async": true }] }],
     "Interrupt": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || fermactl doing --hook" }] }]
   }
 }"#;

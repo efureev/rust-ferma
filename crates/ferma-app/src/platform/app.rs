@@ -4051,7 +4051,7 @@ impl App {
                 pinned: t.pinned,
                 asleep: t.asleep,
                 // FR-AG-12: what its agent asks or does, before the folder.
-                asks: crate::tabbar::agent_line(t, Instant::now()),
+                line: crate::tabbar::agent_line(t, Instant::now()),
             })
             .collect()
     }
@@ -4633,7 +4633,7 @@ impl App {
             .map(|t| crate::palette::TabItem {
                 session: t.session,
                 status: t.word().to_string(),
-                asks: if t.asleep { String::new() } else { t.asks.clone() },
+                asks: if t.asleep { String::new() } else { t.line.clone() },
                 title: t.title,
                 folder: super::overview::folder(&t.cwd),
                 waiting: t.status.waits(),
@@ -5431,7 +5431,7 @@ impl App {
         };
         if wrote {
             self.banners.say(
-                Banner::text("Agent hooks installed: tabs of Claude Code now show working, waiting and done")
+                Banner::text("Agent hooks installed: tabs of Claude Code now show working, waiting and done, and what it is doing")
                     .kind(Kind::Done),
             );
             self.notices_sync();
@@ -7460,7 +7460,7 @@ mod overview_tests {
             hidden: false,
             pinned: false,
             asleep: false,
-            asks: String::new(),
+            line: String::new(),
         };
         let items = vec![item(1, Status::Working), item(2, Status::Asking), item(3, Status::Waiting)];
         let usage = |mb: u64| ferma_pty::TreeUsage { cpu_ns: 0, footprint: mb << 20, procs: 1 };

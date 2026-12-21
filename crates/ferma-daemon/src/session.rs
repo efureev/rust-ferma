@@ -228,7 +228,7 @@ pub struct Doing {
     ended: VecDeque<String>,
     /// What the windows were told (the line and whether it runs), when, and when they are told
     /// next, if they wait for it.
-    told: (String, bool),
+    told: (String, Option<Instant>),
     pub told_at: Option<Instant>,
     pub due: Option<Instant>,
 }
@@ -280,14 +280,24 @@ impl Doing {
         false
     }
 
-    /// Nothing runs and nothing is shown. True when something was.
+    /// Nothing runs and nothing is shown. True when something was. The calls that ended before
+    /// their start stay remembered: the start of one may come after the end of the turn too.
     pub fn clear(&mut self) -> bool {
         let was = !self.text.is_empty();
         self.text.clear();
         self.call.clear();
         self.since = None;
-        self.ended.clear();
         was
+    }
+
+    /// The call shown waited for the user's answer (PreToolUse comes before the question): it
+    /// runs from now. True when one runs.
+    pub fn restart(&mut self, now: Instant) -> bool {
+        let runs = self.since.is_some();
+        if runs {
+            self.since = Some(now);
+        }
+        runs
     }
 
     /// How long the call shown has run, None once it has ended.
@@ -297,14 +307,14 @@ impl Doing {
 
     /// The windows do not know this yet.
     pub fn untold(&self) -> bool {
-        self.told.0 != self.text || self.told.1 != self.since.is_some()
+        self.told.0 != self.text || self.told.1 != self.since
     }
 
     /// The windows know it now.
     pub fn told(&mut self) {
         self.told.0.clear();
         self.told.0.push_str(&self.text);
-        self.told.1 = self.since.is_some();
+        self.told.1 = self.since;
         self.due = None;
     }
 }
@@ -800,6 +810,15 @@ impl Session {
         // The silence is counted from the answer: the question may have stood for an hour.
         self.last_output = now;
         self.idle_armed = true;
+        // FR-AG-12: and the time of the call it allowed.
+        self.doing.restart(now);
+    }
+
+    /// FR-AG-12: a call of the agent starts. After the agent's own end (SessionEnd) or the end of
+    /// the session none is to come: one that comes is late, its hook ran in the background.
+    pub fn doing_starts(&mut self, call: &str, line: &str, now: Instant) -> bool {
+        let gone = self.status == Status::Exited || (self.status == Status::Idle && self.source == Source::Explicit);
+        !gone && self.doing.start(call, line, now)
     }
 
     /// Rows above the screen in all tiers.

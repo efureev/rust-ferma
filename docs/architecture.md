@@ -191,11 +191,11 @@ Called by an agent with another agent above it in the chain of processes up to `
 agent), it exits without a word: the tab is not its own. So it does when `FERMA_RUN` in its environment is not of the run of
 `fermad` that answers (`Welcome`): an agent in tmux has outlived Ferma, and its number is another tab's now.
 
-`fermactl doing --hook` (FR-AG-12) runs from the hooks of the agent's calls: PreToolUse, PostToolUse and PostToolUseFailure in
-the background (`async`), Interrupt as usual. It makes the line of a call itself (the command of Bash, "Editing term.rs", a
+`fermactl doing --hook` (FR-AG-12) runs from the hooks of the agent's calls: PreToolUse, PostToolUse, PostToolUseFailure,
+PermissionDenied and PostToolBatch (an end for each call of the batch) in the background (`async`), Interrupt as usual. It makes the line of a call itself (the command of Bash, "Editing term.rs", a
 subagent's type in front), sends one `Doing` and says nothing whatever happens. `fermad` keeps it apart from the status:
-the line, the call's `tool_use_id`, when it started, and the last 16 calls whose end came first (a late start of one is
-dropped). The end of a turn, a new prompt, "waiting", "idle", the end of the session and the agent leaving the foreground
+the line, the call's `tool_use_id`, when it started (again at the answer to a question), and the last 16 calls whose end
+came first (a late start of one is dropped, also after the end of the turn; after SessionEnd no start is taken). The end of a turn, a new prompt, "waiting", "idle", the end of the session and the agent leaving the foreground
 clear it. The window hears of it as of the progress of a program: `SessionEvent` `Doing` to the window of the tab only, at most
 once in 100 ms, the last word always; the tab list carries `doing` and `doing_ms` too. The window draws it as a second line of
 the tab's picture, with the time once a call has run a minute: one timer for all tabs, while the window can be seen.

@@ -456,7 +456,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   text typed or pasted (for "no, and say why") a digit is part of the text, and Enter is the answer.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
   "needs an answer" (the hook only tells: the user answers as before), Notification →
-  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PostToolUse, PostToolUseFailure and Interrupt → what the agent is doing (FR-AG-12). The number of the
+  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied, PostToolBatch and Interrupt → what the agent is doing (FR-AG-12). The number of the
   conversation comes with them (FR-AG-11).
   `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
   - **Install** (`fermactl hooks install [--file FILE] [--yes] [--dry-run]`, `~/.claude/settings.json` by default): prints
@@ -513,11 +513,15 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   subagent's action with its type in front ("Explore: ls -1"). Bookkeeping calls (TodoWrite, ToolSearch, a subagent handing
   its answer back, a question, a plan) leave the line as it is. The line is at most 80 characters; invisible characters and
   those that change the direction of text become "�", as in "asking".
-  - The source is the hooks PreToolUse, PostToolUse, PostToolUseFailure and Interrupt (FR-AG-3). The first three run in the
-    background (`async`): the agent does not wait for them. The start and the end of a call are tied by its number
-    (`tool_use_id`): a late end does not dim the next call, a late start does not bring back one that has ended. The line
-    does not change the status: a late hook does not take "asking" away.
-  - An action that runs over a minute shows its time too ("cargo test · 2m"); when it ends, the time goes and the line stays
+  - The source is the hooks PreToolUse, PostToolUse, PostToolUseFailure, PermissionDenied (auto mode denied the call),
+    PostToolBatch (a batch of calls has ended, those a rule or a hook denied too) and Interrupt (FR-AG-3). All but Interrupt
+    run in the background (`async`): the agent does not wait for them. The start and the end of a call are tied by its
+    number (`tool_use_id`): a late end does not dim the next call, a late start does not bring back one that has ended — after
+    the end of the turn too. After the agent's session ended (SessionEnd) no new start is taken. The line does not change the
+    status: a late hook does not take "asking" away. A subagent is a call with the number of an agent (`agent_id`); a
+    session started with `--agent` is no subagent.
+  - An action that runs over a minute shows its time too ("cargo test · 2m"); a call that waited for an answer to a
+    permission counts from the answer; when it ends, the time goes and the line stays
     until the next action. The line goes when the turn ends or is interrupted (Stop, Interrupt), with a new prompt, with
     "waiting" and "idle", when the agent leaves the foreground, and with the end of the session. While the agent asks, what
     it asks is in its place.
