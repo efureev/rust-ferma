@@ -22,6 +22,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 40
     steps:
+      # Actions by commit: a tag can be moved to other code.
       # The repository uses SHA-256 objects, which actions/checkout does not
       # handle; a shallow fetch of the commit does.
       - name: Checkout
@@ -40,7 +41,7 @@ jobs:
       # Keyed by Cargo.lock and the toolchain; saves only what this run built anew and
       # drops stale artefacts, so the cache neither freezes nor grows without bound.
       - name: Cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       - name: Format
         run: cargo fmt --all --check
@@ -52,7 +53,7 @@ jobs:
           cargo clippy -p ferma-app --features appkit-tests --all-targets -- -D warnings
 
       - name: cargo-llvm-cov
-        uses: taiki-e/install-action@v2
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-llvm-cov
 
@@ -72,7 +73,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Coverage files
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage
           path: |

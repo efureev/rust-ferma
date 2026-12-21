@@ -345,17 +345,7 @@ pub fn session_members(sid: i32) -> Vec<(i32, i32)> {
     if sid <= 1 {
         return out;
     }
-    let mut pids = vec![0 as libc::pid_t; 8192];
-    let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
-    // SAFETY: proc_listallpids writes at most `bytes` bytes into the buffer.
-    let n = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes) };
-    if n <= 0 {
-        return out;
-    }
-    for &pid in &pids[..(n as usize).min(pids.len())] {
-        if pid <= 1 {
-            continue;
-        }
+    for pid in all_processes().into_iter().filter(|&pid| pid > 1) {
         // SAFETY: getsid and getpgid only read kernel state of the given pid.
         let (s, g) = unsafe { (libc::getsid(pid), libc::getpgid(pid)) };
         if s == sid && g > 1 {
@@ -971,10 +961,10 @@ pub struct TreeUsage {
 
 /// Every process with its parent (macOS `proc_listallpids` and `proc_pidinfo`); one that
 /// ended in between is left out.
-fn all_parents() -> Vec<(i32, i32)> {
+/// Every process there is, however many (the system allows more than 8192).
+fn all_processes() -> Vec<i32> {
     // SAFETY: with a null buffer proc_listallpids counts the processes; then it writes at most
-    // the given number of bytes of pids. proc_bsdshortinfo is plain data, written at most
-    // its size.
+    // the given number of bytes of pids.
     unsafe {
         let n = libc::proc_listallpids(std::ptr::null_mut(), 0);
         if n <= 0 {
@@ -984,12 +974,17 @@ fn all_parents() -> Vec<(i32, i32)> {
         let mut pids = vec![0i32; n as usize + 64];
         let bytes = (pids.len() * std::mem::size_of::<i32>()) as libc::c_int;
         let got = libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes);
-        if got <= 0 {
-            return Vec::new();
-        }
-        pids.truncate((got as usize).min(pids.len()));
+        pids.truncate(usize::try_from(got).unwrap_or(0).min(pids.len()));
+        pids
+    }
+}
+
+fn all_parents() -> Vec<(i32, i32)> {
+    // SAFETY: proc_bsdshortinfo is plain data, written at most its size.
+    unsafe {
         let size = std::mem::size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
-        pids.into_iter()
+        all_processes()
+            .into_iter()
             .filter(|&pid| pid > 0)
             .filter_map(|pid| {
                 let mut info: libc::proc_bsdshortinfo = std::mem::zeroed();

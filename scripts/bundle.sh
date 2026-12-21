@@ -24,9 +24,17 @@ build=$(git rev-list --count HEAD 2>/dev/null || echo 1)
 # The same number goes into the programs: a window hands sessions only to a newer
 # fermad (FR-SES-10).
 export FERMA_BUILD=$build
-cargo build --release -p ferma-app -p ferma-daemon -p fermactl -p ferma-update -p ferma-text
 commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)
-[ -z "$(git status --porcelain 2>/dev/null)" ] || commit="$commit+"
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+  commit="$commit+"
+  # What others get is what a commit holds. ALLOW_DIRTY=1 for a trial of the update itself.
+  if [ "${SIGN_ID:--}" != - ] && [ -z "${ALLOW_DIRTY:-}" ]; then
+    echo "the tree has changes: commit them before a build for others" >&2
+    git status --short >&2
+    exit 1
+  fi
+fi
+cargo build --locked --release -p ferma-app -p ferma-daemon -p fermactl -p ferma-update -p ferma-text
 app=target/Ferma.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
@@ -80,6 +88,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <!-- macOS asks for these in the name of Ferma when a program in a tab wants them. -->
+  <key>NSAppleEventsUsageDescription</key><string>A program in a tab of Ferma wants to control another app.</string>
+  <key>NSMicrophoneUsageDescription</key><string>A program in a tab of Ferma wants to use the microphone.</string>
+  <key>NSCameraUsageDescription</key><string>A program in a tab of Ferma wants to use the camera.</string>
+  <key>NSContactsUsageDescription</key><string>A program in a tab of Ferma wants to read your contacts.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>A program in a tab of Ferma wants to use your calendars.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>A program in a tab of Ferma wants to use your reminders.</string>
+  <key>NSPhotoLibraryUsageDescription</key><string>A program in a tab of Ferma wants to use your photos.</string>
+  <key>NSLocationUsageDescription</key><string>A program in a tab of Ferma wants to know where you are.</string>
   <!-- FR-WIN-8: a folder dropped on the Dock icon or opened with Open With; Alternate: Finder
        keeps opening folders itself. -->
   <key>CFBundleDocumentTypes</key>
@@ -114,9 +131,13 @@ PLIST
 sign_id="${SIGN_ID:--}"
 timestamp=--timestamp=none
 [ "$sign_id" = - ] || timestamp=--timestamp
-codesign --force --sign "$sign_id" --options runtime "$timestamp" "$app/Contents/MacOS/fermactl" "$app/Contents/MacOS/fermad" \
+codesign --force --sign "$sign_id" --options runtime "$timestamp" "$app/Contents/MacOS/fermactl" \
   "$app/Contents/MacOS/ferma-update" "$app/Contents/Helpers/ferma-text"
-codesign --force --sign "$sign_id" --options runtime "$timestamp" "$app"
+# For macOS Ferma answers for the programs in its tabs. With the hardened runtime it refuses them,
+# without asking, what Ferma has no entitlement for; with it, macOS asks the user (scripts/tabs.entitlements).
+codesign --force --sign "$sign_id" --options runtime "$timestamp" --entitlements scripts/tabs.entitlements \
+  "$app/Contents/MacOS/fermad"
+codesign --force --sign "$sign_id" --options runtime "$timestamp" --entitlements scripts/tabs.entitlements "$app"
 codesign --verify --deep --strict "$app"
 if [ -n "${NOTARY_PROFILE:-}" ]; then
   [ "$sign_id" != - ] || { echo "NOTARY_PROFILE needs SIGN_ID: Apple does not notarize ad-hoc signatures" >&2; exit 1; }

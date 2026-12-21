@@ -18,11 +18,18 @@ pub struct Conn {
     stream: UnixStream,
     reader: FrameReader,
     out: Vec<u8>,
+    /// The run of fermad that answered `Hello` ("" before).
+    run: String,
 }
 
 impl Conn {
     pub fn connect(path: &Path) -> io::Result<Conn> {
-        Ok(Conn { stream: UnixStream::connect(path)?, reader: FrameReader::default(), out: Vec::new() })
+        Ok(Conn {
+            stream: UnixStream::connect(path)?,
+            reader: FrameReader::default(),
+            out: Vec::new(),
+            run: String::new(),
+        })
     }
 
     /// Connects, starting `fermad` when nobody listens (docs/architecture.md, section 2), and says
@@ -97,22 +104,25 @@ impl Conn {
 
     /// The same; the run of fermad its sessions belong to.
     pub fn hello_run(&mut self, kind: ClientKind) -> io::Result<String> {
-        self.send(&Msg::Hello { version: VERSION, kind })?;
-        match self.recv()? {
-            Msg::Welcome { run, .. } => Ok(run.to_string()),
-            Msg::Error { text } => Err(refusal(text)),
-            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
-        }
+        self.hello_build(kind)?;
+        Ok(self.run.clone())
+    }
+
+    /// The run of fermad this connection is to: sessions of another have the same numbers.
+    pub fn run(&self) -> &str {
+        &self.run
     }
 
     /// `Hello`: the version of fermad and what program it runs (see [`build_of`]).
     pub fn hello_build(&mut self, kind: ClientKind) -> io::Result<(String, String)> {
         self.send(&Msg::Hello { version: VERSION, kind })?;
-        match self.recv()? {
-            Msg::Welcome { daemon, build, .. } => Ok((daemon.to_string(), build.to_string())),
-            Msg::Error { text } => Err(refusal(text)),
-            other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
-        }
+        let (told, run) = match self.recv()? {
+            Msg::Welcome { daemon, build, run, .. } => ((daemon.to_string(), build.to_string()), run.to_string()),
+            Msg::Error { text } => return Err(refusal(text)),
+            other => return Err(io::Error::other(format!("unexpected reply {other:?}"))),
+        };
+        self.run = run;
+        Ok(told)
     }
 
     pub fn send(&mut self, m: &Msg<'_>) -> io::Result<()> {
@@ -142,6 +152,20 @@ impl Conn {
 
     pub fn set_read_timeout(&self, t: Option<Duration>) -> io::Result<()> {
         self.stream.set_read_timeout(t)
+    }
+
+    /// Nothing sent takes longer than this: for a hook, which must never hold its agent.
+    pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
+        self.stream.set_write_timeout(t)
+    }
+
+    /// `hello` that waits no longer than `limit`: a fermad that is there and does not answer holds
+    /// nobody for good.
+    pub fn hello_within(&mut self, kind: ClientKind, limit: Duration) -> io::Result<String> {
+        self.set_read_timeout(Some(limit.max(Duration::from_millis(1))))?;
+        let daemon = self.hello(kind)?;
+        self.set_read_timeout(None)?;
+        Ok(daemon)
     }
 }
 
@@ -238,6 +262,8 @@ pub fn upgrade(socket: &Path, daemon: &Path) -> io::Result<()> {
     let mut c = Conn::connect(socket)?;
     let path = daemon.to_str().ok_or_else(|| io::Error::other("the program path is not UTF-8"))?;
     c.send(&Msg::Upgrade { path })?;
+    // It comes to rest and writes the state of its sessions first: seconds. Not without end.
+    c.set_read_timeout(Some(Duration::from_secs(30)))?;
     match c.recv()? {
         Msg::Done => {}
         Msg::Error { text } => return Err(io::Error::other(text.to_string())),

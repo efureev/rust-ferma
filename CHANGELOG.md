@@ -16,6 +16,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   the status line 53–60 ms a second instead of 68–74. `fermad` takes 0.6 MB less.
 - **What an agent told of its work ends with it** (FR-AG-2): one that was killed no longer leaves its tab "waiting for an
   answer", and after `/exit` the shell's own commands show as working again.
+- Programs in tabs can ask for other apps, the microphone, the camera, contacts, calendars and photos: macOS asks in the
+  name of Ferma, as it does for other terminals.
 
 ### Fixed
 
@@ -35,6 +37,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   window lower keeps the text below the cursor; bytes that are no UTF-8 (a file in CP866) no longer move the cursor.
 - Save History writes a line of any length without gathering it in memory, saves to disks without `F_FULLFSYNC`, and
   through a link whose file is not there yet.
+- `fermactl hooks install` keeps what the agent saved in its settings meanwhile (FR-AG-3).
+- `fermactl attach` shows the last column, gives the terminal back after `kill`, refuses the tab it runs in and fails for a
+  number that is not there; `fermactl` commands do not wait without end on a socket with nobody behind it.
 
 ## [0.1.33] — 2026-12-21
 

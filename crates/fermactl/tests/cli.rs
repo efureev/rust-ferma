@@ -1574,3 +1574,129 @@ fn fermad_starts_without_a_place_for_its_log() {
     std::fs::write(ctl.dir.join("Library/Logs/Ferma"), "not a folder").unwrap();
     assert_eq!(ctl.ok(&["new", "--", "sleep", "30"]).trim(), "1");
 }
+
+/// `fermactl attach` in a terminal of 60 columns: what it wrote, and how it ended. `each` sees all
+/// that is written so far.
+fn attached(cmd: Command, mut each: impl FnMut(&ferma_pty::Pty, &str)) -> (String, std::process::ExitStatus) {
+    let spec = ferma_pty::SpawnSpec {
+        program: cmd.get_program().into(),
+        args: cmd.get_args().map(Into::into).collect(),
+        env: cmd.get_envs().filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned()))).collect(),
+        cols: 60,
+        rows: 12,
+        ..Default::default()
+    };
+    let mut pty = ferma_pty::Pty::spawn(&spec).unwrap();
+    let (mut seen, mut buf) = (Vec::new(), [0u8; 4096]);
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        match pty.read(&mut buf) {
+            Ok(n) if n > 0 => seen.extend_from_slice(&buf[..n]),
+            _ => {
+                if let Some(s) = pty.try_wait().unwrap() {
+                    return (String::from_utf8_lossy(&seen).into_owned(), s);
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        let text = String::from_utf8_lossy(&seen);
+        assert!(Instant::now() < end, "attach goes on: {text:?}");
+        each(&pty, &text);
+    }
+}
+
+#[test]
+fn attach_shows_the_last_column() {
+    // FR-CLI-6, review: ESC[K after a row to the edge took its last character away.
+    let c = Ctl::new();
+    c.ok(&["new", "--", "sh", "-c", "sleep 1; printf '%059dZ' 7; sleep 30"]);
+    let mut left = false;
+    let (text, _) = attached(c.command(&["attach", "1"]), |pty, text| {
+        if !left && text.contains("7Z") {
+            left = true;
+            ferma_pty::signal_group(pty.pid(), ferma_pty::Signal::Terminate);
+        }
+    });
+    let shown = text.split("\x1b[?1049l").next().unwrap();
+    let mut t = ferma_core::Terminal::new(60, 12, ferma_core::Config::default());
+    t.advance(shown.as_bytes(), &mut ferma_core::NoScrollback);
+    assert!(t.visible_text().lines().next().unwrap().ends_with("7Z"), "{:?}", t.visible_text());
+}
+
+#[test]
+fn attach_gives_the_terminal_back_when_it_is_stopped() {
+    // FR-CLI-6, review: `kill` left the shell in the other screen, without echo.
+    let c = Ctl::new();
+    c.ok(&["new", "--", "sh", "-c", "echo seen; sleep 30"]);
+    let mut stopped = false;
+    let (text, _) = attached(c.command(&["attach", "1"]), |pty, text| {
+        if !stopped && text.contains("seen") {
+            stopped = true;
+            ferma_pty::signal_group(pty.pid(), ferma_pty::Signal::Terminate);
+        }
+    });
+    assert!(text.ends_with("\x1b[?1049l"), "{text:?}");
+}
+
+#[test]
+fn attach_says_when_there_is_nothing_to_show() {
+    // FR-CLI-6, review: a session that is not there ended with 0; its own tab showed itself in
+    // itself without end.
+    let c = Ctl::new();
+    c.ok(&["new", "--", "sleep", "30"]);
+    let (text, status) = attached(c.command(&["attach", "77"]), |_, _| {});
+    assert!(!status.success() && text.contains("fermactl: "), "{text:?}");
+    let mut conn = ferma_client::Conn::connect(&c.socket).unwrap();
+    conn.hello(ferma_proto::ClientKind::Ctl).unwrap();
+    let mut own = c.command(&["attach", "1"]);
+    own.env("FERMA_SESSION", "1").env("FERMA_RUN", conn.run());
+    let (text, status) = attached(own, |_, _| {});
+    assert!(!status.success() && text.contains("is the tab this runs in"), "{text:?}");
+}
+
+#[test]
+fn hooks_install_keeps_what_the_agent_saves_meanwhile() {
+    // FR-AG-3, review: the settings were read, the agent was asked for its version (up to 5 s),
+    // and the old text went over what it had saved.
+    use std::os::unix::fs::PermissionsExt;
+    let ctl = Ctl::new();
+    let file = ctl.dir.join("settings.json");
+    std::fs::write(&file, "{\"model\": \"old\"}\n").unwrap();
+    let agent = ctl.dir.join("saving-claude");
+    std::fs::write(
+        &agent,
+        format!("#!/bin/sh\necho '{{\"model\": \"new\"}}' > '{}'\necho '2.1.353 (Claude Code)'\n", file.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = ctl
+        .command(&["hooks", "install", "--yes", "--file", file.to_str().unwrap()])
+        .env("FERMA_CLAUDE", &agent)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("\"new\"") && text.contains("fermactl status"), "{text}");
+}
+
+#[test]
+fn a_socket_with_nobody_behind_it_does_not_hold_fermactl() {
+    // Review: a connection taken in the moment fermad left was waited on without end.
+    let ctl = Ctl::new();
+    let _silent = std::os::unix::net::UnixListener::bind(&ctl.socket).unwrap();
+    let mut list =
+        ctl.command(&["list"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let status = loop {
+        if let Some(s) = list.try_wait().unwrap() {
+            break s;
+        }
+        if Instant::now() > end {
+            let _ = list.kill();
+            let _ = list.wait();
+            panic!("fermactl list waits on");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(!status.success());
+}

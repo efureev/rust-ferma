@@ -102,7 +102,8 @@ a PTY, left with Ctrl+].
   an occluded window); `FERMA_DEBUG=1` prints the window number for `screencapture -l` if the terminal has
   screen recording permission. Input into a session — `fermactl send`.
 - Bundle: `scripts/bundle.sh` builds `target/Ferma.app` (needed for notifications).
-- Release for others: `SIGN_ID="Developer ID Application: …" NOTARY_PROFILE=<profile> scripts/bundle.sh` signs with
+- Release for others: `SIGN_ID="Developer ID Application: …" NOTARY_PROFILE=<profile> scripts/bundle.sh` (a tree without
+  changes; `ALLOW_DIRTY=1` for a trial of the update) signs with
   Apple's timestamp, has Apple notarize the app, staples the ticket and writes `target/Ferma-<version>.zip`; the home
   folder in the binaries becomes `~`. The profile is saved once by `xcrun notarytool store-credentials <profile>
   --apple-id <Apple ID> --team-id <team>` with an app-specific password from appleid.apple.com, in a terminal of its

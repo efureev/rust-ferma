@@ -55,7 +55,8 @@ fn connect(spawn: bool) -> io::Result<Conn> {
         return hello.map(|_| c);
     }
     let mut c = Conn::connect(&path).map_err(|e| io::Error::new(e.kind(), format!("fermad is not running ({e})")))?;
-    c.hello(ClientKind::Ctl)?;
+    // A connection taken in the moment fermad closes its socket may stay open with nobody there.
+    c.hello_within(ClientKind::Ctl, Duration::from_secs(10))?;
     Ok(c)
 }
 
@@ -320,6 +321,7 @@ fn status(args: &[String]) -> io::Result<()> {
     let mut c = Conn::connect(&socket())?;
     // A hook must never hang the agent.
     c.set_read_timeout(Some(Duration::from_secs(2)))?;
+    c.set_write_timeout(Some(Duration::from_secs(2)))?;
     let run = c.hello_run(ClientKind::Ctl)?;
     // Ferma has quit since and begins to number its tabs anew; an agent in tmux or screen lives
     // on. The tab of this number is somebody else's.
@@ -410,6 +412,7 @@ fn doing(args: &[String]) -> io::Result<()> {
     let tell = || -> io::Result<()> {
         let mut c = Conn::connect(&socket())?;
         c.set_read_timeout(Some(Duration::from_secs(2)))?;
+        c.set_write_timeout(Some(Duration::from_secs(2)))?;
         let run = c.hello_run(ClientKind::Ctl)?;
         // Ferma has quit since and numbers its tabs anew: the tab of this number is another's.
         if std::env::var("FERMA_RUN").is_ok_and(|r| r != run) {
@@ -904,10 +907,11 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         }
         i += 1;
     }
-    let mut tree = hooks::read(&file).map_err(io::Error::other)?;
     // FR-AG-12: the hooks of what the agent is doing only for an agent that knows their events;
     // one known to be older does not keep them (it shows a dialog at each start for them).
+    // Asked before the file is read: that takes seconds, and what an agent saves meanwhile stays.
     let claude = if install { claude() } else { Claude::Missing };
+    let mut tree = hooks::read(&file).map_err(io::Error::other)?;
     let with_doing = matches!(claude, Claude::Of(v) if v >= hooks::DOING_SINCE);
     let too_old = matches!(claude, Claude::Of(v) if v < hooks::DOING_SINCE);
     let theirs = std::cell::Cell::new(false);

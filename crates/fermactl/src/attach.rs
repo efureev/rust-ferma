@@ -71,7 +71,12 @@ fn draw(m: &mut Mirror, cols: usize, rows: usize, out: &mut String) {
             }
             x += if cell.kind() == CellKind::Wide { 2 } else { 1 };
         }
-        out.push_str("\x1b[0m\x1b[K");
+        out.push_str("\x1b[0m");
+        // A row to the edge has nothing after it, and the cursor waits on its last cell, which
+        // this would erase.
+        if x < cols {
+            out.push_str("\x1b[K");
+        }
     }
     let c = m.cursor;
     out.push_str(&format!("\x1b[{};{}H", c.y.min(rows.saturating_sub(1)) + 1, c.x.min(cols.saturating_sub(1)) + 1));
@@ -84,6 +89,14 @@ pub fn run(mut conn: Conn, session: u32) -> io::Result<()> {
     if !ferma_pty::is_terminal(0) || !ferma_pty::is_terminal(1) {
         return Err(io::Error::other("attach needs a terminal"));
     }
+    // The tab this runs in: what it shows would change what it shows, without end.
+    let is = |name: &str, value: &str| std::env::var(name).is_ok_and(|v| v == value);
+    if is("FERMA_SESSION", &session.to_string()) && is("FERMA_RUN", conn.run()) {
+        return Err(io::Error::other(format!("session {session} is the tab this runs in")));
+    }
+    // Before the terminal is changed: whatever ends attach gives it back as it was.
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGWINCH};
+    let mut signals = signal_hook::iterator::Signals::new([SIGWINCH, SIGTERM, SIGHUP, SIGINT])?;
     let (cols, rows) = ferma_pty::terminal_size(1).unwrap_or((80, 24));
     let size = Arc::new(Mutex::new((cols, rows)));
     conn.send(&Msg::Attach { session, cols, rows })?;
@@ -122,9 +135,12 @@ pub fn run(mut conn: Conn, session: u32) -> io::Result<()> {
     {
         let writer = Arc::clone(&writer);
         let size = Arc::clone(&size);
-        let mut signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGWINCH])?;
         std::thread::spawn(move || {
-            for _ in signals.forever() {
+            for signal in signals.forever() {
+                if signal != SIGWINCH {
+                    writer.lock().unwrap().shutdown();
+                    return;
+                }
                 if let Some((c, r)) = ferma_pty::terminal_size(1) {
                     *size.lock().unwrap() = (c, r);
                     let _ = writer.lock().unwrap().send(&Msg::Resize { session, cols: c, rows: r });
@@ -136,6 +152,7 @@ pub fn run(mut conn: Conn, session: u32) -> io::Result<()> {
     let mut mirror = Mirror::default();
     let mut out = String::new();
     let mut note = None;
+    let mut refused = None;
     while let Ok(msg) = conn.recv() {
         match msg {
             Msg::Screen(u) => {
@@ -164,7 +181,7 @@ pub fn run(mut conn: Conn, session: u32) -> io::Result<()> {
                 break;
             }
             Msg::Error { text } => {
-                note = Some(text.to_string());
+                refused = Some(text.to_string());
                 break;
             }
             _ => {}
@@ -176,5 +193,5 @@ pub fn run(mut conn: Conn, session: u32) -> io::Result<()> {
     if let Some(n) = note {
         eprintln!("fermactl: {n}");
     }
-    Ok(())
+    refused.map_or(Ok(()), |e| Err(io::Error::other(e)))
 }
