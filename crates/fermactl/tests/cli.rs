@@ -33,6 +33,8 @@ impl Ctl {
         std::fs::create_dir_all(&dir).unwrap();
         // Quick closes: kill escalates after 0.2 s instead of 3 s.
         std::fs::write(dir.join("config.toml"), "[session]\nkill_grace = 0.2\n").unwrap();
+        // The Claude Code that hooks install asks (FR-AG-12): one new enough, not the one of the machine.
+        agent_of_version(&dir, "agent-claude", "2.1.353");
         let socket = dir.join("fermad.sock");
         Ctl { dir, socket }
     }
@@ -46,7 +48,8 @@ impl Ctl {
             .env("SHELL", "/bin/sh")
             .env("FERMA_SOCKET", &self.socket)
             .env("FERMA_CONFIG", self.dir.join("config.toml"))
-            .env("FERMA_DAEMON", fermad());
+            .env("FERMA_DAEMON", fermad())
+            .env("FERMA_CLAUDE", self.dir.join("agent-claude"));
         // Coverage runs (cargo llvm-cov) count fermactl and fermad by this file name.
         if let Some(p) = std::env::var_os("LLVM_PROFILE_FILE") {
             c.env("LLVM_PROFILE_FILE", p);
@@ -83,6 +86,15 @@ impl Drop for Ctl {
         let _ = self.run(&["shutdown"]);
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// A program that answers `--version` as Claude Code of `version` does.
+fn agent_of_version(dir: &Path, name: &str, version: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\necho '{version} (Claude Code)'\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
 }
 
 /// A number per test of this run: tests run side by side in one process, and the clock
