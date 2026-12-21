@@ -6225,15 +6225,28 @@ fn an_update_marks_no_tab_as_new() {
 
 #[test]
 fn who_waits_for_a_descriptor_is_answered_when_one_is_free() {
-    // macOS tells of a connection once; when `accept` had no descriptor for it, it waited until
-    // somebody else came.
+    // macOS tells of a connection once: those that waited while `accept` had no descriptor waited
+    // until somebody else came.
     let d = by_hand("ulimit -n 40;", "--stay", Stdio::null());
-    let mut many: Vec<Conn> = (0..60).map(|_| Conn::connect(&d.socket).unwrap()).collect();
-    let mut last = many.pop().unwrap();
+    let connect = || {
+        let mut c = Conn::connect(&d.socket).unwrap();
+        let _ = c.set_read_timeout(Some(Duration::from_millis(500)));
+        let how = c.hello(ClientKind::Ctl).err().map(|e| e.kind());
+        (c, how)
+    };
+    // The first one there is no descriptor for is closed by macOS; the next waits, alone.
+    let mut many = Vec::new();
+    while let (c, None) = connect() {
+        many.push(c);
+        assert!(many.len() < 40, "more connections than descriptors");
+    }
+    let (mut last, how) = connect();
+    assert_eq!(how, Some(std::io::ErrorKind::WouldBlock), "it waits");
+    // One leaves: one turn of the loop, and nothing comes after it.
+    drop(many.pop());
     last.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    std::thread::sleep(Duration::from_millis(300));
-    drop(many);
-    last.hello(ClientKind::Ctl).expect("answered once the others left");
+    let answer = last.recv().expect("answered once the others left");
+    assert!(matches!(answer, Msg::Welcome { .. }), "{answer:?}");
 }
 
 #[test]

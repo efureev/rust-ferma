@@ -487,9 +487,6 @@ impl Daemon {
                 Err(e) => return Err(e),
             }
             self.counters.wakeups += 1;
-            if self.accept_again {
-                self.accept();
-            }
             for ev in events.iter() {
                 match ev.token() {
                     LISTENER => self.accept(),
@@ -552,6 +549,10 @@ impl Daemon {
                 let e = self.upgrade(&path);
                 self.reply_error(slot, &format!("the hand-over did not happen: {e}"));
                 self.flush_clients();
+            }
+            // Last in the turn: what this one closed is free now, and nothing may come after it.
+            if self.accept_again {
+                self.accept();
             }
             if self.should_exit() {
                 log!("no sessions and no clients; exiting");
@@ -670,6 +671,11 @@ impl Daemon {
 
     fn accept(&mut self) {
         loop {
+            // macOS closes the connection it has no descriptor for: while there is none, those who
+            // wait go on waiting.
+            if self.accept_again && std::fs::File::open("/dev/null").is_err() {
+                return;
+            }
             match self.listener.accept() {
                 Ok((stream, _)) => {
                     // Only the same user may talk to fermad (NFR-SEC-1), even if the
@@ -692,8 +698,8 @@ impl Daemon {
                     self.accept_again = false;
                     return;
                 }
-                // Out of descriptors: who waits is told of once (kqueue tells of a new one only),
-                // so the loop asks again after whatever comes next: what frees one is an event.
+                // Out of descriptors, and more may wait: kqueue tells of a new one only, so the loop
+                // asks again at the end of each turn (what frees a descriptor is an event).
                 Err(e) => {
                     if !std::mem::replace(&mut self.accept_again, true) {
                         log!("accept: {e}");
