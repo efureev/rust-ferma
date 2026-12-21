@@ -1271,7 +1271,7 @@ fn a_tab_without_an_agent_or_of_another_conversation_reads_nothing() {
     let env =
         [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref()), ("FERMA_RUN", a.run.as_ref())];
     let prompt = command_of(&hooks, "UserPromptSubmit");
-    and_read(&a, &a.hook_of(&prompt, "UserPromptSubmit", r#","prompt":"go""#));
+    and_read(&a, || {}, &a.hook_of(&prompt, "UserPromptSubmit", r#","prompt":"go""#));
     let list = ctl.ok(&["list", "--json"]);
     let of_shell = list.split("},{").find(|t| t.contains(&format!("\"id\":{},", shell.id))).unwrap();
     assert!(of_shell.contains("\"model\":null"), "a shell tab: {list}");
@@ -1281,16 +1281,17 @@ fn a_tab_without_an_agent_or_of_another_conversation_reads_nothing() {
         let list = ctl.ok(&["list", "--json"]);
         list.split("\"model\":").nth(1).map(|m| m.split([',', '}']).next().unwrap().to_string()).unwrap_or_default()
     };
-    run_status_line(&line, &env, &status_json(TALK_2, 43, 74));
-    and_read(&a, &a.hook_of(&stop, "Stop", ""));
+    let write = || drop(run_status_line(&line, &env, &status_json(TALK_2, 43, 74)));
+    and_read(&a, write, &a.hook_of(&stop, "Stop", ""));
     assert_eq!(model(&ctl), "null", "another conversation");
     // Too big: a line of 100 KB.
-    run_status_line(&line, &env, &status_json(TALK_1, 43, 74).replace("xhigh", &"x".repeat(100 << 10)));
-    and_read(&a, &a.hook_of(&stop, "Stop", ""));
+    let write =
+        || drop(run_status_line(&line, &env, &status_json(TALK_1, 43, 74).replace("xhigh", &"x".repeat(100 << 10))));
+    and_read(&a, write, &a.hook_of(&stop, "Stop", ""));
     assert_eq!(model(&ctl), "null", "too big");
     // Its own, as it should be: read.
-    run_status_line(&line, &env, &status_json(TALK_1, 43, 74));
-    and_read(&a, &a.hook_of(&stop, "Stop", ""));
+    let write = || drop(run_status_line(&line, &env, &status_json(TALK_1, 43, 74)));
+    and_read(&a, write, &a.hook_of(&stop, "Stop", ""));
     assert_eq!(model(&ctl), "\"Opus 5.5\"", "its own");
 }
 
@@ -1342,9 +1343,12 @@ fn files_read(stats: &str) -> u64 {
     stats[at..].split([',', '}']).next().unwrap().trim().parse().unwrap()
 }
 
-/// `line` run by the agent of `a`, then the read of its file that fermad asks for after a hook.
-fn and_read(a: &Agents, line: &str) {
+/// `write` (what the status line writes), then `line` run by the agent of `a`, then the read of
+/// its file that fermad asks for after a hook. The reads are counted before the file is written:
+/// one begun before would not count for the hook.
+fn and_read(a: &Agents, write: impl FnOnce(), line: &str) {
     let before = files_read(&a.ctl.ok(&["stats", "--json"]));
+    write();
     a.run(&a.by(line));
     a.ctl.until(&["stats", "--json"], "fermad's read after the hook", |s| files_read(s) > before);
 }
@@ -1354,7 +1358,8 @@ fn the_files_of_agents_of_earlier_runs_go_when_fermad_starts() {
     // FR-AG-13, review: an agent of an earlier run (in tmux) or a fermad that fell left its file;
     // nobody read or took it away. Only names Ferma gives go.
     let ctl = Ctl::new();
-    let stale = ctl.dir.join("agent-18f2a9c1e5b7d-1f2e-3.json");
+    // Of a process that cannot be: its fermad has gone.
+    let stale = ctl.dir.join("agent-18f2a9c1e5b7d-7ffffff0-3.json");
     let theirs = ctl.dir.join("agent-notes.json");
     std::fs::write(&stale, "{}\n").unwrap();
     std::fs::write(&theirs, "{}\n").unwrap();
@@ -1408,14 +1413,14 @@ fn what_the_agent_told_goes_and_comes_back_with_its_conversation() {
     };
     // The agent's status line writes, then a hook of `talk` comes and fermad reads: the context shown.
     let turn = |talk: &str, context: u32, event: &str, more: &str| {
-        assert!(run_status_line(&line, &env, &status_json(talk, context, 20)).status.success());
+        let write = || assert!(run_status_line(&line, &env, &status_json(talk, context, 20)).status.success());
         let args = match event {
             "UserPromptSubmit" => "working --hook",
             "SessionEnd" => "idle --hook",
             "Notification" => "waiting --hook",
             _ => "turn-done --hook",
         };
-        and_read(&a, &a.hook(args, event, &format!(r#","session_id":"{talk}"{more}"#)));
+        and_read(&a, write, &a.hook(args, event, &format!(r#","session_id":"{talk}"{more}"#)));
         field(&ctl, "context")
     };
     let prompt = r#","prompt":"go""#;
@@ -1444,7 +1449,8 @@ fn what_the_agent_told_goes_and_comes_back_with_its_conversation() {
     start("claude");
     assert_eq!(turn(TALK_2, 6, "UserPromptSubmit", prompt), "6", "claude --resume");
     assert_eq!(turn(TALK_2, 7, "Stop", ""), "7");
-    // Codex after Claude: nothing Claude told is of it.
+    // Codex after Claude: what Claude told goes when it leaves (no file is read for a tab of
+    // another agent at all: `ask_agent`).
     type_in("\u{3}");
     agent_is("null");
     start("codex");
@@ -1470,7 +1476,7 @@ fn a_conversation_that_ended_leaves_nothing_behind() {
     a.run(&a.by(&a.hook_of(&command_of(&hooks, "Stop"), "Stop", "")));
     ctl.until(&["list", "--json"], "93% of the first", |l| l.contains("\"context\":93"));
     // `/clear`: the first one ends.
-    and_read(&a, &a.hook_of(&command_of(&hooks, "SessionEnd"), "SessionEnd", r#","reason":"clear""#));
+    and_read(&a, || {}, &a.hook_of(&command_of(&hooks, "SessionEnd"), "SessionEnd", r#","reason":"clear""#));
     assert_eq!(context(&ctl), "null", "its share gone, and its file, still there, is not read again");
     // The next one writes before its first prompt.
     run_status_line(&line, &env, &status_json(TALK_2, 2, 20));
@@ -1493,8 +1499,8 @@ fn an_agent_of_another_run_or_a_folder_of_another_writes_nothing() {
         ("FERMA_SESSION", a.id.as_ref()),
         ("FERMA_RUN", std::ffi::OsStr::new("0000-old")),
     ];
-    run_status_line(&line, &env, &status_json(TALK_1, 55, 20));
-    and_read(&a, &a.hook_of(&command_of(&hooks, "Stop"), "Stop", ""));
+    let write = || drop(run_status_line(&line, &env, &status_json(TALK_1, 55, 20)));
+    and_read(&a, write, &a.hook_of(&command_of(&hooks, "Stop"), "Stop", ""));
     assert!(ctl.ok(&["list", "--json"]).contains("\"context\":null"), "another run's");
     let run = format!("test-{}-{}", std::process::id(), rand());
     let tmp = Path::new("/private/tmp");
