@@ -51,6 +51,9 @@ install)
   if [ "$mode" = broken ]; then echo '{"status":"error","error":"the download does not match its checksum"}'; exit 1; fi
   echo '{"status":"progress","step":"verify"}'
   echo "{\"status\":\"ready\",\"staged\":\"$HOME/.Ferma-$v.app\"}" ;;
+swap)
+  # As the real one: until Ferma is gone, or it gives up on it.
+  [ -f "$HOME/swap-gives-up" ] || cat >/dev/null ;;
 notes)
   if [ -f "$HOME/slow-notes" ]; then
     # Answers when the scenario says, and not well.
