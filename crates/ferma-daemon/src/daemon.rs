@@ -14,8 +14,8 @@ use signal_hook_mio::v1_0::Signals;
 use ferma_core::{CursorView, Event as CoreEvent, Modes, NoScrollback, Terminal};
 use ferma_history::{Budgets, Worker};
 use ferma_proto::{
-    ClientKind, DoingStep, Event, FrameReader, ListBuf, Msg, Progress, STOPPING, Span, Status, TableMark, VERSION,
-    ViewInfo, encode_screen,
+    Agent, ClientKind, DoingStep, Event, FrameReader, Limits, ListBuf, Msg, Progress, STOPPING, Span, Status,
+    TableMark, VERSION, ViewInfo, encode_screen,
 };
 
 use crate::session::{NewSession, Session, Source};
@@ -49,6 +49,9 @@ const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 /// FR-AG-12: the same for what an agent is doing: a call a millisecond does not wake the window
 /// as often.
 const DOING_EVERY: Duration = Duration::from_millis(100);
+/// FR-AG-13: what a working agent tells of itself is read at most this often while its tab
+/// prints; a hook that starts or ends a turn reads it at once.
+const AGENT_INFO_EVERY: Duration = Duration::from_secs(10);
 /// Synchronized output (mode 2026) holds frames at most this long.
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// Output right after input is treated as echo, not as work (status heuristic).
@@ -292,6 +295,10 @@ pub struct Daemon {
     signals: Signals,
     worker: Worker,
     waker: std::sync::Arc<mio::Waker>,
+    /// FR-AG-13: the thread that reads what agents tell of themselves, once one is asked for; and
+    /// the limits of the account, as the latest of them told.
+    agent_reader: Option<crate::agent_info::Reader>,
+    limits: Limits,
     sessions: Vec<Option<Session>>,
     clients: Vec<Option<Client>>,
     /// Tabs of the window in order (FR-TAB-9).
@@ -410,6 +417,8 @@ impl Daemon {
             signals,
             worker,
             waker,
+            agent_reader: None,
+            limits: Limits::default(),
             sessions: Vec::new(),
             clients: Vec::new(),
             windows: Vec::new(),
@@ -476,6 +485,7 @@ impl Daemon {
                         self.saves_done(Instant::now());
                         self.search_news(Instant::now());
                         self.save_news();
+                        self.agent_news();
                         self.relieve_pressure();
                         self.enforce_cold_total();
                         self.pins.check_limits = true;
@@ -1016,10 +1026,21 @@ impl Daemon {
                     Some(false) => self.reply(slot, &Msg::Done),
                     None => self.no_session(slot, session),
                 }
+                // FR-AG-13: a turn starts or ends: what the agent tells of itself, at once.
+                if let Some(at) = self.slot_of(session) {
+                    self.ask_agent(at, Instant::now(), true);
+                }
             }
             Msg::Conversation { session, agent, id, pid, started } => {
+                // FR-AG-13: the conversation of the tab's agent, in any tab: what its status line
+                // tells is of it, or of another agent.
+                match self.session(session) {
+                    Some(s) if agent == crate::talk::AGENT && crate::talk::is_id(id) => s.conversation = id.to_string(),
+                    Some(_) => {}
+                    None => return self.no_session(slot, session),
+                }
                 if self.pinned(session).is_none() {
-                    return self.no_session(slot, session);
+                    return self.reply(slot, &Msg::Done);
                 }
                 if agent == crate::talk::AGENT && (id.is_empty() || crate::talk::is_id(id)) {
                     let talk = Talk { id: id.to_string(), pid, started, ..Talk::default() };
@@ -1055,6 +1076,7 @@ impl Daemon {
                     if changed {
                         self.tell_doing(at, now);
                     }
+                    self.ask_agent(at, now, turn_ended);
                     self.reply(slot, &Msg::Done);
                 }
                 None => self.no_session(slot, session),
@@ -1673,6 +1695,13 @@ impl Daemon {
         l.push_counter("output.bytes", self.counters.bytes_read);
         l.push_counter("frames.sent", self.counters.frames);
         l.push_counter("frames.bytes", self.counters.frame_bytes);
+        // FR-AG-13: the limits of the account, in percent, as its agents told them.
+        for (name, limit) in [("five_hour", self.limits.five_hours), ("seven_day", self.limits.seven_days)] {
+            if let Some((share, resets)) = limit {
+                l.push_counter(&format!("limits.{name}"), u64::from(share));
+                l.push_counter(&format!("limits.{name}_resets"), resets);
+            }
+        }
         let mut hot = 0;
         for s in &live {
             hot += s.term.heap_bytes() as u64;
@@ -1796,6 +1825,56 @@ impl Daemon {
         } else {
             // Far behind: the tab list it gets once it has caught up says it.
             c.state_pending = true;
+        }
+    }
+
+    /// FR-AG-13: the file of the tab's agent read again, off the loop: only a tab with Claude Code
+    /// (FR-TAB-18), at most once in `AGENT_INFO_EVERY` unless `now_too` (a turn starts or ends).
+    fn ask_agent(&mut self, slot: usize, now: Instant, now_too: bool) {
+        let Some(s) = self.sessions[slot].as_mut() else { return };
+        if s.seen.agent != Some(Agent::Claude)
+            || (!now_too && s.agent_info.asked.is_some_and(|t| now.saturating_duration_since(t) < AGENT_INFO_EVERY))
+        {
+            return;
+        }
+        s.agent_info.asked = Some(now);
+        ask_agent_file(&mut self.agent_reader, &self.waker, &self.settings.socket, s.id);
+    }
+
+    /// FR-AG-13: what the files told, to the windows when it changes: the agent's to the window of
+    /// its tab, the account's limits to every window.
+    fn agent_news(&mut self) {
+        let Some(reader) = &self.agent_reader else { return };
+        let found: Vec<crate::agent_info::Found> = reader.found.try_iter().collect();
+        for f in found {
+            let Some(told) = f.told else { continue };
+            let Some(slot) = self.slot_of(f.session) else { continue };
+            let s = self.sessions[slot].as_mut().unwrap();
+            // Of another agent (one the tab's agent started), or of a conversation before this one.
+            if s.seen.agent != Some(Agent::Claude)
+                || (!s.conversation.is_empty() && told.conversation != s.conversation)
+            {
+                continue;
+            }
+            let i = &mut s.agent_info;
+            if (&i.model, &i.effort, i.context) != (&told.model, &told.effort, told.context) {
+                (i.model, i.effort, i.context) = (told.model.clone(), told.effort.clone(), told.context);
+                let id = s.id;
+                let client = self.window_of(id).and_then(|w| self.windows[w].client);
+                if let Some(c) = client.and_then(|c| self.clients[c].as_mut()) {
+                    let event = Event::Agent { model: &told.model, effort: &told.effort, context: told.context };
+                    c.send(&Msg::SessionEvent { session: id, event });
+                }
+            }
+            // One not told yet (before the first answer of the API) leaves what was known.
+            let limits = Limits {
+                five_hours: told.limits.five_hours.or(self.limits.five_hours),
+                seven_days: told.limits.seven_days.or(self.limits.seven_days),
+            };
+            if limits != self.limits {
+                self.limits = limits;
+                self.broadcast_event(f.session, Event::Limits(limits));
+            }
         }
     }
 
@@ -2646,6 +2725,13 @@ impl Daemon {
             if !s.changed {
                 continue;
             }
+            // FR-AG-13: an agent that prints is at work: what it tells of itself, now and then.
+            if s.seen.agent == Some(Agent::Claude)
+                && s.agent_info.asked.is_none_or(|t| now.saturating_duration_since(t) >= AGENT_INFO_EVERY)
+            {
+                s.agent_info.asked = Some(now);
+                ask_agent_file(&mut self.agent_reader, &self.waker, &self.settings.socket, s.id);
+            }
             if !s.term.responses().is_empty() {
                 // NFR-SEC-4 keeps replies free of output data; this keeps their
                 // amount bounded when the program never reads them.
@@ -2976,6 +3062,8 @@ impl Daemon {
                     s.pty.reap();
                     self.sessions[slot] = None;
                     self.more.retain(|&m| m != slot);
+                    // FR-AG-13: what its agent told of itself is of no tab now.
+                    let _ = std::fs::remove_file(crate::agent_info::file(&self.settings.socket, id));
                     if !husk {
                         self.session_gone(id);
                     }
@@ -3418,4 +3506,25 @@ fn command_info(s: &crate::session::Session, row: u64) -> Option<crate::session:
     let end = t.first_abs_row() + (t.history_len() + t.rows()) as u64;
     let newer = (row + 1..end).filter(|&a| prompt_at(t, a)).count();
     s.commands.len().checked_sub(1 + newer).and_then(|i| s.commands.get(i).copied())
+}
+
+/// FR-AG-13: tab `session`'s file asked of the reader, started at the first ask.
+fn ask_agent_file(
+    reader: &mut Option<crate::agent_info::Reader>,
+    waker: &std::sync::Arc<mio::Waker>,
+    socket: &std::path::Path,
+    session: u32,
+) {
+    if reader.is_none() {
+        match crate::agent_info::Reader::new(std::sync::Arc::clone(waker)) {
+            Ok(r) => *reader = Some(r),
+            Err(e) => {
+                log!("agent info: {e}");
+                return;
+            }
+        }
+    }
+    if let Some(r) = reader {
+        r.ask(session, crate::agent_info::file(socket, session));
+    }
 }

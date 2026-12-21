@@ -126,7 +126,7 @@ fn list(json: bool) -> io::Result<()> {
             .iter()
             .map(|s| {
                 format!(
-                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"message\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{},\"agent\":{},\"doing\":{},\"doing_ms\":{}}}",
+                    "{{\"id\":{},\"name\":{},\"title\":{},\"cwd\":{},\"status\":{},\"message\":{},\"exit_code\":{},\"command\":{},\"pid\":{},\"cols\":{},\"rows\":{},\"started\":{},\"hot_bytes\":{},\"pinned\":{},\"asleep\":{},\"conversation\":{},\"agent\":{},\"doing\":{},\"doing_ms\":{},\"model\":{},\"effort\":{},\"context\":{}}}",
                     s.id,
                     json_str(s.name),
                     json_str(&s.display_title()),
@@ -145,7 +145,11 @@ fn list(json: bool) -> io::Result<()> {
                     if s.conversation.is_empty() { "null".into() } else { json_str(s.conversation) },
                     s.agent.map_or("null".into(), |a| json_str(a.name())),
                     if s.doing.is_empty() { "null".into() } else { json_str(s.doing) },
-                    s.doing_ms.map_or("null".into(), |ms| ms.to_string())
+                    s.doing_ms.map_or("null".into(), |ms| ms.to_string()),
+                    // FR-AG-13: what the agent tells of itself.
+                    if s.model.is_empty() { "null".into() } else { json_str(s.model) },
+                    if s.effort.is_empty() { "null".into() } else { json_str(s.effort) },
+                    s.context.map_or("null".into(), |c| c.to_string())
                 )
             })
             .collect();
@@ -712,7 +716,8 @@ const HOOKS: &str = r#"{
     "PostToolBatch": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook", "async": true }] }],
     "Interrupt": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook" }] }],
     "StopFailure": [{ "hooks": [{ "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || exec fermactl doing --hook" }] }]
-  }
+  },
+  "statusLine": { "type": "command", "command": "[ -z \"$FERMA_SOCKET\" ] || [ -z \"$FERMA_SESSION\" ] || { read -r j; printf '%s\\n' \"$j\" > \"${FERMA_SOCKET%/*}/agent-$FERMA_SESSION.json\"; }" }
 }"#;
 
 fn simple(msg: Msg<'_>) -> io::Result<()> {
@@ -905,9 +910,14 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
     let claude = if install { claude() } else { Claude::Missing };
     let with_doing = matches!(claude, Claude::Of(v) if v >= hooks::DOING_SINCE);
     let too_old = matches!(claude, Claude::Of(v) if v < hooks::DOING_SINCE);
+    let theirs = std::cell::Cell::new(false);
     let change = |tree: &mut hooks::Value| -> Result<Vec<String>, String> {
         if !install {
-            return Ok(hooks::uninstall(tree)?.into_iter().map(|c| format!("- {c}")).collect());
+            let mut all: Vec<String> = hooks::uninstall(tree)?.into_iter().map(|c| format!("- {c}")).collect();
+            if hooks::uninstall_status_line(tree)? {
+                all.push(format!("- statusLine: {}", hooks::STATUS_LINE));
+            }
+            return Ok(all);
         }
         let mut all: Vec<String> = hooks::install(tree, with_doing)?.into_iter().map(|c| format!("+ {c}")).collect();
         // What Ferma installs no more goes (0.1.31's PostToolUse and PostToolUseFailure).
@@ -915,9 +925,20 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
         if too_old {
             all.extend(hooks::uninstall_doing(tree)?.into_iter().map(|c| format!("- {c}")));
         }
+        // FR-AG-13: what the agent tells of itself.
+        match hooks::install_status_line(tree)? {
+            hooks::StatusLine::Added => all.push(format!("+ statusLine: {}", hooks::STATUS_LINE)),
+            hooks::StatusLine::Already => {}
+            hooks::StatusLine::Theirs => theirs.set(true),
+        }
         Ok(all)
     };
     let changes = change(&mut tree).map_err(io::Error::other)?;
+    if theirs.get() {
+        println!(
+            "your own status line stays: the agent's model, context and limits in Ferma (FR-AG-13) need Ferma's in its place"
+        );
+    }
     if install && !with_doing {
         let (a, b, c) = hooks::DOING_SINCE;
         let why = match &claude {
@@ -1010,6 +1031,8 @@ mod tests {
         // FR-AG-3: what `hooks print` shows is what `hooks install` adds.
         let mut printed = hooks::parse(HOOKS).unwrap();
         assert!(hooks::install(&mut printed, true).unwrap().is_empty(), "nothing missing from the printed fragment");
+        // FR-AG-13: the status line too, as it is written.
+        assert_eq!(hooks::install_status_line(&mut printed).unwrap(), hooks::StatusLine::Already);
     }
 
     #[test]

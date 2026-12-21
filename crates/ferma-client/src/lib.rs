@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 use ferma_proto::{ClientKind, FrameReader, Msg, STOPPING, VERSION};
 
+pub mod json;
+
 /// Socket file name inside the runtime directory.
 pub const SOCKET_NAME: &str = "fermad.sock";
 

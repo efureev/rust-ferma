@@ -6,8 +6,8 @@ pub mod screen;
 pub mod wire;
 
 pub use msg::{
-    Agent, ClientKind, DoingStep, EndHow, Event, Frame, List, ListBuf, Msg, Notice, Progress, STOPPING, SessionInfo,
-    Span, Status, VERSION,
+    Agent, ClientKind, DoingStep, EndHow, Event, Frame, Limits, List, ListBuf, Msg, Notice, Progress, STOPPING,
+    SessionInfo, Span, Status, VERSION,
 };
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};

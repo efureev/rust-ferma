@@ -482,8 +482,13 @@ struct Agents<'a> {
 
 impl Agents<'_> {
     fn new(ctl: &Ctl) -> Agents<'_> {
+        Agents::running(ctl, "sleep")
+    }
+
+    /// FR-AG-13: in a tab whose program is `program` after it has told its run.
+    fn running<'a>(ctl: &'a Ctl, program: &str) -> Agents<'a> {
         let out = ctl.dir.join("run");
-        let script = format!("echo $FERMA_RUN > {}; exec sleep 60", out.display());
+        let script = format!("echo $FERMA_RUN > {}; exec {program} 60", out.display());
         let id = ctl.ok(&["new", "--", "sh", "-c", &script]).trim().to_string();
         let end = Instant::now() + Duration::from_secs(10);
         while !std::fs::read_to_string(&out).is_ok_and(|s| s.ends_with('\n')) {
@@ -560,6 +565,10 @@ fn installed_in(file: &Path) -> Vec<(String, String, bool)> {
     let mut event = String::new();
     for line in text.lines() {
         let t = line.trim();
+        // The hooks only: the status line (FR-AG-13) is a key of its own after them.
+        if line.starts_with("  \"statusLine\"") {
+            break;
+        }
         if line.starts_with("    \"") && t.ends_with("\": [") {
             event = t.trim_end_matches("\": [").trim_start_matches('"').to_string();
         } else if let Some(c) = t.strip_prefix("\"command\": \"") {
@@ -1114,4 +1123,150 @@ fn an_agent_of_a_ferma_that_has_quit_speaks_for_no_tab() {
     let before = (conversation(&ctl), ctl.ok(&["list"]));
     a.run_in("5f3c-1", &a.by(&a.hook("waiting --hook", "Notification", OTHER)));
     assert_eq!((conversation(&ctl), ctl.ok(&["list"])), before);
+}
+
+// ---- FR-AG-13: what the agent tells of itself ----
+
+/// What Claude Code gives its status line (2.1.353, as one line), of conversation `id`.
+fn status_json(id: &str, context: u32, five_hours: u32) -> String {
+    format!(
+        r#"{{"session_id":"{id}","model":{{"id":"claude-opus-5-5","display_name":"Opus 5.5"}},"effort":{{"level":"xhigh"}},"context_window":{{"context_window_size":1000000,"used_percentage":{context}}},"rate_limits":{{"five_hour":{{"used_percentage":{five_hours},"resets_at":1798376400}},"seven_day":{{"used_percentage":31,"resets_at":1798900000}}}}}}"#
+    ) + "\n"
+}
+
+/// The command of the status line in a settings file, if any.
+fn status_line_of(file: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(file).unwrap();
+    let at = text.find("\"statusLine\"")?;
+    let rest = &text[at..];
+    let c = rest.find("\"command\": \"")? + "\"command\": \"".len();
+    let mut out = String::new();
+    let mut chars = rest[c..].chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => break,
+            '\\' => out.push(chars.next().unwrap()),
+            ch => out.push(ch),
+        }
+    }
+    Some(out)
+}
+
+/// `command` as Claude Code runs a status line: `/bin/sh -c`, the JSON on stdin.
+fn run_status_line(command: &str, env: &[(&str, &std::ffi::OsStr)], json: &str) -> Output {
+    use std::io::Write;
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", command]).env_clear().env("PATH", "/usr/bin:/bin").envs(env.iter().copied());
+    sh.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = sh.spawn().unwrap();
+    let _ = child.stdin.take().unwrap().write_all(json.as_bytes());
+    child.wait_with_output().unwrap()
+}
+
+/// A tab whose program Ferma takes for Claude Code (FR-TAB-18): a script by that name (a copy of a
+/// program of the system is killed by macOS); its hooks run by a program of that name too, as the
+/// agent's do.
+fn claude_tab(ctl: &Ctl) -> Agents<'_> {
+    let claude = ctl.dir.join("bin/claude");
+    std::fs::create_dir_all(claude.parent().unwrap()).unwrap();
+    std::fs::write(&claude, "#!/bin/sh\n/bin/sleep \"$1\"\n").unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let a = Agents::running(ctl, claude.to_str().unwrap());
+    ctl.until(&["list", "--json"], "the agent is known", |l| l.contains("\"agent\":\"claude\""));
+    a
+}
+
+/// The conversation the hooks of `hook_of` tell (`TALK`), and another (`OTHER`).
+const TALK_1: &str = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55";
+const TALK_2: &str = "0b54d7aa-1111-4222-8333-123456789abc";
+
+#[test]
+fn install_sets_a_status_line_that_starts_no_program() {
+    // FR-AG-13: the status line runs after every message of the agent; it is `sh` alone, which
+    // writes what it gets beside the socket; outside Ferma it does nothing.
+    let ctl = Ctl::new();
+    let file = ctl.dir.join("s.json");
+    let path = file.to_string_lossy().into_owned();
+    ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
+    let command = status_line_of(&file).expect("a status line");
+    assert!(!command.contains("fermactl") && command.contains("read"), "{command}");
+    let out = run_status_line(&command, &[], &status_json("s1", 43, 74));
+    assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(), "outside Ferma: {out:?}");
+    assert!(ctl.ok(&["hooks", "install", "--yes", "--file", &path]).contains("already"));
+    ctl.ok(&["hooks", "uninstall", "--yes", "--file", &path]);
+    assert!(status_line_of(&file).is_none(), "{}", std::fs::read_to_string(&file).unwrap());
+}
+
+#[test]
+fn a_status_line_of_the_users_own_stays() {
+    // FR-AG-13: one status line a settings file: the user's stays, and Install says what it means.
+    let ctl = Ctl::new();
+    let file = ctl.dir.join("s.json");
+    std::fs::write(&file, r#"{"statusLine": {"type": "command", "command": "~/.claude/line.sh"}}"#).unwrap();
+    let path = file.to_string_lossy().into_owned();
+    let said = ctl.ok(&["hooks", "install", "--yes", "--file", &path]);
+    assert!(said.contains("status line"), "{said}");
+    assert_eq!(status_line_of(&file).as_deref(), Some("~/.claude/line.sh"));
+    ctl.ok(&["hooks", "uninstall", "--yes", "--file", &path]);
+    assert_eq!(status_line_of(&file).as_deref(), Some("~/.claude/line.sh"));
+}
+
+#[test]
+fn what_claude_code_tells_its_status_line_shows_in_its_tab() {
+    // FR-AG-13: model, context and the account's limits, read by fermad at a hook of the tab.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let line = status_line_of(&ctl.dir.join("installed.json")).expect("a status line");
+    let a = claude_tab(&ctl);
+    let env = [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref())];
+    let prompt = command_of(&hooks, "UserPromptSubmit");
+    a.run(&a.by(&a.hook_of(&prompt, "UserPromptSubmit", r#","prompt":"go""#)));
+    assert!(run_status_line(&line, &env, &status_json(TALK_1, 43, 74)).status.success());
+    let stop = command_of(&hooks, "Stop");
+    a.run(&a.by(&a.hook_of(&stop, "Stop", r#","last_assistant_message":"ok""#)));
+    ctl.until(&["list", "--json"], "model and context", |l| {
+        l.contains("\"model\":\"Opus 5.5\"") && l.contains("\"context\":43")
+    });
+    ctl.until(&["stats", "--json"], "the limits", |s| {
+        s.contains("\"limits.five_hour\":74") && s.contains("\"limits.seven_day\":31")
+    });
+}
+
+#[test]
+fn a_tab_without_an_agent_or_of_another_conversation_reads_nothing() {
+    // FR-AG-13: only a tab with an agent, and only its own conversation; a file too big or not a
+    // plain file is not read.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let line = status_line_of(&ctl.dir.join("installed.json")).expect("a status line");
+    let stop = command_of(&hooks, "Stop");
+    let shell = ctl.ok(&["new", "--", "sleep", "60"]).trim().to_string();
+    let env = [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", shell.as_ref())];
+    run_status_line(&line, &env, &status_json(TALK_1, 43, 74));
+    run_status_line(&stop, &env, r#"{"hook_event_name":"Stop"}"#);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(field(&ctl, "model"), "null", "a shell tab");
+    ctl.ok(&["kill", &shell]);
+    ctl.until(&["list"], "the shell's tab gone", |l| l.trim().is_empty() || !l.contains("sleep 60"));
+    let a = claude_tab(&ctl);
+    let env = [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref())];
+    let prompt = command_of(&hooks, "UserPromptSubmit");
+    a.run(&a.by(&a.hook_of(&prompt, "UserPromptSubmit", r#","prompt":"go""#)));
+    let model = |ctl: &Ctl| {
+        let list = ctl.ok(&["list", "--json"]);
+        list.split("\"model\":").nth(1).map(|m| m.split([',', '}']).next().unwrap().to_string()).unwrap_or_default()
+    };
+    run_status_line(&line, &env, &status_json(TALK_2, 43, 74));
+    a.run(&a.by(&a.hook_of(&stop, "Stop", "")));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(model(&ctl), "null", "another conversation");
+    // Too big: a line of 100 KB.
+    run_status_line(&line, &env, &status_json(TALK_1, 43, 74).replace("xhigh", &"x".repeat(100 << 10)));
+    a.run(&a.by(&a.hook_of(&stop, "Stop", "")));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(model(&ctl), "null", "too big");
+    // Its own, as it should be: read.
+    run_status_line(&line, &env, &status_json(TALK_1, 43, 74));
+    a.run(&a.by(&a.hook_of(&stop, "Stop", "")));
+    ctl.until(&["list", "--json"], "its own read", |l| l.contains("\"model\":\"Opus 5.5\""));
 }

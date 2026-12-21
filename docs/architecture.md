@@ -60,7 +60,7 @@ loaded their drivers and font tables when the window makes its own (NFR-PERF-8; 
 | `ferma-core` | Parsing via `vte`, row ring, style, grapheme and link tables, modes, cursor, terminal replies as a byte queue | `vte` (without `std`), `unicode-width` |
 | `ferma-history` | Warm and cold tiers, row encoding, compression, on-disk segments, budget accounting | `ferma-core`, `lz4_flex`, `zstd`, `crc32fast` |
 | `ferma-proto` | Protocol messages, encoding and decoding without memory allocations, screen mirror for clients | `ferma-core` (cell format) |
-| `ferma-client` | Connection to `fermad`: socket path, starting `fermad`, blocking send and receive | `ferma-proto`, `ferma-pty` |
+| `ferma-client` | Connection to `fermad`: socket path, starting `fermad`, blocking send and receive; a reader of JSON that keeps scalars as written (`json`: the agent's settings, hooks and status line) | `ferma-proto`, `ferma-pty` |
 | `ferma-pty` | PTY, starting and terminating processes, signals, macOS process information, terminal raw mode | `libc` |
 | `ferma-daemon` (`fermad`) | Event loop, sessions, tabs, statuses, clients, memory pressure | all of the above, `mio`, `signal-hook-mio` |
 | `ferma-render` | Metal rendering, glyph atlas, CoreText rasterization | `objc2`, `objc2-metal`, `objc2-quartz-core`, `objc2-core-text` |
@@ -83,9 +83,10 @@ Platform crates (`objc2-*`, `rustix`) do not get into `ferma-core`, `ferma-histo
 | I/O (main) | `mio::Poll`: PTYs of all sessions, listening socket, client sockets, SIGCHLD, `Waker` | Data, connection, signal, nearest deadline |
 | History | Recompressing blocks into zstd and appending to segment files, deleting files | A job in the bounded queue (32); reports completion via `mio::Waker` |
 | Search (FR-HIS-6) | One per open search of a window: reads the history from the newest rows, hands matches over in batches (ADR-0017) | Lives from `Search` to its end or the next query; wakes the loop via `mio::Waker` at most every 50 ms |
+| Agent info (FR-AG-13, ADR-0022) | Reads `agent-<tab>.json` that the status line of Claude Code writes beside the socket: a plain file of at most 64 KB | Started at the first read; a read asked at a hook of a tab with an agent, or while it prints, at most once in 10 s; wakes the loop via `mio::Waker` with what it read |
 | Save (FR-HIS-7) | One per save of a window: writes the history as text from the oldest rows, block by block, into a temporary file renamed into place | Lives from `SaveHistory` to its end, or stops at the next block when the window goes; wakes the loop once, at the end |
 
-`fermad` has no other threads (a search or save thread exists only while a window searches or saves). The memory pressure handler is called by libdispatch on its own thread: it only
+`fermad` has no other threads (a search or save thread exists only while a window searches or saves; the agent info thread once a tab with an agent was read). The memory pressure handler is called by libdispatch on its own thread: it only
 sets a flag and wakes the loop via `Waker` (section 4.6). Process resource accounting (FR-SES-8) is not
 `fermad`'s: the window samples the process trees itself (below, 6.8), so a walk of the process list never holds up
 output.
@@ -309,7 +310,7 @@ is sent instead, so that the receiver does not drop the connection.
 |---|---|
 | `Welcome` | Protocol and `fermad` versions |
 | `WindowState { window, active, unclaimed, tabs }` | Tabs of this window: id, title, status, activity and attention marks; for the session line their folder, git branch, the command running and the last one ended (FR-WIN-6, ADR-0018; protocol 15); the agent in the foreground (FR-TAB-18, `agent.rs`; protocol 30); how many windows wait to be opened |
-| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered), the progress of a program (FR-TAB-17: only to the window of its tab, at most once in 100 ms, the last value always comes), what the agent is doing (FR-AG-12: `Doing { text, running_ms }`, the same way) |
+| `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered), the progress of a program (FR-TAB-17: only to the window of its tab, at most once in 100 ms, the last value always comes), what the agent is doing (FR-AG-12: `Doing { text, running_ms }`, the same way), what it tells of itself (FR-AG-13: `Agent { model, effort, context }` to the window of its tab, `Limits` of the account to every window, when they change; protocol 32) |
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
 | `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |

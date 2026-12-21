@@ -133,6 +133,11 @@ pub struct Session {
     pub husk: bool,
     /// FR-AG-11: the conversation with an agent that can go on here.
     pub talk: Option<Talk>,
+    /// FR-AG-13: the number of the conversation of the tab's agent, as its hooks tell it, in
+    /// any tab; empty when none told it.
+    pub conversation: String,
+    /// FR-AG-13: what the agent tells of itself.
+    pub agent_info: AgentInfo,
     /// What the shell was given of it.
     pub offer: Offer,
     /// This shell prints marks (FR-HIS-8): until the first one it has not come to its prompt.
@@ -211,6 +216,16 @@ impl Progress {
     pub fn over(&mut self) {
         self.now = ferma_proto::Progress::None;
     }
+}
+
+/// FR-AG-13: what the agent of a tab tells of itself (Claude Code: through its status line), and
+/// when its file was last asked for. Not handed over (FR-SES-10): the agent's next message says it.
+#[derive(Default)]
+pub struct AgentInfo {
+    pub model: String,
+    pub effort: String,
+    pub context: Option<u8>,
+    pub asked: Option<Instant>,
 }
 
 /// FR-AG-12: what the agent is doing, from the hooks of its calls, and what the windows know of
@@ -506,6 +521,8 @@ impl Session {
             typed: false,
             husk: false,
             talk: None,
+            conversation: String::new(),
+            agent_info: AgentInfo::default(),
             offer: Offer::None,
             marks: false,
             prompted: false,
@@ -738,6 +755,9 @@ impl Session {
             agent: self.seen.agent,
             doing: &self.doing.text,
             doing_ms: self.doing.running_ms(),
+            model: &self.agent_info.model,
+            effort: &self.agent_info.effort,
+            context: self.agent_info.context,
         }
     }
 

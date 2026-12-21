@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 31;
+pub const VERSION: u16 = 32;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -157,6 +157,36 @@ pub struct SessionInfo<'a> {
     /// call has run, in ms, None once it has ended.
     pub doing: &'a str,
     pub doing_ms: Option<u32>,
+    /// FR-AG-13: what the agent tells of itself: its model ("Opus 5.5") and effort ("xhigh"),
+    /// empty when not told, and how full its context is, in percent.
+    pub model: &'a str,
+    pub effort: &'a str,
+    pub context: Option<u8>,
+}
+
+/// FR-AG-13: the limits of the account the agents run on, in percent, each with when it resets
+/// (Unix seconds); None when not told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Limits {
+    pub five_hours: Option<(u8, u64)>,
+    pub seven_days: Option<(u8, u64)>,
+}
+
+impl Limits {
+    fn encode(&self, out: &mut Vec<u8>) {
+        for l in [self.five_hours, self.seven_days] {
+            put_u8(out, l.map_or(u8::MAX, |l| l.0.min(100)));
+            put_u64(out, l.map_or(0, |l| l.1));
+        }
+    }
+
+    fn decode(d: &mut Dec<'_>) -> Result<Limits> {
+        let mut one = || -> Result<Option<(u8, u64)>> {
+            let (share, resets) = (d.u8()?, d.u64()?);
+            Ok((share != u8::MAX).then_some((share, resets)))
+        };
+        Ok(Limits { five_hours: one()?, seven_days: one()? })
+    }
 }
 
 /// An agent Ferma knows by its program (FR-TAB-18). A new one is a variant here and in `ALL`; the
@@ -329,6 +359,9 @@ impl<'a> SessionInfo<'a> {
         put_u8(out, self.agent.map_or(0, |a| a as u8));
         put_str(out, self.doing);
         put_u32(out, self.doing_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
+        put_str(out, self.model);
+        put_str(out, self.effort);
+        put_u8(out, self.context.map_or(u8::MAX, |c| c.min(100)));
     }
 
     fn decode(d: &mut Dec<'a>) -> Result<Self> {
@@ -348,6 +381,8 @@ impl<'a> SessionInfo<'a> {
         let progress = Progress::decode(d)?;
         let agent = Agent::decode(d.u8()?)?;
         let (doing, doing_ms) = (d.str()?, some(d.u32()?));
+        let (model, effort) = (d.str()?, d.str()?);
+        let context = Some(d.u8()?).filter(|&c| c != u8::MAX);
         Ok(SessionInfo {
             id,
             pid,
@@ -380,6 +415,9 @@ impl<'a> SessionInfo<'a> {
             agent,
             doing,
             doing_ms,
+            model,
+            effort,
+            context,
         })
     }
 
@@ -543,6 +581,16 @@ pub enum Event<'a> {
         text: &'a str,
         running_ms: Option<u32>,
     },
+    /// FR-AG-13: what the agent tells of itself, as `SessionInfo::model`, `effort` and `context`
+    /// say it; to the window of the tab only, when it changes.
+    Agent {
+        model: &'a str,
+        effort: &'a str,
+        context: Option<u8>,
+    },
+    /// FR-AG-13: the limits of the account, to every window, when they change; the session is
+    /// the one whose agent told them.
+    Limits(Limits),
 }
 
 /// What a `Notice` is about; the window words it and offers what to do.
@@ -631,6 +679,16 @@ impl<'a> Event<'a> {
                 put_str(out, text);
                 put_u32(out, running_ms.map_or(u32::MAX, |v| v.min(u32::MAX - 1)));
             }
+            Event::Agent { model, effort, context } => {
+                put_u8(out, 14);
+                put_str(out, model);
+                put_str(out, effort);
+                put_u8(out, context.map_or(u8::MAX, |c| c.min(100)));
+            }
+            Event::Limits(l) => {
+                put_u8(out, 15);
+                l.encode(out);
+            }
         }
     }
 
@@ -653,6 +711,11 @@ impl<'a> Event<'a> {
                 let ms = d.u32()?;
                 Event::Doing { text, running_ms: (ms != u32::MAX).then_some(ms) }
             }
+            14 => {
+                let (model, effort) = (d.str()?, d.str()?);
+                Event::Agent { model, effort, context: Some(d.u8()?).filter(|&c| c != u8::MAX) }
+            }
+            15 => Event::Limits(Limits::decode(d)?),
             _ => return Err(ProtoError::BadValue),
         })
     }

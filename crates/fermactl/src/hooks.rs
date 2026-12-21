@@ -7,14 +7,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-/// A JSON value with its scalars as written.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Value {
-    Object(Vec<(String, Value)>),
-    Array(Vec<Value>),
-    /// A string with its quotes, a number, `true`, `false` or `null`, as in the source.
-    Raw(String),
-}
+pub use ferma_client::json::{Value, decode, field, parse};
 
 /// Before every command of ours: the agent runs its hooks in any terminal, and only Ferma's
 /// tabs have `fermactl` in PATH. Elsewhere the shell would say "command not found" at each
@@ -74,6 +67,62 @@ pub fn background(event: &str) -> bool {
     matches!(event, "PreToolUse" | "PermissionDenied" | "PostToolBatch")
 }
 
+/// FR-AG-13: the status line of Claude Code, which it runs after each of its messages with what
+/// it tells of itself on stdin, one line of JSON. `sh` alone, no program: its `read` takes the
+/// line and its `printf` writes it to the tab's file beside the socket of `fermad`, which reads
+/// it when it will. Outside Ferma it does nothing and says nothing.
+pub const STATUS_LINE: &str = r#"[ -z "$FERMA_SOCKET" ] || [ -z "$FERMA_SESSION" ] || { read -r j; printf '%s\n' "$j" > "${FERMA_SOCKET%/*}/agent-$FERMA_SESSION.json"; }"#;
+
+/// What Install did of the status line.
+#[derive(Debug, PartialEq, Eq)]
+pub enum StatusLine {
+    Added,
+    Already,
+    /// The user's own is there: one a settings file.
+    Theirs,
+}
+
+/// The command of the status line in the settings, if it has one of type "command".
+fn status_line_of(top: &[(String, Value)]) -> Option<String> {
+    let Some(Value::Object(o)) = field(top, "statusLine") else { return None };
+    match field(o, "command") {
+        Some(Value::Raw(c)) if c.starts_with('"') => Some(decode(c)),
+        _ => None,
+    }
+}
+
+fn ours_status_line(command: &str) -> bool {
+    command.split_whitespace().eq(STATUS_LINE.split_whitespace())
+}
+
+/// FR-AG-13: Ferma's status line put in where there is none.
+pub fn install_status_line(root: &mut Value) -> Result<StatusLine, String> {
+    let Value::Object(top) = root else { return Err("the file is not a JSON object".into()) };
+    if field(top, "statusLine").is_some() {
+        return Ok(if status_line_of(top).is_some_and(|c| ours_status_line(&c)) {
+            StatusLine::Already
+        } else {
+            StatusLine::Theirs
+        });
+    }
+    let line = vec![
+        (quoted("type"), Value::Raw(quoted("command"))),
+        (quoted("command"), Value::Raw(json_string(STATUS_LINE))),
+    ];
+    top.push((quoted("statusLine"), Value::Object(line)));
+    Ok(StatusLine::Added)
+}
+
+/// FR-AG-13: Ferma's status line taken out; the user's own stays. True when it was there.
+pub fn uninstall_status_line(root: &mut Value) -> Result<bool, String> {
+    let Value::Object(top) = root else { return Err("the file is not a JSON object".into()) };
+    if !status_line_of(top).is_some_and(|c| ours_status_line(&c)) {
+        return Ok(false);
+    }
+    top.retain(|(name, _)| decode(name) != "statusLine");
+    Ok(true)
+}
+
 /// Ferma's hooks as earlier versions installed them: Install updates them in place, Uninstall
 /// takes them out too.
 pub const LEGACY: [(&str, &str); 3] = [
@@ -108,231 +157,6 @@ fn quoted(s: &str) -> String {
 }
 
 // ---- reading ----
-
-/// A JSON number as the grammar has it: `-?(0|[1-9][0-9]*)(.[0-9]+)?([eE][+-]?[0-9]+)?`.
-fn number(w: &str) -> bool {
-    let b = w.as_bytes();
-    let mut i = usize::from(b.first() == Some(&b'-'));
-    let digits = |i: &mut usize| {
-        let start = *i;
-        while b.get(*i).is_some_and(u8::is_ascii_digit) {
-            *i += 1;
-        }
-        *i - start
-    };
-    match b.get(i) {
-        Some(b'0') => i += 1,
-        Some(b'1'..=b'9') => {
-            digits(&mut i);
-        }
-        _ => return false,
-    }
-    if b.get(i) == Some(&b'.') {
-        i += 1;
-        if digits(&mut i) == 0 {
-            return false;
-        }
-    }
-    if matches!(b.get(i), Some(b'e' | b'E')) {
-        i += 1;
-        if matches!(b.get(i), Some(b'+' | b'-')) {
-            i += 1;
-        }
-        if digits(&mut i) == 0 {
-            return false;
-        }
-    }
-    i == b.len()
-}
-
-/// The text of a string as written with its quotes (escapes undone; a lone surrogate is
-/// U+FFFD).
-pub fn decode(raw: &str) -> String {
-    let inner = raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')).unwrap_or(raw);
-    let mut out = String::new();
-    let mut units: Vec<u16> = Vec::new();
-    let mut chars = inner.chars().peekable();
-    let flush = |units: &mut Vec<u16>, out: &mut String| {
-        out.push_str(&String::from_utf16_lossy(units));
-        units.clear();
-    };
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            flush(&mut units, &mut out);
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('u') => {
-                let hex: String = chars.by_ref().take(4).collect();
-                if let Ok(u) = u16::from_str_radix(&hex, 16) {
-                    units.push(u);
-                }
-                continue;
-            }
-            Some(e) => {
-                flush(&mut units, &mut out);
-                out.push(match e {
-                    'b' => '\u{8}',
-                    'f' => '\u{c}',
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    other => other,
-                });
-            }
-            None => {}
-        }
-    }
-    flush(&mut units, &mut out);
-    out
-}
-
-struct Parser<'a> {
-    s: &'a [u8],
-    at: usize,
-}
-
-impl Parser<'_> {
-    fn err(&self, what: &str) -> String {
-        let line = self.s[..self.at.min(self.s.len())].iter().filter(|&&b| b == b'\n').count() + 1;
-        format!("not JSON at line {line}: {what}")
-    }
-
-    fn space(&mut self) {
-        while self.at < self.s.len() && matches!(self.s[self.at], b' ' | b'\t' | b'\n' | b'\r') {
-            self.at += 1;
-        }
-    }
-
-    fn value(&mut self, depth: usize) -> Result<Value, String> {
-        if depth > 512 {
-            return Err(self.err("nested too deep"));
-        }
-        self.space();
-        match self.s.get(self.at) {
-            Some(b'{') => {
-                self.at += 1;
-                let mut out = Vec::new();
-                let mut keys = std::collections::HashSet::new();
-                self.space();
-                if self.s.get(self.at) == Some(&b'}') {
-                    self.at += 1;
-                    return Ok(Value::Object(out));
-                }
-                loop {
-                    self.space();
-                    if self.s.get(self.at) != Some(&b'"') {
-                        return Err(self.err("a key in quotes expected"));
-                    }
-                    let key = self.string()?;
-                    // Two values of one key: which one the agent reads is its own choice,
-                    // and a change to the other would be lost. Looked up, not compared with
-                    // every key before: a hook may bring an object of thousands.
-                    if !keys.insert(decode(&key)) {
-                        return Err(self.err(&format!("the key {key} twice in one object")));
-                    }
-                    self.space();
-                    if self.s.get(self.at) != Some(&b':') {
-                        return Err(self.err("':' expected"));
-                    }
-                    self.at += 1;
-                    let v = self.value(depth + 1)?;
-                    out.push((key, v));
-                    self.space();
-                    match self.s.get(self.at) {
-                        Some(b',') => self.at += 1,
-                        Some(b'}') => {
-                            self.at += 1;
-                            return Ok(Value::Object(out));
-                        }
-                        _ => return Err(self.err("',' or '}' expected")),
-                    }
-                }
-            }
-            Some(b'[') => {
-                self.at += 1;
-                let mut out = Vec::new();
-                self.space();
-                if self.s.get(self.at) == Some(&b']') {
-                    self.at += 1;
-                    return Ok(Value::Array(out));
-                }
-                loop {
-                    out.push(self.value(depth + 1)?);
-                    self.space();
-                    match self.s.get(self.at) {
-                        Some(b',') => self.at += 1,
-                        Some(b']') => {
-                            self.at += 1;
-                            return Ok(Value::Array(out));
-                        }
-                        _ => return Err(self.err("',' or ']' expected")),
-                    }
-                }
-            }
-            Some(b'"') => self.string().map(Value::Raw),
-            Some(_) => {
-                let start = self.at;
-                while self.at < self.s.len()
-                    && !matches!(self.s[self.at], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
-                {
-                    self.at += 1;
-                }
-                let word = std::str::from_utf8(&self.s[start..self.at]).map_err(|_| self.err("not UTF-8"))?;
-                if matches!(word, "true" | "false" | "null") || number(word) {
-                    Ok(Value::Raw(word.to_string()))
-                } else {
-                    Err(self.err("a value expected"))
-                }
-            }
-            None => Err(self.err("the file ends")),
-        }
-    }
-
-    /// A string with its quotes, as written; escapes are checked, not decoded.
-    fn string(&mut self) -> Result<String, String> {
-        let start = self.at;
-        self.at += 1;
-        loop {
-            match self.s.get(self.at) {
-                None => return Err(self.err("a string does not end")),
-                Some(b'"') => {
-                    self.at += 1;
-                    break;
-                }
-                Some(b'\\') => match self.s.get(self.at + 1) {
-                    Some(b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => self.at += 2,
-                    Some(b'u')
-                        if self
-                            .s
-                            .get(self.at + 2..self.at + 6)
-                            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit)) =>
-                    {
-                        self.at += 6
-                    }
-                    _ => return Err(self.err("a bad escape in a string")),
-                },
-                Some(&b) if b < 0x20 => return Err(self.err("a control character in a string")),
-                Some(_) => self.at += 1,
-            }
-        }
-        std::str::from_utf8(&self.s[start..self.at]).map(str::to_string).map_err(|_| self.err("not UTF-8"))
-    }
-}
-
-pub fn parse(text: &str) -> Result<Value, String> {
-    if text.starts_with('\u{feff}') {
-        return Err("not JSON: it starts with a byte order mark".into());
-    }
-    let mut p = Parser { s: text.as_bytes(), at: 0 };
-    let v = p.value(0)?;
-    p.space();
-    if p.at != p.s.len() {
-        return Err(p.err("more after the value"));
-    }
-    Ok(v)
-}
 
 // ---- writing ----
 
@@ -374,10 +198,6 @@ pub fn to_text(v: &Value) -> String {
 
 fn get<'a>(obj: &'a mut [(String, Value)], key: &str) -> Option<&'a mut Value> {
     obj.iter_mut().find(|(name, _)| decode(name) == key).map(|(_, v)| v)
-}
-
-pub fn field<'a>(obj: &'a [(String, Value)], key: &str) -> Option<&'a Value> {
-    obj.iter().find(|(name, _)| decode(name) == key).map(|(_, v)| v)
 }
 
 /// A command's words after the guard, with or without its `exec`; None without the guard.

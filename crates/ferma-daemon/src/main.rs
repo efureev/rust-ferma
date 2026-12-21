@@ -2,6 +2,7 @@
 //! (docs/architecture.md, section 4).
 
 mod agent;
+mod agent_info;
 mod daemon;
 mod folder;
 mod place;
