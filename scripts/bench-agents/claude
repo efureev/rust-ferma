@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""A stand-in for a working Claude Code, for scripts/bench-agents/bench.py: it replays a turn that
+record.py took from the real one, over and over — the output at the recorded times and the hooks
+with their JSON, started as Claude Code starts them. Ferma takes it for Claude Code by its name.
+
+run.json beside it (bench.py writes it): turn (the folder of out.bin and hooks.jsonl), commands
+(event -> the hook's command), events (those to run), plan (a file of words, one a tab in the order
+the tabs start: agent or idle; an idle tab is a shell).
+"""
+import fcntl
+import json
+import os
+import struct
+import sys
+import threading
+import time
+
+# A tab gets the environment of fermad, not of the window: the run is told by a file.
+run = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "run.json")))
+ASYNC = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "PostToolBatch"}
+GAP = 2.0  # between turns, as a person reads and types the next prompt
+
+plan = open(run["plan"]).read().split()
+with open(run["plan"] + ".n", "a+") as f:
+    fcntl.flock(f, fcntl.LOCK_EX)
+    f.seek(0)
+    n = len(f.read())
+    f.write("x")
+if n >= len(plan) or plan[n] != "agent":
+    os.execv("/bin/zsh", ["zsh", "-f"])
+
+data = open(os.path.join(run["turn"], "out.bin"), "rb").read()
+chunks, i = [], 0
+while i < len(data):
+    t, k = struct.unpack_from("<dI", data, i)
+    chunks.append((t, data[i + 12:i + 12 + k]))
+    i += 12 + k
+events = [json.loads(l) for l in open(os.path.join(run["turn"], "hooks.jsonl"))]
+events = [e for e in events if e["tag"] != "DRIVER"]
+t_up = next(e["t"] for e in events if e["tag"] == "UserPromptSubmit")
+t_stop = next(e["t"] for e in events if e["tag"] == "Stop")
+# The start of Claude Code once, then the turn from the prompt to its Stop again and again.
+start = [(t - chunks[0][0], "out", b) for t, b in chunks if t < t_up]
+turn = sorted([(t - t_up, "out", b) for t, b in chunks if t_up <= t <= t_stop + 0.5]
+              + [(e["t"] - t_up, "hook", e) for e in events if t_up <= e["t"] <= t_stop])
+running = []
+
+
+def drain():
+    # The terminal's answers to the program's questions: read, as Claude Code does.
+    while os.read(0, 4096):
+        pass
+
+
+def hook(e):
+    ev = e["tag"]
+    if ev not in run["events"] or ev not in run["commands"]:
+        return
+    # posix_spawn, as Bun (Claude Code) starts a hook: a fork of this Python would charge the hook
+    # milliseconds of its own.
+    r, w = os.pipe()
+    pid = os.posix_spawn("/bin/sh", ["/bin/sh", "-c", run["commands"][ev]], os.environ,
+                         file_actions=[(os.POSIX_SPAWN_DUP2, r, 0), (os.POSIX_SPAWN_CLOSE, w),
+                                       (os.POSIX_SPAWN_OPEN, 1, "/dev/null", os.O_WRONLY, 0),
+                                       (os.POSIX_SPAWN_OPEN, 2, "/dev/null", os.O_WRONLY, 0)])
+    os.close(r)
+    os.write(w, json.dumps(e["json"]).encode())
+    os.close(w)
+    # Claude Code waits for a hook unless it is async.
+    if ev in ASYNC:
+        running.append(pid)
+    else:
+        os.waitpid(pid, 0)
+
+
+def play(items):
+    base = time.monotonic()
+    out = sys.stdout.buffer
+    for t, kind, x in items:
+        d = base + t - time.monotonic()
+        if d > 0:
+            time.sleep(d)
+        if kind == "out":
+            out.write(x)
+            out.flush()
+        else:
+            hook(x)
+        running[:] = [p for p in running if os.waitpid(p, os.WNOHANG) == (0, 0)]
+
+
+threading.Thread(target=drain, daemon=True).start()
+play(start)
+while True:
+    play(turn)
+    time.sleep(GAP)
