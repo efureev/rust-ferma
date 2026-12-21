@@ -493,12 +493,26 @@ impl Agents<'_> {
         let _ = std::fs::remove_file(&out);
         let script = format!("echo $FERMA_RUN > {}; exec {program} 60", out.display());
         let id = ctl.ok(&["new", "--", "sh", "-c", &script]).trim().to_string();
+        Agents::told(ctl, id, &out)
+    }
+
+    /// FR-AG-13: in a tab with a shell of its own, after it has told its run.
+    fn shell(ctl: &Ctl) -> Agents<'_> {
+        let out = ctl.dir.join("run");
+        let _ = std::fs::remove_file(&out);
+        let id = ctl.ok(&["new", "--", "sh"]).trim().to_string();
+        ctl.ok(&["send", &id, &format!("echo $FERMA_RUN > {}\n", out.display())]);
+        Agents::told(ctl, id, &out)
+    }
+
+    /// Tab `id`, once it wrote its run to `out`.
+    fn told<'a>(ctl: &'a Ctl, id: String, out: &Path) -> Agents<'a> {
         let end = Instant::now() + Duration::from_secs(10);
-        while !std::fs::read_to_string(&out).is_ok_and(|s| s.ends_with('\n')) {
+        while !std::fs::read_to_string(out).is_ok_and(|s| s.ends_with('\n')) {
             assert!(Instant::now() < end, "the tab did not start");
             std::thread::sleep(Duration::from_millis(10));
         }
-        let run = std::fs::read_to_string(&out).unwrap().trim().to_string();
+        let run = std::fs::read_to_string(out).unwrap().trim().to_string();
         assert!(run.len() > 8, "{run}");
         let agent = ctl.dir.join("claude");
         std::fs::copy(std::env::current_exe().unwrap(), &agent).unwrap();
@@ -1294,6 +1308,129 @@ fn a_status_line_after_the_end_of_the_turn_is_read() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(run_status_line(&line, &env, &status_json(TALK_1, 61, 20)).status.success());
     ctl.until(&["list", "--json"], "what it wrote after the hook", |l| l.contains("\"context\":61"));
+}
+
+#[test]
+fn a_plan_with_a_weekly_limit_alone_tells_only_it() {
+    // FR-AG-13: some plans have no five-hour limit; their agent tells `rate_limits` null before its
+    // first answer of the API, then the week alone (as Claude Code 2.1.353 did on such a plan).
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let line = status_line_of(&ctl.dir.join("installed.json")).expect("a status line");
+    let a = claude_tab(&ctl);
+    let env =
+        [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref()), ("FERMA_RUN", a.run.as_ref())];
+    let told = |context: u32, limits: &str| {
+        format!(
+            r#"{{"session_id":"{TALK_1}","model":{{"display_name":"Opus 5.5"}},"context_window":{{"used_percentage":{context}}},"rate_limits":{limits}}}"#
+        ) + "\n"
+    };
+    let stop = command_of(&hooks, "Stop");
+    assert!(run_status_line(&line, &env, &told(4, "null")).status.success());
+    a.run(&a.by(&a.hook_of(&stop, "Stop", r#","last_assistant_message":"ok""#)));
+    ctl.until(&["list", "--json"], "the model before the first answer", |l| l.contains("\"context\":4"));
+    let week = r#"{"seven_day":{"used_percentage":12,"resets_at":4102444800}}"#;
+    assert!(run_status_line(&line, &env, &told(9, week)).status.success());
+    a.run(&a.by(&a.hook_of(&stop, "Stop", r#","last_assistant_message":"ok""#)));
+    let stats = ctl.until(&["stats", "--json"], "the week", |s| s.contains("\"limits.seven_day\":12"));
+    assert!(!stats.contains("five_hour"), "no five hours where the plan has none: {stats}");
+}
+
+/// FR-AG-13: how many files of agents fermad has read (`fermactl stats --json`).
+fn files_read(stats: &str) -> u64 {
+    let at = stats.find("\"agents.files_read\":").unwrap_or_else(|| panic!("{stats}")) + 20;
+    stats[at..].split([',', '}']).next().unwrap().trim().parse().unwrap()
+}
+
+/// `line` run by the agent of `a`, then the read of its file that fermad asks for after a hook.
+fn and_read(a: &Agents, line: &str) {
+    let before = files_read(&a.ctl.ok(&["stats", "--json"]));
+    a.run(&a.by(line));
+    a.ctl.until(&["stats", "--json"], "fermad's read after the hook", |s| files_read(s) > before);
+}
+
+#[test]
+fn the_files_of_agents_of_earlier_runs_go_when_fermad_starts() {
+    // FR-AG-13, review: an agent of an earlier run (in tmux) or a fermad that fell left its file;
+    // nobody read or took it away. Only names Ferma gives go.
+    let ctl = Ctl::new();
+    let stale = ctl.dir.join("agent-18f2a9c1e5b7d-1f2e-3.json");
+    let theirs = ctl.dir.join("agent-notes.json");
+    std::fs::write(&stale, "{}\n").unwrap();
+    std::fs::write(&theirs, "{}\n").unwrap();
+    let a = Agents::new(&ctl);
+    assert!(!stale.exists(), "an earlier run's");
+    assert!(theirs.exists() && ctl.dir.join("agent-claude").exists(), "names Ferma does not give stay");
+    ctl.ok(&["kill", &a.id]);
+}
+
+#[test]
+fn what_the_agent_told_goes_and_comes_back_with_its_conversation() {
+    // FR-AG-13, review (two rounds): every way a conversation of the tab's agent ends, goes on or
+    // gives way, in one tab with a shell. What the file says counts only once fermad has read it.
+    let ctl = Ctl::new();
+    let line = {
+        installed(&ctl);
+        status_line_of(&ctl.dir.join("installed.json")).expect("a status line")
+    };
+    let bin = ctl.dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["claude", "codex"] {
+        std::fs::write(bin.join(name), "#!/bin/sh\n/bin/sleep \"$1\"\n").unwrap();
+        std::fs::set_permissions(bin.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let a = Agents::shell(&ctl);
+    let env =
+        [("FERMA_SOCKET", ctl.socket.as_os_str()), ("FERMA_SESSION", a.id.as_ref()), ("FERMA_RUN", a.run.as_ref())];
+    let type_in = |text: &str| ctl.ok(&["send", &a.id, text]);
+    let agent_is = |name: &str| {
+        let shown = if name == "null" { name.to_string() } else { format!("\"{name}\"") };
+        ctl.until(&["list", "--json"], name, |l| l.contains(&format!("\"agent\":{shown}")));
+    };
+    let start = |program: &str| {
+        type_in(&format!("{} 600\n", bin.join(program).display()));
+        agent_is(program);
+    };
+    // The agent's status line writes, then a hook of `talk` comes and fermad reads: the context shown.
+    let turn = |talk: &str, context: u32, event: &str, more: &str| {
+        assert!(run_status_line(&line, &env, &status_json(talk, context, 20)).status.success());
+        let args = match event {
+            "UserPromptSubmit" => "working --hook",
+            "SessionEnd" => "idle --hook",
+            _ => "turn-done --hook",
+        };
+        and_read(&a, &a.hook(args, event, &format!(r#","session_id":"{talk}"{more}"#)));
+        field(&ctl, "context")
+    };
+    let prompt = r#","prompt":"go""#;
+    let end = |reason: &str| format!(r#","reason":"{reason}""#);
+    start("claude");
+    assert_eq!(turn(TALK_1, 41, "UserPromptSubmit", prompt), "41");
+    // `/clear`: the first ends; its file, still there, is not read.
+    assert_eq!(turn(TALK_1, 41, "SessionEnd", &end("clear")), "null", "/clear");
+    assert_eq!(turn(TALK_2, 2, "UserPromptSubmit", prompt), "2", "the next one");
+    // `/clear`, then `/resume` of the one that ended.
+    assert_eq!(turn(TALK_2, 2, "SessionEnd", &end("clear")), "null");
+    assert_eq!(turn(TALK_2, 3, "UserPromptSubmit", prompt), "3", "/resume of the one that ended");
+    // Ctrl+Z: the agent leaves the foreground, and what it told goes; `fg`: the same one goes on.
+    type_in("\u{1a}");
+    agent_is("null");
+    assert_eq!(field(&ctl, "context"), "null", "Ctrl+Z");
+    type_in("fg\n");
+    agent_is("claude");
+    assert_eq!(turn(TALK_2, 5, "UserPromptSubmit", prompt), "5", "fg");
+    // `/exit`, then `claude --resume` of the same.
+    assert_eq!(turn(TALK_2, 5, "SessionEnd", &end("prompt_input_exit")), "null", "/exit");
+    type_in("\u{3}");
+    agent_is("null");
+    start("claude");
+    assert_eq!(turn(TALK_2, 6, "UserPromptSubmit", prompt), "6", "claude --resume");
+    assert_eq!(turn(TALK_2, 7, "Stop", ""), "7");
+    // Codex after Claude: nothing Claude told is of it.
+    type_in("\u{3}");
+    agent_is("null");
+    start("codex");
+    assert_eq!((field(&ctl, "model"), field(&ctl, "context")), ("null".into(), "null".into()), "Codex");
 }
 
 #[test]

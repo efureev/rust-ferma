@@ -27,7 +27,9 @@ socket; a call costs `sh` and `fermactl` (4 ms of CPU back to back, 8–17 ms on
   followed and without waiting (a FIFO in its place would hold the thread), checked on what was opened; of the
   conversation the tab's hooks named (`session_id`), and not of one that ended there, else not read. What is kept is
   short text and numbers. A conversation that ends (SessionEnd: `/clear` starts another) or another agent in the tab
-  takes what it told with it.
+  takes what it told with it; a hook that names the same conversation again (`--resume`, `/resume`, `fg`) brings it
+  back. `fermad` takes away the files of its earlier runs when it starts, not at a hand-over: holding the lock, it is the
+  only one, and its run is new.
 - **The windows** get an event when what is shown changes: the agent's to the window of its tab, the account's limits to
   every window, and to a window as it connects.
 

@@ -939,7 +939,7 @@ fn hooks_change(install: bool, args: &[String]) -> io::Result<()> {
     let changes = change(&mut tree).map_err(io::Error::other)?;
     if theirs.get() {
         println!(
-            "your own status line stays: the agent's model, context and limits in Ferma (FR-AG-13) need Ferma's in its place"
+            "your own status line stays: the agent's model, context and limits in Ferma need Ferma's in its place"
         );
     }
     if install && !with_doing {

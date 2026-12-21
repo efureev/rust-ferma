@@ -589,6 +589,10 @@ mod tests {
         assert_eq!(limit_mark(&l(40, 55), now, clock), Some(("7d 55%".into(), Level::Calm)));
         assert_eq!(limit_mark(&l(94, 31), now, clock), Some(("5h 94% · @3600".into(), Level::Bad)));
         assert_eq!(limit_mark(&l(94, 31), now + 3600, clock), None, "the five hours reset, the week is low");
+        let week = |seven: u8| ferma_proto::Limits { five_hours: None, seven_days: Some((seven, now + 86_400)) };
+        assert_eq!(limits_now(&week(12), now), [("7d", 12, now + 86_400)], "a plan without five hours");
+        assert_eq!(limit_mark(&week(74), now, clock), Some(("7d 74%".into(), Level::Warn)));
+        assert_eq!(limit_mark(&week(94), now, clock), Some(("7d 94% · @86400".into(), Level::Bad)));
         assert_eq!(limit_tick(&l(94, 31), now), Some(std::time::Duration::from_secs(3600)));
         assert_eq!(limit_tick(&ferma_proto::Limits::default(), now), None);
     }

@@ -266,6 +266,8 @@ struct Counters {
     frame_bytes: u64,
     sessions_started: u64,
     panics: u64,
+    /// FR-AG-13: the files of agents read.
+    agent_files: u64,
 }
 
 /// FR-TAB-3: a tab the user closed, as Reopen Closed Tab brings it back.
@@ -1029,10 +1031,8 @@ impl Daemon {
                         let cleared = status == Status::Working && s.doing.clear();
                         // FR-AG-13: the agent's session ended (SessionEnd; `/clear` starts another):
                         // what it told of itself goes with it.
-                        if status == Status::Idle {
-                            s.forget_agent();
-                        }
-                        Some(s.set_status(status, Source::Explicit, &msg) || cleared)
+                        let forgot = status == Status::Idle && s.forget_agent();
+                        Some(s.set_status(status, Source::Explicit, &msg) || cleared || forgot)
                     }
                     None => None,
                 };
@@ -1053,7 +1053,11 @@ impl Daemon {
                 // FR-AG-13: the conversation of the tab's agent, in any tab: what its status line
                 // tells is of it, or of another agent.
                 match self.session(session) {
-                    Some(s) if agent == crate::talk::AGENT && crate::talk::is_id(id) => s.conversation = id.to_string(),
+                    Some(s) if agent == crate::talk::AGENT && crate::talk::is_id(id) => {
+                        s.conversation = id.to_string();
+                        // Told again: `--resume`, `/resume` or `fg` go on with one that ended here.
+                        s.ended_conversation.clear();
+                    }
                     Some(_) => {}
                     None => return self.no_session(slot, session),
                 }
@@ -1710,6 +1714,7 @@ impl Daemon {
         l.push_counter("output.bytes", self.counters.bytes_read);
         l.push_counter("frames.sent", self.counters.frames);
         l.push_counter("frames.bytes", self.counters.frame_bytes);
+        l.push_counter("agents.files_read", self.counters.agent_files);
         // FR-AG-13: the limits of the account, in percent, as its agents told them.
         for (name, limit) in [("five_hour", self.limits.five_hours), ("seven_day", self.limits.seven_days)] {
             if let Some((share, resets)) = limit {
@@ -1879,6 +1884,7 @@ impl Daemon {
         let Some(reader) = &self.agent_reader else { return };
         let found: Vec<crate::agent_info::Found> = reader.found.try_iter().collect();
         for f in found {
+            self.counters.agent_files += 1;
             let Some(told) = f.told else { continue };
             let Some(slot) = self.slot_of(f.session) else { continue };
             let s = self.sessions[slot].as_mut().unwrap();
@@ -1889,6 +1895,9 @@ impl Daemon {
                 continue;
             }
             let i = &mut s.agent_info;
+            if i.of != told.conversation {
+                i.of.clone_from(&told.conversation);
+            }
             if (&i.model, &i.effort, i.context) != (&told.model, &told.effort, told.context) {
                 (i.model, i.effort, i.context) = (told.model.clone(), told.effort.clone(), told.context);
                 let id = s.id;

@@ -6042,3 +6042,95 @@ fn a_window_that_comes_later_is_told_the_limits() {
         }
     }
 }
+
+/// FR-AG-13: what the window of `id` shows of its agent's context, once it is `want`.
+fn until_context(w: &mut Conn, id: u32, want: Option<u8>, what: &str) {
+    w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    loop {
+        match w.recv().unwrap_or_else(|e| panic!("{what}: the window never showed {want:?}: {e}")) {
+            Msg::WindowState { tabs, .. } => {
+                if tabs.sessions().map(Result::unwrap).any(|s| s.id == id && s.context == want) {
+                    return;
+                }
+            }
+            Msg::SessionEvent { session, event: Event::Agent { context, .. } } if session == id && context == want => {
+                return;
+            }
+            Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_window_is_told_when_what_the_agent_told_is_forgotten() {
+    // FR-AG-13, review: `/clear` twice, before a prompt of the second conversation: the tab was
+    // already idle, so its window went on showing what the second one told, and its file, still
+    // there, was read again.
+    let d = Daemon::start_env(&[], "", &[("SHELL", "/bin/zsh")]);
+    let claude = d.dir.join("claude");
+    let run_file = d.dir.join("run");
+    std::fs::write(&claude, format!("#!/bin/sh\necho \"$FERMA_RUN\" > '{}'\nsleep 60\n:\n", run_file.display()))
+        .unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    w.send(&Msg::Input { session: id, bytes: format!("{}\r", claude.display()).as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "its start");
+    let end = Instant::now() + Duration::from_secs(10);
+    let run = loop {
+        if let Ok(r) = std::fs::read_to_string(&run_file).map(|r| r.trim().to_string())
+            && !r.is_empty()
+        {
+            break r;
+        }
+        assert!(Instant::now() < end, "the run was not told");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let file = d.socket.with_file_name(format!("agent-{run}-{id}.json"));
+    let write = |talk: &str, context: u32| {
+        let json = format!(
+            r#"{{"session_id":"{talk}","model":{{"display_name":"Opus 5.5"}},"context_window":{{"used_percentage":{context}}}}}"#
+        );
+        std::fs::write(&file, json + "\n").unwrap();
+    };
+    let mut c = d.conn(ClientKind::Ctl);
+    let ask = |c: &mut Conn, m: &Msg| {
+        c.send(m).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done), "{m:?}");
+    };
+    let reads = |c: &mut Conn| -> u64 {
+        c.send(&Msg::Stats).unwrap();
+        let Msg::Counters(l) = c.recv().unwrap() else { panic!("counters") };
+        l.counters().filter_map(Result::ok).find(|(k, _)| *k == "agents.files_read").map_or(0, |(_, v)| v)
+    };
+    let status = |status| Msg::SetStatus { session: id, status, message: "", parts: 0 };
+    let (first, second) = ("3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55", "0b54d7aa-1111-4222-8333-123456789abc");
+    ask(&mut c, &Msg::Conversation { session: id, agent: "claude", id: first, pid: 0, started: 0 });
+    write(first, 40);
+    ask(&mut c, &status(Status::Working));
+    until_context(&mut w, id, Some(40), "the first conversation");
+    // `/clear`: SessionEnd.
+    ask(&mut c, &status(Status::Idle));
+    until_context(&mut w, id, None, "the first ended");
+    // The second writes before its first prompt; a hook of the tab (here SessionEnd again: idle
+    // stays idle) has it read.
+    write(second, 2);
+    ask(&mut c, &status(Status::Idle));
+    until_context(&mut w, id, Some(2), "the second, before its prompt");
+    // `/clear` of the second: the status does not change, what it told goes all the same.
+    let before = reads(&mut c);
+    ask(&mut c, &status(Status::Idle));
+    until_context(&mut w, id, None, "the second ended");
+    let end = Instant::now() + Duration::from_secs(10);
+    while reads(&mut c) == before {
+        assert!(Instant::now() < end, "no read after the hook");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    c.send(&Msg::List).unwrap();
+    let context = loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            break l.sessions().map(Result::unwrap).find(|s| s.id == id).unwrap().context;
+        }
+    };
+    assert_eq!(context, None, "its file, still there, is not read again");
+}

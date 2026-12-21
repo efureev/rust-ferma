@@ -227,6 +227,9 @@ pub struct AgentInfo {
     pub model: String,
     pub effort: String,
     pub context: Option<u8>,
+    /// The conversation it is of: before the first hook of one (after `/clear`) the tab knows
+    /// none of its own.
+    pub of: String,
     pub asked: Option<Instant>,
     /// A read asked for a little after a hook: the agent runs its status line 300 ms after its
     /// message, so a read at the hook itself saw what was before it (review).
@@ -853,14 +856,19 @@ impl Session {
     }
 
     /// FR-AG-13: what the agent told of itself, and the number of its conversation, forgotten: it
-    /// ended (SessionEnd: `/clear` starts another), or another took its place.
-    pub fn forget_agent(&mut self) {
+    /// ended (SessionEnd: `/clear` starts another), or another took its place. Whether a window
+    /// showed any of it.
+    pub fn forget_agent(&mut self) -> bool {
         let i = &self.agent_info;
         let (asked, due, due_first) = (i.asked, i.due, i.due_first);
-        self.agent_info = AgentInfo { asked, due, due_first, ..AgentInfo::default() };
-        if !self.conversation.is_empty() {
-            self.ended_conversation = std::mem::take(&mut self.conversation);
+        let shown = !i.model.is_empty() || !i.effort.is_empty() || i.context.is_some();
+        let of =
+            std::mem::replace(&mut self.agent_info, AgentInfo { asked, due, due_first, ..AgentInfo::default() }).of;
+        let ended = if self.conversation.is_empty() { of } else { std::mem::take(&mut self.conversation) };
+        if !ended.is_empty() {
+            self.ended_conversation = ended;
         }
+        shown
     }
 
     /// FR-AG-12: a call of the agent starts. After the agent's own end (SessionEnd) or the end of

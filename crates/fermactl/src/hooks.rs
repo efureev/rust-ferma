@@ -95,10 +95,16 @@ fn status_line_of(top: &[(String, Value)]) -> Option<String> {
     }
 }
 
-/// Ferma's status line, of this version or an earlier one: it writes the file of a tab beside the
-/// socket.
+/// Ferma's status lines before this one: Install puts this one in their place, Uninstall takes
+/// them out. A line of the user's that also writes Ferma's file is theirs.
+const STATUS_LINE_BEFORE: &[&str] = &[
+    r#"[ -z "$FERMA_SOCKET" ] || [ -z "$FERMA_SESSION" ] || { read -r j; printf '%s\n' "$j" > "${FERMA_SOCKET%/*}/agent-$FERMA_SESSION.json"; }"#,
+];
+
+/// Ferma's status line, of this version or an earlier one, as written or with other spaces.
 fn ours_status_line(command: &str) -> bool {
-    command.contains("FERMA_SOCKET") && command.contains("/agent-$FERMA_")
+    let same = |line: &str| command.split_whitespace().eq(line.split_whitespace());
+    same(STATUS_LINE) || STATUS_LINE_BEFORE.iter().any(|l| same(l))
 }
 
 /// FR-AG-13: Ferma's status line put in where there is none.
@@ -650,6 +656,29 @@ mod tests {
         let added = install(&mut v, true).unwrap();
         assert!(added.contains(&format!("{ours} (an older one taken out)")), "said: {added:?}");
         assert_eq!(to_text(&v).matches("turn-done").count(), 1, "{}", to_text(&v));
+    }
+
+    #[test]
+    fn ferma_s_earlier_status_line_is_updated_and_the_users_stays() {
+        // FR-AG-13, review: Ferma's line of an earlier version is put in place, what else is there
+        // stays; a line of the user's that also writes Ferma's file is theirs.
+        let earlier = format!(
+            r#"{{"statusLine": {{"type": "command", "command": {}, "padding": 0}}}}"#,
+            json_string(STATUS_LINE_BEFORE[0])
+        );
+        let mut v = parse(&earlier).unwrap();
+        assert_eq!(install_status_line(&mut v), Ok(StatusLine::Updated));
+        let text = to_text(&v);
+        assert!(text.contains(&json_string(STATUS_LINE)) && text.contains("\"padding\": 0"), "{text}");
+        let mut v = parse(&earlier).unwrap();
+        assert_eq!(uninstall_status_line(&mut v), Ok(true));
+        assert!(!to_text(&v).contains("statusLine"), "{}", to_text(&v));
+        let tee = r#"tee "${FERMA_SOCKET%/*}/agent-$FERMA_RUN-$FERMA_SESSION.json" | ~/.claude/line.sh"#;
+        let theirs = format!(r#"{{"statusLine": {{"type": "command", "command": {}}}}}"#, json_string(tee));
+        let mut v = parse(&theirs).unwrap();
+        assert_eq!(install_status_line(&mut v), Ok(StatusLine::Theirs));
+        assert_eq!(uninstall_status_line(&mut v), Ok(false));
+        assert!(to_text(&v).contains("line.sh"), "{}", to_text(&v));
     }
 
     #[test]

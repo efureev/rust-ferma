@@ -1,6 +1,6 @@
 //! FR-AG-13: what the agent of a tab tells of itself — its model, how full its context is, the
 //! limits of its account. Claude Code gives it to its status line, whose command (Install
-//! Agent Hooks…) is `sh` alone: it writes the JSON to `agent-<tab>.json` beside the socket. The
+//! Agent Hooks…) is `sh` alone: it writes the JSON to `agent-<run>-<tab>.json` beside the socket. The
 //! file is read here, on a thread of its own: `fermad`'s loop waits for no disk.
 
 use std::path::{Path, PathBuf};
@@ -17,6 +17,26 @@ pub const MOST: u64 = 64 << 10;
 /// (in tmux) writes to its own, not to the tab that has its number now.
 pub fn file(socket: &Path, run: &str, session: u32) -> PathBuf {
     socket.with_file_name(format!("agent-{run}-{session}.json"))
+}
+
+/// The files of earlier runs beside `socket`, at a start that is not a hand-over: holding the lock,
+/// this fermad is the only one and its run is new, so they are nobody's. Only names `file` makes.
+pub fn remove_stale(socket: &Path) {
+    let Some(entries) = socket.parent().and_then(|d| std::fs::read_dir(d).ok()) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if name.to_str().is_some_and(of_a_run) && e.file_type().is_ok_and(|t| t.is_file()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// `agent-<run>-<tab>.json`, the run as fermad makes it: `<hex>-<hex>`.
+fn of_a_run(name: &str) -> bool {
+    let Some(middle) = name.strip_prefix("agent-").and_then(|n| n.strip_suffix(".json")) else { return false };
+    let all = |s: &str, f: fn(&u8) -> bool| !s.is_empty() && s.as_bytes().iter().all(f);
+    let parts: Vec<&str> = middle.split('-').collect();
+    matches!(parts[..], [at, pid, tab] if all(at, u8::is_ascii_hexdigit) && all(pid, u8::is_ascii_hexdigit) && all(tab, u8::is_ascii_digit))
 }
 
 /// What a file told.
