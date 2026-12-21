@@ -846,11 +846,7 @@ impl State {
             self.combine(c, sink);
             return;
         }
-        // With nothing to join (a joiner at the start of a line, a full table) it is printed.
-        if std::mem::take(&mut self.join_next) && self.combine(c, sink) {
-            return;
-        }
-        if c >= FIRST_FLAG && self.join_emoji(c, sink) {
+        if (self.join_next || c >= FIRST_FLAG) && self.joined(c, sink) {
             return;
         }
         let autowrap = self.modes.contains(Modes::AUTOWRAP);
@@ -963,6 +959,14 @@ impl State {
             }
             rest = &rest[n..];
         }
+    }
+
+    /// `c` went into the cluster printed last. With nothing to join (a joiner at the start of a
+    /// line, a full table) it is printed. Out of `print`, the hot path: rare, and large.
+    #[cold]
+    #[inline(never)]
+    fn joined(&mut self, c: char, sink: &mut dyn Scrollback) -> bool {
+        (std::mem::take(&mut self.join_next) && self.combine(c, sink)) || (c >= FIRST_FLAG && self.join_emoji(c, sink))
     }
 
     /// FR-VT-9: the second letter of a flag, or a skin tone, goes into the cell before it, which

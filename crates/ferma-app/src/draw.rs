@@ -765,23 +765,21 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
             backgrounds(r, y, cols, marked, t.background);
         }
         let marking = !found.is_empty();
-        // The text; the current match's cells take its colour. Rows without it (all but one or
-        // two) go through a loop with no look at the matches.
+        // The text; the current match's cells take its colour. Rows without it, the cursor or a
+        // composition (all but one or two) go through a loop with no look at any of them: two
+        // comparisons a cell made a frame of text a third longer.
         let current: Option<(usize, usize)> =
             if marking { found.iter().find(|s| s.current).map(|s| (s.from, s.to)) } else { None };
-        let mut cell_text = |r: &mut Renderer, x: usize, cell: ferma_core::Cell, in_current: bool| {
-            let width = if cell.kind() == CellKind::Wide { 2 } else { 1 };
-            if x < hidden.end && x + width > hidden.start {
-                return;
-            }
+        let mut cell_text = |r: &mut Renderer, x: usize, cell: ferma_core::Cell, in_current: bool, letter: bool| {
             let st = m.style(cell);
             let (fg, _) = t.cell_colors(&st);
             let fg = if in_current { t.found_text } else { fg };
-            if !cell.is_empty() && x != under {
+            if letter && !cell.is_empty() {
                 text.clear();
                 m.text(cell, &mut text);
                 r.text(x, y, &text, variant(&st), fg);
             }
+            let width = if cell.kind() == CellKind::Wide { 2 } else { 1 };
             let shape = match st.attrs.underline() {
                 // A link of the program (OSC 8) without an underline of its own.
                 UnderlineStyle::None => m.link(cell).map(|_| Underline::Single),
@@ -798,19 +796,17 @@ pub fn draw(r: &mut Renderer, f: &Frame<'_>) {
                 r.line_cells(x, y, width, true, fg);
             }
         };
-        match current {
-            None => {
-                for (x, &cell) in row.iter().enumerate().take(cols) {
-                    if cell.kind() != CellKind::WideTail {
-                        cell_text(r, x, cell, false);
-                    }
+        if current.is_none() && hidden.is_empty() && under == usize::MAX {
+            for (x, &cell) in row.iter().enumerate().take(cols) {
+                if cell.kind() != CellKind::WideTail {
+                    cell_text(r, x, cell, false, true);
                 }
             }
-            Some((a, b)) => {
-                for (x, &cell) in row.iter().enumerate().take(cols) {
-                    if cell.kind() != CellKind::WideTail {
-                        cell_text(r, x, cell, x >= a && x < b);
-                    }
+        } else {
+            for (x, &cell) in row.iter().enumerate().take(cols) {
+                let end = x + if cell.kind() == CellKind::Wide { 2 } else { 1 };
+                if cell.kind() != CellKind::WideTail && !(x < hidden.end && end > hidden.start) {
+                    cell_text(r, x, cell, current.is_some_and(|(a, b)| x >= a && x < b), x != under);
                 }
             }
         }
