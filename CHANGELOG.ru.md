@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.32] — 2026-12-21
+
 ### Изменено
 
 - **Хуки того, что делает агент, берут на 40% меньше процессора** (FR-AG-12): каждая команда хука запускает `fermactl`
@@ -538,7 +540,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.31...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.32...HEAD
+[0.1.32]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.32
 [0.1.31]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.31
 [0.1.30]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.30
 [0.1.29]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.29
