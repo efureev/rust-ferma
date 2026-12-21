@@ -25,6 +25,10 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - A `fermad` started by a script (`fermactl new`) held its pipes, locks and folder: the script's pipe did not end, its disk
   could not be ejected.
 - `fermactl send` to a pinned tab without a program says so instead of losing the text.
+- A tab pinned while the disk was full keeps its whole history (FR-HIS-9): after Try Again its older part was out of reach,
+  and gone after the next start. An ordinary tab has its older history back too once the disk works again.
+- Save History writes a line of any length without gathering it in memory, saves to disks without `F_FULLFSYNC`, and
+  through a link whose file is not there yet.
 
 ## [0.1.33] — 2026-12-21
 

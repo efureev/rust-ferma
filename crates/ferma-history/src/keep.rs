@@ -176,14 +176,14 @@ impl History {
             && self.on_disk
         {
             self.dirs.old = Some(from.clone());
-            w.insist(Job::Move {
+            w.insist(Job::Move(Move {
                 owner: self.owner,
                 generation: self.generation,
                 from: from.to_path_buf(),
                 to: self.dirs.dir.to_path_buf(),
                 index,
                 known: if index { self.cold.iter().copied().collect() } else { Vec::new() },
-            });
+            }));
         }
     }
 
@@ -626,7 +626,8 @@ fn parse_index(listed: &[u8], segment: u32, len: u64, limited: bool) -> Option<V
             return Some(out);
         }
         let end = c.offset.checked_add(BLOCK_HEADER as u64 + c.len as u64)?;
-        if c.segment != segment || c.offset < offset || end > len || c.rows == 0 {
+        // Blocks stand one after another: a hole means some are not listed, and the headers tell.
+        if c.segment != segment || c.offset != offset || end > len || c.rows == 0 {
             return None;
         }
         c.first.checked_add(c.rows as u64)?;
@@ -676,18 +677,43 @@ fn write_index(path: &Path, blocks: &[Cold]) -> io::Result<()> {
     f.write_all(&bytes)
 }
 
-/// Moves a session's folder; `index`: its segments get their indexes (a tab was pinned),
-/// otherwise they and the saved state go (unpinned). `known`: the blocks the session knows of;
-/// those written since are found after them. The segments that were indexed.
-pub(crate) fn move_dir(from: &Path, to: &Path, index: bool, known: &[Cold]) -> io::Result<Vec<PathBuf>> {
-    let mut segments = Vec::new();
+/// A session's folder on its way to another place. Whatever stops it (a full disk) leaves it to
+/// be done later: nothing of the session goes into the new folder before, where a segment of the
+/// same number would hide the one that did not come.
+pub(crate) struct Move {
+    pub owner: u64,
+    pub generation: u32,
+    /// Where the files are: `to` once they came, their indexes perhaps still to be written.
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// The segments get their indexes (a tab was pinned), otherwise they and the saved state go
+    /// (unpinned).
+    pub index: bool,
+    /// The blocks the session knows of; those written since are found after them.
+    pub known: Vec<Cold>,
+}
+
+impl Move {
+    /// Moves the files, then sees to their indexes. The segments that were indexed.
+    pub fn go(&mut self) -> io::Result<Vec<PathBuf>> {
+        if self.from != self.to {
+            move_files(&self.from, &self.to)?;
+            self.from.clone_from(&self.to);
+        }
+        index_files(&self.to, self.index, &self.known)
+    }
+}
+
+fn move_files(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         private_dir(parent)?;
     }
+    #[cfg(test)]
+    crate::keep_tests::fail_move_here(to)?;
     match std::fs::rename(from, to) {
         Ok(()) => {}
         // Nothing was written yet, or the folder was cleared.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(segments),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         // Another disk (a home folder spread over two): copied, then removed.
         Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
             private_dir(to)?;
@@ -698,7 +724,16 @@ pub(crate) fn move_dir(from: &Path, to: &Path, index: bool, known: &[Cold]) -> i
         }
         Err(e) => return Err(e),
     }
-    for f in std::fs::read_dir(to)?.flatten() {
+    Ok(())
+}
+
+fn index_files(to: &Path, index: bool, known: &[Cold]) -> io::Result<Vec<PathBuf>> {
+    let mut segments = Vec::new();
+    let files = match std::fs::read_dir(to) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(segments),
+        files => files?,
+    };
+    for f in files.flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
         if index {
             if let Some(s) = segment_of(&name) {

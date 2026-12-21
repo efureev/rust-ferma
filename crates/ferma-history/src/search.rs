@@ -217,25 +217,7 @@ impl Source {
         let mut dec = zstd::bulk::Decompressor::new().ok();
         let mut rows = Vec::new();
         let mut done = Written::default();
-        let mut line = String::new();
-        // Empty lines held back: written only when text comes after them.
-        let mut blank = 0u64;
-        let mut end_line = |line: &mut String, out: &mut dyn io::Write, done: &mut Written| -> io::Result<()> {
-            let text = line.trim_end();
-            if text.is_empty() {
-                blank += 1;
-            } else {
-                for _ in 0..std::mem::take(&mut blank) {
-                    out.write_all(b"\n")?;
-                    done.lines += 1;
-                }
-                out.write_all(text.as_bytes())?;
-                out.write_all(b"\n")?;
-                done.lines += 1;
-            }
-            line.clear();
-            Ok(())
-        };
+        let mut line = Line { out, begun: false, spaces: String::new(), blank: 0, lines: 0 };
         for p in &self.parts {
             if stop.load(Ordering::Relaxed) {
                 done.stopped = true;
@@ -258,24 +240,70 @@ impl Source {
             if raw.is_empty() {
                 // A lost block: the line it ends is not joined with what comes after.
                 done.lost += 1;
-                if !line.is_empty() {
-                    end_line(&mut line, out, &mut done)?;
-                }
+                line.break_off()?;
                 continue;
             }
             block_rows(raw, &mut rows);
             for r in &rows {
-                line.push_str(&crate::row::row_text(&raw[r.0 as usize..r.1 as usize]));
+                line.add(&crate::row::row_text(&raw[r.0 as usize..r.1 as usize]))?;
                 if r.2 & WRAPPED == 0 {
-                    end_line(&mut line, out, &mut done)?;
+                    line.end()?;
                 }
             }
         }
-        if !line.is_empty() {
-            end_line(&mut line, out, &mut done)?;
-        }
-        out.flush()?;
+        line.break_off()?;
+        line.out.flush()?;
+        done.lines = line.lines;
         Ok(done)
+    }
+}
+
+/// A line on its way into the file of `write_text`, row by row: one line may be all of the
+/// history (a file without a newline), and only the spaces it may end with wait.
+struct Line<'a> {
+    out: &'a mut dyn io::Write,
+    /// Text of it is out.
+    begun: bool,
+    /// What may be the spaces at its end.
+    spaces: String,
+    /// Empty lines held back: written only when text comes after them.
+    blank: u64,
+    lines: u64,
+}
+
+/// More spaces than this in a row are text.
+const SPACES_MOST: usize = 1 << 20;
+
+impl Line<'_> {
+    fn add(&mut self, row: &str) -> io::Result<()> {
+        let text = row.trim_end();
+        if !text.is_empty() || self.spaces.len() > SPACES_MOST {
+            for _ in 0..std::mem::take(&mut self.blank) {
+                self.out.write_all(b"\n")?;
+                self.lines += 1;
+            }
+            self.begun = true;
+            self.out.write_all(self.spaces.as_bytes())?;
+            self.spaces.clear();
+            self.out.write_all(text.as_bytes())?;
+        }
+        self.spaces.push_str(&row[text.len()..]);
+        Ok(())
+    }
+
+    fn end(&mut self) -> io::Result<()> {
+        self.spaces.clear();
+        if !std::mem::take(&mut self.begun) {
+            self.blank += 1;
+            return Ok(());
+        }
+        self.lines += 1;
+        self.out.write_all(b"\n")
+    }
+
+    /// Nothing more of it comes: the history ends here, or a lost block.
+    fn break_off(&mut self) -> io::Result<()> {
+        if self.begun || !self.spaces.is_empty() { self.end() } else { Ok(()) }
     }
 }
 

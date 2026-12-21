@@ -773,6 +773,18 @@ pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// The file is on its disk, past the disk's own cache (`sync_all`: `F_FULLFSYNC`). Only the file
+/// systems of the Mac know that request: elsewhere (a network disk) a plain `fsync`, as SQLite does.
+pub fn sync_file(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENOTSUP | libc::ENOTTY | libc::EINVAL)) => {
+            // SAFETY: fsync takes the descriptor of an open file.
+            cvt(unsafe { libc::fsync(file.as_raw_fd()) }).map(drop)
+        }
+        done => done,
+    }
+}
+
 /// Closes what the process got from the one that started it beyond stdin, stdout and stderr: a
 /// program that lives on would hold a pipe its starter waits on, or its lock. For the start of a
 /// program, before it opens anything of its own.

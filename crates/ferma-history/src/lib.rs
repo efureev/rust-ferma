@@ -127,7 +127,7 @@ enum Job {
     /// Delete a session's files (FR-HIS-5) or one segment.
     Remove(PathBuf),
     /// A session's folder goes to another place (`History::keep`, `unkeep`).
-    Move { owner: u64, generation: u32, from: PathBuf, to: PathBuf, index: bool, known: Vec<Cold> },
+    Move(keep::Move),
     /// What was erased goes without waiting for a state to take its place (`History::erase_now`).
     Erase { dir: PathBuf, before: u32 },
     /// The state of a pinned tab (`Worker::save`).
@@ -345,6 +345,9 @@ fn run_worker(
     let mut cuts: Vec<(PathBuf, u64)> = Vec::new();
     // The attempt of a history that met a failure: nothing more of it is written.
     let mut failed: HashMap<u64, u32> = HashMap::new();
+    // Folders that did not come to their new place yet: before anything else of theirs is written
+    // there, they are moved again.
+    let mut moves: Vec<keep::Move> = Vec::new();
     let mut work = Recompress::new();
     let lock = || shared.lock().unwrap_or_else(|e| e.into_inner());
     let delete = |path: &Path| {
@@ -364,6 +367,19 @@ fn run_worker(
             delete(&p);
         }
     };
+    // The folder of `owner` comes to its place, if it did not yet.
+    let arrive = |moves: &mut Vec<keep::Move>, unsynced: &mut Vec<PathBuf>, cuts: &mut Vec<_>, owner: u64| {
+        let live = lock();
+        moves.retain(|m| live.live.get(&m.owner) == Some(&m.generation));
+        drop(live);
+        let Some(i) = moves.iter().position(|m| m.owner == owner) else { return Ok(()) };
+        let from = moves[i].from.clone();
+        cut_back(cuts, |p| p.starts_with(&from))?;
+        let segments = moves[i].go()?;
+        unsynced.extend(segments);
+        moves.swap_remove(i);
+        Ok::<(), io::Error>(())
+    };
     while let Ok(job) = rx.recv() {
         let _done = JobDone(&pending, &*wake);
         removals(&mut open);
@@ -377,6 +393,7 @@ fn run_worker(
                 let path = dir.join(keep::segment_name(segment));
                 let refused = failed.get(&owner) == Some(&attempt);
                 let result = if refused { Err(io::Error::other("a block before it was not written")) } else { Ok(()) }
+                    .and_then(|()| arrive(&mut moves, &mut unsynced, &mut cuts, owner))
                     .and_then(|()| cut_back(&mut cuts, |p| p.with_extension("fz") == path))
                     .and_then(|()| append_block(&mut open, &mut work, &path, first, rows, raw_len, &lz4, &mut cuts))
                     .and_then(|(offset, len)| {
@@ -435,21 +452,31 @@ fn run_worker(
                 cuts.retain(|c| !c.0.starts_with(&path));
                 delete(&path);
             }
-            Job::Erase { dir, before } => keep::erase(&dir, before),
-            Job::Move { owner, generation, from, to, index, known } => {
-                if open.as_ref().is_some_and(|o| o.path.starts_with(&from)) {
+            Job::Erase { dir, before } => {
+                keep::erase(&dir, before);
+                for m in moves.iter().filter(|m| m.to == dir) {
+                    keep::erase(&m.from, before);
+                }
+            }
+            Job::Move(mut m) => {
+                let (owner, generation) = (m.owner, m.generation);
+                if open.as_ref().is_some_and(|o| o.path.starts_with(&m.from)) {
                     open = None;
+                }
+                // One before it did not get there (pinned on a full disk, now unpinned): the
+                // files go from where they are.
+                if let Some(i) = moves.iter().position(|x| x.owner == owner) {
+                    m.from = moves.swap_remove(i).from;
                 }
                 if lock().live.get(&owner) != Some(&generation) {
                     // Cleared or closed meanwhile: its files would come back in the new place.
-                    remove_path(&from);
+                    remove_path(&m.from);
                     continue;
                 }
-                unsynced.retain(|p| !p.starts_with(&from));
-                match cut_back(&mut cuts, |p| p.starts_with(&from))
-                    .and_then(|()| keep::move_dir(&from, &to, index, &known))
-                {
-                    Ok(segments) => unsynced.extend(segments),
+                unsynced.retain(|p| !p.starts_with(&m.from));
+                moves.push(m);
+                match arrive(&mut moves, &mut unsynced, &mut cuts, owner) {
+                    Ok(()) => {}
                     Err(e) => {
                         let error = Some((e.to_string(), disk_full(&e)));
                         lock().done.push(Written {
@@ -470,7 +497,8 @@ fn run_worker(
                 let outcome = if current(&lock()) {
                     // The blocks first: a state never tells of rows the disk does not have.
                     // All of this tab's: another one may have written since, or a new segment begun.
-                    match keep::sync_segments(&mut unsynced, &dir)
+                    match arrive(&mut moves, &mut unsynced, &mut cuts, ticket.owner)
+                        .and_then(|()| keep::sync_segments(&mut unsynced, &dir))
                         .and_then(|()| keep::pack(&state))
                         .and_then(|b| keep::put_state(&dir, &ticket, &b))
                     {
@@ -553,7 +581,9 @@ fn append_block(
     cuts: &mut Vec<(PathBuf, u64)>,
 ) -> io::Result<(u64, u32)> {
     let z = work.run(lz4, raw_len)?;
-    if open.as_ref().is_none_or(|o| o.path != path) {
+    // Deleted by somebody else since (the limit of all tabs, the user): what goes into it is lost.
+    let gone = |f: &File| f.metadata().is_ok_and(|m| std::os::unix::fs::MetadataExt::nlink(&m) == 0);
+    if open.as_ref().is_none_or(|o| o.path != path || gone(&o.file)) {
         if let Some(dir) = path.parent() {
             private_dir(dir)?;
         }
@@ -1020,6 +1050,8 @@ impl History {
                 self.set_disk(true);
             } else {
                 self.budgets.disk = true;
+                // What was written before the failure is in reach again.
+                self.reach_back();
                 self.next_attempt();
             }
         }
@@ -1184,15 +1216,17 @@ impl History {
     /// Collects finished writes from the worker. Call when the worker woke the loop.
     pub fn collect(&mut self) {
         self.take_results();
+        // The disk was behind and rows were dropped: what is on it from before them is in reach
+        // again once nothing waits.
+        let hidden = |h: &History| h.disk_enabled() && h.cold.front().is_some_and(|c| c.first < h.first);
         if self.kept {
             // The thread took some: those that waited go now.
             self.enforce();
-            // The disk was behind and rows were dropped: what is on it from before them is in
-            // reach again once nothing waits.
-            let hidden = self.cold.front().is_some_and(|c| c.first < self.first);
-            if hidden && self.warm.is_empty() && self.disk_enabled() {
+            if self.warm.is_empty() && hidden(self) {
                 self.reach_back();
             }
+        } else if self.moving.is_empty() && self.warm_bytes <= self.budgets.warm && hidden(self) {
+            self.reach_back();
         }
     }
 

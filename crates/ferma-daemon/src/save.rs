@@ -69,6 +69,17 @@ impl Drop for Save {
     }
 }
 
+/// Where a symbolic link leads, there or not yet: the file goes there and the link stays. (One in
+/// a ring leads nowhere, and writing says so.)
+fn points_to(target: &std::path::Path) -> PathBuf {
+    let mut at = target.to_path_buf();
+    for _ in 0..32 {
+        let Ok(next) = std::fs::read_link(&at) else { break };
+        at = at.parent().map_or_else(|| next.clone(), |p| p.join(&next));
+    }
+    at
+}
+
 /// The text into a temporary file beside `target` (the user's only: a history holds what was
 /// typed), renamed into place when whole; nothing is left when it is not.
 /// A file that is a symbolic link is written where it points.
@@ -76,11 +87,7 @@ fn write(target: &std::path::Path, n: u64, source: &Source, stop: &AtomicBool) -
     if !target.is_absolute() {
         return Err("the path is not absolute".into());
     }
-    let resolved = std::fs::symlink_metadata(target)
-        .is_ok_and(|m| m.file_type().is_symlink())
-        .then(|| std::fs::canonicalize(target).ok())
-        .flatten();
-    let target = resolved.as_deref().unwrap_or(target);
+    let target = &points_to(target);
     let name = target.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
     // Short and of its own: a long name keeps room, two saves never share one.
     let short: String = name.chars().take(64).collect();
@@ -93,7 +100,7 @@ fn write(target: &std::path::Path, n: u64, source: &Source, stop: &AtomicBool) -
             return Err(std::io::Error::other("stopped"));
         }
         let file = out.into_inner().map_err(|e| e.into_error())?;
-        file.sync_all()?;
+        ferma_pty::sync_file(&file)?;
         std::fs::rename(&tmp, target)?;
         Ok(written)
     })();
@@ -101,4 +108,26 @@ fn write(target: &std::path::Path, n: u64, source: &Source, stop: &AtomicBool) -
         let _ = std::fs::remove_file(&tmp);
     }
     result.map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_link_leads_to_its_file_there_or_not_yet() {
+        // FR-HIS-7: a file that is a link is written where it points; one whose file was not
+        // there yet was replaced by the history itself.
+        let dir = std::env::temp_dir().join(format!("ferma-save-link-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        let link = |name: &str, to: &str| {
+            let _ = std::fs::remove_file(dir.join(name));
+            std::os::unix::fs::symlink(to, dir.join(name)).unwrap();
+            super::points_to(&dir.join(name))
+        };
+        assert_eq!(link("a", "to/new.txt"), dir.join("to/new.txt"));
+        assert_eq!(link("b", "a"), dir.join("to/new.txt"));
+        assert_eq!(link("c", "/x/y"), std::path::Path::new("/x/y"));
+        assert_eq!(super::points_to(&dir.join("to")), dir.join("to"), "no link");
+        link("ring", "ring");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

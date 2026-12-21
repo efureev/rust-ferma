@@ -34,6 +34,13 @@ pub(crate) fn fail_state_here(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Folders a full disk does not let another folder be renamed to.
+static NO_MOVE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn fail_move_here(to: &Path) -> std::io::Result<()> {
+    if NO_MOVE.lock().unwrap().iter().any(|d| d == to) { Err(std::io::ErrorKind::StorageFull.into()) } else { Ok(()) }
+}
+
 /// Folders where only the block with this row fails, once.
 static ONE_FAILS: std::sync::Mutex<Vec<(PathBuf, u64)>> = std::sync::Mutex::new(Vec::new());
 
@@ -1235,4 +1242,220 @@ fn a_disk_that_fell_behind_hides_nothing_that_is_on_it() {
         std::fs::remove_dir_all(other).unwrap();
     }
     std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+}
+
+// ---- review of the whole project, 2026-12-22 ----
+
+/// The rows hold lines `0..n`, but for the few that fell out of the little memory a history has in
+/// these tests while the disk took nothing: one row says so in their place.
+fn nearly_all(rows: &[String], n: usize) {
+    let (lines, lost) = lines_and_holes(rows);
+    assert!(lines.first() == Some(&0) && lost <= 1, "from {:?}, {lost} holes", lines.first());
+    assert!(lines.len() > n * 9 / 10 && lines.last().is_some_and(|&l| l + 10 > n), "{} of {n}", lines.len());
+}
+
+#[test]
+fn a_pin_on_a_full_disk_loses_nothing_of_the_history() {
+    // FR-HIS-9, NFR-REL-5: the folder could not be moved and was never moved again: after Try
+    // Again new blocks went to the new place, under the names of the old ones, and hid them.
+    let cache = temp_dir("full-pin");
+    let pinned = temp_dir("full-pin-new").join("p");
+    let mut tab = Tab::new(1, &cache);
+    tab.h.budgets.warm = 64 * 1024;
+    tab.feed(0..40_000);
+    tab.idle();
+    NO_MOVE.lock().unwrap().push(pinned.clone());
+    tab.h.keep(pinned.clone());
+    tab.idle();
+    assert!(matches!(tab.h.warning.take(), Some(Warning::DiskFailed { full: true, .. })));
+    // The disk is still full: Try Again says so, and nothing goes to the new place.
+    assert!(tab.h.retry_disk());
+    tab.feed(40_000..41_000);
+    tab.idle();
+    assert!(matches!(tab.h.warning.take(), Some(Warning::DiskFailed { .. })));
+    assert!(!pinned.exists() && cache.join("seg000000.fz").exists());
+    // Room again.
+    NO_MOVE.lock().unwrap().retain(|d| *d != pinned);
+    assert!(tab.h.retry_disk());
+    tab.feed(41_000..80_000);
+    tab.idle();
+    nearly_all(&tab.rows(), 80_000);
+    let state = tab.state();
+    tab.idle();
+    drop(tab);
+    assert!(!cache.exists(), "all of it moved");
+    nearly_all(&Tab::open(2, &pinned, &state).rows(), 80_000);
+}
+
+#[test]
+fn a_state_waits_for_the_folder_that_did_not_come() {
+    // The same with no new output: the save as Ferma quits brings the folder first, or fails.
+    let cache = temp_dir("full-save");
+    let pinned = temp_dir("full-save-new").join("p");
+    let mut tab = Tab::new(1, &cache);
+    tab.h.budgets.warm = 64 * 1024;
+    tab.feed(0..40_000);
+    tab.idle();
+    NO_MOVE.lock().unwrap().push(pinned.clone());
+    tab.h.keep(pinned.clone());
+    tab.idle();
+    let save = |tab: &mut Tab, serial: u64| {
+        let state = tab.state();
+        assert!(tab.w.save(tab.h.ticket(serial), &pinned, state.1.clone()).is_ok());
+        tab.idle();
+        state
+    };
+    save(&mut tab, 1);
+    assert!(!pinned.exists(), "no state without the rows it tells of");
+    NO_MOVE.lock().unwrap().retain(|d| *d != pinned);
+    let state = save(&mut tab, 2);
+    assert!(pinned.join(SCREEN_FILE).exists() && !cache.exists());
+    drop(tab);
+    nearly_all(&Tab::open(2, &pinned, &state).rows(), 40_000);
+}
+
+#[test]
+fn unpinned_before_the_folder_came_it_stays_where_it_was() {
+    let cache = temp_dir("full-unpin");
+    let pinned = temp_dir("full-unpin-new").join("p");
+    let mut tab = Tab::new(1, &cache);
+    tab.h.budgets.warm = 64 * 1024;
+    tab.feed(0..40_000);
+    tab.idle();
+    NO_MOVE.lock().unwrap().push(pinned.clone());
+    tab.h.keep(pinned.clone());
+    tab.idle();
+    tab.h.unkeep(cache.clone());
+    tab.h.retry_disk();
+    tab.feed(40_000..60_000);
+    tab.idle();
+    expect_lines(&tab.rows(), 0..60_000);
+    assert!(!pinned.exists() && cache.join("seg000000.fz").exists());
+}
+
+#[test]
+fn indexes_not_written_at_the_pin_are_written_later() {
+    // The folder came, the index of a segment could not be made: the next blocks began one of
+    // their own, and after a restart the rows before them were gone.
+    let cache = temp_dir("no-ix");
+    let pinned = temp_dir("no-ix-new").join("p");
+    let mut tab = Tab::new(1, &cache);
+    tab.h.budgets.warm = 64 * 1024;
+    tab.feed(0..40_000);
+    tab.idle();
+    std::fs::create_dir(cache.join("seg000000.ix")).unwrap();
+    tab.h.keep(pinned.clone());
+    tab.idle();
+    assert!(matches!(tab.h.warning.take(), Some(Warning::DiskFailed { .. })));
+    std::fs::remove_dir(pinned.join("seg000000.ix")).unwrap();
+    assert!(tab.h.retry_disk());
+    tab.feed(40_000..80_000);
+    tab.idle();
+    let state = tab.state();
+    tab.idle();
+    drop(tab);
+    expect_lines(&Tab::open(2, &pinned, &state).rows(), 0..80_000);
+}
+
+#[test]
+fn an_ordinary_tab_has_its_history_again_after_the_disk_failed_or_fell_behind() {
+    // NFR-REL-5: what was on disk before the rows dropped meanwhile stayed out of reach until the
+    // tab closed; only pinned tabs had it back.
+    let dir = temp_dir("plain-again");
+    let mut tab = Tab::new(1, &dir);
+    tab.h.budgets.warm = 256 * 1024;
+    tab.feed(0..200_000);
+    tab.idle();
+    FULL.lock().unwrap().push(dir.clone());
+    tab.feed(200_000..400_000);
+    tab.idle();
+    assert!(matches!(tab.h.warning.take(), Some(Warning::DiskFailed { .. })));
+    FULL.lock().unwrap().retain(|d| *d != dir);
+    assert!(tab.h.retry_disk());
+    let oldest = |tab: &mut Tab| {
+        let first = tab.h.range().0;
+        crate::row::row_text(&tab.h.row(first).unwrap().1)
+    };
+    assert_eq!(oldest(&mut tab), "line 000000", "Try Again");
+    let dir = temp_dir("plain-behind");
+    let mut tab = Tab::new(1, &dir);
+    tab.h.budgets.warm = 256 * 1024;
+    tab.feed(0..100_000);
+    tab.idle();
+    STALLED.lock().unwrap().push(dir.clone());
+    tab.feed(100_000..500_000);
+    assert!(matches!(tab.h.warning.take(), Some(Warning::DiskBehind)));
+    STALLED.lock().unwrap().retain(|d| *d != dir);
+    tab.feed(500_000..520_000);
+    tab.idle();
+    assert_eq!(oldest(&mut tab), "line 000000", "the disk caught up");
+}
+
+#[test]
+fn a_segment_deleted_under_the_thread_is_begun_anew() {
+    // FR-HIS-9: the limit of all tabs deletes the files of one asleep, one of them still open in
+    // the thread: shown again, the tab wrote on into a file nobody could open.
+    let dir = temp_dir("unlinked").join("p");
+    let mut tab = Tab::new(1, &temp_dir("unlinked-unused"));
+    tab.h.keep(dir.clone());
+    tab.feed(0..20_000);
+    tab.idle();
+    let state = tab.state();
+    let w = tab.w.clone();
+    tab.idle();
+    drop(tab);
+    while drop_oldest_segment(&dir).is_some() {}
+    let mut h = History::open(2, dir.clone(), budgets(), Some(w.clone()), &state.1).unwrap();
+    let t = Terminal::restore(config(), &state.0, &mut h).unwrap();
+    let mut tab = Tab { t, h, w, owner: 2 };
+    tab.feed(20_000..60_000);
+    tab.idle();
+    let (_, lost) = lines_and_holes(&tab.rows());
+    assert_eq!(lost, 0);
+}
+
+#[test]
+fn an_index_with_a_hole_is_not_believed() {
+    // FR-SES-10: an update while the disk was behind wrote blocks without listing them; after the
+    // next start they were gone, though the file had them.
+    let dir = temp_dir("hole").join("p");
+    let mut tab = Tab::new(1, &temp_dir("hole-unused"));
+    tab.h.budgets.warm = 64 * 1024;
+    tab.h.keep(dir.clone());
+    tab.feed(0..40_000);
+    tab.idle();
+    let state = tab.state();
+    tab.idle();
+    drop(tab);
+    let ix = dir.join("seg000000.ix");
+    let listed = std::fs::read(&ix).unwrap();
+    assert!(listed.len() > 4 * 32, "{} blocks", listed.len() / 32);
+    std::fs::write(&ix, [&listed[..32], &listed[96..]].concat()).unwrap();
+    expect_lines(&Tab::open(2, &dir, &state).rows(), 0..40_000);
+}
+
+#[test]
+fn a_line_as_long_as_the_history_is_saved_piece_by_piece() {
+    // FR-HIS-7, invariant 4: a file without a newline (minified JSON, base64) was gathered whole
+    // in memory before a byte of it was written.
+    struct Most(usize, Vec<u8>);
+    impl std::io::Write for Most {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.max(b.len());
+            self.1.extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut tab = Tab::new(1, &temp_dir("one-line"));
+    let long = "0123456789 abcdef  ".repeat(100_000);
+    tab.t.advance(format!("first\r\n\r\n{long}|   \r\n\r\nlast{}", "\r\n".repeat(3000)).as_bytes(), &mut tab.h);
+    let mut out = Most(0, Vec::new());
+    let source = tab.h.search_source();
+    let done = source.write_text(&mut out, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    assert_eq!(String::from_utf8(out.1).unwrap(), format!("first\n\n{long}|\n\nlast\n"));
+    assert_eq!((done.lines, done.lost), (5, 0));
+    assert!(out.0 < 4096, "a piece of {} bytes", out.0);
 }
