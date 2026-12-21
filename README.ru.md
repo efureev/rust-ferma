@@ -105,7 +105,9 @@ Ferma → Check for Updates… проверяет сразу. Сборка из 
 сессий приходят от хуков агента. Install Agent Hooks… в палитре (Cmd+/) или `fermactl hooks install` вносит их в
 `~/.claude/settings.json`, сначала показав изменения (свои хуки остаются; `fermactl hooks uninstall` убирает их);
 `fermactl hooks print` печатает фрагмент (UserPromptSubmit, PermissionRequest, Notification, Stop, SessionEnd; а для того, что
-делает агент, под заголовком его вкладки: PreToolUse, PermissionDenied, PostToolBatch, Interrupt, StopFailure — им нужен Claude Code 2.1.335 или новее, и Install ставит их только тогда). Его команды вызывают
+делает агент, под заголовком его вкладки: PreToolUse, PermissionDenied, PostToolBatch, Interrupt, StopFailure — им нужен Claude Code 2.1.335 или новее, и Install ставит их только тогда; и строку состояния `statusLine`, которая не
+запускает ни одной программы и отдаёт Ferma модель, контекст и лимиты аккаунта — своя строка состояния остаётся, и
+этим данным нужно её убрать). Его команды вызывают
 `fermactl` по имени (Установка, шаг 3) и только во вкладках Ferma: в других терминалах хуки ничего не делают и
 завершаются с кодом 0.
 

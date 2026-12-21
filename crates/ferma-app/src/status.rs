@@ -16,6 +16,8 @@ pub struct Colors {
     pub run: Rgba,
     pub ok: Rgba,
     pub bad: Rgba,
+    /// FR-AG-13: a share that fills up (context, limits from 70%).
+    pub warn: Rgba,
 }
 
 /// One side of the line: a char a cell (NUL for the right half of a wide one).
@@ -111,6 +113,68 @@ pub fn line(tab: &Tab, home: &str, cols: usize, now: Instant, c: &Colors, hover:
         out.path = out.path.map(|(a, b)| (a.min(cols), b.min(cols)));
     }
     out
+}
+
+/// FR-AG-13: what the agent of `tab` tells of itself after the folder and the branch — its model,
+/// its effort, how full its context is — and the account's limits (`limits`: their texts and how
+/// urgent they are) at the end of the right side, where there is room: the limits give way first,
+/// then the effort, then the model. Nothing for a tab with no agent.
+pub fn agent(line: &mut Line, tab: &Tab, limits: &[(String, crate::tabbar::Level)], cols: usize, c: &Colors) {
+    use crate::tabbar::{Level, level};
+    if tab.agent.is_none() {
+        return;
+    }
+    let ink = |lv: Level, calm: Rgba| match lv {
+        Level::Calm => calm,
+        Level::Warn => c.warn,
+        Level::Bad => c.bad,
+    };
+    for (with_limits, with_effort, with_model) in
+        [(true, true, true), (false, true, true), (false, false, true), (false, false, false)]
+    {
+        let mut seg = Cells::new();
+        let sep = |seg: &mut Cells| {
+            if !seg.is_empty() {
+                push(seg, " · ", c.dim);
+            }
+        };
+        if with_model && !tab.model.is_empty() {
+            push(&mut seg, &tab.model, c.text);
+        }
+        if with_effort && !tab.effort.is_empty() {
+            sep(&mut seg);
+            push(&mut seg, &tab.effort, c.dim);
+        }
+        if let Some(share) = tab.context {
+            sep(&mut seg);
+            push(&mut seg, "context ", c.dim);
+            push(&mut seg, &format!("{share}%"), ink(level(share, crate::tabbar::CONTEXT_SHOWN), c.text));
+        }
+        let mut left = line.left.clone();
+        if !seg.is_empty() {
+            push(&mut left, "   ", c.dim);
+            left.extend(seg);
+        }
+        let mut right = line.right.clone();
+        if with_limits && !limits.is_empty() {
+            let mut add = Cells::new();
+            for (i, (text, lv)) in limits.iter().enumerate() {
+                push(&mut add, if i == 0 { "" } else { "   " }, c.dim);
+                push(&mut add, text, ink(*lv, c.dim));
+            }
+            if right.is_empty() {
+                push(&mut right, " ", c.dim);
+            } else {
+                push(&mut right, "  ", c.dim);
+            }
+            right.extend(add);
+            push(&mut right, " ", c.dim);
+        }
+        if left.len() + gap(&right) + right.len() <= cols {
+            (line.left, line.right) = (left, right);
+            return;
+        }
+    }
 }
 
 /// `word` in place of the right side for a moment (a copy, NFR-SEC-3): a mark, then the word.
@@ -247,6 +311,7 @@ mod tests {
         run: Rgba::rgb(4, 4, 4),
         ok: Rgba::rgb(5, 5, 5),
         bad: Rgba::rgb(6, 6, 6),
+        warn: Rgba::rgb(7, 7, 7),
     };
 
     fn text(c: &Cells) -> String {
@@ -255,6 +320,44 @@ mod tests {
 
     fn tab(cwd: &str) -> Tab {
         Tab { cwd: cwd.into(), branch: "main".into(), ..Tab::default() }
+    }
+
+    #[test]
+    fn what_the_agent_tells_follows_the_branch_and_gives_way() {
+        // FR-AG-13: model, effort, context after the branch; the limits at the end of the right side;
+        // in a narrower window the limits go first, then the effort, then the model.
+        use crate::tabbar::Level;
+        let now = Instant::now();
+        let agent = Tab {
+            agent: Some(ferma_proto::Agent::Claude),
+            model: "Opus 5.5".into(),
+            effort: "xhigh".into(),
+            context: Some(81),
+            ..tab("/Users/me/projects/ferma")
+        };
+        let limits = [("5h 74% until 16:40".to_string(), Level::Warn), ("7d 31%".to_string(), Level::Calm)];
+        let wide = |cols| {
+            let mut l = line(&agent, "/Users/me", cols, now, &C, false);
+            super::agent(&mut l, &agent, &limits, cols, &C);
+            (text(&l.left), text(&l.right), l)
+        };
+        let (left, right, l) = wide(160);
+        assert_eq!(left, " ~/projects/ferma   ⎇ main   Opus 5.5 · xhigh · context 81%");
+        assert_eq!(right, " 5h 74% until 16:40   7d 31% ");
+        assert!(l.left.iter().any(|&(ch, color)| ch == '8' && color == C.warn), "81% in the colour of a warning");
+        assert!(l.right.iter().any(|&(ch, color)| ch == '5' && color == C.warn));
+        let (left, right, _) = wide(70);
+        assert_eq!(
+            (left.as_str(), right.as_str()),
+            (" ~/projects/ferma   ⎇ main   Opus 5.5 · xhigh · context 81%", "")
+        );
+        let (left, _, _) = wide(52);
+        assert_eq!(left, " ~/projects/ferma   ⎇ main   Opus 5.5 · context 81%");
+        // A shell tab: nothing of it.
+        let shell = tab("/Users/me/projects/ferma");
+        let mut l = line(&shell, "/Users/me", 160, now, &C, false);
+        super::agent(&mut l, &shell, &limits, 160, &C);
+        assert_eq!(text(&l.left), " ~/projects/ferma   ⎇ main");
     }
 
     #[test]

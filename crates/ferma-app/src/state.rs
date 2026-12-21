@@ -133,6 +133,11 @@ pub struct Shared {
     pub progress_changed: bool,
     /// FR-AG-12: only what the agent of a tab is doing changed: its picture in the bar.
     pub doing_changed: bool,
+    /// FR-AG-13: what an agent tells of itself, or the limits of the account, changed: the bar,
+    /// the session line, the overview.
+    pub agent_changed: bool,
+    /// FR-AG-13: the limits of the account the agents run on, as the latest of them told.
+    pub limits: ferma_proto::Limits,
     pub notes: Vec<Note>,
     /// The tab group of this window in fermad and windows no one shows (FR-WIN-4).
     pub window: u32,
@@ -203,6 +208,9 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     asks: if t.status == Status::Asking { t.status_message.to_string() } else { String::new() },
                     doing: t.doing.to_string(),
                     doing_since: t.doing_ms.and_then(since),
+                    model: t.model.to_string(),
+                    effort: t.effort.to_string(),
+                    context: t.context,
                 })
                 .collect();
             s.tabs_changed = true;
@@ -226,6 +234,20 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     t.doing_since = since;
                     s.doing_changed = true;
                 }
+            }
+        }
+        Msg::SessionEvent { session, event: Event::Agent { model, effort, context } } => {
+            if let Some(t) = s.tabs.iter_mut().find(|t| t.id == session)
+                && (t.model.as_str(), t.effort.as_str(), t.context) != (model, effort, context)
+            {
+                (t.model, t.effort, t.context) = (model.to_string(), effort.to_string(), context);
+                s.agent_changed = true;
+            }
+        }
+        Msg::SessionEvent { event: Event::Limits(l), .. } => {
+            if s.limits != l {
+                s.limits = l;
+                s.agent_changed = true;
             }
         }
         Msg::SessionEvent { session, event: Event::Progress(p) } => {
@@ -715,6 +737,38 @@ mod tests {
         s.doing_changed = false;
         apply(&mut s, Msg::SessionEvent { session: 9, event: Event::Doing { text: "x", running_ms: None } });
         assert!(!s.doing_changed, "a tab of another window");
+    }
+
+    #[test]
+    fn what_an_agent_tells_of_itself_comes_with_the_tabs_and_by_events() {
+        // FR-AG-13: from the tab list, then events of the tab's and of the account's when they change.
+        let mut list = ListBuf::default();
+        list.push_session(&SessionInfo {
+            id: 3,
+            model: "Opus 5.5",
+            effort: "xhigh",
+            context: Some(43),
+            ..Default::default()
+        });
+        let mut s = Shared::default();
+        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, tabs: list.as_list() });
+        let t = &s.tabs[0];
+        assert_eq!((t.model.as_str(), t.effort.as_str(), t.context), ("Opus 5.5", "xhigh", Some(43)));
+        let agent = |context| Msg::SessionEvent {
+            session: 3,
+            event: Event::Agent { model: "Opus 5.5", effort: "xhigh", context },
+        };
+        apply(&mut s, agent(Some(43)));
+        assert!(!s.agent_changed, "the same");
+        apply(&mut s, agent(Some(81)));
+        assert!(s.agent_changed && s.tabs[0].context == Some(81) && s.notes.is_empty());
+        s.agent_changed = false;
+        let limits = ferma_proto::Limits { five_hours: Some((74, 1_798_376_400)), seven_days: None };
+        apply(&mut s, Msg::SessionEvent { session: 9, event: Event::Limits(limits) });
+        assert!(s.agent_changed && s.limits == limits, "of the account, whichever tab told it");
+        s.agent_changed = false;
+        apply(&mut s, Msg::SessionEvent { session: 3, event: Event::Limits(limits) });
+        assert!(!s.agent_changed);
     }
 
     #[test]

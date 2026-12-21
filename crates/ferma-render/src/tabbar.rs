@@ -74,6 +74,9 @@ pub struct TabSpec {
     /// The number of Cmd+1…9, when it has one.
     pub number: Option<usize>,
     pub number_color: Rgba,
+    /// FR-AG-13: a share on a ground of its colour in place of the number (how full the context
+    /// of its agent is): the text, its ink and its ground (with its alpha).
+    pub meter: Option<(String, Rgba, Rgba)>,
     /// The tab in front: its title in the emphasized system font.
     pub strong: bool,
     /// Room is kept for the close button (the tab in front, where it always shows); on
@@ -222,7 +225,20 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
         }
     } else {
         let mut end = right;
-        if let Some(n) = s.number.filter(|_| w >= NUMBER_MIN_WIDTH) {
+        if let Some((text, ink, ground)) = s.meter.as_ref().filter(|_| w >= NUMBER_MIN_WIDTH) {
+            let f = font(SMALL_SIZE, true)?;
+            let t = line(text, &f)?;
+            let tw = width_of(&t).ceil();
+            let (pw, ph) = (tw + 10.0, 16.0);
+            let px = right - pw;
+            fill(
+                c,
+                &rounded(rect(px, (mid - ph / 2.0).round(), pw, ph), 5.0),
+                rgb(*ground, f64::from(ground.0[3]) / 255.0),
+            );
+            draw_at(c, &t, px + 5.0, around(mid, metrics(&t)), *ink);
+            end = px - TAB_GAP;
+        } else if let Some(n) = s.number.filter(|_| w >= NUMBER_MIN_WIDTH) {
             let num = line(&format!("⌘{n}"), &small)?;
             let nw = width_of(&num).ceil();
             draw_at(c, &num, right - nw, around(mid, metrics(&num)), s.number_color);
@@ -391,6 +407,7 @@ mod tests {
             doing_color: Rgba::rgb(0x8c, 0x93, 0x9e),
             number: Some(1),
             number_color: Rgba::rgb(0x5c, 0x63, 0x70),
+            meter: None,
             strong: true,
             close_room: true,
             pinned: false,
@@ -399,6 +416,27 @@ mod tests {
             height: BAR,
             scale: 2.0,
         }
+    }
+
+    #[test]
+    fn a_share_shows_in_place_of_the_number() {
+        // FR-AG-13: how full the context of the tab's agent is, from 70% on, in its colour.
+        let amber = Rgba([0xff, 0xb3, 0x40, 0xff]);
+        let meter = Some(("81%".into(), amber, Rgba([0xff, 0x9f, 0x0a, 0x2a])));
+        // Amber pixels, and the leftmost of them.
+        let amber_at = |s: &TabSpec| {
+            let p = tab_picture(s).unwrap();
+            let (w, _, px) = crate::notice::rgba_over(&p, [0, 0, 0]).unwrap();
+            let lit = |i: &usize| px[i * 4] > 180 && px[i * 4 + 1] > 120 && px[i * 4 + 2] < 110;
+            let at: Vec<usize> = (0..px.len() / 4).filter(lit).map(|i| i % w).collect();
+            (at.len(), at.iter().copied().min().unwrap_or(usize::MAX), w)
+        };
+        let plain = spec("ferma", 200.0);
+        assert_eq!(amber_at(&plain).0, 0);
+        let (n, left, w) = amber_at(&TabSpec { meter: meter.clone(), ..plain.clone() });
+        assert!(n > 20 && left > w / 2, "on the right, where the number was: {n} from {left} of {w}");
+        // A tab too narrow for a number has no room for the share either.
+        assert_eq!(amber_at(&TabSpec { meter, width: 60.0, ..plain }).0, 0);
     }
 
     #[test]

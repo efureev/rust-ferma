@@ -163,3 +163,4 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Double click the empty bar | What System Settings say of a title bar: zoom, minimize or nothing |
 | ✕ on a tab | Close |
 | Click the "… in background" chip | The sessions of hidden windows; Open Here moves a session to this window |
+| Click the mark of the account's limit ("5h 74%") | Session Overview: the limits, and the model and context of each agent (FR-AG-13) |

@@ -119,6 +119,10 @@ pub struct Seen {
     pub bar_agents: Vec<Option<ferma_render::tabbar::AgentSign>>,
     /// FR-AG-12: the lines under them, "" for none.
     pub bar_doing: Vec<String>,
+    /// FR-AG-13: the shares in place of their numbers, "" for none; the mark of the account's
+    /// limit at the end of the bar.
+    pub bar_meters: Vec<String>,
+    pub bar_limit: Option<String>,
     pub lights: Option<(f32, f32, f32, f32)>,
     /// How many pictures the bar has asked for so far.
     pub bar_jobs: u64,
@@ -272,6 +276,8 @@ pub fn seen() -> Vec<Seen> {
                     bar_titles: a.bar_titles.clone(),
                     bar_agents: a.bar_agents.clone(),
                     bar_doing: a.bar_doing.clone(),
+                    bar_meters: a.bar_meters.clone(),
+                    bar_limit: a.bar_limit.clone(),
                     lights: a.lights_frame(),
                     bar_jobs: a.bar.as_ref().map_or(0, |b| b.jobs()),
                     bar_layer_sets: a.bar.as_ref().map_or(0, |b| b.layer_sets()),
@@ -1316,6 +1322,9 @@ pub struct App {
     bar_agents: Vec<Option<ferma_render::tabbar::AgentSign>>,
     /// The lines under them (the tests: FR-AG-12).
     bar_doing: Vec<String>,
+    /// The shares in place of numbers and the limit's mark (the tests: FR-AG-13).
+    bar_meters: Vec<String>,
+    bar_limit: Option<String>,
     /// FR-AG-12: the one timer of the lines' time, its generation and when it is due.
     bar_gen: u64,
     bar_due: Option<Instant>,
@@ -1540,6 +1549,8 @@ impl App {
             bar_titles: Vec::new(),
             bar_agents: Vec::new(),
             bar_doing: Vec::new(),
+            bar_meters: Vec::new(),
+            bar_limit: None,
             bar_gen: 0,
             bar_due: None,
             drag_window: false,
@@ -2263,13 +2274,14 @@ impl App {
 
     /// News from the network thread. Returns tab close confirmations to ask about.
     pub fn on_network(&mut self) -> Vec<Ask> {
-        let (notes, tabs_changed, progress, doing, screen) = {
+        let (notes, tabs_changed, progress, doing, agent, screen) = {
             let mut s = self.shared.lock().unwrap();
             let notes = std::mem::take(&mut s.notes);
             let tabs = std::mem::take(&mut s.tabs_changed);
             let progress = std::mem::take(&mut s.progress_changed);
             let doing = std::mem::take(&mut s.doing_changed);
-            (notes, tabs, progress, doing, s.screen_pending)
+            let agent = std::mem::take(&mut s.agent_changed);
+            (notes, tabs, progress, doing, agent, s.screen_pending)
         };
         // Output, scrolling or another tab may have put another row under the pointer.
         if self.tip_row.is_some() {
@@ -2448,8 +2460,12 @@ impl App {
                 self.bar_progress();
             }
             // FR-AG-12: the picture of a tab, nothing else.
-            if doing {
+            if doing || agent {
                 self.bar_tabs();
+            }
+            // FR-AG-13: the session line tells it of the tab in front.
+            if agent {
+                self.place_line();
             }
         }
         if screen || tabs_changed {
@@ -4056,6 +4072,7 @@ impl App {
                 asleep: t.asleep,
                 // FR-AG-12: what its agent asks or does, before the folder.
                 line: crate::tabbar::agent_line(t, Instant::now()),
+                agent: agent_told(t),
             })
             .collect()
     }
@@ -4155,9 +4172,13 @@ impl App {
         let now = Instant::now();
         let doing: Vec<String> =
             s.tabs.iter().map(|t| if t.pinned { String::new() } else { crate::tabbar::agent_line(t, now) }).collect();
-        // Its next change by itself, while the window can be seen; one timer for all tabs.
-        if let Some(after) = s.tabs.iter().filter(|t| !t.pinned).filter_map(|t| crate::tabbar::agent_tick(t, now)).min()
-        {
+        // FR-AG-13: the account's limit at the end of the bar.
+        let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let limit = crate::tabbar::limit_mark(&s.limits, now_unix, clock);
+        // Its next change by itself, while the window can be seen (a time, a limit that resets); one
+        // timer for all tabs.
+        let ticks = s.tabs.iter().filter(|t| !t.pinned).filter_map(|t| crate::tabbar::agent_tick(t, now));
+        if let Some(after) = ticks.chain(crate::tabbar::limit_tick(&s.limits, now_unix)).min() {
             let due = now + after;
             if self.bar_due.is_none_or(|d| d > due + Duration::from_millis(20)) {
                 self.bar_gen = self.bar_gen.wrapping_add(1);
@@ -4168,10 +4189,11 @@ impl App {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover).hash(&mut h);
         doing.hash(&mut h);
+        limit.hash(&mut h);
         (self.drag_tab, self.drag_at.map(|(x, out)| (x.to_bits(), out)), self.menu_tab).hash(&mut h);
         for t in &s.tabs {
             (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, t.muted, &t.last).hash(&mut h);
-            (t.pinned, t.asleep, t.agent).hash(&mut h);
+            (t.pinned, t.asleep, t.agent, t.context).hash(&mut h);
             t.running.as_ref().map(|r| &r.0).hash(&mut h);
         }
         self.renaming.as_ref().map(|r| (r.id, &r.text, r.selected)).hash(&mut h);
@@ -4209,6 +4231,19 @@ impl App {
         let kinds = t.notice_kinds;
         let chip = self.chip.as_ref().map(|c| chip_runs(c, t));
         let chip_w = chip.as_ref().zip(self.bar.as_ref()).map(|(r, b)| b.chip_width(r));
+        let level_ink = |lv: crate::tabbar::Level| match lv {
+            crate::tabbar::Level::Calm => t.bar_text,
+            crate::tabbar::Level::Warn => kinds[Kind::Warning as usize],
+            crate::tabbar::Level::Bad => kinds[Kind::Error as usize],
+        };
+        // A ground of the ink's own colour, faint.
+        let tint = |ink: ferma_render::Rgba| ferma_render::Rgba([ink.0[0], ink.0[1], ink.0[2], 0x2c]);
+        let limit = limit.map(|(text, lv)| {
+            let ink = level_ink(lv);
+            (vec![(text, ink)], if lv == crate::tabbar::Level::Calm { colors.pill } else { tint(ink) })
+        });
+        let limit_w =
+            limit.as_ref().zip(self.bar.as_ref()).map(|((r, _), b)| b.pill_width(super::tabbar::Which::Limit, r));
         let active = s.tabs.iter().position(|x| x.id == s.active).unwrap_or(0);
         // FR-TAB-15: pinned tabs by their names; one being renamed has room to type in.
         let pinned: Vec<f64> = s
@@ -4228,6 +4263,7 @@ impl App {
             pinned,
             active,
             chip: chip_w,
+            limit: limit_w,
         });
         let px = |v: f64| (v * scale) as f32;
         let close_w = ferma_render::tabbar::TAB_CLOSE_ROOM;
@@ -4282,6 +4318,11 @@ impl App {
                             (i + 1 == tab_count).then_some(9)
                         },
                         number_color: dim_number,
+                        // FR-AG-13: how full its agent's context is, from 70% on, in place of the number.
+                        meter: crate::tabbar::context_meter(tab).map(|(text, lv)| {
+                            let ink = level_ink(lv);
+                            (text, ink, tint(ink))
+                        }),
                         strong: is_active,
                         close_room: is_active || i < pin_count,
                         pinned: i < pin_count,
@@ -4301,6 +4342,9 @@ impl App {
             self.bar_titles = views.iter().map(|v| v.spec.title.clone()).collect();
             self.bar_agents = views.iter().map(|v| v.spec.agent.as_ref().map(|a| a.0)).collect();
             self.bar_doing = views.iter().map(|v| v.spec.doing.clone()).collect();
+            self.bar_meters =
+                views.iter().map(|v| v.spec.meter.as_ref().map_or_else(String::new, |m| m.0.clone())).collect();
+            self.bar_limit = limit.as_ref().map(|(runs, _)| runs.iter().map(|r| r.0.as_str()).collect());
         }
         let drag = self.drag_tab.zip(self.drag_at).map(|(id, (x, out))| (id, x, out));
         let reduce_motion = objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
@@ -4311,6 +4355,7 @@ impl App {
             scale,
             width,
             chip,
+            limit,
             hover: self.bar_hover,
             drag,
             reduce_motion,
@@ -4647,6 +4692,7 @@ impl App {
                 usage: None,
                 background: t.hidden,
                 cwd: t.cwd,
+                agent: t.agent,
             })
             .collect()
     }
@@ -4929,6 +4975,12 @@ impl App {
         }
     }
 
+    /// FR-AG-13: the account's limits in a line, for the overview; empty when none is told.
+    fn limits_told(&self) -> String {
+        let limits = self.shared.lock().unwrap().limits;
+        limit_texts(&limits).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" · ")
+    }
+
     /// FERMA_DEBUG and the tests: the overview's rows, while it is open.
     pub fn overview_seen(&self) -> Option<Vec<String>> {
         self.palette.as_ref().filter(|p| p.model.mode == crate::palette::Mode::Sessions)?;
@@ -5065,6 +5117,8 @@ impl App {
             t.selection,
             t.dark,
         );
+        // FR-AG-13: before the palette is borrowed.
+        let limits_told = self.limits_told();
         let Some(p) = self.palette.as_mut() else { return };
         // As many rows as fit between the bar and the window's bottom, under the field and the
         // footer (a row is 34 points).
@@ -5115,8 +5169,14 @@ impl App {
             footer_right: match (m.mode, found) {
                 (Mode::Tabs, 1) => "1 tab".into(),
                 (Mode::Tabs, n) => format!("{n} tabs"),
-                (Mode::Sessions, 1) => "1 session · CPU · memory".into(),
-                (Mode::Sessions, n) => format!("{n} sessions · CPU · memory"),
+                (Mode::Sessions, n) => {
+                    // FR-AG-13: the account's limits, as its agents told them.
+                    let s = if n == 1 { "1 session".to_string() } else { format!("{n} sessions") };
+                    match limits_told.as_str() {
+                        "" => format!("{s} · CPU · memory"),
+                        l => format!("{l}   ·   {s} · CPU · memory"),
+                    }
+                }
                 (Mode::Folders, 1) => "1 folder".into(),
                 (Mode::Folders, n) => format!("{n} folders"),
                 (Mode::Commands, 1) => "1 result".into(),
@@ -5680,11 +5740,11 @@ impl App {
     fn place_line(&mut self) {
         let (Some(ll), Some(rl)) = (self.line_left.clone(), self.line_right.clone()) else { return };
         let l = self.layout;
-        let tab = if l.line_h > 0.0 && self.window_shown {
+        let (tab, limits) = if l.line_h > 0.0 && self.window_shown {
             let s = self.shared.lock().unwrap();
-            s.tabs.iter().find(|t| t.id == s.active).cloned()
+            (s.tabs.iter().find(|t| t.id == s.active).cloned(), s.limits)
         } else {
-            None
+            (None, ferma_proto::Limits::default())
         };
         // Names as the window shows them in the grid: Finder makes folders in decomposed form
         // (й as и and a breve), which the line would draw without its marks.
@@ -5716,12 +5776,15 @@ impl App {
             run: t.palette[4],
             ok: t.palette[2],
             bad: t.palette[1],
+            warn: t.palette[3],
         };
         let ground = t.bar;
         let cols = ((l.width - 2.0 * l.pad) / l.cell_w).floor().max(0.0) as usize;
         let home = ferma_pty_home(&tab.cwd);
         let now = Instant::now();
         let mut line = crate::status::line(&tab, &home, cols, now, &colors, self.line_hover);
+        // FR-AG-13: what its agent tells of itself, and the account's limits.
+        crate::status::agent(&mut line, &tab, &limit_texts(&limits), cols, &colors);
         // NFR-SEC-3: a copy of the user's own, told for a moment in place of the right side.
         if let Some((session, word, until)) = self.copied.clone() {
             if session != tab.id {
@@ -6569,6 +6632,9 @@ impl App {
         if g.chip.is_some_and(inside) {
             return Part::Chip;
         }
+        if g.limit.is_some_and(inside) {
+            return Part::Limit;
+        }
         let Some(&(index, (_, x1))) = g.tabs.iter().find(|t| inside(t.1)) else { return Part::Empty };
         // The tab as the bar shows it (its last layout), not as the list may be by now.
         let id = self.hits.iter().find(|h| h.index == index).map(|h| h.id);
@@ -6613,6 +6679,8 @@ impl App {
                 Part::Sessions => {
                     dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_sessions_menu(wid));
                 }
+                // FR-AG-13: the overview tells the limits and the agents' contexts.
+                Part::Limit => self.overview_open(),
                 Part::Menu => {
                     dispatch2::DispatchQueue::main().exec_async(move || super::overview::pop_new_menu(wid));
                 }
@@ -7225,6 +7293,41 @@ fn bar_colors(t: &Theme) -> super::tabbar::Colors {
     }
 }
 
+/// FR-AG-13: the account's limits that still hold, as the session line and the overview say them:
+/// "5h 74% until 16:40" from 70% on, the rest bare.
+fn limit_texts(l: &ferma_proto::Limits) -> Vec<(String, crate::tabbar::Level)> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    crate::tabbar::limits_now(l, now)
+        .into_iter()
+        .map(|(name, share, resets)| {
+            let lv = crate::tabbar::level(share, 70);
+            let until = if lv != crate::tabbar::Level::Calm && resets > 0 {
+                format!(" until {}", clock(resets))
+            } else {
+                String::new()
+            };
+            (format!("{name} {share}%{until}"), lv)
+        })
+        .collect()
+}
+
+/// FR-AG-13: what the agent of `t` tells of itself, as the overview says it.
+fn agent_told(t: &draw::Tab) -> String {
+    if t.agent.is_none() {
+        return String::new();
+    }
+    let mut parts: Vec<String> = [&t.model, &t.effort].into_iter().filter(|s| !s.is_empty()).cloned().collect();
+    if let Some(c) = t.context {
+        parts.push(format!("context {c}%"));
+    }
+    parts.join(" · ")
+}
+
+/// FR-AG-13: a time of the clock on the wall here, as "16:40".
+fn clock(unix: u64) -> String {
+    ferma_pty::local_time(unix).map_or_else(String::new, |t| format!("{:02}:{:02}", t.hour, t.minute))
+}
+
 /// The chip's text in runs of the theme's colours: its mark, the count, the part about waiting
 /// sessions.
 fn chip_runs(c: &draw::Chip, t: &Theme) -> Vec<(String, ferma_render::Rgba)> {
@@ -7485,6 +7588,8 @@ mod overview_tests {
             pinned: false,
             asleep: false,
             line: String::new(),
+
+            agent: String::new(),
         };
         let items = vec![item(1, Status::Working), item(2, Status::Asking), item(3, Status::Waiting)];
         let usage = |mb: u64| ferma_pty::TreeUsage { cpu_ns: 0, footprint: mb << 20, procs: 1 };

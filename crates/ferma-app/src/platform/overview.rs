@@ -37,6 +37,8 @@ pub struct Item {
     pub asleep: bool,
     /// FR-AG-1, FR-AG-12: what its agent asks, otherwise what it is doing: its line.
     pub line: String,
+    /// FR-AG-13: what its agent tells of itself, for the overview ("Opus 5.5 · context 81%").
+    pub agent: String,
 }
 
 impl Item {

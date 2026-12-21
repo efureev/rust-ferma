@@ -49,6 +49,9 @@ pub struct Input {
     pub active: usize,
     /// Width of the chip of background sessions, when there is one.
     pub chip: Option<f64>,
+    /// FR-AG-13: width of the mark of the account's limit, when there is one: left of the chip,
+    /// and it gives way with it.
+    pub limit: Option<f64>,
 }
 
 /// A part of the bar: its left and right edge in points.
@@ -65,6 +68,7 @@ pub struct Geometry {
     pub plus: Span,
     pub menu: Span,
     pub chip: Option<Span>,
+    pub limit: Option<Span>,
 }
 
 impl Geometry {
@@ -111,7 +115,7 @@ pub fn layout(i: Input) -> Geometry {
         right
             - x
             - fixed
-            - if chip { i.chip.map_or(0.0, |w| w + GAP) } else { 0.0 }
+            - if chip { i.chip.map_or(0.0, |w| w + GAP) + i.limit.map_or(0.0, |w| w + GAP) } else { 0.0 }
             - if sessions { BUTTON + GAP } else { 0.0 }
     };
     let (keep_chip, keep_sessions) = if room(true, true) >= all {
@@ -128,6 +132,11 @@ pub fn layout(i: Input) -> Geometry {
         (false, false)
     };
     let chip = i.chip.filter(|_| keep_chip).map(|w| {
+        let s = (right - w, right);
+        right -= w + GAP;
+        s
+    });
+    let limit = i.limit.filter(|_| keep_chip).map(|w| {
         let s = (right - w, right);
         right -= w + GAP;
         s
@@ -207,7 +216,7 @@ pub fn layout(i: Input) -> Geometry {
     x += GAP;
     let plus = (x, x + BUTTON);
     let menu = (plus.1, plus.1 + MENU);
-    Geometry { sessions, tabs, overflow, plus, menu, chip }
+    Geometry { sessions, tabs, overflow, plus, menu, chip, limit }
 }
 
 /// News a tab in the back has for the user until it is shown (ADR-0020): its last command
@@ -279,6 +288,65 @@ pub fn agent_tick(t: &crate::draw::Tab, now: std::time::Instant) -> Option<std::
     }
     let run = now.saturating_duration_since(since);
     Some(std::time::Duration::from_secs((run.as_secs() / 60 + 1) * 60).saturating_sub(run))
+}
+
+/// FR-AG-13: how urgent a share is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Level {
+    Calm,
+    Warn,
+    Bad,
+}
+
+/// A share yellow from `warn` on, red from 90.
+pub fn level(share: u8, warn: u8) -> Level {
+    if share >= 90 {
+        Level::Bad
+    } else if share >= warn {
+        Level::Warn
+    } else {
+        Level::Calm
+    }
+}
+
+/// FR-AG-13: from this share of its context on a tab shows it, in place of its number.
+pub const CONTEXT_SHOWN: u8 = 70;
+/// FR-AG-13: from this share of the account's limit on the bar shows it; yellow from 70.
+pub const LIMIT_SHOWN: u8 = 50;
+
+/// FR-AG-13: the share of its agent's context a tab shows in place of its number, from 70% on.
+pub fn context_meter(t: &crate::draw::Tab) -> Option<(String, Level)> {
+    t.agent?;
+    let c = t.context.filter(|&c| c >= CONTEXT_SHOWN)?;
+    Some((format!("{c}%"), level(c, CONTEXT_SHOWN)))
+}
+
+/// FR-AG-13: the account's limits that still hold at `now` (Unix seconds): their name, share and
+/// when they reset (0: not told), the five hours first.
+pub fn limits_now(l: &ferma_proto::Limits, now: u64) -> Vec<(&'static str, u8, u64)> {
+    [("5h", l.five_hours), ("7d", l.seven_days)]
+        .into_iter()
+        .filter_map(|(name, x)| x.map(|(share, resets)| (name, share, resets)))
+        .filter(|&(_, _, resets)| resets == 0 || resets > now)
+        .collect()
+}
+
+/// FR-AG-13: the mark of the account's limit at the end of the bar: the fuller one, from 50% on;
+/// from 90% on with the time it resets (`clock`).
+pub fn limit_mark(l: &ferma_proto::Limits, now: u64, clock: impl Fn(u64) -> String) -> Option<(String, Level)> {
+    let (name, share, resets) = limits_now(l, now).into_iter().max_by_key(|l| l.1).filter(|l| l.1 >= LIMIT_SHOWN)?;
+    let lv = level(share, 70);
+    let mut text = format!("{name} {share}%");
+    if lv == Level::Bad && resets > 0 {
+        text.push_str(&format!(" · {}", clock(resets)));
+    }
+    Some((text, lv))
+}
+
+/// FR-AG-13: when what the account's limits show changes by themselves: the next reset, in seconds
+/// from `now`.
+pub fn limit_tick(l: &ferma_proto::Limits, now: u64) -> Option<std::time::Duration> {
+    limits_now(l, now).into_iter().filter(|l| l.2 > 0).map(|l| std::time::Duration::from_secs(l.2 - now)).min()
 }
 
 /// A tab's mark and its colour from the theme's colours of kinds (`draw::Kind as usize`),
@@ -427,7 +495,7 @@ mod tests {
     }
 
     fn input(width: f64, tabs: usize, active: usize) -> Input {
-        Input { width, lights: true, tabs, pinned: Vec::new(), active, chip: Some(110.0) }
+        Input { width, lights: true, tabs, pinned: Vec::new(), active, chip: Some(110.0), limit: None }
     }
 
     #[test]
@@ -499,6 +567,44 @@ mod tests {
 
     /// What holds for any bar: every tab is shown or counted, in order, side by side, the one in
     /// front among them, and nothing lies over the buttons.
+    #[test]
+    fn what_an_agent_tells_shows_from_its_thresholds() {
+        // FR-AG-13: the context from 70% (yellow), 90% red; the fuller limit from 50%, with its reset
+        // from 90%; a limit that has reset is gone.
+        use crate::draw::Tab;
+        let agent = Some(ferma_proto::Agent::Claude);
+        let tab = |context| Tab { agent, context, ..Tab::default() };
+        assert_eq!(context_meter(&tab(Some(43))), None);
+        assert_eq!(context_meter(&tab(Some(76))), Some(("76%".into(), Level::Warn)));
+        assert_eq!(context_meter(&tab(Some(93))), Some(("93%".into(), Level::Bad)));
+        assert_eq!(context_meter(&Tab { agent: None, ..tab(Some(93)) }), None, "a shell tab");
+        let now = 1_000_000;
+        let l = |five: u8, seven: u8| ferma_proto::Limits {
+            five_hours: Some((five, now + 3600)),
+            seven_days: Some((seven, now + 86_400)),
+        };
+        let clock = |t: u64| format!("@{}", t - now);
+        assert_eq!(limit_mark(&l(38, 31), now, clock), None);
+        assert_eq!(limit_mark(&l(74, 31), now, clock), Some(("5h 74%".into(), Level::Warn)));
+        assert_eq!(limit_mark(&l(40, 55), now, clock), Some(("7d 55%".into(), Level::Calm)));
+        assert_eq!(limit_mark(&l(94, 31), now, clock), Some(("5h 94% · @3600".into(), Level::Bad)));
+        assert_eq!(limit_mark(&l(94, 31), now + 3600, clock), None, "the five hours reset, the week is low");
+        assert_eq!(limit_tick(&l(94, 31), now), Some(std::time::Duration::from_secs(3600)));
+        assert_eq!(limit_tick(&ferma_proto::Limits::default(), now), None);
+    }
+
+    #[test]
+    fn the_mark_of_the_limit_stands_left_of_the_chip_and_gives_way_with_it() {
+        // FR-AG-13.
+        let g = layout(Input { limit: Some(70.0), ..input(1200.0, 3, 0) });
+        let (chip, limit) = (g.chip.unwrap(), g.limit.unwrap());
+        assert!(limit.1 <= chip.0 && (limit.1 - limit.0 - 70.0).abs() < 0.5, "{limit:?} {chip:?}");
+        let g = layout(Input { limit: Some(70.0), chip: None, ..input(1200.0, 3, 0) });
+        assert!(g.limit.is_some() && g.chip.is_none());
+        let narrow = layout(Input { limit: Some(70.0), ..input(400.0, 6, 0) });
+        assert_eq!((narrow.chip, narrow.limit), (None, None), "a narrow window: the tabs first");
+    }
+
     fn sound(i: &Input) -> Geometry {
         let g = layout(i.clone());
         let hidden = g.overflow.map_or(0, |o| o.1);

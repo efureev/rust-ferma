@@ -100,6 +100,11 @@ pub struct Tab {
     /// it has ended.
     pub doing: String,
     pub doing_since: Option<std::time::Instant>,
+    /// FR-AG-13: what its agent tells of itself: model and effort ("" when not told), how full its
+    /// context is, in percent.
+    pub model: String,
+    pub effort: String,
+    pub context: Option<u8>,
 }
 
 /// Where a tab is in the bar, for mouse hits.

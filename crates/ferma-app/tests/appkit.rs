@@ -375,6 +375,11 @@ const SCENARIOS: &[Scenario] = &[
     Scenario { name: "a_tab_with_an_agent_has_its_sign", config: "", steps: a_tab_with_an_agent_has_its_sign },
     Scenario { name: "a_tab_shows_what_its_agent_does", config: "", steps: a_tab_shows_what_its_agent_does },
     Scenario {
+        name: "an_agent_tells_its_model_context_and_limits",
+        config: "",
+        steps: an_agent_tells_its_model_context_and_limits,
+    },
+    Scenario {
         name: "a_new_line_under_a_title_sets_no_layer",
         config: "",
         steps: a_new_line_under_a_title_sets_no_layer,
@@ -3791,6 +3796,90 @@ int main(void) {
         check("its sign turned and nothing was drawn", || MARK.get() == (front().frames, front().bar_jobs)),
         act("Ctrl+C", || press("ctrl+c")),
         until("the agent gone, and its sign", || front().bar_agents == [None]),
+    ]
+}
+
+fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
+    // FR-AG-13: what Claude Code gives its status line, as the status line of Install writes it
+    // beside the socket, read by fermad at a hook of the tab: the share of context on the tab from
+    // 70%, the account's limit at the end of the bar from 50%, the session line of the agent's tab,
+    // the overview.
+    thread_local! {
+        static TAB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    fn program() -> PathBuf {
+        config_file().with_file_name("claude")
+    }
+    const SOURCE: &str = "#include <stdio.h>\nint main(void) { printf(\"\\033]2;Claude Code\\007\"); fflush(stdout); while (getchar() != EOF) {} return 0; }\n";
+    /// The status line of the agent of the first tab told this, and the turn ended.
+    fn told(context: u32, five_hours: u32) -> impl Fn() {
+        move || {
+            use std::io::Write as _;
+            let soon = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
+            let json = format!(
+                r#"{{"session_id":"x","model":{{"display_name":"Opus 5.5"}},"effort":{{"level":"xhigh"}},"context_window":{{"used_percentage":{context}}},"rate_limits":{{"five_hour":{{"used_percentage":{five_hours},"resets_at":{soon}}},"seven_day":{{"used_percentage":31,"resets_at":{}}}}}}}"#,
+                soon + 86_400
+            );
+            let socket = PathBuf::from(std::env::var_os("FERMA_SOCKET").unwrap());
+            std::fs::write(socket.with_file_name(format!("agent-{}.json", TAB.get())), json + "\n").unwrap();
+            let mut c = Command::new(std::env::var_os("FERMA_FERMACTL").unwrap())
+                .args(["status", "turn-done", "--hook"])
+                .env("FERMA_SESSION", TAB.get().to_string())
+                .env_remove("FERMA_RUN")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            c.stdin.take().unwrap().write_all(br#"{"hook_event_name":"Stop","last_assistant_message":"ok"}"#).unwrap();
+            assert!(c.wait().unwrap().success());
+        }
+    }
+    let line = || front().line.unwrap_or_default();
+    let meters = || front().bar_meters;
+    let limit = || front().bar_limit;
+    let open = || {
+        app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+        app::later(|a| a.insert_text("session overview"));
+        app::later(|a| a.command("insertNewline:"));
+    };
+    vec![
+        until("the prompt", prompt),
+        act("an agent", || {
+            use std::io::Write as _;
+            let mut cc = Command::new("cc")
+                .args(["-x", "c", "-o"])
+                .arg(program())
+                .arg("-")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            cc.stdin.take().unwrap().write_all(SOURCE.as_bytes()).unwrap();
+            assert!(cc.wait().unwrap().success(), "cc did not build it");
+            type_text(&format!("'{}'\n", program().display()));
+        }),
+        until("its sign", || front().bar_agents.first() == Some(&Some(ferma_render::tabbar::AgentSign::Claude))),
+        act("the tab", || TAB.set(active())),
+        act("43% of its context, 38% of the five hours", told(43, 38)),
+        until("the session line tells it", move || line().0.contains("Opus 5.5 · xhigh · context 43%")),
+        check("no share on the tab, no limit in the bar", move || meters() == [""] && limit().is_none()),
+        act("81% and 74%", told(81, 74)),
+        until("the share in place of its number, the limit at the end", move || {
+            meters() == ["81%"] && limit().as_deref() == Some("5h 74%")
+        }),
+        check("the session line tells the limits", move || {
+            line().1.contains("5h 74% until ") && line().1.contains("7d 31%")
+        }),
+        act("a shell in a tab of its own", || press("cmd+t")),
+        until("two tabs, the shell in front", || tabs().len() == 2 && active() == tabs()[1]),
+        check("its session line tells no agent", move || !line().0.contains("Opus") && line().1.is_empty()),
+        check("the agent's tab behind keeps its share", move || meters() == ["81%", ""]),
+        act("93% and 94%, the agent behind", told(93, 94)),
+        until("its share, and the limit with when it resets", move || {
+            meters() == ["93%", ""] && limit().is_some_and(|l| l.starts_with("5h 94% · "))
+        }),
+        act("Session Overview", open),
+        until("the agent in the overview", || {
+            front().overview.is_some_and(|rows| rows.iter().any(|r| r.contains("Opus 5.5 · xhigh · context 93%")))
+        }),
     ]
 }
 

@@ -349,6 +349,8 @@ pub struct TabItem {
     pub cwd: String,
     /// FR-TAB-15.
     pub pinned: bool,
+    /// FR-AG-13: what its agent tells of itself ("Opus 5.5 · context 81%"): the overview shows it.
+    pub agent: String,
 }
 
 /// What a session's process tree uses (FR-SES-8), as the overview shows it.
@@ -606,6 +608,9 @@ pub fn tab_commands(tabs: &[TabItem], sessions: bool) -> Vec<Command> {
             }
             let mut shortcut = String::new();
             if sessions {
+                if !t.agent.is_empty() {
+                    detail.insert(usize::from(!t.asks.is_empty()), t.agent.clone());
+                }
                 if let Some(age) = t.age {
                     detail.push(age_text(age));
                 }
@@ -1406,6 +1411,7 @@ mod tests {
             usage: None,
             background: false,
             cwd: String::new(),
+            agent: String::new(),
         };
         let detail = |t: &TabItem| tab_commands(std::slice::from_ref(t), false)[0].detail.clone();
         assert_eq!(detail(&t), "Allow Bash: rm -rf node_modules · ~/projects/api");

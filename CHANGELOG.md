@@ -9,6 +9,16 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **What the agent tells of itself** (FR-AG-13): the model of Claude Code in a tab, how full its context is and the limits
+  of the account. From 70% the share of context shows on the tab in place of its number (from 90% red); from 50% the
+  account's limit shows at the right end of the tab bar (from 70% yellow, from 90% red with the time it resets); the session
+  line of the agent's tab tells model, effort, context and limits, the session overview each agent's model and context.
+  Install Agent Hooks… sets a status line for it that starts no program: the shell writes what Claude Code gives it to a
+  file Ferma reads when it is awake anyway, at most every 10 s while the agent works; nothing at rest. A status line of
+  your own stays, and Install says that these data need it gone. `fermactl list --json` gives `model`, `effort`, `context`.
+
 ## [0.1.32] — 2026-12-21
 
 ### Changed

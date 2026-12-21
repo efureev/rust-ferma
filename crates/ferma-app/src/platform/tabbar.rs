@@ -25,6 +25,8 @@ pub enum Part {
     Menu,
     Overflow,
     Chip,
+    /// FR-AG-13: the mark of the account's limit.
+    Limit,
     /// A tab, by its place in the whole list, and its close button.
     Tab(usize),
     Close(usize),
@@ -102,6 +104,8 @@ pub struct State<'a> {
     pub width: f64,
     /// The chip's runs of text and their colours.
     pub chip: Option<Vec<(String, Rgba)>>,
+    /// FR-AG-13: the mark of the account's limit: its runs and its ground.
+    pub limit: Option<(Vec<(String, Rgba)>, Rgba)>,
     pub hover: Option<Part>,
     /// A tab being dragged: its session, its left edge in points (it follows the pointer), and
     /// whether the pointer is out of the window (it is carried away: dimmed in the bar).
@@ -118,6 +122,8 @@ pub enum Which {
     Menu,
     Overflow,
     Chip,
+    /// FR-AG-13.
+    Limit,
     /// The close button of every tab.
     Close,
     /// The pin of every pinned tab: at rest, and in front or under the pointer.
@@ -381,11 +387,15 @@ impl Bar {
         let gap = sublayer(&root);
         let gap_line = sublayer(&gap);
         still(|| gap.setHidden(true));
-        let pictures = [Which::Sessions, Which::Plus, Which::Menu, Which::Overflow, Which::Chip]
+        let pictures = [Which::Sessions, Which::Plus, Which::Menu, Which::Overflow, Which::Chip, Which::Limit]
             .into_iter()
             .map(|which| {
                 let ground = sublayer(&root);
-                ground.setCornerRadius(if matches!(which, Which::Chip | Which::Overflow) { 12.0 } else { 7.0 });
+                ground.setCornerRadius(if matches!(which, Which::Chip | Which::Overflow | Which::Limit) {
+                    12.0
+                } else {
+                    7.0
+                });
                 let layer = sublayer(&ground);
                 // SAFETY: a constant of Core Animation.
                 layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
@@ -428,8 +438,13 @@ impl Bar {
     /// The chip's width in points: as drawn when its text is the same, else a guess until
     /// its picture comes (the bar is laid out again then).
     pub fn chip_width(&self, runs: &[(String, Rgba)]) -> f64 {
+        self.pill_width(Which::Chip, runs)
+    }
+
+    /// A pill's width in points (the chip's, FR-AG-13 the limit's), as `chip_width`.
+    pub fn pill_width(&self, which: Which, runs: &[(String, Rgba)]) -> f64 {
         let key = format!("{runs:?}");
-        match self.picture(Which::Chip) {
+        match self.picture(which) {
             Some(p) if p.drawn && p.key.starts_with(&key) => p.width,
             _ => {
                 let chars: usize = runs.iter().map(|r| r.0.chars().count()).sum();
@@ -703,12 +718,13 @@ impl Bar {
         }
         // The buttons, the button of the tabs that do not fit, and the chip.
         let overflow_runs = vec![(format!("+{}", s.geo.overflow.map_or(0, |o| o.1)), c.icon)];
-        let parts: [(Which, Option<Span>, Part); 5] = [
+        let parts: [(Which, Option<Span>, Part); 6] = [
             (Which::Sessions, s.geo.sessions, Part::Sessions),
             (Which::Plus, Some(s.geo.plus), Part::Plus),
             (Which::Menu, Some(s.geo.menu), Part::Menu),
             (Which::Overflow, s.geo.overflow.map(|o| o.0), Part::Overflow),
             (Which::Chip, s.geo.chip, Part::Chip),
+            (Which::Limit, s.geo.limit.filter(|_| s.limit.is_some()), Part::Limit),
         ];
         for (which, span, part) in parts {
             let Some(p) = self.pictures.iter_mut().find(|p| p.which == which) else { continue };
@@ -720,10 +736,12 @@ impl Bar {
                 continue;
             };
             let (h, key, job) = match which {
-                Which::Chip | Which::Overflow => {
-                    let runs =
-                        if which == Which::Chip { s.chip.clone().unwrap_or_default() } else { overflow_runs.clone() };
-                    let ground = if which == Which::Chip { c.pill } else { Rgba([0, 0, 0, 0]) };
+                Which::Chip | Which::Overflow | Which::Limit => {
+                    let (runs, ground) = match which {
+                        Which::Chip => (s.chip.clone().unwrap_or_default(), c.pill),
+                        Which::Limit => s.limit.clone().unwrap_or_default(),
+                        _ => (overflow_runs.clone(), Rgba([0, 0, 0, 0])),
+                    };
                     let key = format!("{runs:?}{ground:?}{}", s.scale);
                     (24.0, key, Job::Pill(which, 0, runs, ground, 24.0, s.scale))
                 }
@@ -743,7 +761,7 @@ impl Bar {
             };
             let w = x1 - x0;
             p.laid = w;
-            let hovered = s.hover == Some(part) && which != Which::Chip;
+            let hovered = s.hover == Some(part) && !matches!(which, Which::Chip | Which::Limit);
             let applied = digest(((x0.to_bits(), w.to_bits(), h.to_bits(), flipped), hovered, c.hover.0));
             if p.applied != applied {
                 p.applied = applied;
@@ -854,7 +872,7 @@ impl Bar {
                     if let Some(p) = self.pictures.iter_mut().find(|p| p.which == which && p.job == job) {
                         still(|| set_image(&p.layer, image.as_deref(), scale));
                         // Laid out by a guess or an older picture: again, by this one.
-                        if which == Which::Chip && (p.laid - width).abs() > 0.5 {
+                        if matches!(which, Which::Chip | Which::Limit) && (p.laid - width).abs() > 0.5 {
                             relayout = true;
                         }
                         p.width = width;
