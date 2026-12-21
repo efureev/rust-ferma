@@ -1142,6 +1142,25 @@ fn an_agent_of_a_ferma_that_has_quit_speaks_for_no_tab() {
     assert_eq!((conversation(&ctl), ctl.ok(&["list"])), before);
 }
 
+// ---- Roadmap, section 2: cheaper hooks ----
+
+#[test]
+fn the_hooks_program_and_fermad_load_no_framework() {
+    // FR-AG-12, NFR-PERF-11: every hook of an agent starts fermactl, a dozen a second with ten
+    // agents at work. Foundation and the Objective-C runtime (objc2, through dispatch2) took
+    // 1.1 ms of CPU of each start's 4.2, `sh` with it; neither program has a use for them.
+    for program in [PathBuf::from(env!("CARGO_BIN_EXE_fermactl")), fermad()] {
+        let out = Command::new("otool").arg("-L").arg(&program).output().unwrap();
+        let libraries = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{out:?}");
+        assert!(
+            !libraries.contains(".framework") && !libraries.contains("libobjc"),
+            "{}: {libraries}",
+            program.display()
+        );
+    }
+}
+
 // ---- FR-AG-13: what the agent tells of itself ----
 
 /// What Claude Code gives its status line (2.1.353, as one line), of conversation `id`.

@@ -9,6 +9,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- **Each hook of an agent takes a quarter less CPU** (FR-AG-12): `fermactl` and `fermad` no longer load Foundation and
+  the Objective-C runtime. A hook with its shell takes 3.1 ms of CPU instead of 4.2; the hooks of ten working agents but
+  the status line 53–60 ms a second instead of 68–74. `fermad` takes 0.6 MB less.
+
 ## [0.1.33] — 2026-12-21
 
 ### Added

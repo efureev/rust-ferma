@@ -412,10 +412,13 @@ impl Daemon {
             let _ = w.wake();
         }));
         let w = std::sync::Arc::clone(&waker);
-        ferma_pty::watch_memory_pressure(Box::new(move || {
+        let watched = ferma_pty::watch_memory_pressure(Box::new(move || {
             MEMORY_PRESSURE.store(true, std::sync::atomic::Ordering::Release);
             let _ = w.wake();
         }));
+        if !watched {
+            log!("memory pressure is not watched");
+        }
         let pinned_root = settings.pinned_root.clone();
         let mut d = Daemon {
             poll,

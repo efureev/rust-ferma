@@ -791,11 +791,42 @@ pub fn redirect_stdio(log: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// libdispatch, of libSystem: what `watch_memory_pressure` needs of it. Declared here rather than
+/// taken from the dispatch2 crate, whose Objective-C side brings Foundation into fermactl, which
+/// every hook of an agent starts (1.1 ms of CPU a start of 4.2, `sh` with it).
+mod dispatch {
+    use std::ffi::c_void;
+
+    /// `dispatch_source_type_s`: only its address is used.
+    #[repr(C)]
+    pub struct SourceType {
+        _private: [u8; 0],
+    }
+
+    /// `QOS_CLASS_UTILITY`.
+    pub const QOS_UTILITY: isize = 0x11;
+    /// `DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL`.
+    pub const PRESSURE_WARN_CRITICAL: usize = 0x2 | 0x4;
+
+    unsafe extern "C" {
+        pub static _dispatch_source_type_memorypressure: SourceType;
+        pub fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
+        pub fn dispatch_source_create(
+            kind: *const SourceType,
+            handle: usize,
+            mask: usize,
+            queue: *mut c_void,
+        ) -> *mut c_void;
+        pub fn dispatch_source_set_event_handler_f(source: *mut c_void, handler: extern "C" fn(*mut c_void));
+        pub fn dispatch_resume(object: *mut c_void);
+    }
+}
+
 /// Calls `hook` (on a background queue) when the system reports memory pressure
 /// at the warning or critical level (docs/architecture.md, section 4.6). Once per
-/// process; later calls are ignored.
-pub fn watch_memory_pressure(hook: Box<dyn Fn() + Send + Sync>) {
-    use dispatch2::{DispatchObject, DispatchQoS, DispatchQueue, DispatchSource, GlobalQueueIdentifier};
+/// process; later calls are ignored. Whether this call started watching (libdispatch gave
+/// it a source).
+pub fn watch_memory_pressure(hook: Box<dyn Fn() + Send + Sync>) -> bool {
     static HOOK: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
     extern "C" fn fire(_ctx: *mut std::ffi::c_void) {
         if let Some(h) = HOOK.get() {
@@ -803,26 +834,32 @@ pub fn watch_memory_pressure(hook: Box<dyn Fn() + Send + Sync>) {
         }
     }
     if HOOK.set(hook).is_err() {
-        return;
+        return false;
     }
-    let queue = DispatchQueue::global_queue(GlobalQueueIdentifier::QualityOfService(DispatchQoS::Utility));
-    let mask = (dispatch2::dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN.0
-        | dispatch2::dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0)
-        as usize;
-    // SAFETY: the memory pressure source type is a static of libdispatch; handle 0
-    // and the mask are what this type expects; the handler is a plain C function.
+    // SAFETY: a global queue of a QoS class exists for the life of the process and is never
+    // released; flags are reserved and must be 0.
+    let queue = unsafe { dispatch::dispatch_get_global_queue(dispatch::QOS_UTILITY, 0) };
+    // SAFETY: the memory pressure source type is a static of libdispatch; handle 0 and the mask
+    // are what this type expects; the queue is the global one above (not null for a QoS class).
     let source = unsafe {
-        DispatchSource::new(
-            (&raw const dispatch2::_dispatch_source_type_memorypressure).cast_mut(),
+        dispatch::dispatch_source_create(
+            &raw const dispatch::_dispatch_source_type_memorypressure,
             0,
-            mask,
-            Some(&queue),
+            dispatch::PRESSURE_WARN_CRITICAL,
+            queue,
         )
     };
-    source.set_event_handler_f(fire);
-    source.resume();
-    // The source lives as long as the process.
-    std::mem::forget(source);
+    if source.is_null() {
+        return false;
+    }
+    // SAFETY: the source was just created, suspended, and is ours; the handler is a plain C
+    // function, called with the source's context (null) on the queue. It is never released: it
+    // lives as long as the process.
+    unsafe {
+        dispatch::dispatch_source_set_event_handler_f(source, fire);
+        dispatch::dispatch_resume(source);
+    }
+    true
 }
 
 /// User id of the process on the other end of a Unix socket.
@@ -1030,6 +1067,15 @@ pub fn self_footprint() -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn memory_pressure_is_watched_once() {
+        // libdispatch gives a source of the type declared here (not by a crate) on the global
+        // queue, and a second call adds none.
+        assert!(watch_memory_pressure(Box::new(|| {})));
+        assert!(!watch_memory_pressure(Box::new(|| {})));
+    }
+
     #[test]
     fn the_processes_above_say_how_they_were_started() {
         // FR-AG-11: cargo, or whatever runs the tests.

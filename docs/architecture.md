@@ -61,7 +61,7 @@ loaded their drivers and font tables when the window makes its own (NFR-PERF-8; 
 | `ferma-history` | Warm and cold tiers, row encoding, compression, on-disk segments, budget accounting | `ferma-core`, `lz4_flex`, `zstd`, `crc32fast` |
 | `ferma-proto` | Protocol messages, encoding and decoding without memory allocations, screen mirror for clients | `ferma-core` (cell format) |
 | `ferma-client` | Connection to `fermad`: socket path, starting `fermad`, blocking send and receive; a reader of JSON that keeps scalars as written (`json`: the agent's settings, hooks and status line) | `ferma-proto`, `ferma-pty` |
-| `ferma-pty` | PTY, starting and terminating processes, signals, macOS process information, terminal raw mode | `libc` |
+| `ferma-pty` | PTY, starting and terminating processes, signals, macOS process information, terminal raw mode, memory pressure (libdispatch of libSystem, declared here: no Objective-C, so `fermactl`, which every hook of an agent starts, and `fermad` load no framework) | `libc` |
 | `ferma-daemon` (`fermad`) | Event loop, sessions, tabs, statuses, clients, memory pressure | all of the above, `mio`, `signal-hook-mio` |
 | `ferma-render` | Metal rendering, glyph atlas, CoreText rasterization | `objc2`, `objc2-metal`, `objc2-quartz-core`, `objc2-core-text` |
 | `ferma-app` (`ferma`) | Window, tabs, input and IME, selection, clipboard, notifications, Dock | `ferma-render`, `ferma-client`, `ferma-config`, `objc2-app-kit`, `objc2-user-notifications`, `dispatch2` (ADR-0011) |

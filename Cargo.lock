@@ -235,7 +235,6 @@ dependencies = [
 name = "ferma-pty"
 version = "0.1.33"
 dependencies = [
- "dispatch2",
  "libc",
 ]
 
