@@ -9,15 +9,19 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.33] — 2026-12-21
+
 ### Added
 
 - **What the agent tells of itself** (FR-AG-13): the model of Claude Code in a tab, how full its context is and the limits
-  of the account. From 70% the share of context shows on the tab in place of its number (from 90% red); from 50% the
+  of the account (five hours and the week, or the week alone, as the plan has them). From 70% the share of context shows on the tab in place of its number (from 90% red); from 50% the
   account's limit shows at the right end of the tab bar (from 70% yellow, from 90% red with the time it resets); the session
   line of the agent's tab tells model, effort, context and limits, the session overview each agent's model and context.
   Install Agent Hooks… sets a status line for it that starts no program: the shell writes what Claude Code gives it to a
-  file Ferma reads when it is awake anyway, at most every 10 s while the agent works; nothing at rest. A status line of
-  your own stays, and Install says that these data need it gone. `fermactl list --json` gives `model`, `effort`, `context`.
+  file Ferma reads when it is awake anyway: a second after a turn starts or ends, at most every 10 s while the agent works;
+  nothing at rest. What a conversation told goes with `/clear` and comes back with `/resume`. A status line of your own
+  stays, and Install says that these data need it gone. `fermactl list --json` gives `model`, `effort`, `context`;
+  `fermactl stats` the limits.
 
 ## [0.1.32] — 2026-12-21
 
@@ -546,7 +550,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.32...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.33...HEAD
+[0.1.33]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.33
 [0.1.32]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.32
 [0.1.31]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.31
 [0.1.30]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.30
