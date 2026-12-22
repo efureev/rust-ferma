@@ -3893,6 +3893,27 @@ int main(void) {
         act("frames and pictures so far", || MARK.set((front().frames, front().bar_jobs))),
         pause(500),
         check("its sign turned and nothing was drawn", || MARK.get() == (front().frames, front().bar_jobs)),
+        // FR-TAB-5: the name of the user in its place, and its own title under it.
+        check("one line", || front().bar_doing == [""]),
+        act("a double click on the tab", || {
+            let ((x, y), _) = tab_px(0);
+            click(wid(), x, y, 2);
+        }),
+        until("the name is edited", || shown()[0].renaming.is_some()),
+        act("type api, Enter", || type_text("api\n")),
+        until("the name, and the title of the agent under it", || {
+            bar("api", true) && front().bar_doing == ["Fix the build"]
+        }),
+        act("a double click again", || {
+            let ((x, y), _) = tab_px(0);
+            click(wid(), x, y, 2);
+        }),
+        until("the name is edited", || shown()[0].renaming.is_some()),
+        act("no name, Enter", || {
+            press("backspace");
+            type_text("\n");
+        }),
+        until("the title of the agent is back, one line", || bar("Fix the build", true) && front().bar_doing == [""]),
         act("Ctrl+C", || press("ctrl+c")),
         until("the agent gone, and its sign", || front().bar_agents == [None]),
     ]

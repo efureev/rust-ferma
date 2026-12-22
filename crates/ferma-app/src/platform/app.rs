@@ -4470,10 +4470,9 @@ impl App {
         let lights = !self.window.as_ref().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen));
         let shared = std::sync::Arc::clone(&self.shared);
         let s = shared.lock().unwrap();
-        // FR-AG-12: the lines under the titles, with their time; a pinned tab has none.
+        // FR-AG-12, FR-TAB-5: the lines under the titles, with their time; a pinned tab has none.
         let now = Instant::now();
-        let doing: Vec<String> =
-            s.tabs.iter().map(|t| if t.pinned { String::new() } else { crate::tabbar::agent_line(t, now) }).collect();
+        let doing: Vec<String> = s.tabs.iter().map(|t| crate::tabbar::second_line(t, now)).collect();
         // FR-AG-13: the account's limit at the end of the bar.
         let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let limit = crate::tabbar::limit_mark(&s.limits, now_unix, clock);

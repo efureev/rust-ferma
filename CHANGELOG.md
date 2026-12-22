@@ -21,6 +21,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - Once the form of an MCP server is sent, the tab says "working" at once, not "waiting for input" (FR-AG-1).
 - Ctrl+C no longer takes the "?" away: one press does not close a request of Claude Code (FR-AG-2).
 - On a busy Mac the notification of the end of a turn could get lost (FR-AG-5).
+- Once you name a tab with an agent, the agent's own title ("Fix the build") no longer goes away: it is the second line
+  while the agent does nothing and asks nothing (FR-TAB-5).
 
 ## [0.1.36] — 2026-12-22
 

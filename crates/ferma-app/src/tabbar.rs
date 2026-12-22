@@ -279,6 +279,16 @@ pub fn agent_line(t: &crate::draw::Tab, now: std::time::Instant) -> String {
     }
 }
 
+/// The line under a tab's title: that of its agent, and while there is none, the agent's own title
+/// when the user named the tab (FR-TAB-5). A pinned tab has no room for it.
+pub fn second_line(t: &crate::draw::Tab, now: std::time::Instant) -> String {
+    if t.pinned {
+        return String::new();
+    }
+    let line = agent_line(t, now);
+    if line.is_empty() { t.topic.clone() } else { line }
+}
+
 /// FR-AG-12: when the line of a tab changes by itself: its time, at the next whole minute. None
 /// while nothing runs.
 pub fn agent_tick(t: &crate::draw::Tab, now: std::time::Instant) -> Option<std::time::Duration> {
@@ -444,6 +454,12 @@ mod tests {
         };
         assert_eq!(agent_line(&asking, now), "Allow Bash: rm -rf x");
         assert_eq!(agent_tick(&asking, now), None);
+        // FR-TAB-5: in a tab the user named, the agent's title while there is nothing of these.
+        let named = |t| crate::draw::Tab { topic: "Fix the build".into(), ..t };
+        assert_eq!(second_line(&named(tab(1, None)), now), "Fix the build");
+        assert_eq!(second_line(&named(doing(None)), now), "cargo test");
+        assert_eq!(second_line(&named(asking), now), "Allow Bash: rm -rf x");
+        assert_eq!(second_line(&crate::draw::Tab { pinned: true, ..named(tab(1, None)) }, now), "");
     }
 
     #[test]

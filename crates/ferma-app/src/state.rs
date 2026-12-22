@@ -218,6 +218,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     progress: t.progress,
                     asks: if t.status == Status::Asking { t.status_message.to_string() } else { String::new() },
                     doing: t.doing.to_string(),
+                    topic: topic(&t).to_string(),
                     doing_since: t.doing_ms.and_then(since),
                     model: t.model.to_string(),
                     effort: t.effort.to_string(),
@@ -710,6 +711,13 @@ pub fn command_tip(done: bool, failed: bool, exit: i32, millis: u32) -> String {
     format!("{how} · {took}")
 }
 
+/// FR-TAB-5: what the agent calls its tab, when the name the user gave stands in its place. A title
+/// that only names the agent says nothing: its sign is there.
+fn topic<'a>(t: &ferma_proto::SessionInfo<'a>) -> &'a str {
+    let told = t.agent.is_some() && !t.name.is_empty() && t.title != t.name;
+    if told && t.title != "Claude Code" { t.title } else { "" }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -756,6 +764,26 @@ mod tests {
         assert_eq!((s.window, s.active, s.unclaimed, s.tabs_changed), (2, 5, 1, true));
         let got: Vec<_> = s.tabs.iter().map(|t| (t.id, t.title.as_str(), t.status, t.activity, t.attention)).collect();
         assert_eq!(got, [(3, "agent", Status::Waiting, false, true), (5, "vim", Status::Working, true, false)]);
+    }
+
+    #[test]
+    fn a_name_of_the_user_leaves_the_title_of_the_agent_to_the_second_line() {
+        // FR-TAB-5: the name hid it for good, and with the turn over nothing told of the talk.
+        let claude = Some(ferma_proto::Agent::Claude);
+        let of = |name: &str, title: &str, agent| {
+            let mut list = ListBuf::default();
+            list.push_session(&SessionInfo { id: 3, name, title, agent, ..Default::default() });
+            let mut s = Shared::default();
+            apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, tabs: list.as_list() });
+            (s.tabs[0].title.clone(), s.tabs[0].topic.clone())
+        };
+        let both = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(of("api", "Fix the build", claude), both("api", "Fix the build"));
+        assert_eq!(of("", "Fix the build", claude), both("Fix the build", ""), "it is the title already");
+        assert_eq!(of("Fix the build", "Fix the build", claude), both("Fix the build", ""), "not twice");
+        assert_eq!(of("api", "Claude Code", claude), both("api", ""), "nothing to tell yet");
+        assert_eq!(of("api", "", claude), both("api", ""));
+        assert_eq!(of("api", "~/src", None), both("api", ""), "a shell");
     }
 
     #[test]

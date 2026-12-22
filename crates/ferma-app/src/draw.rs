@@ -99,6 +99,8 @@ pub struct Tab {
     /// FR-AG-12: what its agent is doing, empty when nothing; when that call started, None once
     /// it has ended.
     pub doing: String,
+    /// FR-TAB-5: the title its agent gives it when the user named the tab; empty otherwise.
+    pub topic: String,
     pub doing_since: Option<std::time::Instant>,
     /// FR-AG-13: what its agent tells of itself: model and effort ("" when not told), how full its
     /// context is, in percent.
