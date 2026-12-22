@@ -8,6 +8,9 @@
 //! Every scenario runs in a process of its own (AppKit and the window registry are
 //! global), with its own fermad, socket and settings file.
 
+#[path = "appkit/quick.rs"]
+mod quick;
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -609,6 +612,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: cmd_click_opens_paths_and_urls,
     },
 ];
+
+/// Those of the quick terminal are in a file of their own.
+fn all() -> impl Iterator<Item = &'static Scenario> {
+    SCENARIOS.iter().chain(quick::SCENARIOS)
+}
 
 // ---- what the scenarios look at ----
 
@@ -5094,7 +5102,7 @@ fn the_dock_icon_brings_back_the_window_with_the_work() -> Vec<Step> {
             shown().is_empty() && app::seen().len() == 1 && app::seen()[0].tabs == vec![WORK.get()]
         }),
         check("Ferma stays in the Dock", || !app::quitting()),
-        act("click the Dock icon", app::reopen),
+        act("click the Dock icon", || app::reopen(false)),
         until("the window with the work is back", || shown().len() == 1 && tabs() == vec![WORK.get()]),
     ]
 }
@@ -6780,7 +6788,7 @@ fn cmd_click_opens_paths_and_urls() -> Vec<Step> {
 
 fn main() {
     if let Ok(name) = std::env::var("FERMA_APPKIT_SCENARIO") {
-        let s = SCENARIOS.iter().find(|s| s.name == name).expect("a known scenario");
+        let s = all().find(|s| s.name == name).expect("a known scenario");
         let (_mtm, app) = start::launch();
         drive((s.steps)());
         app.run();
@@ -6788,7 +6796,7 @@ fn main() {
     }
     let filter: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with('-')).collect();
     let chosen: Vec<&Scenario> =
-        SCENARIOS.iter().filter(|s| filter.is_empty() || filter.iter().any(|f| s.name.contains(f.as_str()))).collect();
+        all().filter(|s| filter.is_empty() || filter.iter().any(|f| s.name.contains(f.as_str()))).collect();
     println!("\nrunning {} AppKit scenarios", chosen.len());
     let daemon = fermad();
     let mut failed = Vec::new();
@@ -6874,6 +6882,7 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
         .env("FERMA_TEST_SAVE_DIR", &dir)
         // FR-WIN-9: the card of the first start only where a scenario is about it.
         .envs((s.name == "the_first_start_says_where_things_are").then_some(("FERMA_TEST_WELCOME", "1")))
+        .envs((s.name == "the_first_call_says_how_it_goes_away").then_some(("FERMA_TEST_QUICK_CARD", "1")))
         .envs((s.name == "a_pinned_tab_has_a_pin_and_asks").then_some(("FERMA_TEST_FIRST_PIN", "1")))
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

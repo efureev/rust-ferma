@@ -302,6 +302,8 @@ pub enum BannerAction {
     OpenSettingsFile,
     /// Settings → Shell (FR-TAB-14: the folder of new tabs and windows).
     ShellSettings,
+    /// Settings → Keyboard (FR-WIN-11: the shortcut of the quick terminal).
+    KeyboardSettings,
     /// Settings → History (FR-HIS-9: the limits).
     HistorySettings,
     /// FR-HIS-9: Save History to File… of this tab, before its oldest lines go.
@@ -331,7 +333,7 @@ impl BannerAction {
             BannerAction::RetryDisk => "Try the disk again",
             BannerAction::StorageSettings => "Storage…",
             BannerAction::OpenSettingsFile => "Open the file",
-            BannerAction::ShellSettings => "Settings…",
+            BannerAction::ShellSettings | BannerAction::KeyboardSettings => "Settings…",
             BannerAction::HistorySettings => "History Settings…",
             BannerAction::SaveHistory(_) => "Save to File…",
             BannerAction::PinAgain(_) => "Pin Again",
@@ -372,6 +374,8 @@ pub enum Topic {
     Reply,
     /// FR-WIN-9: the card of the first start; it stays until closed.
     Welcome,
+    /// FR-WIN-11: the shortcut of the quick terminal, refused.
+    Shortcut,
 }
 
 /// What kind of news a message is (ADR-0019): its colour, its icon, how long it stays.
@@ -431,7 +435,9 @@ impl Banner {
             Topic::Info => Kind::Info,
             Topic::Connection if actions.is_empty() => Kind::Progress,
             Topic::Connection => Kind::Error,
-            Topic::History | Topic::Limit | Topic::Settings | Topic::Folder | Topic::Reply => Kind::Warning,
+            Topic::History | Topic::Limit | Topic::Settings | Topic::Folder | Topic::Reply | Topic::Shortcut => {
+                Kind::Warning
+            }
             Topic::Clipboard => Kind::Security,
             Topic::Update if actions.contains(&BannerAction::Update) => Kind::Offer,
             Topic::Update if actions.contains(&BannerAction::ReleasePage) => Kind::Error,

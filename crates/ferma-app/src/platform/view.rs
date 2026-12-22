@@ -192,11 +192,14 @@ define_class!(
         /// The menu bar asks before it opens: the item says what it would do to the tab in front.
         #[unsafe(method(validateMenuItem:))]
         fn validate_menu_item(&self, item: &objc2_app_kit::NSMenuItem) -> bool {
+            // FR-WIN-11: a question on the quick terminal has the keyboard, and AppKit goes on to the
+            // main window for the item's target: Cmd+W would close a tab there.
+            let elsewhere = !self.window().is_some_and(|w| w.isKeyWindow()) && app::quick::has_keys(self.mtm());
             if item.action() == Some(objc2::sel!(pinTab:)) {
                 let pinned = app::with_window(*self.ivars(), |a| a.front_is_pinned()).unwrap_or(false);
                 item.setTitle(&NSString::from_str(if pinned { "Unpin Tab" } else { "Pin Tab" }));
             }
-            true
+            !elsewhere
         }
 
         #[unsafe(method(closeTab:))]
@@ -531,9 +534,7 @@ define_class!(
 
         #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
         fn applicationShouldHandleReopen_hasVisibleWindows(&self, _app: &NSApplication, visible: bool) -> bool {
-            if !visible {
-                app::reopen();
-            }
+            app::reopen(visible);
             true
         }
 
@@ -549,6 +550,12 @@ define_class!(
         #[unsafe(method_id(applicationDockMenu:))]
         fn applicationDockMenu(&self, _app: &NSApplication) -> Option<Retained<NSMenu>> {
             super::overview::dock_menu()
+        }
+
+        /// FR-WIN-11: a screen came, went or changed its size.
+        #[unsafe(method(applicationDidChangeScreenParameters:))]
+        fn applicationDidChangeScreenParameters(&self, _n: &NSNotification) {
+            app::quick::moved(true);
         }
 
         #[unsafe(method(applicationDidBecomeActive:))]
@@ -568,6 +575,24 @@ define_class!(
         #[unsafe(method(newWindow:))]
         fn newWindow(&self, _sender: Option<&AnyObject>) {
             app::open_new_window(0);
+        }
+
+        /// Window → Quick Terminal (FR-WIN-11).
+        #[unsafe(method(quickTerminal:))]
+        fn quickTerminal(&self, _sender: Option<&AnyObject>) {
+            app::quick::toggle();
+        }
+
+        /// Ferma → Hide Ferma (Cmd+H): in the quick terminal it hides that alone, for Ferma is not
+        /// the app in front there (FR-WIN-11).
+        #[unsafe(method(hideFerma:))]
+        fn hideFerma(&self, sender: Option<&AnyObject>) {
+            let mtm = self.mtm();
+            if app::quick::has_keys(mtm) {
+                app::quick::toggle();
+            } else {
+                NSApplication::sharedApplication(mtm).hide(sender);
+            }
         }
 
         /// Window → Merge All Windows (FR-WIN-4).

@@ -24,6 +24,8 @@ pub const PIN_MAX: f64 = 160.0;
 pub const PIN_TIGHT: f64 = 88.0;
 /// The gap between the pinned tabs and the others.
 pub const PIN_GAP: f64 = 9.0;
+/// The pin of the quick terminal without its words (FR-WIN-11).
+pub const KEEP: f64 = 24.0;
 /// Room on the right of the info.
 const RIGHT: f64 = 12.0;
 const GAP: f64 = 6.0;
@@ -52,6 +54,9 @@ pub struct Input {
     /// FR-AG-13: width of the mark of the account's limit, when there is one: left of the chip,
     /// and it gives way with it.
     pub limit: Option<f64>,
+    /// FR-WIN-11: the pin of the quick terminal at the right end: its width with the words beside
+    /// it. The words give way first, the pin stays.
+    pub keep: Option<f64>,
 }
 
 /// A part of the bar: its left and right edge in points.
@@ -69,6 +74,8 @@ pub struct Geometry {
     pub menu: Span,
     pub chip: Option<Span>,
     pub limit: Option<Span>,
+    /// The pin of the quick terminal, and whether its words fit beside it.
+    pub keep: Option<(Span, bool)>,
 }
 
 impl Geometry {
@@ -86,7 +93,8 @@ impl Geometry {
             || self.overflow.is_some_and(|o| inside(o.0))
             || inside(self.plus)
             || inside(self.menu)
-            || self.chip.is_some_and(inside))
+            || self.chip.is_some_and(inside)
+            || self.keep.is_some_and(|k| inside(k.0)))
     }
 }
 
@@ -111,6 +119,12 @@ pub fn layout(i: Input) -> Geometry {
     let all = if n == 0 { TAB_MIN } else { (0..p).map(tight).sum::<f64>() + split + others as f64 * TAB_MIN };
     let one = if active < p { tight(active) } else { TAB_MIN };
     let least = if n < 2 { one } else { all.min(one + OVERFLOW) };
+    let keep = i.keep.map(|w| {
+        let words = right - x - fixed - (BUTTON + GAP) - i.limit.map_or(0.0, |w| w + GAP) - (w + GAP) >= all;
+        let s = (right - if words { w } else { KEEP }, right);
+        right = s.0 - GAP;
+        (s, words)
+    });
     let room = |chip: bool, sessions: bool| {
         right
             - x
@@ -216,7 +230,7 @@ pub fn layout(i: Input) -> Geometry {
     x += GAP;
     let plus = (x, x + BUTTON);
     let menu = (plus.1, plus.1 + MENU);
-    Geometry { sessions, tabs, overflow, plus, menu, chip, limit }
+    Geometry { sessions, tabs, overflow, plus, menu, chip, limit, keep }
 }
 
 /// News a tab in the back has for the user until it is shown (ADR-0020): its last command
@@ -511,7 +525,7 @@ mod tests {
     }
 
     fn input(width: f64, tabs: usize, active: usize) -> Input {
-        Input { width, lights: true, tabs, pinned: Vec::new(), active, chip: Some(110.0), limit: None }
+        Input { width, lights: true, tabs, pinned: Vec::new(), active, chip: Some(110.0), limit: None, keep: None }
     }
 
     #[test]

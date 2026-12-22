@@ -24,10 +24,11 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+P | Go to a tab of any window: the palette at the search of tabs | `quick_open` |
 | — | Window → Move Tab to New Window | `move_tab_to_new_window` |
 | — | Window → Merge All Windows | `merge_windows` |
+| ⌥ + the key under Esc (⌥§ or ⌥`), in any program | Show the quick terminal; again hides it. When it is on the screen without the keyboard, it takes the keyboard. Turned on and changed in Settings → Keyboard; the same as Window → Quick Terminal (FR-WIN-11) | — |
 | Cmd+Ctrl+F | Full screen and back | — |
 | — | Ferma → Check for Updates… | — |
 | Cmd+, | Settings | `settings` |
-| Cmd+H | Hide Ferma | — |
+| Cmd+H | Hide Ferma; while the quick terminal has the keyboard, only that | — |
 | Cmd+Q | Quit; asks first when something runs in the sessions | — |
 
 ## Screen and history
@@ -162,6 +163,8 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Drag the empty bar | Move the window |
 | Double click the empty bar | What System Settings say of a title bar: zoom, minimize or nothing |
 | ✕ on a tab | Close |
+| Click the Keep Open pin on the right (quick terminal) | Do not hide it when the keyboard goes to another window; again: hide it as before |
+| Drag the edge of the quick terminal opposite the wall, or a side one | Change its size: it is written to the settings |
 | Click the "… in background" chip | The sessions of hidden windows; Open Here moves a session to this window |
 | Click the mark of the account's limit ("5h 74%") | Session Overview: the limits, and the model and context of each agent (FR-AG-13) |
 | Reply, Decline, Open Tab in a macOS notification of an agent | A text to the agent after its turn; Esc to its request; its tab, as a click on the notification does (FR-AG-14) |

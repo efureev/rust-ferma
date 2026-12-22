@@ -282,6 +282,8 @@ is sent instead, so that the receiver does not drop the connection.
 | `Hello` | Version and client kind: window, fermactl, text (`fermactl attach`) |
 | `WindowAttach { window, adopt, cols, rows }` | Show a window: a new one around tab `adopt`, else a window no client shows yet, else a new one (section 5.4) |
 | `WindowBind { window }` | A hidden window binds its group again after a reconnect, without a screen: it is told its tabs, nothing is shown, activated, resized or marked seen, and new sessions do not go there (FR-TAB-13; protocol 12) |
+| `Quick { on }` | Whether the quick terminal is on (FR-WIN-11), as an ordinary window says. On: the last session closed does not quit Ferma; off: the tabs of its group go to the group of this window (protocol 35) |
+| `QuickAttach { adopt, cols, rows, hidden }` | The window of the quick terminal shows its group, the only marked one (FR-TAB-19): with the tab `adopt` in it; `hidden` only binds it, with no screen and no new shell. Who asked last has the group (protocol 35) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: the rows of the last command's output (from its OSC 133;C to its D, kept by `Terminal::last_output`, also when the prompt went to the warm tier) as text from every tier, through `copy_text`; answered by `Text` or by `Error` saying why there is none |
@@ -331,6 +333,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `ConfirmEnd { all, what, pinned }`, `Ended { all, kept }` | Answers to `End`: where work runs (nothing ended; `pinned` of them are pinned), or done (`kept`: work went on in the background) |
 | `ConfirmUnsaved { all, tabs, error }` | Answer to `End`: so many pinned tabs could not be saved and nothing ended; `End` with `Unsaved` goes on (FR-HIS-9) |
 | `NoSessions` | The user closed the last session: the window quits the application (FR-WIN-3) |
+| `QuickGone` | The group of the quick terminal is not this window's any more: another connection asked for it, or the quick terminal is off. The window closes, the tabs go on (protocol 35) |
 | `SearchFound { session, id, total, done }` | Matches of the window's search so far (at most every 100 ms), and whether it reached the oldest row |
 | `SearchHit { session, id, row, col, len, index, total }` | The match a step went to: row, cells, its number from the newest (0: none that way) |
 | `CommandIs { request, exit, millis }` | Reply to `CommandInfo`; a running command has `i32::MIN` and the time so far; `u32::MAX` when unknown (not started, or its prompt left hot history) |
@@ -388,6 +391,10 @@ neither holds nor receives their screens (NFR-IDLE-4, NFR-MEM-6).
   window that hides (`Detach`) hands "used last" to a shown window; a hidden window's group only changes its active
   tab, nothing is shown to it nor marked seen; `Focus` (`fermactl focus`, a notification click)
   is sent only to the window that has the tab, and a tab in a group no window shows moves into a shown window first.
+- **The group of the quick terminal** (FR-TAB-19, ADR-0023; `daemon/quick.rs`). One per `fermad`, marked. `WindowAttach` never
+  gives it out, `unclaimed` does not count it, `WindowPlaces.quick` says whether it has tabs; `last_window` stays an ordinary
+  window, and `fermactl new` lands in it only while it is on the screen and was used last (`quick_last`). The mark is kept in
+  `tabs.state` and over a handover. While the quick terminal is on (`Quick`), no `NoSessions` goes out.
 
 ## 6. ferma client
 
@@ -418,6 +425,14 @@ Window → Merge All Windows. A new window cascades from the one in front; only 
 one unless it is its window's only tab. With the last window hidden, Cmd+N shows it again instead of a new one. A question (`NSAlert`) and a menu run an event loop
 of their own while they are open; they open from the run loop (`from_run_loop`), not from a block of the main queue: inside
 a block the nested loop runs no other block of it, and no window would draw. Questions come one at a time.
+
+**The quick terminal** (FR-WIN-11, ADR-0023, [design/quick-terminal.md](design/quick-terminal.md)) is the same `App` with a field
+`quick`. `platform/app/quick.rs`: showing, hiding, place, size; `quick.rs`: the rules without AppKit; `platform/hotkey.rs`: the
+shortcut through Carbon; `platform/key_field.rs`: the field of the settings that takes it. Its window is an `NSPanel` that does not
+bring Ferma forward, made at the first call. Showing: the panel becomes key while still transparent (`Phase::Waiting`),
+`QuickAttach` asks for the screen, what is typed waits in `Typed`; the screen came: a frame, `wait_scheduled`, and the layer slides
+in (`Phase::Shown`); it did not in 100 ms: without it. Hiding: `orderOut`, `Detach`, the mirror dropped. Questions in it are
+sheets: `runModal` would stop the shortcut too. Where an ordinary window is needed, `pick(To::Ordinary)` and `ordinary()` choose it.
 
 ### 6.3 Rendering (ferma-render)
 

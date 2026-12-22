@@ -881,6 +881,14 @@ impl Renderer {
         true
     }
 
+    /// Waits until the last frame is on its way to the screen: what is shown right after shows it,
+    /// not the one before.
+    pub fn wait_scheduled(&self) {
+        if let Some(cb) = &self.in_flight[self.next ^ 1] {
+            cb.waitUntilScheduled();
+        }
+    }
+
     /// Draws the frame into memory: RGBA rows, top first (for tests and snapshots).
     pub fn render_to_rgba(&mut self) -> Option<Vec<u8>> {
         // The frame drawn last, again (a debug snapshot after a rest): gone when the

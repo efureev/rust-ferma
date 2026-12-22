@@ -8,8 +8,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSBackingStoreType, NSBitmapImageFileType, NSButton, NSColor, NSColorSpace, NSColorWell,
-    NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSMenuItem, NSPopUpButton,
+    NSAccessibility, NSBackingStoreType, NSBitmapImageFileType, NSBox, NSBoxType, NSButton, NSColor, NSColorSpace,
+    NSColorWell, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSMenuItem, NSPopUpButton,
     NSSegmentSwitchTracking, NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType, NSTextAlignment,
     NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
@@ -17,15 +17,17 @@ use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol,
 
 use crate::theme::Theme;
 use ferma_config::themes::ThemeEntry;
-use ferma_config::{ClipboardNotice, Config, NewDir, OptionAsMeta, ThemeName};
+use ferma_config::{ClipboardNotice, Config, Edge, NewDir, OnScreen, OptionAsMeta, ThemeName};
 
 use super::app;
+use super::key_field::KeyField;
+use crate::quick::sign;
 
 /// Panes in the order of their tabs.
 pub const PANES: [&str; 6] = ["Appearance", "Colors", "Keyboard", "Shell", "History", "Notifications"];
 
 const WIDTH: f64 = 600.0;
-const HEIGHT: f64 = 560.0;
+const HEIGHT: f64 = 574.0;
 const LABEL_W: f64 = 210.0;
 const CONTROL_X: f64 = 236.0;
 const ROW: f64 = 34.0;
@@ -70,6 +72,12 @@ define_class!(
         #[unsafe(method(windowWillClose:))]
         fn windowWillClose(&self, _n: &NSNotification) {
             app::later_settings(|a| a.settings_closed());
+        }
+
+        /// The shortcut field waits only while the window has the keyboard.
+        #[unsafe(method(windowDidResignKey:))]
+        fn windowDidResignKey(&self, _n: &NSNotification) {
+            app::later_settings(|a| a.settings_keys_stop());
         }
     }
 
@@ -134,6 +142,100 @@ impl Target {
     }
 }
 
+/// FR-WIN-11: the quick terminal, in the Keyboard pane.
+struct Quick {
+    enabled: Retained<NSButton>,
+    shortcut: Retained<KeyField>,
+    hint: Retained<NSTextField>,
+    note: Retained<NSTextField>,
+    edge: Retained<NSPopUpButton>,
+    width: Retained<NSTextField>,
+    height: Retained<NSTextField>,
+    screen: Retained<NSPopUpButton>,
+    keep_open: Retained<NSButton>,
+}
+
+impl Quick {
+    fn new(r: &mut Rows<'_>) -> Quick {
+        r.line();
+        let enabled = r.checkbox("Quick Terminal:", "Open from any app with a shortcut");
+        if let Some(l) = r.last_label.as_ref() {
+            l.setFont(Some(&NSFont::boldSystemFontOfSize(NSFont::systemFontSize())));
+        }
+        r.label("Shortcut:");
+        let frame = NSRect::new(NSPoint::new(CONTROL_X, r.y), NSSize::new(110.0, 24.0));
+        let shortcut = KeyField::new(r.mtm, frame);
+        r.pane.addSubview(&shortcut);
+        let hint = NSTextField::labelWithString(&NSString::new(), r.mtm);
+        hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        let x = CONTROL_X + 120.0;
+        hint.setFrame(NSRect::new(NSPoint::new(x, r.y + 3.0), NSSize::new(WIDTH - x - 40.0, 20.0)));
+        r.pane.addSubview(&hint);
+        r.y += ROW;
+        let note = r.note(BELOW_ESC_NOTE);
+        r.y += 2.0;
+        let edge = r.popup("Opens from:", &["Top edge", "Bottom edge", "Left edge", "Right edge"]);
+        let width = r.field("Width:", 44.0, "% of the screen");
+        let height = r.field("Height:", 44.0, "% of the screen");
+        let screen = r.popup("Opens on:", &["Screen with the pointer", "Screen with the keyboard"]);
+        let keep_open = r.checkbox("", "Keep open when it loses the keyboard");
+        r.note("Programs in it go on while it is hidden. Esc goes to the program; the shortcut hides the window.");
+        Quick { enabled, shortcut, hint, note, edge, width, height, screen, keep_open }
+    }
+
+    fn show(&self, c: &Config) {
+        let q = &c.quick;
+        set_on(&self.enabled, q.enabled);
+        self.shortcut.show(sign(&q.shortcut, super::hotkey::keyboard()));
+        let below = q.shortcut.key == ferma_config::BELOW_ESC;
+        self.tell(super::app::quick::refused(), if below { BELOW_ESC_NOTE } else { "" });
+        self.edge.selectItemAtIndex(Edge::ALL.iter().position(|e| *e == q.edge).unwrap_or(0) as isize);
+        let (w, h) = if lies(q.edge) { (q.length, q.depth) } else { (q.depth, q.length) };
+        self.width.setStringValue(&NSString::from_str(&w.to_string()));
+        self.height.setStringValue(&NSString::from_str(&h.to_string()));
+        self.screen.selectItemAtIndex(isize::from(q.screen == OnScreen::Keyboard));
+        set_on(&self.keep_open, q.keep_open);
+        self.waits_told();
+    }
+
+    /// The line under the shortcut: why it does not work, or where its key is.
+    fn tell(&self, refused: Option<String>, else_: &str) {
+        let color = if refused.is_some() { NSColor::systemRedColor() } else { NSColor::secondaryLabelColor() };
+        self.note.setTextColor(Some(&color));
+        self.note.setStringValue(&NSString::from_str(refused.as_deref().unwrap_or(else_)));
+    }
+
+    fn waits_told(&self) {
+        let hint = if self.shortcut.waits() { "Esc keeps the old one" } else { "Click, then press new keys" };
+        self.hint.setStringValue(&NSString::from_str(hint));
+    }
+
+    /// What the controls say; the widths are read as they were shown, by the edge before.
+    fn read(&self, c: &mut Config, bad: &mut Vec<&'static str>) {
+        let was = lies(c.quick.edge);
+        c.quick.enabled = on(&self.enabled);
+        c.quick.keep_open = on(&self.keep_open);
+        c.quick.edge = Edge::ALL[usize::try_from(self.edge.indexOfSelectedItem()).unwrap_or(0).min(3)];
+        let keyboard = self.screen.indexOfSelectedItem() == 1;
+        c.quick.screen = if keyboard { OnScreen::Keyboard } else { OnScreen::Pointer };
+        let (length, depth) = if was { (&self.width, &self.height) } else { (&self.height, &self.width) };
+        for (field, key) in [(length, "quick_terminal.length"), (depth, "quick_terminal.depth")] {
+            let text = ferma_config::number_text(&text_of(field)).unwrap_or_default();
+            match ferma_config::with_value(c, key, &text) {
+                Some(next) => *c = next,
+                None => bad.push(key),
+            }
+        }
+    }
+}
+
+const BELOW_ESC_NOTE: &str = "The key below Esc, in any keyboard layout.";
+
+/// At a horizontal edge its length is its width.
+fn lies(e: Edge) -> bool {
+    matches!(e, Edge::Top | Edge::Bottom)
+}
+
 struct Wells {
     foreground: Retained<NSColorWell>,
     background: Retained<NSColorWell>,
@@ -163,6 +265,7 @@ pub struct SettingsWindow {
     status_line: Retained<NSButton>,
     wells: Wells,
     meta: Retained<NSPopUpButton>,
+    quick: Quick,
     command: Retained<NSTextField>,
     /// FR-TAB-14: New Tabs Open In, New Windows Open In.
     tab_dir: Retained<NSPopUpButton>,
@@ -195,6 +298,7 @@ struct Rows<'a> {
     pane: Retained<Pane>,
     target: &'a Target,
     y: f64,
+    last_label: Option<Retained<NSTextField>>,
 }
 
 impl Rows<'_> {
@@ -203,9 +307,18 @@ impl Rows<'_> {
         l.setAlignment(NSTextAlignment::Right);
         l.setFrame(NSRect::new(NSPoint::new(10.0, self.y + 3.0), NSSize::new(LABEL_W, 20.0)));
         self.pane.addSubview(&l);
+        self.last_label = Some(l);
     }
 
-    /// A grey line under the last control, for what the setting does.
+    /// A line across the pane, between two groups of settings.
+    fn line(&mut self) {
+        let b = NSBox::new(self.mtm);
+        b.setBoxType(NSBoxType::Separator);
+        b.setFrame(NSRect::new(NSPoint::new(20.0, self.y + 4.0), NSSize::new(WIDTH - 84.0, 1.0)));
+        self.pane.addSubview(&b);
+        self.y += 18.0;
+    }
+
     /// A value that is only shown, in the place of a control.
     fn value(&mut self, label: &str) -> Retained<NSTextField> {
         self.label(label);
@@ -216,7 +329,8 @@ impl Rows<'_> {
         v
     }
 
-    fn note(&mut self, text: &str) {
+    /// A grey line under the last control, for what the setting does.
+    fn note(&mut self, text: &str) -> Retained<NSTextField> {
         let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), self.mtm);
         l.setFont(Some(&NSFont::systemFontOfSize(11.0)));
         l.setTextColor(Some(&NSColor::secondaryLabelColor()));
@@ -227,6 +341,7 @@ impl Rows<'_> {
         l.setFrame(NSRect::new(NSPoint::new(CONTROL_X, self.y - 6.0), NSSize::new(width, height)));
         self.pane.addSubview(&l);
         self.y += height - 4.0;
+        l
     }
 
     fn wire(&self, control: &NSControl, action: Sel) {
@@ -416,7 +531,8 @@ impl SettingsWindow {
         switcher.setSelectedSegment(0);
         content.addSubview(&switcher);
 
-        let mut panes = PANES.iter().map(|_| Rows { mtm, pane: Pane::new(mtm), target: &target, y: 18.0 });
+        let mut panes =
+            PANES.iter().map(|_| Rows { mtm, pane: Pane::new(mtm), target: &target, y: 18.0, last_label: None });
         let mut r = panes.next().unwrap();
         let theme = r.popup("Theme:", &[]);
         r.button("Import Theme…", sel!(importTheme:));
@@ -457,6 +573,8 @@ impl SettingsWindow {
         r.y += 12.0;
         r.label("Shortcuts:");
         r.note("Your own shortcuts go into the [keys] section of the settings file, for example \"cmd+shift+d\" = \"new_window\" (docs/settings.md in the Ferma repository).");
+        r.y += 8.0;
+        let quick = Quick::new(&mut r);
         let keyboard = r;
 
         let mut r = panes.next().unwrap();
@@ -544,6 +662,7 @@ impl SettingsWindow {
             status_line,
             wells: Wells { foreground, background, cursor, selection, palette },
             meta,
+            quick,
             command,
             tab_dir,
             window_dir,
@@ -602,6 +721,12 @@ impl SettingsWindow {
                     None => eprintln!("ferma: FERMA_DEBUG_SETTINGS_SET: {name} takes current, home or a path"),
                 }
             }
+            "quick" => set_on(&self.quick.enabled, value == "on"),
+            "quick_shortcut" => self.quick.shortcut.wait(),
+            "quick_keep_open" => set_on(&self.quick.keep_open, value == "on"),
+            "quick_edge" => self.quick.edge.selectItemWithTitle(&s),
+            "quick_width" => self.quick.width.setStringValue(&s),
+            "quick_height" => self.quick.height.setStringValue(&s),
             "bell_sound" => set_on(&self.bell_sound, value == "on"),
             "clipboard_notice" => self.clipboard.selectItemAtIndex(match value {
                 "always" => 1,
@@ -743,6 +868,7 @@ impl SettingsWindow {
             w.setColor(&ns_color(theme.palette[i]));
         }
         self.meta.selectItemAtIndex(METAS.iter().position(|m| *m == c.option_as_meta).unwrap_or(0) as isize);
+        self.quick.show(c);
         self.command.setStringValue(&NSString::from_str(&ferma_config::join_command(&c.command)));
         self.fill_dir(&self.tab_dir, 0, &c.new_tab_dir);
         self.fill_dir(&self.window_dir, 1, &c.new_window_dir);
@@ -812,6 +938,7 @@ impl SettingsWindow {
             c.colors.palette[i] = pick(w, old.palette[i], current.colors.palette[i]);
         }
         let mut bad = Vec::new();
+        self.quick.read(&mut c, &mut bad);
         for (field, key) in [
             (&self.font_size, "font_size"),
             (&self.kill_grace, "session.kill_grace"),
@@ -831,6 +958,32 @@ impl SettingsWindow {
             }
         }
         if bad.is_empty() { Ok(c) } else { Err(bad) }
+    }
+
+    /// FR-WIN-11: the shortcut field, for a keyboard without the key of the default one.
+    pub fn wait_for_keys(&self) {
+        self.quick.shortcut.wait();
+    }
+
+    /// The field waits no more; `false`: it did not.
+    pub fn stop_keys(&self) -> bool {
+        let waited = self.quick.shortcut.waits();
+        self.quick.shortcut.done();
+        waited
+    }
+
+    pub fn keys_wait(&self) {
+        self.quick.waits_told();
+    }
+
+    /// Why the keys just pressed cannot be the shortcut; the field waits for others.
+    pub fn keys_refused(&self, why: String) {
+        self.quick.tell(Some(why), "");
+    }
+
+    /// For the tests: the shortcut field, the line beside it and the line under it.
+    pub fn quick_told(&self) -> [String; 3] {
+        [text_of(&self.quick.shortcut), text_of(&self.quick.hint), text_of(&self.quick.note)]
     }
 
     /// The stepper changed: its value goes into the size field.

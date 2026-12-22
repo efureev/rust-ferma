@@ -32,6 +32,8 @@ pub struct Item {
     pub started_unix: u64,
     /// Its window is hidden (kept in the background).
     pub hidden: bool,
+    /// FR-TAB-19: it is in the quick terminal, on the screen or not.
+    pub quick: bool,
     /// FR-TAB-15, FR-SES-12.
     pub pinned: bool,
     pub asleep: bool,
@@ -365,6 +367,8 @@ pub fn pop_sessions_menu(wid: usize) {
         let mut detail = it.detail();
         if it.hidden {
             detail.push_str(" · in background");
+        } else if it.quick && !*h {
+            detail.push_str(" · in quick terminal");
         }
         menu.addItem(&session_item(mtm, it, &detail, sel!(bringSession:)));
     }

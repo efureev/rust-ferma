@@ -45,6 +45,15 @@ disk = true                 # keep older history on disk; false: in memory only
 kill_grace = 3              # seconds between SIGHUP, SIGTERM and SIGKILL
 idle_after = 5              # silence after which a session counts as idle
 
+[quick_terminal]            # a window at an edge of the screen on a shortcut from any program (see "Quick terminal")
+enabled = false
+shortcut = "alt+below_esc"  # written as in [keys]; below_esc is the key under Esc
+edge = "top"                # "top", "bottom", "left", "right"
+length = 80                 # % along the edge, 20–100
+depth = 45                  # % into the screen, 20–100
+screen = "pointer"          # "pointer": the one with the pointer, "keyboard": the one with the keyboard
+keep_open = false           # true: do not hide when the keyboard goes to another window
+
 [colors]
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
@@ -63,6 +72,12 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Colors | Normal colors 0–7, Bright colors 8–15 | `colors.color0` … `colors.color15` | `"#rrggbb"` |
 | Colors | Use Theme Colors | the `[colors]` section | removes all your own colours |
 | Keyboard | Option key acts as Meta | `option_as_meta` | Left Option is `"left"`, Right Option `"right"`, Both `"both"`, None `"none"` |
+| Keyboard | Quick Terminal: Open from any app with a shortcut | `quick_terminal.enabled` | `true`, `false` |
+| Keyboard | Shortcut | `quick_terminal.shortcut` | click the field, press the keys; Esc cancels |
+| Keyboard | Opens from | `quick_terminal.edge` | Top edge `"top"`, Bottom edge `"bottom"`, Left edge `"left"`, Right edge `"right"` |
+| Keyboard | Width, Height | `quick_terminal.length`, `quick_terminal.depth` | %, 20–100; at the left and right edges they change places |
+| Keyboard | Opens on | `quick_terminal.screen` | Screen with the pointer `"pointer"`, Screen with the keyboard `"keyboard"` |
+| Keyboard | Keep open when it loses the keyboard | `quick_terminal.keep_open` | `true`, `false` |
 | Shell | Command for new tabs | `command` | empty: the login shell |
 | Shell | New tabs open in | `new_tab_dir` | Same as Current Tab is `"current"`, Home Folder `"home"`, a folder its path |
 | Shell | New windows open in | `new_window_dir` | the same |
@@ -254,6 +269,23 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 ```
 
 Terminal editors (vim, Neovim, Helix) need a terminal to run in and cannot be the `editor` yet.
+
+## Quick terminal
+
+A window at an edge of the screen that a shortcut calls from any program, a full-screen one too, and hides again (FR-WIN-11,
+FR-TAB-19). Off until you turn it on in Settings → Keyboard: the shortcut works in every program. By default it is ⌥ and the
+key under Esc: ⌥§ on European keyboards, ⌥` on American ones.
+
+- **One per Mac, with tabs of its own.** They go on while it is hidden. Move Tab to Quick Terminal and Move Tab to New Window
+  take a tab there and back without interrupting its program.
+- **It hides** when you press the shortcut again, and when the keyboard goes to another window. The Keep Open pin in its bar
+  turns the second off.
+- **Its size** is a percentage of the free part of the screen. Drag its edges to change it, or set it in Settings.
+- **Ferma stays without windows** while it is on, or the shortcut would stop working. Cmd+Q quits.
+- **Turned off,** it gives its tabs to the ordinary window used last. A typo in the file does not turn it off while Ferma works.
+- **The shortcut** needs Cmd, Ctrl or Option (F1–F12 do without) and must not be taken by Ferma's menu, `[keys]` or macOS: the
+  field says what has it. macOS does not say whether another program uses it. On a Japanese keyboard there is no key under
+  Esc: set another shortcut.
 
 ## Pinned tabs
 

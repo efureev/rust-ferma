@@ -45,6 +45,15 @@ disk = true                 # держать старую историю на д
 kill_grace = 3              # секунды между SIGHUP, SIGTERM и SIGKILL
 idle_after = 5              # тишина, после которой сессия «простаивает»
 
+[quick_terminal]            # окно у края экрана по сочетанию клавиш из любой программы (см. «Быстрый терминал»)
+enabled = false
+shortcut = "alt+below_esc"  # запись как в [keys]; below_esc — клавиша под Esc
+edge = "top"                # "top", "bottom", "left", "right"
+length = 80                 # % вдоль края, 20–100
+depth = 45                  # % вглубь экрана, 20–100
+screen = "pointer"          # "pointer" — где указатель, "keyboard" — где клавиатура
+keep_open = false           # true — не прятать, когда клавиатура ушла к другому окну
+
 [colors]
 background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 ```
@@ -63,6 +72,12 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Colors | Normal colors 0–7, Bright colors 8–15 | `colors.color0` … `colors.color15` | `"#rrggbb"` |
 | Colors | Use Theme Colors | раздел `[colors]` | убирает все свои цвета |
 | Keyboard | Option key acts as Meta | `option_as_meta` | Left Option — `"left"`, Right Option — `"right"`, Both — `"both"`, None — `"none"` |
+| Keyboard | Quick Terminal: Open from any app with a shortcut | `quick_terminal.enabled` | `true`, `false` |
+| Keyboard | Shortcut | `quick_terminal.shortcut` | щёлкните по полю и нажмите сочетание; Esc отменяет |
+| Keyboard | Opens from | `quick_terminal.edge` | Top edge — `"top"`, Bottom edge — `"bottom"`, Left edge — `"left"`, Right edge — `"right"` |
+| Keyboard | Width, Height | `quick_terminal.length`, `quick_terminal.depth` | %, 20–100; у левого и правого края меняются местами |
+| Keyboard | Opens on | `quick_terminal.screen` | Screen with the pointer — `"pointer"`, Screen with the keyboard — `"keyboard"` |
+| Keyboard | Keep open when it loses the keyboard | `quick_terminal.keep_open` | `true`, `false` |
 | Shell | Command for new tabs | `command` | пусто — login-шелл |
 | Shell | New tabs open in | `new_tab_dir` | Same as Current Tab — `"current"`, Home Folder — `"home"`, папка — путь |
 | Shell | New windows open in | `new_window_dir` | так же |
@@ -254,6 +269,23 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 ```
 
 Редакторы в терминале (vim, Neovim, Helix) требуют терминала и пока не могут быть `editor`.
+
+## Быстрый терминал
+
+Окно у края экрана: сочетание клавиш вызывает его из любой программы, в том числе полноэкранной, и так же прячет (FR-WIN-11,
+FR-TAB-19). Выключен, пока вы не включите его в Settings → Keyboard: сочетание действует во всех программах. По умолчанию это
+⌥ и клавиша под Esc: ⌥§ на европейских клавиатурах, ⌥` на американских.
+
+- **Одно на Mac, со своими вкладками.** Пока окно спрятано, они работают. Move Tab to Quick Terminal и Move Tab to New Window
+  переносят вкладку туда и обратно, не прерывая программу.
+- **Прячется** по тому же сочетанию и когда клавиатура ушла к другому окну. Второе отключает булавка Keep Open в его полосе.
+- **Размер** — в процентах свободной части экрана. Меняется перетаскиванием краёв или в Settings.
+- **Ferma остаётся без окон,** пока он включён: иначе сочетание перестало бы работать. Завершает её Cmd+Q.
+- **Выключенный** отдаёт вкладки обычному окну, которым пользовались последним. Опечатка в файле при работающей Ferma его не
+  выключает.
+- **Сочетанию** нужна Cmd, Ctrl или Option (F1–F12 обходятся без них), и его не должны занимать меню Ferma, `[keys]` или macOS:
+  поле скажет, чем оно занято. Занято ли оно другой программой, macOS не говорит. На японской клавиатуре клавиши под Esc нет:
+  задайте другое сочетание.
 
 ## Закреплённые вкладки
 

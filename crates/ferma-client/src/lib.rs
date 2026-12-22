@@ -215,6 +215,11 @@ impl Writer {
         self.stream.write_all(&self.out)
     }
 
+    /// One that reaches nobody, for a window that is made before it is connected.
+    pub fn to_nobody() -> io::Result<Writer> {
+        Ok(Writer { stream: UnixStream::pair()?.0, out: Vec::new() })
+    }
+
     pub fn shutdown(&self) {
         let _ = self.stream.shutdown(std::net::Shutdown::Both);
     }

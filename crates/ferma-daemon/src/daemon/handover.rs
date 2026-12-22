@@ -480,7 +480,15 @@ impl Daemon {
             let (id, active) = (r.u32()?, r.u32()?);
             let tabs = (0..r.u32()?).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
             // Format 4 tells its place at the end (`decode_pins`).
-            self.windows.push(TabWindow { id, tabs, active, client: None, frame: Default::default(), quick: false });
+            self.windows.push(TabWindow {
+                id,
+                tabs,
+                active,
+                client: None,
+                frame: Default::default(),
+                quick: false,
+                used: 0,
+            });
         }
         let now = Instant::now();
         for _ in 0..r.u32()? {

@@ -3,6 +3,8 @@
 
 pub mod about;
 pub mod app;
+mod hotkey;
+mod key_field;
 mod net;
 mod notices;
 pub mod notify;

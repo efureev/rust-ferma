@@ -15,7 +15,15 @@ use ferma_render::Rgba;
 use ferma_render::tabbar::{BarIcon, TAB_CLOSE, TAB_PAD_RIGHT, TabSpec};
 
 use super::app::SeenStrip;
-use crate::tabbar::{BAR, BUTTON, Geometry, MENU, Span};
+use crate::tabbar::{BAR, BUTTON, Geometry, KEEP, MENU, Span};
+
+/// Where the words beside the pin start: a pill has room of its own on its left.
+const KEEP_WORDS_AT: f64 = KEEP - 8.0;
+
+/// The words beside the pin of the quick terminal.
+fn keep_words(c: &Colors, on: Option<bool>) -> Vec<(String, Rgba)> {
+    vec![("Keep Open".into(), if on == Some(true) { c.icon } else { c.pin })]
+}
 
 /// What the pointer is over in the bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +35,8 @@ pub enum Part {
     Chip,
     /// FR-AG-13: the mark of the account's limit.
     Limit,
+    /// FR-WIN-11: the pin of the quick terminal, Keep Open.
+    Keep,
     /// A tab, by its place in the whole list, and its close button.
     Tab(usize),
     Close(usize),
@@ -106,6 +116,8 @@ pub struct State<'a> {
     pub chip: Option<Vec<(String, Rgba)>>,
     /// FR-AG-13: the mark of the account's limit: its runs and its ground.
     pub limit: Option<(Vec<(String, Rgba)>, Rgba)>,
+    /// FR-WIN-11: the pin of the quick terminal, pressed or not; None in other windows.
+    pub keep: Option<bool>,
     pub hover: Option<Part>,
     /// A tab being dragged: its session, its left edge in points (it follows the pointer), and
     /// whether the pointer is out of the window (it is carried away: dimmed in the bar).
@@ -124,6 +136,9 @@ pub enum Which {
     Chip,
     /// FR-AG-13.
     Limit,
+    /// FR-WIN-11: the pin of the quick terminal and the words beside it.
+    Keep,
+    KeepWords,
     /// The close button of every tab.
     Close,
     /// The pin of every pinned tab: at rest, and in front or under the pointer.
@@ -387,8 +402,10 @@ impl Bar {
         let gap = sublayer(&root);
         let gap_line = sublayer(&gap);
         still(|| gap.setHidden(true));
-        let pictures = [Which::Sessions, Which::Plus, Which::Menu, Which::Overflow, Which::Chip, Which::Limit]
+        let shown = [Which::Sessions, Which::Plus, Which::Menu, Which::Overflow, Which::Chip, Which::Limit];
+        let pictures = shown
             .into_iter()
+            .chain([Which::Keep, Which::KeepWords])
             .map(|which| {
                 let ground = sublayer(&root);
                 ground.setCornerRadius(if matches!(which, Which::Chip | Which::Overflow | Which::Limit) {
@@ -439,6 +456,11 @@ impl Bar {
     /// its picture comes (the bar is laid out again then).
     pub fn chip_width(&self, runs: &[(String, Rgba)]) -> f64 {
         self.pill_width(Which::Chip, runs)
+    }
+
+    /// The width of the pin of the quick terminal with its words (FR-WIN-11).
+    pub fn keep_width(&self, c: &Colors, on: bool) -> f64 {
+        KEEP_WORDS_AT + self.pill_width(Which::KeepWords, &keep_words(c, Some(on)))
     }
 
     /// A pill's width in points (the chip's, FR-AG-13 the limit's), as `chip_width`.
@@ -718,13 +740,16 @@ impl Bar {
         }
         // The buttons, the button of the tabs that do not fit, and the chip.
         let overflow_runs = vec![(format!("+{}", s.geo.overflow.map_or(0, |o| o.1)), c.icon)];
-        let parts: [(Which, Option<Span>, Part); 6] = [
+        let keep = s.geo.keep.filter(|_| s.keep.is_some());
+        let parts: [(Which, Option<Span>, Part); 8] = [
             (Which::Sessions, s.geo.sessions, Part::Sessions),
             (Which::Plus, Some(s.geo.plus), Part::Plus),
             (Which::Menu, Some(s.geo.menu), Part::Menu),
             (Which::Overflow, s.geo.overflow.map(|o| o.0), Part::Overflow),
             (Which::Chip, s.geo.chip, Part::Chip),
             (Which::Limit, s.geo.limit.filter(|_| s.limit.is_some()), Part::Limit),
+            (Which::Keep, keep.map(|k| k.0), Part::Keep),
+            (Which::KeepWords, keep.filter(|k| k.1).map(|k| (k.0.0 + KEEP_WORDS_AT, k.0.1)), Part::Keep),
         ];
         for (which, span, part) in parts {
             let Some(p) = self.pictures.iter_mut().find(|p| p.which == which) else { continue };
@@ -736,32 +761,34 @@ impl Bar {
                 continue;
             };
             let (h, key, job) = match which {
-                Which::Chip | Which::Overflow | Which::Limit => {
+                Which::Chip | Which::Overflow | Which::Limit | Which::KeepWords => {
                     let (runs, ground) = match which {
                         Which::Chip => (s.chip.clone().unwrap_or_default(), c.pill),
                         Which::Limit => s.limit.clone().unwrap_or_default(),
+                        Which::KeepWords => (keep_words(&c, s.keep), Rgba([0, 0, 0, 0])),
                         _ => (overflow_runs.clone(), Rgba([0, 0, 0, 0])),
                     };
                     let key = format!("{runs:?}{ground:?}{}", s.scale);
                     (24.0, key, Job::Pill(which, 0, runs, ground, 24.0, s.scale))
                 }
                 _ => {
-                    let (icon, size) = match which {
-                        Which::Sessions => (BarIcon::Sessions, BUTTON),
-                        Which::Plus => (BarIcon::Plus, BUTTON),
-                        _ => (BarIcon::Chevron, MENU),
+                    let (icon, size, ink) = match which {
+                        Which::Sessions => (BarIcon::Sessions, BUTTON, c.icon),
+                        Which::Plus => (BarIcon::Plus, BUTTON, c.icon),
+                        Which::Keep => (BarIcon::Pin, KEEP, if s.keep == Some(true) { c.accent } else { c.pin }),
+                        _ => (BarIcon::Chevron, MENU, c.icon),
                     };
-                    let key = format!("{icon:?}{:?}{}", c.icon, s.scale);
+                    let key = format!("{icon:?}{ink:?}{}", s.scale);
                     (
                         if which == Which::Menu { BUTTON } else { size },
                         key,
-                        Job::Icon(which, 0, icon, c.icon, size, s.scale),
+                        Job::Icon(which, 0, icon, ink, size, s.scale),
                     )
                 }
             };
             let w = x1 - x0;
             p.laid = w;
-            let hovered = s.hover == Some(part) && !matches!(which, Which::Chip | Which::Limit);
+            let hovered = s.hover == Some(part) && !matches!(which, Which::Chip | Which::Limit | Which::KeepWords);
             let applied = digest(((x0.to_bits(), w.to_bits(), h.to_bits(), flipped), hovered, c.hover.0));
             if p.applied != applied {
                 p.applied = applied;
@@ -769,7 +796,8 @@ impl Bar {
                 still(|| {
                     p.ground.setHidden(false);
                     p.ground.setFrame(rect(x0, y((BAR - h) / 2.0, h), w, h));
-                    p.layer.setFrame(rect(0.0, 0.0, w, h));
+                    // The pin stands at the left of what is lit under it and its words.
+                    p.layer.setFrame(rect(0.0, 0.0, if which == Which::Keep { KEEP } else { w }, h));
                 });
                 soft(|| p.ground.setBackgroundColor(hovered.then(|| color(c.hover)).as_deref()));
             }
@@ -899,6 +927,12 @@ impl Bar {
             (r.size.width * scale) as f32,
             (r.size.height * scale) as f32,
         ))
+    }
+
+    /// For the tests: the picture of `which` is there and shown.
+    pub fn shows(&self, which: Which) -> bool {
+        // SAFETY: only whether there are contents is read.
+        self.picture(which).is_some_and(|p| !p.ground.isHidden() && unsafe { p.layer.contents() }.is_some())
     }
 
     /// For the tests: where the chip's layer is, and which picture it holds (its address).

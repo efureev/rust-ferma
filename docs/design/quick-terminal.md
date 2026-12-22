@@ -137,6 +137,10 @@ of background sessions (FR-TAB-13).
 
 A file is dragged into it from Finder with Keep Open on: a click in Finder takes the keyboard.
 
+While the window is coming (240 ms) it may lose the keyboard without the user: with a second screen macOS gives it late to the window
+of Ferma that was active there. The window undoes such a loss once and does not hide. After a click on a notification this lasts a
+second: macOS itself brings Ferma to the front, with another of its windows, and may change the desktop.
+
 ### 5.3 Where the keyboard goes back
 
 Where it was: to the other program, or to the window and tab of Ferma that were in front. Ferma does not come to the front when the
@@ -232,7 +236,8 @@ keep_open = false           # true: do not hide when the keyboard goes to anothe
 - In Settings `length` and `depth` are called Width and Height; for the left and the right edge they change places.
 - Everything works at once (FR-CFG-3): a window on the screen moves to its new edge.
 - **Turned off.** The key goes back to the system. The tabs of the quick terminal, all together, go to the ordinary window used last;
-  if no ordinary window is on the screen, it is shown. The programs are not interrupted. Turning it off does not itself quit Ferma.
+  if no ordinary window is on the screen, it is shown, from the Dock too. The keyboard stays with Settings. The programs are not
+  interrupted. Turning it off does not itself quit Ferma.
 - **A typo in the file turns nothing off while Ferma runs.** An `enabled` that was read always counts, whatever other mistakes the
   file has. The value before stays if the value is wrong, if there is no file, or if the key is not in the file and there are
   warnings: the mistake may be in its name or in the name of the section (the limits of history are protected the same way). The
@@ -470,7 +475,8 @@ scenarios call the handler of the global key instead of the real one: registerin
 **By hand, the owner:** the real key in the Russian and the English layout, on two keyboards, changing it and turning it off (the keys
 before belong to other programs again); over a full-screen program; Stage Manager; changing the desktop with Keep Open and without; a
 second screen, also one standing above, disconnecting it, and Opens on for the keyboard; dictation and the emoji window; a click on the
-notification of a tab of the hidden window.
+notification of a tab of the hidden window, with the ordinary window on another desktop and with it behind another program on the
+same one; turning it off with the ordinary window in the Dock (Stage Manager off): the window is back, Settings keep the keyboard.
 
 ## 13. Order of work
 

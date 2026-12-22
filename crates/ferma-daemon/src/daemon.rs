@@ -207,6 +207,8 @@ struct TabWindow {
     frame: ferma_proto::Frame,
     /// The group of the quick terminal (FR-TAB-19); one at most.
     quick: bool,
+    /// When it was used last: the greater, the later.
+    used: u64,
 }
 
 impl Client {
@@ -322,6 +324,8 @@ pub struct Daemon {
     /// FR-WIN-11: the quick terminal is on the screen and was used last; whether it is turned on,
     /// once a window of Ferma said so.
     quick_last: bool,
+    /// Counts the uses of windows (`TabWindow::used`).
+    uses: u64,
     quick_on: Option<bool>,
     next_id: u32,
     buf: Box<[u8]>,
@@ -450,6 +454,7 @@ impl Daemon {
             next_window: 1,
             last_window: 0,
             quick_last: false,
+            uses: 0,
             quick_on: None,
             next_id: 1,
             buf: vec![0u8; READ_BUDGET].into_boxed_slice(),
@@ -2074,15 +2079,23 @@ impl Daemon {
     /// that shows something (FR-TAB-13).
     fn window_hides(&mut self, slot: usize) {
         let Some(w) = self.client_window(slot) else { return };
-        self.quick_last &= !self.windows[w].quick;
-        if self.windows[w].id == self.last_window
-            && let Some(shown) = self.ordinary(|x| {
-                x.client.is_some_and(|c| {
-                    c != slot && self.clients.get(c).and_then(Option::as_ref).is_some_and(|c| c.view.is_some())
-                })
+        let shown = |x: &&TabWindow| {
+            x.client.is_some_and(|c| {
+                c != slot && self.clients.get(c).and_then(Option::as_ref).is_some_and(|c| c.view.is_some())
             })
+        };
+        // Of those left on the screen the one used last, not the first: a tab kept in the
+        // background makes a window that hides at once. Of two alike the first.
+        let last = |quick: bool| {
+            let left = self.windows.iter().rev().filter(shown).filter(|x| quick || !x.quick);
+            left.max_by_key(|x| x.used).map(|x| (x.id, x.quick))
+        };
+        let (any, ordinary) = (last(true), last(false));
+        self.quick_last = any.is_some_and(|(_, quick)| quick);
+        if self.windows[w].id == self.last_window
+            && let Some((id, _)) = ordinary
         {
-            self.last_window = self.windows[shown].id;
+            self.last_window = id;
         }
     }
 
@@ -2101,7 +2114,7 @@ impl Daemon {
     fn add_window(&mut self) -> usize {
         let frame = Default::default();
         let id = self.next_window;
-        self.windows.push(TabWindow { id, tabs: Vec::new(), active: 0, client: None, frame, quick: false });
+        self.windows.push(TabWindow { id, tabs: Vec::new(), active: 0, client: None, frame, quick: false, used: 0 });
         self.next_window += 1;
         self.windows.len() - 1
     }

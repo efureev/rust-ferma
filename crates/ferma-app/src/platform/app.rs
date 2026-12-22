@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{MainThreadMarker, MainThreadOnly, Message};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication,
     NSBackingStoreType, NSBeep, NSCursor, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardTypeFileURL,
@@ -38,6 +38,8 @@ use super::settings::SettingsWindow;
 use super::timing::{self, Timing};
 use super::view::{FermaView, WindowDelegate};
 
+pub mod quick;
+
 /// The windows of the app (FR-WIN-4), by window number; a closed window leaves None
 /// so that a late call for it finds nothing instead of another window.
 type Apps = Vec<Option<App>>;
@@ -52,9 +54,12 @@ thread_local! {
 #[derive(Clone, Copy)]
 enum To {
     Window(usize),
-    /// The key window, else the main one, else a shown one, else any.
+    /// The key window, else the main one, else an ordinary one.
     Front,
-    /// The window that holds the settings window, else the front one.
+    /// The ordinary window used last, of those on the screen when there are any: never the quick
+    /// terminal (FR-TAB-19), which owns nothing the app needs. There is always one.
+    Ordinary,
+    /// The window that holds the settings window, else an ordinary one.
     Settings,
 }
 
@@ -62,14 +67,17 @@ fn pick(apps: &mut Apps, to: To) -> Option<&mut App> {
     let index = match to {
         To::Window(w) => Some(w),
         To::Settings => apps.iter().position(|a| a.as_ref().is_some_and(|a| a.settings.is_some())),
-        To::Front => None,
+        To::Front => {
+            let by = |p: &dyn Fn(&App) -> bool| apps.iter().position(|a| a.as_ref().is_some_and(p));
+            by(&|a| a.window.as_ref().is_some_and(|w| w.isKeyWindow()) || a.quick_has_keys())
+                .or_else(|| by(&|a| a.window.as_ref().is_some_and(|w| w.isMainWindow())))
+        }
+        To::Ordinary => None,
     };
     let index = index.or_else(|| {
-        let by = |p: &dyn Fn(&App) -> bool| apps.iter().position(|a| a.as_ref().is_some_and(p));
-        by(&|a| a.window.as_ref().is_some_and(|w| w.isKeyWindow()))
-            .or_else(|| by(&|a| a.window.as_ref().is_some_and(|w| w.isMainWindow())))
-            .or_else(|| by(&|a| a.window_shown))
-            .or_else(|| by(&|_| true))
+        // Of two alike the first: `max_by_key` takes the last it meets.
+        let all = apps.iter().enumerate().rev().filter_map(|(i, a)| a.as_ref().map(|a| (i, a)));
+        all.filter(|(_, a)| a.ordinary()).max_by_key(|(_, a)| (a.window_shown, a.used)).map(|(i, _)| i)
     })?;
     apps.get_mut(index)?.as_mut()
 }
@@ -81,6 +89,12 @@ pub struct Seen {
     /// The tab group of the window in fermad (FR-WIN-4).
     pub window_id: u32,
     pub shown: bool,
+    /// FR-WIN-11: this is the quick terminal, and how far it is; it or a sheet on it has the
+    /// keyboard (for any window); the pin of its bar, and whether it and its words are drawn.
+    pub quick: Option<quick::Phase>,
+    pub keys: bool,
+    pub keep: Option<bool>,
+    pub keep_drawn: [bool; 2],
     pub tabs: Vec<u32>,
     /// macOS shows some of the window: not hidden, not all covered (it draws only then).
     pub on_screen: bool,
@@ -246,6 +260,14 @@ pub fn seen() -> Vec<Seen> {
                     wid: a.wid,
                     window_id: a.window_id,
                     shown: a.window_shown,
+                    quick: a.quick.as_ref().map(|q| q.phase),
+                    keys: a
+                        .window
+                        .as_ref()
+                        .is_some_and(|w| w.isKeyWindow() || w.attachedSheet().is_some_and(|s| s.isKeyWindow())),
+                    keep: a.bar_geo.keep.map(|_| a.config.quick.keep_open),
+                    keep_drawn: [super::tabbar::Which::Keep, super::tabbar::Which::KeepWords]
+                        .map(|w| a.bar.as_ref().is_some_and(|b| b.shows(w))),
                     on_screen: a
                         .window
                         .as_ref()
@@ -367,6 +389,11 @@ pub fn pinned_room() -> Option<String> {
     with_to(To::Settings, |a| a.settings.as_ref().map(|s| s.pinned_room())).flatten()
 }
 
+/// For the tests: the shortcut field of the settings, the line beside it and the one under it.
+pub fn quick_settings_told() -> Option<[String; 3]> {
+    with_to(To::Settings, |a| a.settings.as_ref().map(|s| s.quick_told())).flatten()
+}
+
 /// The number the next installed window gets.
 pub fn next_window_number() -> usize {
     APPS.with(|a| a.borrow().len())
@@ -478,21 +505,55 @@ pub fn wake(wid: usize) {
     if !ASKING.replace(true) {
         from_run_loop(|| {
             while let Some((wid, ask)) = ASKS.with(|q| q.borrow_mut().pop_front()) {
-                answer(wid, ask);
+                put(wid, ask);
             }
             ASKING.set(false);
         });
     }
 }
 
-/// Asks the user and tells fermad.
-fn answer(wid: usize, ask: Ask) {
+/// Asks the user and tells fermad: with a dialog that stops every window of Ferma, or on the quick
+/// terminal with a sheet, for a dialog could open in another Space than the one it was called in.
+fn put(wid: usize, ask: Ask) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
     // It waited for the answer to another one: its tab may have gone meanwhile.
     if let Ask::Tab { session, .. } | Ask::Pinned { session, .. } = &ask
         && !with_window(wid, |a| a.has_tab(*session)).unwrap_or(false)
     {
         return;
     }
+    // One question at a time: the one on the quick terminal gives way, as with its Cancel.
+    let sheet = with_window(wid, |a| a.window.clone().filter(|_| a.quick_has_keys())).flatten();
+    quick::cancel_sheet();
+    let alert = question(mtm, &ask);
+    let Some(window) = sheet else {
+        if matches!(ask, Ask::End { .. } | Ask::Unsaved { .. }) {
+            // Asked from the Dock's Quit, Ferma may be behind other apps.
+            NSApplication::sharedApplication(mtm).activate();
+        }
+        let choice = ask.choice(alert.runModal());
+        return answer(wid, ask, choice);
+    };
+    let ask = std::cell::Cell::new(Some(ask));
+    let done = block2::RcBlock::new(move |response: isize| {
+        let Some(ask) = ask.take() else { return };
+        let choice = ask.choice(response);
+        // It may be cancelled from inside the app's borrow, and the window hides after an answer
+        // when the keyboard is elsewhere by then.
+        from_run_loop(move || {
+            answer(wid, ask, choice);
+            later_window(wid, |a| a.quick_lost_keys());
+        });
+    });
+    alert.beginSheetModalForWindow_completionHandler(&window, Some(&done));
+    if let Some(s) = window.attachedSheet() {
+        // Cmd+Q asks its own question, and an update quits.
+        s.setPreventsApplicationTerminationWhenModal(false);
+    }
+}
+
+/// Tells fermad what the user chose.
+fn answer(wid: usize, ask: Ask, choice: EndChoice) {
     // The end of all, or of the window's tabs: fermad may have gone while the question was open;
     // then there is nobody to ask, and Ferma quits or the window closes at once.
     let end = |all: bool, how: EndHow| {
@@ -507,50 +568,25 @@ fn answer(wid: usize, ask: Ask) {
             if all { quit_app() } else { later_global(move |apps| close_now(apps, wid)) }
         }
     };
-    {
-        match ask {
-            Ask::Pinned { session, title, what, lines } => match confirm_close_pinned(&title, &what, lines) {
-                EndChoice::End => {
-                    with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
-                }
-                EndChoice::Keep => keep_in_background(wid, session),
-                EndChoice::Cancel => {}
-            },
-            Ask::Unsaved { all, tabs, error } => {
-                if confirm_unsaved(all, tabs, &error) {
-                    end(all, EndHow::Unsaved);
-                } else {
-                    with_window(wid, |a| a.end_pending = false);
-                }
-            }
-            Ask::Tab { session, what } => match confirm_close(&what) {
-                EndChoice::End => {
-                    with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
-                }
-                EndChoice::Keep => keep_in_background(wid, session),
-                EndChoice::Cancel => {}
-            },
-            Ask::Others { session, what, asked } => {
-                if confirm_others(&what) {
-                    let mut ids = ferma_proto::ListBuf::default();
-                    for id in &asked {
-                        ids.push_str(id);
-                    }
-                    with_window(wid, |a| a.send(&Msg::CloseOthers { session, force: true, asked: ids.as_list() }));
-                }
-            }
-            Ask::End { all, what, pinned } => {
-                let how = match confirm_end(all, &what, pinned) {
-                    EndChoice::End => EndHow::Force,
-                    EndChoice::Keep => EndHow::KeepBusy,
-                    EndChoice::Cancel => {
-                        with_window(wid, |a| a.end_pending = false);
-                        return;
-                    }
-                };
-                end(all, how);
-            }
+    match (ask, choice) {
+        (Ask::Pinned { session, .. } | Ask::Tab { session, .. }, EndChoice::End) => {
+            with_window(wid, |a| a.send(&Msg::TabClose { session, force: true }));
         }
+        (Ask::Pinned { session, .. } | Ask::Tab { session, .. }, EndChoice::Keep) => keep_in_background(wid, session),
+        (Ask::Others { session, asked, .. }, EndChoice::End) => {
+            let mut ids = ferma_proto::ListBuf::default();
+            for id in &asked {
+                ids.push_str(id);
+            }
+            with_window(wid, |a| a.send(&Msg::CloseOthers { session, force: true, asked: ids.as_list() }));
+        }
+        (Ask::Unsaved { all, .. }, EndChoice::End) => end(all, EndHow::Unsaved),
+        (Ask::End { all, .. }, EndChoice::End) => end(all, EndHow::Force),
+        (Ask::End { all, .. }, EndChoice::Keep) => end(all, EndHow::KeepBusy),
+        (Ask::End { .. } | Ask::Unsaved { .. }, _) => {
+            with_window(wid, |a| a.end_pending = false);
+        }
+        (Ask::Pinned { .. } | Ask::Tab { .. } | Ask::Others { .. }, _) => {}
     }
 }
 
@@ -654,7 +690,10 @@ pub fn ask_quit() -> bool {
         if apps.iter().flatten().any(|a| a.end_pending) {
             return true;
         }
-        let Some(a) = apps.iter_mut().flatten().find(|a| a.connected) else { return false };
+        // The window with the keyboard asks: the question comes where the user is.
+        let front = pick(&mut apps, To::Front).filter(|a| a.connected).map(|a| a.wid);
+        let front = front.or_else(|| apps.iter().flatten().find(|a| a.connected).map(|a| a.wid));
+        let Some(a) = front.and_then(|w| apps[w].as_mut()) else { return false };
         a.send(&Msg::End { all: true, how: EndHow::Ask });
         a.end_pending = true;
         true
@@ -717,7 +756,9 @@ pub fn from_finder(path: PathBuf, folder: bool, window: bool) {
                 // service asks: none is key).
                 let order = ns.orderedWindows();
                 let front = order.iter().find_map(|w| {
-                    apps.iter().flatten().position(|a| a.window_shown && a.window.as_deref().is_some_and(|x| x == &*w))
+                    apps.iter()
+                        .flatten()
+                        .position(|a| a.ordinary() && a.window_shown && a.window.as_deref().is_some_and(|x| x == &*w))
                 });
                 let front = front.and_then(|i| apps.iter_mut().flatten().nth(i));
                 match front {
@@ -758,6 +799,9 @@ pub fn open_window_in(cwd: String) {
 /// until asked (Keep in Background of a tab).
 fn open_window_with(adopt: u32, hidden: bool, cwd: String, at: Option<(u32, Place)>) {
     timing::mark("window_request");
+    if !hidden {
+        quick::chosen();
+    }
     dispatch2::DispatchQueue::main().exec_async(move || {
         let Some(mtm) = MainThreadMarker::new() else { return };
         // A window kept in the background hides with its tabs: Cmd+N brings it back
@@ -765,9 +809,7 @@ fn open_window_with(adopt: u32, hidden: bool, cwd: String, at: Option<(u32, Plac
         if adopt == 0 && !hidden && cwd.is_empty() && at.is_none() {
             let shown = APPS.with(|c| {
                 let Ok(mut b) = c.try_borrow_mut() else { return false };
-                let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
-                let i = b.iter_mut().flatten().filter(hidden).position(|a| a.tab_count() > 0).unwrap_or(0);
-                b.iter_mut().flatten().filter(hidden).nth(i).map(App::show_window).is_some()
+                hidden_window(&mut b).map(App::show_window).is_some()
             });
             if shown {
                 return;
@@ -796,7 +838,9 @@ fn open_window_with(adopt: u32, hidden: bool, cwd: String, at: Option<(u32, Plac
         let run = conn.run().to_string();
         super::net::spawn(conn, std::sync::Arc::clone(&shared), wid);
         // NSZeroPoint leaves the front window where it is and gives the next place.
-        let cascade = with(|a| a.window.as_ref().map(|w| w.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0)))).flatten();
+        let cascade =
+            with_to(To::Ordinary, |a| a.window.as_ref().map(|w| w.cascadeTopLeftFromPoint(NSPoint::new(0.0, 0.0))))
+                .flatten();
         let mut app = App::new(mtm, config, Vec::new(), shared, writer, wid);
         app.run = run;
         app.adopt = adopt;
@@ -837,17 +881,35 @@ pub fn request_close(wid: usize) {
     });
 }
 
-/// The Dock icon with no window shown: a hidden window with tabs comes back first.
-pub fn reopen() {
-    later_global(show_hidden);
+/// The Dock icon was clicked; `visible`: AppKit sees a window of Ferma on the screen. With no
+/// ordinary one there a hidden window with tabs comes back first. The quick terminal is no answer
+/// to a click on the Dock (FR-WIN-11), and one AppKit sees keeps it from bringing back a window
+/// from the Dock itself.
+pub fn reopen(visible: bool) {
+    later_global(move |apps| {
+        if apps.iter().flatten().any(|a| a.ordinary() && a.on_screen()) {
+            return;
+        }
+        let docked = apps.iter().flatten().filter(|a| a.ordinary() && a.window_shown).find_map(|a| a.window.clone());
+        match docked {
+            Some(w) if visible => w.deminiaturize(None),
+            Some(_) => {}
+            None => show_hidden(apps),
+        }
+    });
 }
 
 fn show_hidden(apps: &mut Apps) {
-    let hidden = |a: &&mut App| a.window.is_some() && !a.window_shown;
-    let i = apps.iter_mut().flatten().filter(hidden).position(|a| a.tab_count() > 0).unwrap_or(0);
-    if let Some(a) = apps.iter_mut().flatten().filter(hidden).nth(i) {
+    if let Some(a) = hidden_window(apps) {
         a.show_window();
     }
+}
+
+/// The hidden window that comes back: one with tabs, when there is one.
+fn hidden_window(apps: &mut Apps) -> Option<&mut App> {
+    let hidden = |a: &&mut App| a.ordinary() && a.window.is_some() && !a.window_shown;
+    let i = apps.iter_mut().flatten().filter(hidden).position(|a| a.tab_count() > 0).unwrap_or(0);
+    apps.iter_mut().flatten().filter(hidden).nth(i)
 }
 
 /// A command of the menu bar answers in a window (FR-UPD-2): with all of them in the Dock or
@@ -855,13 +917,15 @@ fn show_hidden(apps: &mut Apps) {
 pub fn show_some_window() {
     later_global(|apps| {
         let Some(mtm) = MainThreadMarker::new() else { return };
-        let shown = || apps.iter().flatten().filter(|a| a.window_shown).filter_map(|a| a.window.as_ref());
+        let ordinary = || apps.iter().flatten().filter(|a| a.ordinary());
+        let shown = || ordinary().filter(|a| a.window_shown).filter_map(|a| a.window.as_ref());
         let order = NSApplication::sharedApplication(mtm).orderedWindows();
         let on_screen = order.iter().filter(|w| w.isVisible());
         let front = on_screen.enumerate().find(|(_, w)| shown().any(|x| **x == **w));
         if let Some((i, w)) = front {
-            if i > 0 {
-                w.makeKeyAndOrderFront(None);
+            // The quick terminal is a panel, and `orderedWindows` has none.
+            if i > 0 || quick::has_keys(mtm) {
+                quick::come_forward(mtm, Some(&w));
             }
             return;
         }
@@ -869,6 +933,9 @@ pub fn show_some_window() {
             return;
         }
         if let Some(w) = shown().next() {
+            if quick::has_keys(mtm) {
+                quick::come_forward(mtm, None);
+            }
             w.deminiaturize(None);
             return;
         }
@@ -879,6 +946,9 @@ pub fn show_some_window() {
 /// A window without tabs: with another window shown it goes for good; the last one hides
 /// and the app stays for the sessions left in the background (FR-WIN-3).
 fn close_now(apps: &mut Apps, wid: usize) {
+    if let Some(a) = apps.get_mut(wid).and_then(Option::as_mut).filter(|a| !a.ordinary()) {
+        return a.quick_hide(true);
+    }
     // Only a window fermad has named can take the tabs. A window without tabs gives nothing
     // away: it goes for good next to any other window, also a hidden one (ADR-0014), so the
     // Dock icon never brings back an empty window instead of the one with the work.
@@ -886,6 +956,8 @@ fn close_now(apps: &mut Apps, wid: usize) {
     let windows: Vec<WindowInfo> = apps
         .iter()
         .flatten()
+        // FR-TAB-19: no other window takes its place for the quick terminal's sake.
+        .filter(|a| a.ordinary())
         .map(|a| WindowInfo { wid: a.wid, shown: a.window_shown || empty, window_id: a.window_id })
         .collect();
     let into = state::close_target(&windows, wid);
@@ -904,12 +976,14 @@ fn close_now(apps: &mut Apps, wid: usize) {
     set_badge(apps);
 }
 
-/// Window → Merge All Windows: every tab into the front window.
+/// Window → Merge All Windows: every tab into the front window. The quick terminal keeps its own
+/// and takes none (FR-TAB-19); chosen in it, the ordinary window used last gets them, on the
+/// screen for the user to see.
 pub fn merge_all() {
     later_global(|apps| {
-        let Some(front) = pick(apps, To::Front).map(|a| (a.wid, a.window_id)).filter(|f| f.1 != 0) else { return };
+        let Some(front) = pick(apps, To::Ordinary).map(|a| (a.wid, a.window_id)).filter(|f| f.1 != 0) else { return };
         for i in 0..apps.len() {
-            if i == front.0 {
+            if i == front.0 || apps[i].as_ref().is_some_and(|a| !a.ordinary()) {
                 continue;
             }
             if let Some(a) = apps[i].as_mut() {
@@ -920,6 +994,9 @@ pub fn merge_all() {
                     f.settings = f.settings.take().or(settings);
                 }
             }
+        }
+        if let Some(f) = apps[front.0].as_mut().filter(|f| !f.window_shown) {
+            f.show_window();
         }
         set_badge(apps);
     });
@@ -939,19 +1016,29 @@ pub fn drop_tab(wid: usize, session: u32, at: NSPoint, top: isize) {
         let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
         match target {
             Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
-            // Its only tab: a new window would leave this one empty for nothing; a tab that
-            // ended during the drag goes nowhere (a new window would start a new shell).
-            None if me.tab_count() > 1 && me.has_tab(session) => open_new_window(session),
+            // Its only tab: a new window would leave this one empty for nothing (not the quick
+            // terminal, which hides then); a tab that ended during the drag goes nowhere (a new
+            // window would start a new shell).
+            None if (me.tab_count() > 1 || !me.ordinary()) && me.has_tab(session) => open_new_window(session),
             None => {}
         }
     });
 }
 
-/// A notification click: the window that has the tab shows it.
+/// The window that has the tab shows it.
 pub fn focus_anywhere(session: u32) {
+    focus_in_window(session, false);
+}
+
+/// `clicked`: a click on its notification, for which macOS brought Ferma forward.
+fn focus_in_window(session: u32, clicked: bool) {
     later_global(move |apps| {
+        if apps.iter().flatten().any(|a| !a.ordinary() && a.has_tab(session)) {
+            quick::read_settings(apps);
+        }
         let owner = apps.iter().position(|a| a.as_ref().is_some_and(|a| a.has_tab(session)));
         match owner.and_then(|w| apps.get_mut(w)).and_then(Option::as_mut) {
+            Some(a) if !a.ordinary() => a.quick_focus(session, clicked),
             Some(a) => a.focus_session(session),
             // Gone meanwhile (a menu built before it closed): Ferma comes forward, no
             // window's tab or selection is touched.
@@ -969,7 +1056,7 @@ pub fn focus_anywhere(session: u32) {
 pub fn focus_told(session: u32, run: &str) {
     let same = APPS.with(|c| c.try_borrow().is_ok_and(|apps| apps.iter().flatten().any(|a| a.run == run)));
     // 0: no session has this number.
-    focus_anywhere(if same { session } else { 0 });
+    focus_in_window(if same { session } else { 0 }, true);
 }
 
 /// FR-AG-14: an answer from a notification of `session` of `run`, about `wait`: a text for the
@@ -996,8 +1083,11 @@ pub fn answer_told(session: u32, run: String, wait: u64, reply: Option<String>) 
 pub fn bring_or_focus(wid: usize, session: u32) {
     later_global(move |apps| {
         let here = apps.get(wid).and_then(Option::as_ref).is_some_and(|a| a.window_id != 0 && a.connected);
-        let hidden =
-            apps.iter().flatten().any(|a| a.wid != wid && !a.window_shown && a.connected && a.has_tab(session));
+        // One of the quick terminal is shown in it (FR-TAB-19).
+        let hidden = apps
+            .iter()
+            .flatten()
+            .any(|a| a.wid != wid && a.ordinary() && !a.window_shown && a.connected && a.has_tab(session));
         if here && hidden { open_here(wid, session) } else { focus_anywhere(session) }
     });
 }
@@ -1005,8 +1095,9 @@ pub fn bring_or_focus(wid: usize, session: u32) {
 /// From the menu bar: Ferma in front: a shown window (brought back if minimized), else a
 /// hidden one with tabs.
 pub fn show_ferma() {
+    quick::chosen();
     later_global(|apps| {
-        let shown = apps.iter_mut().flatten().find(|a| a.window_shown && a.window.is_some());
+        let shown = apps.iter_mut().flatten().find(|a| a.ordinary() && a.window_shown && a.window.is_some());
         match shown {
             Some(a) => {
                 if let Some(w) = &a.window {
@@ -1017,8 +1108,12 @@ pub fn show_ferma() {
                 }
             }
             None => {
-                if let Some(a) = apps.iter_mut().flatten().find(|a| a.window.is_some() && a.tab_count() > 0) {
+                let tabs = |a: &&mut App| a.ordinary() && a.window.is_some() && a.tab_count() > 0;
+                if let Some(a) = apps.iter_mut().flatten().find(tabs) {
                     a.show_window();
+                } else if quick::is_on() {
+                    // No session is left, and Ferma runs on for the quick terminal.
+                    show_hidden(apps);
                 }
             }
         }
@@ -1052,7 +1147,8 @@ fn set_badge(apps: &mut Apps) {
     // A window that gave up on fermad knows nothing true of its tabs: it is not counted. One
     // still connecting (a hand-over takes a moment) is, so nothing blinks meanwhile.
     for a in apps.iter().flatten().filter(|a| a.connected || a.reconnecting) {
-        let hidden = a.window.is_some() && !a.window_shown;
+        // The quick terminal is hidden most of the time: that is no news.
+        let hidden = a.ordinary() && a.window.is_some() && !a.window_shown;
         for t in &a.shared.lock().unwrap().tabs {
             let (w, k) = (t.status.waits(), t.status == Status::Working);
             // FR-AG-10: a muted tab is not counted on the Dock or in the menu bar.
@@ -1066,7 +1162,7 @@ fn set_badge(apps: &mut Apps) {
     }
     notify::set_badge(mtm, waiting);
     for a in apps.iter_mut().flatten() {
-        let counts = if a.window_shown { bg } else { (0, 0, 0, 0) };
+        let counts = if a.window_shown && a.ordinary() { bg } else { (0, 0, 0, 0) };
         a.set_background(counts);
     }
     let on = apps.iter().flatten().any(|a| a.config.menu_bar_icon);
@@ -1079,7 +1175,8 @@ pub fn background_tabs(wid: usize) -> Vec<super::overview::Item> {
         let Ok(apps) = c.try_borrow() else { return Vec::new() };
         apps.iter()
             .flatten()
-            .filter(|a| a.wid != wid && (a.connected || a.reconnecting) && a.window.is_some() && !a.window_shown)
+            .filter(|a| a.wid != wid && a.ordinary() && (a.connected || a.reconnecting))
+            .filter(|a| a.window.is_some() && !a.window_shown)
             .flat_map(|a| a.items())
             .collect()
     })
@@ -1122,7 +1219,7 @@ pub fn open_here(wid: usize, session: u32) {
 pub fn show_background() {
     later_global(|apps| {
         for a in apps.iter_mut().flatten() {
-            if a.window.is_some() && !a.window_shown && a.tab_count() > 0 {
+            if a.ordinary() && a.window.is_some() && !a.window_shown && a.tab_count() > 0 {
                 a.show_window();
             }
         }
@@ -1180,7 +1277,7 @@ pub fn window_tabs(wid: usize) -> Vec<super::overview::Item> {
 /// tab is gone.
 pub fn tab_menu(wid: usize, session: u32) -> Option<(Vec<state::TabItem>, Retained<NSView>)> {
     with_window(wid, |a| {
-        let items = state::tab_menu(&a.shared.lock().unwrap().tabs, session);
+        let items = state::tab_menu(&a.shared.lock().unwrap().tabs, session, a.home());
         let view: Retained<NSView> = Retained::into_super(a.view.clone()?);
         (!items.is_empty()).then_some((items, view))
     })
@@ -1209,6 +1306,7 @@ pub fn tab_act(wid: usize, session: u32, act: state::TabAct) {
         // They open a window or move the tab into one: outside this window's borrow.
         T::MoveToNewWindow => open_new_window(session),
         T::KeepInBackground => keep_in_background(wid, session),
+        T::MoveToQuick => quick::take_tab(session),
         _ => later_window(wid, move |a| a.tab_act(session, act)),
     }
 }
@@ -1218,114 +1316,105 @@ pub fn new_tab_in(wid: usize) {
     later_window(wid, |a| a.new_tab());
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum EndChoice {
     End,
     Keep,
     Cancel,
 }
 
-/// The window's close button (`all` false) or Cmd+Q found work: end it, leave it running
-/// in the background, or do nothing (FR-WIN-3). Esc is Cancel.
-fn confirm_end(all: bool, what: &[String], pinned: u32) -> EndChoice {
-    let Some(mtm) = MainThreadMarker::new() else { return EndChoice::Cancel };
-    // Asked from the Dock's Quit, Ferma may be behind other apps.
-    NSApplication::sharedApplication(mtm).activate();
-    let alert = NSAlert::new(mtm);
-    let (title, end, whose) = if all {
-        ("Quit Ferma?", "End and Quit", "the windows hide")
-    } else {
-        ("Close this window?", "End and Close", "the window hides")
-    };
-    alert.setMessageText(&NSString::from_str(title));
-    // FR-TAB-15: the tab stays, its program does not.
-    let stays = if pinned > 0 { " Pinned tabs stay, with their history." } else { "" };
-    alert.setInformativeText(&NSString::from_str(&format!(
-        "Still running: {}.\n\n“{end}” stops them. “Keep in Background”: {whose}, they go on, and Ferma stays in \
-         the Dock. Both close the tabs with nothing running.{stays}",
-        what.join(", ")
-    )));
-    alert.addButtonWithTitle(&NSString::from_str(end));
-    alert.addButtonWithTitle(&NSString::from_str("Keep in Background"));
-    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    match alert.runModal() {
-        r if r == NSAlertFirstButtonReturn => EndChoice::End,
-        r if r == NSAlertFirstButtonReturn + 1 => EndChoice::Keep,
-        _ => EndChoice::Cancel,
+impl Ask {
+    /// What the button that answered means; anything else (Esc, a sheet taken back) is Cancel.
+    fn choice(&self, response: isize) -> EndChoice {
+        let choices: &[EndChoice] = match self {
+            Ask::End { .. } | Ask::Tab { .. } => &[EndChoice::End, EndChoice::Keep],
+            // Without a program there is nothing to keep, and no such button.
+            Ask::Pinned { what, .. } if !what.is_empty() => &[EndChoice::End, EndChoice::Keep],
+            Ask::Pinned { .. } | Ask::Others { .. } => &[EndChoice::End],
+            // Cancel is the first, for Enter.
+            Ask::Unsaved { .. } => &[EndChoice::Cancel, EndChoice::End],
+        };
+        let at = usize::try_from(response - NSAlertFirstButtonReturn).ok();
+        at.and_then(|i| choices.get(i)).copied().unwrap_or(EndChoice::Cancel)
     }
 }
 
-/// FR-TAB-3, Close Other Tabs: work runs in them; true: close them all the same.
-fn confirm_others(what: &[String]) -> bool {
-    let Some(mtm) = MainThreadMarker::new() else { return false };
+/// The question as a dialog; its buttons in the order of [`Ask::choice`], Cancel after them.
+fn question(mtm: MainThreadMarker, ask: &Ask) -> Retained<NSAlert> {
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Close the other tabs?"));
-    let list: Vec<String> = what.iter().take(12).map(|w| format!("• {w}")).collect();
-    let more = if what.len() > 12 { format!("\n… and {} more", what.len() - 12) } else { String::new() };
-    alert.setInformativeText(&NSString::from_str(&format!(
-        "Still running in them:\n{}{more}\n\n“Close Tabs” stops it. To keep one, Cancel and use Keep Tab in Background.",
-        list.join("\n")
-    )));
-    alert.addButtonWithTitle(&NSString::from_str("Close Tabs"));
-    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    alert.runModal() == NSAlertFirstButtonReturn
-}
-
-/// FR-TAB-15: Close Tab on a pinned tab: its saved history goes for good, so the button that
-/// deletes is never the one Enter presses.
-fn confirm_close_pinned(title: &str, what: &str, lines: u64) -> EndChoice {
-    let Some(mtm) = MainThreadMarker::new() else { return EndChoice::Cancel };
-    let (title, text) = state::close_pinned_text(title, what, lines);
-    let alert = NSAlert::new(mtm);
+    let button = |title: &str| alert.addButtonWithTitle(&NSString::from_str(title));
+    let (title, text) = match ask {
+        // The window's close button or Cmd+Q found work: end it, leave it running in the
+        // background, or do nothing (FR-WIN-3).
+        Ask::End { all, what, pinned } => {
+            let (title, end, whose) = if *all {
+                ("Quit Ferma?", "End and Quit", "the windows hide")
+            } else {
+                ("Close this window?", "End and Close", "the window hides")
+            };
+            button(end);
+            button("Keep in Background");
+            // FR-TAB-15: the tab stays, its program does not.
+            let stays = if *pinned > 0 { " Pinned tabs stay, with their history." } else { "" };
+            let text = format!(
+                "Still running: {}.\n\n“{end}” stops them. “Keep in Background”: {whose}, they go on, and Ferma \
+                 stays in the Dock. Both close the tabs with nothing running.{stays}",
+                what.join(", ")
+            );
+            (title.to_string(), text)
+        }
+        // FR-TAB-3, Close Other Tabs: work runs in them.
+        Ask::Others { what, .. } => {
+            button("Close Tabs");
+            let list: Vec<String> = what.iter().take(12).map(|w| format!("• {w}")).collect();
+            let more = if what.len() > 12 { format!("\n… and {} more", what.len() - 12) } else { String::new() };
+            let text = format!(
+                "Still running in them:\n{}{more}\n\n“Close Tabs” stops it. To keep one, Cancel and use Keep Tab in \
+                 Background.",
+                list.join("\n")
+            );
+            ("Close the other tabs?".to_string(), text)
+        }
+        // FR-TAB-15: Close Tab on a pinned tab: its saved history goes for good, so the button that
+        // deletes is never the one Enter presses.
+        Ask::Pinned { title, what, lines, .. } => {
+            let delete = button("Close and Delete History");
+            delete.setHasDestructiveAction(true);
+            delete.setKeyEquivalent(&NSString::from_str(""));
+            if !what.is_empty() {
+                button("Keep in Background");
+            }
+            state::close_pinned_text(title, what, *lines)
+        }
+        // FR-HIS-9: the disk did not take the pinned tabs: end all the same and lose their newest
+        // output, or stay. Enter and Esc stay.
+        Ask::Unsaved { all, tabs, error } => {
+            let n = if *tabs == 1 { "a pinned tab".to_string() } else { format!("{tabs} pinned tabs") };
+            let (now, anyway) = if *all { ("quit", "Quit Anyway") } else { ("close the window", "Close Anyway") };
+            button("Cancel");
+            button(anyway);
+            let text = format!("{error}.\n\nIf you {now} now, the newest output is lost; what was saved before stays.");
+            (format!("Ferma can’t save {n}"), text)
+        }
+        // A tab with work is closed (Cmd+W, its ×): stop it, keep it going in the background (as
+        // the window's Keep in Background), or nothing.
+        Ask::Tab { what, .. } => {
+            button("Close");
+            button("Keep in Background");
+            let text = format!(
+                "“{what}” is still running in it.\n\n“Close” stops it. “Keep in Background”: the tab leaves the \
+                 window and goes on; the “in background” chip at the right of a tab bar, or the Dock icon when no \
+                 window is left, brings it back."
+            );
+            ("Close this tab?".to_string(), text)
+        }
+    };
+    if !matches!(ask, Ask::Unsaved { .. }) {
+        button("Cancel");
+    }
     alert.setMessageText(&NSString::from_str(&title));
     alert.setInformativeText(&NSString::from_str(&text));
-    let delete = alert.addButtonWithTitle(&NSString::from_str("Close and Delete History"));
-    delete.setHasDestructiveAction(true);
-    delete.setKeyEquivalent(&NSString::from_str(""));
-    let mut choices = vec![EndChoice::End];
-    if !what.is_empty() {
-        alert.addButtonWithTitle(&NSString::from_str("Keep in Background"));
-        choices.push(EndChoice::Keep);
-    }
-    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    let at = alert.runModal() - NSAlertFirstButtonReturn;
-    usize::try_from(at).ok().filter(|&i| i < choices.len()).map_or(EndChoice::Cancel, |i| choices.swap_remove(i))
-}
-
-/// FR-HIS-9: the disk did not take the pinned tabs: end all the same and lose their newest
-/// output (true), or stay. Enter and Esc stay.
-fn confirm_unsaved(all: bool, tabs: u32, error: &str) -> bool {
-    let Some(mtm) = MainThreadMarker::new() else { return false };
-    NSApplication::sharedApplication(mtm).activate();
-    let alert = NSAlert::new(mtm);
-    let n = if tabs == 1 { "a pinned tab".to_string() } else { format!("{tabs} pinned tabs") };
-    alert.setMessageText(&NSString::from_str(&format!("Ferma can’t save {n}")));
-    let (now, button) = if all { ("quit", "Quit Anyway") } else { ("close the window", "Close Anyway") };
-    alert.setInformativeText(&NSString::from_str(&format!(
-        "{error}.\n\nIf you {now} now, the newest output is lost; what was saved before stays."
-    )));
-    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    alert.addButtonWithTitle(&NSString::from_str(button));
-    alert.runModal() == NSAlertFirstButtonReturn + 1
-}
-
-/// A tab with work is closed (Cmd+W, its ×): stop it, keep it going in the background (as
-/// the window's Keep in Background), or nothing. Esc is Cancel.
-fn confirm_close(what: &str) -> EndChoice {
-    let Some(mtm) = MainThreadMarker::new() else { return EndChoice::Cancel };
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Close this tab?"));
-    alert.setInformativeText(&NSString::from_str(&format!(
-        "“{what}” is still running in it.\n\n“Close” stops it. “Keep in Background”: the tab leaves the window and goes \
-         on; the “in background” chip at the right of a tab bar, or the Dock icon when no window is left, brings it back."
-    )));
-    alert.addButtonWithTitle(&NSString::from_str("Close"));
-    alert.addButtonWithTitle(&NSString::from_str("Keep in Background"));
-    alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    match alert.runModal() {
-        r if r == NSAlertFirstButtonReturn => EndChoice::End,
-        r if r == NSAlertFirstButtonReturn + 1 => EndChoice::Keep,
-        _ => EndChoice::Cancel,
-    }
+    alert
 }
 
 /// A tab of window `wid` goes on in the background: into a hidden window (one kept in the
@@ -1336,7 +1425,8 @@ pub fn keep_in_background(wid: usize, session: u32) {
         let hidden = apps
             .iter()
             .flatten()
-            .filter(|a| a.wid != wid && a.window.is_some() && !a.window_shown && a.connected && a.window_id != 0)
+            .filter(|a| a.wid != wid && a.ordinary() && a.window.is_some() && !a.window_shown)
+            .filter(|a| a.connected && a.window_id != 0)
             .map(|a| (a.window_id, a.tab_count() as u32))
             .next();
         let Some(me) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
@@ -1624,6 +1714,8 @@ pub struct App {
     end_pending: bool,
     /// The run of fermad this window talks to (`Conn::run`).
     pub(super) run: String,
+    /// FR-WIN-11: hidden, it gets the tabs of the quick terminal, and fermad asks it to show one.
+    takes_quick: bool,
     /// FR-VT-4, mode 1004: the tab in front as this window last saw it, whether its program was
     /// asked for the focus and its first screen is still to come, and the tab told that it has it.
     focus_front: u32,
@@ -1632,6 +1724,10 @@ pub struct App {
     /// FR-VT-14: the cell the pointer was in at the last report of the mouse: a drag and a move
     /// are told of when it changes.
     mouse_cell: Option<(usize, usize)>,
+    /// When it last had the keyboard, against the other ordinary windows (`To::Ordinary`).
+    used: u64,
+    /// FR-WIN-11: this is the window of the quick terminal; what it has besides the others'.
+    quick: Option<Box<quick::Quick>>,
 }
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
@@ -1806,17 +1902,41 @@ impl App {
             timing: Timing::default(),
             end_pending: false,
             run: String::new(),
+            takes_quick: false,
             focus_front: 0,
             focus_first: false,
             focus_told: None,
             mouse_cell: None,
+            used: 0,
+            quick: None,
         }
+    }
+
+    /// Not the quick terminal: a window that others are counted, chosen and closed by.
+    fn ordinary(&self) -> bool {
+        self.quick.is_none()
+    }
+
+    /// For the AppKit tests: the run of fermad its notifications name.
+    #[cfg(feature = "appkit-tests")]
+    pub fn run(&self) -> &str {
+        &self.run
+    }
+
+    /// The settings window, while it has the keyboard.
+    fn settings_in_use(&self) -> Option<Retained<NSWindow>> {
+        self.settings.as_ref().map(|s| s.window().retain()).filter(|w| w.isKeyWindow())
+    }
+
+    /// The user can see it, but for other windows over it.
+    fn on_screen(&self) -> bool {
+        self.window_shown && self.window.as_ref().is_some_and(|w| w.isVisible() && !w.isMiniaturized())
     }
 
     /// fermad went away, most likely handing its sessions to a new fermad (FR-SES-10):
     /// connect again from a background thread and show the same tab group.
     fn reconnect(&mut self) {
-        if self.closing || self.window_id == 0 {
+        if self.closing || self.window_id == 0 && self.ordinary() {
             return;
         }
         // What the old fermad said about histories no longer holds: its sessions went with it,
@@ -1855,6 +1975,24 @@ impl App {
         });
     }
 
+    /// A connection to fermad, which is started when nobody answers; off the main thread.
+    fn connect_anew(&mut self) {
+        if self.connected || self.reconnecting {
+            return;
+        }
+        self.reconnecting = true;
+        let wid = self.wid;
+        let _ = std::thread::Builder::new().name("ferma-start".into()).spawn(move || {
+            let (socket, daemon) = (ferma_client::socket_path(), ferma_client::daemon_path());
+            let conn = match ferma_client::Conn::open(&socket, &daemon, ferma_proto::ClientKind::Window) {
+                Ok((c, Ok(_))) => Ok(c),
+                Ok((_, Err(e))) if e.kind() == std::io::ErrorKind::Other => Err(Some(e.to_string())),
+                _ => Err(None),
+            };
+            dispatch2::DispatchQueue::main().exec_async(move || later_window(wid, move |a| a.reconnected(conn)));
+        });
+    }
+
     /// The end of waiting for fermad: connected, or not (with what fermad said if it answered
     /// and refused this window).
     fn reconnected(&mut self, conn: Result<ferma_client::Conn, Option<String>>) {
@@ -1875,8 +2013,15 @@ impl App {
                     &[],
                 )
                 .kind(Kind::Error),
+                // The quick terminal had no tabs yet that could have ended.
+                None if self.window_id == 0 => Banner::with(
+                    draw::Topic::Connection,
+                    "fermad does not answer: no tab can open here until it does.",
+                    &[BannerAction::StartFermad],
+                ),
                 None => fermad_gone(),
             });
+            self.quick_untype();
             self.redraw(false);
             return;
         };
@@ -1905,7 +2050,7 @@ impl App {
         });
         // ADR-0019: what was said about the connection turns to "connected again", which goes
         // by itself; a window that said nothing says nothing.
-        if self.banners.visible().iter().any(|b| b.topic == draw::Topic::Connection) {
+        if self.window_id != 0 && self.banners.visible().iter().any(|b| b.topic == draw::Topic::Connection) {
             self.banners.say(
                 Banner::with(
                     draw::Topic::Connection,
@@ -1918,6 +2063,13 @@ impl App {
             self.banners.clear(draw::Topic::Connection);
         }
         self.send(&Msg::Appearance { dark: self.system_dark });
+        if !self.ordinary() {
+            // By its mark, not by its number: a new fermad may have given it another.
+            self.update_layout();
+            self.quick_attach();
+            self.find_again();
+            return;
+        }
         if self.window_shown {
             self.update_layout();
             let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
@@ -1926,11 +2078,15 @@ impl App {
             self.send(&Msg::WindowAttach { window: self.window_id, adopt: 0, cols, rows });
             // FR-HIS-6: a new fermad knows no search of this window: the query again.
             self.find_again();
-        } else if self.window.is_some() && self.window_id != 0 && self.tab_count() > 0 {
+        } else if self.window.is_some() && self.window_id != 0 {
             // A hidden window binds its tab group again, without its screen: fermad tells it
-            // the states of its tabs (FR-TAB-13, FR-AG-9), as before the connection broke.
+            // the states of its tabs (FR-TAB-13, FR-AG-9), as before the connection broke. One
+            // without tabs too: a session made meanwhile has a window to tell of it (FR-TAB-19).
             self.send(&Msg::WindowBind { window: self.window_id });
         }
+        // FR-WIN-11: a new fermad does not know whether the quick terminal is on. After the group,
+        // for the tabs of one turned off meanwhile go into it.
+        later_global(quick::tell);
     }
 
     pub fn send(&mut self, m: &Msg<'_>) {
@@ -1981,31 +2137,7 @@ impl App {
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTabbingMode(NSWindowTabbingMode::Disallowed);
         window.setContentMinSize(NSSize::new(320.0, 160.0));
-        let view = FermaView::new(mtm, rect, self.wid);
-        let layer = CAMetalLayer::new();
-        self.renderer.configure_layer(&layer);
-        view.setLayer(Some(&layer));
-        view.setWantsLayer(true);
-        let cursor = objc2_quartz_core::CALayer::new();
-        cursor.setHidden(true);
-        cursor.setZPosition(1.0);
-        layer.addSublayer(&cursor);
-        self.cursor_layer = Some(cursor);
-        // ADR-0020: the tab bar (and the chip of FR-TAB-13 in it): layers of their own, a change
-        // of them draws no frame.
-        self.bar = Some(super::tabbar::Bar::new(&layer));
-        // FR-WIN-6: the session line's sides.
-        let sides = [objc2_quartz_core::CALayer::new(), objc2_quartz_core::CALayer::new()];
-        for s in &sides {
-            s.setHidden(true);
-            s.setZPosition(1.0);
-            layer.addSublayer(s);
-        }
-        let [left, right] = sides;
-        self.line_left = Some(left);
-        self.line_right = Some(right);
-        // SAFETY: a standard pasteboard type constant.
-        view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+        let view = self.make_view(rect);
         let delegate = WindowDelegate::new(mtm, self.wid);
         window.setContentView(Some(&view));
         window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -2032,7 +2164,6 @@ impl App {
         }
         self.window = Some(window);
         self.view = Some(view);
-        self.layer = Some(layer);
         self.delegate = Some(delegate);
         if timing::on() {
             let first = self.wid == 0;
@@ -2046,7 +2177,43 @@ impl App {
         super::update::greet(self);
     }
 
+    /// The view of the terminal with its layers: the frame, the cursor, the tab bar, the session
+    /// line.
+    fn make_view(&mut self, frame: NSRect) -> Retained<FermaView> {
+        let view = FermaView::new(self.mtm, frame, self.wid);
+        let layer = CAMetalLayer::new();
+        self.renderer.configure_layer(&layer);
+        view.setLayer(Some(&layer));
+        view.setWantsLayer(true);
+        let cursor = objc2_quartz_core::CALayer::new();
+        cursor.setHidden(true);
+        cursor.setZPosition(1.0);
+        layer.addSublayer(&cursor);
+        self.cursor_layer = Some(cursor);
+        // ADR-0020: the tab bar (and the chip of FR-TAB-13 in it): layers of their own, a change
+        // of them draws no frame.
+        self.bar = Some(super::tabbar::Bar::new(&layer));
+        // FR-WIN-6: the session line's sides.
+        let sides = [objc2_quartz_core::CALayer::new(), objc2_quartz_core::CALayer::new()];
+        for s in &sides {
+            s.setHidden(true);
+            s.setZPosition(1.0);
+            layer.addSublayer(s);
+        }
+        let [left, right] = sides;
+        self.line_left = Some(left);
+        self.line_right = Some(right);
+        // SAFETY: a standard pasteboard type constant.
+        view.registerForDraggedTypes(&NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]));
+        self.layer = Some(layer);
+        view
+    }
+
     pub fn show_window(&mut self) {
+        if !self.ordinary() {
+            return self.quick_show();
+        }
+        self.takes_quick = false;
         // FR-WIN-9: the first window shown, once for this user; looked at once a run.
         static LOOKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if self.wid == 0 && !self.start_hidden && !LOOKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -2057,8 +2224,7 @@ impl App {
         // A window made to keep a tab in the background takes it and stays hidden.
         let hidden = std::mem::take(&mut self.start_hidden);
         if !hidden {
-            w.makeKeyAndOrderFront(None);
-            NSApplication::sharedApplication(self.mtm).activate();
+            quick::come_forward(self.mtm, Some(&w));
         }
         self.window_shown = !hidden;
         self.visible = !hidden;
@@ -2084,6 +2250,9 @@ impl App {
     }
 
     pub fn hide_window(&mut self) {
+        if !self.ordinary() {
+            return self.quick_hide(true);
+        }
         self.ghost_hide();
         if let Some(w) = &self.window {
             w.orderOut(None);
@@ -2183,7 +2352,8 @@ impl App {
 
     fn tell_frame(&mut self, tick: u64) {
         // Before fermad said which window this is, the place is not that of the last run yet.
-        if tick != self.frame_tick || self.window_id == 0 {
+        // The quick terminal's comes from the settings.
+        if tick != self.frame_tick || self.window_id == 0 || !self.ordinary() {
             return;
         }
         if let Some(frame) = self.window_frame().filter(|f| self.frame_told != Some(*f)) {
@@ -2233,6 +2403,12 @@ impl App {
             self.last_notified.remove(&active);
             // FR-TAB-14: a new window opens by the tab in front in this one.
             self.send(&Msg::WindowFront);
+            if self.ordinary() {
+                self.used = quick::next_use();
+            }
+        } else {
+            // FR-WIN-11: the quick terminal hides, unless it is kept open.
+            self.quick_lost_keys();
         }
         self.focus_tell(focused);
         self.blink_restart();
@@ -2250,8 +2426,10 @@ impl App {
     /// FR-VT-4, mode 1004: the window got the focus (`ESC[I`) or lost it (`ESC[O`).
     fn focus_tell(&mut self, focused: bool) {
         let (active, wants) = self.wants_focus();
+        // The quick terminal has told of it as it hid, while it had the modes of the program.
+        let news = focused || self.focus_told.take().is_some() || self.ordinary();
         self.focus_told = None;
-        if wants == Some(true) {
+        if wants == Some(true) && news {
             self.focus_told = focused.then_some(active);
             self.send(&Msg::Input { session: active, bytes: if focused { b"\x1b[I" } else { b"\x1b[O" } });
         }
@@ -2395,7 +2573,7 @@ impl App {
         self.bar_sync();
         // A covered window draws nothing (NFR-IDLE-3); a debug snapshot draws anyway.
         let debug = std::env::var_os("FERMA_DEBUG_SNAPSHOT").is_some();
-        if !self.window_shown || (!self.visible && !debug) {
+        if !self.window_shown || (!self.visible && !debug && !self.quick_waiting()) {
             return;
         }
         let Some(layer) = self.layer.clone() else { return };
@@ -2453,6 +2631,9 @@ impl App {
         self.renderer.present(&layer);
         self.timing.presented(network, active);
         self.frames += 1;
+        if self.frames == 1 && self.wid == 0 {
+            dispatch2::DispatchQueue::main().exec_async(quick::start);
+        }
         #[cfg(feature = "appkit-tests")]
         if WHY_FRAME_ARMED.swap(false, std::sync::atomic::Ordering::Relaxed) {
             *WHY_FRAME.lock().unwrap() = Some(std::backtrace::Backtrace::force_capture().to_string());
@@ -2613,7 +2794,11 @@ impl App {
                         }
                     }
                 }
-                Note::Error(e) => self.banners.say(Banner::text(e).kind(Kind::Error)),
+                Note::Error(e) => {
+                    self.quick_untype();
+                    self.banners.say(Banner::text(e).kind(Kind::Error));
+                }
+                Note::QuickGone => later_global(|apps| quick::close(apps, true)),
                 Note::HistorySaved { lines, lost, path, error } => self.history_saved(lines, lost, &path, &error),
                 Note::Notice { session, kind, detail } => self.history_notice(session, kind, &detail),
                 Note::Disconnected => {
@@ -2629,10 +2814,13 @@ impl App {
                             );
                         }
                     }
+                    self.quick_untype();
                     self.reconnect();
                     // FR-TAB-13: its tabs are not told of while it has no fermad.
                     later_global(set_badge);
                 }
+                // The settings are read first, for all windows.
+                Note::Focus(session) if !self.ordinary() => focus_anywhere(session),
                 Note::Focus(session) => self.focus_session(session),
                 Note::PasteTaken(session) => {
                     self.paste.taken(session);
@@ -2697,6 +2885,11 @@ impl App {
         if screen || tabs_changed {
             self.focus_follow();
         }
+        // FR-WIN-11: before the frame, for the program may answer what was typed with the next.
+        // Whether or not the screen is pending still: another reason for a frame may have drawn it.
+        if self.quick_blind() {
+            self.quick_fresh();
+        }
         // The program may have asked for a steady or a blinking cursor (FR-VT-11).
         if self.blinking() != self.blink_running {
             self.blink_restart();
@@ -2705,6 +2898,9 @@ impl App {
         // Nothing this window shows changed: no frame (NFR-IDLE-3).
         if screen || visual {
             self.redraw(screen);
+        }
+        if self.quick_waiting() && !self.quick_blind() {
+            self.quick_ready();
         }
         confirms
     }
@@ -2744,7 +2940,9 @@ impl App {
         let _ = waiting;
         later_global(set_badge);
         self.window_id = self.shared.lock().unwrap().window;
-        if empty && self.window.is_some() {
+        if !self.ordinary() {
+            self.quick_tabs(empty);
+        } else if empty && self.window.is_some() {
             // The last tab closed: the window goes; the last window hides, and the app
             // quits when fermad says no session is left (FR-WIN-3). Also a hidden window:
             // Keep in Background hides it before its tabs end (ADR-0014).
@@ -2754,12 +2952,18 @@ impl App {
         // FR-WIN-6: the line of the tab in front, with what fermad now says of it.
         self.place_line();
         // The windows fermad keeps from the last run open again (FR-WIN-4, FR-TAB-9).
-        let places = self.shared.lock().unwrap().places.take();
+        let (places, quick_tabs) = {
+            let mut s = self.shared.lock().unwrap();
+            (s.places.take(), s.quick_tabs)
+        };
         if std::mem::take(&mut self.restore) {
             let (own, others) = places.unwrap_or_default();
             self.place_at(own);
             for (window, frame) in others {
                 open_window_at(window, frame);
+            }
+            if quick_tabs {
+                quick::has_tabs();
             }
         }
         // fermad learns where the window is once it knows the window. Asked for once: lists that
@@ -2875,20 +3079,8 @@ impl App {
                 if self.connected || self.reconnecting {
                     return;
                 }
-                self.reconnecting = true;
                 self.banners.say(Banner::with(draw::Topic::Connection, "Starting fermad…", &[]));
-                let wid = self.wid;
-                let _ = std::thread::Builder::new().name("ferma-start".into()).spawn(move || {
-                    let (socket, daemon) = (ferma_client::socket_path(), ferma_client::daemon_path());
-                    let conn = match ferma_client::Conn::open(&socket, &daemon, ferma_proto::ClientKind::Window) {
-                        Ok((c, Ok(_))) => Ok(c),
-                        Ok((_, Err(e))) if e.kind() == std::io::ErrorKind::Other => Err(Some(e.to_string())),
-                        _ => Err(None),
-                    };
-                    dispatch2::DispatchQueue::main().exec_async(move || {
-                        with_window(wid, |a| a.reconnected(conn));
-                    });
-                });
+                self.connect_anew();
             }
             BannerAction::RetryDisk => {
                 self.send(&Msg::RetryDisk);
@@ -2902,6 +3094,11 @@ impl App {
                 self.banners.close();
                 let shell = super::settings::PANES.iter().position(|p| *p == "Shell");
                 self.show_settings(shell);
+            }
+            BannerAction::KeyboardSettings => {
+                self.banners.close();
+                let pane = super::settings::PANES.iter().position(|p| *p == "Keyboard");
+                self.show_settings(pane);
             }
             BannerAction::HistorySettings => {
                 self.banners.close();
@@ -3610,6 +3807,9 @@ impl App {
     }
 
     fn input(&mut self, bytes: &[u8]) {
+        if self.quick_blind() {
+            return self.quick_type(bytes);
+        }
         let active = self.active();
         if active == 0 {
             return;
@@ -3729,12 +3929,18 @@ impl App {
             self.insert_text(text);
             return;
         }
+        if self.quick_blind() {
+            return self.quick_paste(text);
+        }
         let bracketed = self.shared.lock().unwrap().mirror.modes.contains(Modes::BRACKETED_PASTE);
         let bytes = keys::paste_bytes(text, bracketed);
         self.start_paste(&bytes);
     }
 
     fn start_paste(&mut self, bytes: &[u8]) {
+        if self.quick_blind() {
+            return self.quick_type(bytes);
+        }
         let active = self.active();
         if active == 0 {
             return;
@@ -3811,6 +4017,12 @@ impl App {
     // ---- settings (FR-CFG-3, FR-CFG-6) ----
 
     pub fn show_settings(&mut self, pane: Option<usize>) {
+        if !self.ordinary() {
+            // The quick terminal goes any minute; the settings stay with an ordinary window.
+            return later_settings(move |a| a.show_settings(pane));
+        }
+        let from_quick = quick::has_keys(self.mtm);
+        quick::chosen();
         timing::mark("settings_request");
         // The window shows the file as it is now, also after an edit made while Ferma was in front.
         self.check_settings_file();
@@ -3819,7 +4031,12 @@ impl App {
         w.show(pane);
         // FR-HIS-9: the room pinned tabs take, shown when the answer comes.
         self.send(&Msg::Stats);
-        NSApplication::sharedApplication(self.mtm).activate();
+        let ns = NSApplication::sharedApplication(self.mtm);
+        if from_quick {
+            bring_forward(&ns)
+        } else {
+            ns.activate()
+        }
         if timing::on() {
             timing::mark("settings_built");
             // Marked when the window's first drawing has gone to the screen with this
@@ -3878,7 +4095,38 @@ impl App {
     }
 
     pub fn settings_closed(&mut self) {
+        self.settings_keys_stop();
         self.settings = None;
+    }
+
+    /// FR-WIN-11: the shortcut field began to wait, or ended.
+    pub fn settings_keys_wait(&mut self) {
+        if let Some(w) = &self.settings {
+            w.keys_wait();
+        }
+    }
+
+    pub fn settings_keys_stop(&mut self) {
+        if let Some(w) = &mut self.settings
+            && w.stop_keys()
+        {
+            // Without the reason for the keys it did not take.
+            w.show_values(&self.config);
+        }
+    }
+
+    /// The keys pressed in the shortcut field.
+    pub fn settings_shortcut(&mut self, s: ferma_config::Shortcut) {
+        let Some(w) = &self.settings else { return };
+        if let Some(why) = quick::refusal(&s, &self.config.keys) {
+            NSBeep();
+            w.keys_refused(why);
+            return;
+        }
+        self.settings_keys_stop();
+        let mut c = self.config.clone();
+        c.quick.shortcut = s;
+        self.save_settings(c);
     }
 
     pub fn settings_close(&mut self) {
@@ -3892,7 +4140,18 @@ impl App {
         let Some(w) = &self.settings else { return };
         match w.read(&self.config) {
             Ok(c) if state::smaller_history(&self.config, &c, self.pinned_tabs > 0) => self.ask_smaller_history(c),
-            Ok(c) => self.save_settings(c),
+            Ok(c) => {
+                let on = c.quick.enabled && !self.config.quick.enabled;
+                self.save_settings(c);
+                // The default shortcut has no key on a Japanese keyboard.
+                if on
+                    && self.config.quick.shortcut.key == ferma_config::BELOW_ESC
+                    && super::hotkey::keyboard() == crate::quick::Keyboard::Jis
+                    && let Some(w) = &self.settings
+                {
+                    w.wait_for_keys();
+                }
+            }
             Err(_) => {
                 // The text the file would not take goes back to the value in force.
                 NSBeep();
@@ -4133,6 +4392,8 @@ impl App {
         }
         // FR-AG-9: the menu bar item follows its setting.
         later_global(set_badge);
+        // FR-WIN-11: the quick terminal and its shortcut follow theirs.
+        later_global(quick::applied);
         if warnings.is_empty() {
             self.banners.clear(draw::Topic::Settings);
         } else {
@@ -4377,7 +4638,8 @@ impl App {
                 status: t.status,
                 pid: t.pid,
                 started_unix: t.started_unix,
-                hidden: !self.window_shown,
+                hidden: self.ordinary() && !self.window_shown,
+                quick: !self.ordinary(),
                 pinned: t.pinned,
                 asleep: t.asleep,
                 // FR-AG-12: what its agent asks or does, before the folder.
@@ -4475,7 +4737,8 @@ impl App {
         }
         let scale = f64::from(self.scale());
         let width = f64::from(self.layout.width) / scale;
-        let lights = !self.window.as_ref().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen));
+        let lights = self.ordinary()
+            && !self.window.as_ref().is_some_and(|w| w.styleMask().contains(NSWindowStyleMask::FullScreen));
         let shared = std::sync::Arc::clone(&self.shared);
         let s = shared.lock().unwrap();
         // FR-AG-12, FR-TAB-5: the lines under the titles, with their time; a pinned tab has none.
@@ -4499,6 +4762,9 @@ impl App {
         (width.to_bits(), scale.to_bits(), lights, s.active, self.hover_tab, self.bar_hover).hash(&mut h);
         doing.hash(&mut h);
         limit.hash(&mut h);
+        // FR-WIN-11: its pin, pressed or not.
+        let keep = (!self.ordinary()).then_some(self.config.quick.keep_open);
+        keep.hash(&mut h);
         (self.drag_tab, self.drag_at.map(|(x, out)| (x.to_bits(), out)), self.menu_tab).hash(&mut h);
         for t in &s.tabs {
             (t.id, &t.title, t.status as u8, t.exit_code, t.activity, t.attention, t.muted, &t.last).hash(&mut h);
@@ -4573,6 +4839,7 @@ impl App {
             active,
             chip: chip_w,
             limit: limit_w,
+            keep: keep.zip(self.bar.as_ref()).map(|(on, b)| b.keep_width(&colors, on)),
         });
         let px = |v: f64| (v * scale) as f32;
         let close_w = ferma_render::tabbar::TAB_CLOSE_ROOM;
@@ -4665,6 +4932,7 @@ impl App {
             width,
             chip,
             limit,
+            keep,
             hover: self.bar_hover,
             drag,
             reduce_motion,
@@ -4713,8 +4981,8 @@ impl App {
     fn tab_drag(&mut self, e: &NSEvent, x: f32) {
         let Some(id) = self.drag_tab else { return };
         // The window's only tab has nowhere to go: it stays where it is (the owner); one lifted
-        // when the other tab went settles.
-        if self.tab_count() <= 1 {
+        // when the other tab went settles. The quick terminal hides without its last tab.
+        if self.tab_count() <= 1 && self.ordinary() {
             if self.dragging {
                 self.drag_end();
             }
@@ -4889,6 +5157,9 @@ impl App {
         if let Some(sp) = g.chip {
             out.push(("chip", mid(sp), y));
         }
+        if let Some((sp, _)) = g.keep {
+            out.push(("keep", mid(sp), y));
+        }
         let empty = (g.menu.1 + crate::tabbar::DRAG_MIN / 2.0) as f32 * s;
         if g.is_empty_at(f64::from(empty / s)) {
             out.push(("empty", empty, y));
@@ -5000,6 +5271,7 @@ impl App {
                 pinned: t.pinned,
                 usage: None,
                 background: t.hidden,
+                quick: t.quick,
                 cwd: t.cwd,
                 agent: t.agent,
             })
@@ -5356,6 +5628,7 @@ impl App {
             resumable,
             others,
             editor,
+            home: self.home(),
             tabs: Self::palette_items(tabs),
         };
         let mut model = crate::palette::Palette::new(mode, crate::palette::commands(&ctx), super::palette::recent());
@@ -5659,8 +5932,10 @@ impl App {
         self.palette_close();
         match act {
             Act::Key(a) => self.perform(a),
+            Act::QuickTerminal => quick::toggle(),
+            Act::MoveToQuick => quick::take_tab(self.active()),
             Act::FullScreen => {
-                if let Some(w) = &self.window {
+                if let Some(w) = self.window.as_ref().filter(|_| self.ordinary()) {
                     w.toggleFullScreen(None);
                 }
             }
@@ -6337,7 +6612,7 @@ impl App {
 
     /// Window → Move Tab to New Window.
     pub fn move_tab_to_new_window(&mut self) {
-        if self.tab_count() > 1 {
+        if self.tab_count() > 1 || !self.ordinary() && self.active() != 0 {
             open_new_window(self.active());
         } else {
             NSBeep();
@@ -6380,12 +6655,20 @@ impl App {
 
     /// Shows a session: from a notification click or `fermactl focus`.
     pub fn focus_session(&mut self, id: u32) {
+        if !self.ordinary() {
+            return self.quick_focus(id, false);
+        }
         self.activate(id);
+        // FR-WIN-11: the quick terminal was turned off in Settings, and its tabs show themselves
+        // here: the user goes on there.
+        let settings = std::mem::take(&mut self.takes_quick).then(|| self.settings_in_use()).flatten();
         if !self.window_shown {
             self.show_window();
-        } else if let Some(w) = &self.window {
+        } else {
+            quick::come_forward(self.mtm, self.window.as_deref());
+        }
+        if let Some(w) = settings {
             w.makeKeyAndOrderFront(None);
-            NSApplication::sharedApplication(self.mtm).activate();
         }
     }
 
@@ -6444,7 +6727,7 @@ impl App {
                 self.send(&Msg::CloseOthers { session, force: false, asked: none.as_list() });
             }
             T::Close => self.send(&Msg::TabClose { session, force: false }),
-            T::MoveToNewWindow | T::KeepInBackground => {}
+            T::MoveToNewWindow | T::KeepInBackground | T::MoveToQuick => {}
         }
     }
 
@@ -7008,6 +7291,9 @@ impl App {
         if g.limit.is_some_and(inside) {
             return Part::Limit;
         }
+        if g.keep.is_some_and(|k| inside(k.0)) {
+            return Part::Keep;
+        }
         let Some(&(index, (_, x1))) = g.tabs.iter().find(|t| inside(t.1)) else { return Part::Empty };
         // The tab as the bar shows it (its last layout), not as the list may be by now.
         let id = self.hits.iter().find(|h| h.index == index).map(|h| h.id);
@@ -7054,6 +7340,7 @@ impl App {
                 }
                 // FR-AG-13: the overview tells the limits and the agents' contexts.
                 Part::Limit => self.overview_open(),
+                Part::Keep => self.quick_keep_open(),
                 Part::Menu => {
                     from_run_loop(move || super::overview::pop_new_menu(wid));
                 }
@@ -7098,7 +7385,8 @@ impl App {
                 Part::Empty if clicks == 2 => {
                     dispatch2::DispatchQueue::main().exec_async(move || title_bar_double_click(wid));
                 }
-                Part::Empty => self.drag_window = true,
+                // The quick terminal stands at its edge.
+                Part::Empty => self.drag_window = self.ordinary(),
             },
             // FR-TAB-16: after this event, as the other menus of the bar.
             MouseKind::RightDown => {
@@ -8195,6 +8483,7 @@ mod overview_tests {
         // FR-TAB-12. Review: tabs that ask came first, and the numbers stayed in the order of
         // the windows: one tab's memory was shown at another's row.
         let item = |session: u32, status: Status| super::super::overview::Item {
+            quick: false,
             session,
             title: format!("t{session}"),
             cwd: String::new(),

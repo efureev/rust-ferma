@@ -69,7 +69,7 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
             sep(),
             item(mtm, "Settings…", Some(sel!(showSettings:)), ",", cmd),
             sep(),
-            item(mtm, "Hide Ferma", Some(sel!(hide:)), "h", cmd),
+            item(mtm, HIDE, Some(sel!(hide:)), "h", cmd),
             sep(),
             item(mtm, "Quit Ferma", Some(sel!(terminate:)), "q", cmd),
         ],
@@ -140,7 +140,13 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         item(mtm, "Move Tab to New Window", Some(sel!(moveTabToNewWindow:)), "", NSEventModifierFlags::empty()),
         item(mtm, "Merge All Windows", Some(sel!(mergeAllWindows:)), "", NSEventModifierFlags::empty()),
         sep(),
+        // FR-WIN-11: there while it is on (`show_quick_item`).
+        item(mtm, QUICK, Some(sel!(quickTerminal:)), "", NSEventModifierFlags::empty()),
+        sep(),
     ];
+    for i in tabs.iter().rev().take(2) {
+        i.setHidden(true);
+    }
     for n in 1..=9 {
         let title = if n == 9 { "Last Tab".to_string() } else { format!("Tab {n}") };
         let i = item(mtm, &title, Some(sel!(selectTabByTag:)), &n.to_string(), cmd);
@@ -150,6 +156,69 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
     let window = submenu(mtm, &bar, "Window", tabs);
     app.setWindowsMenu(Some(&window));
     app.setMainMenu(Some(&bar));
+}
+
+const QUICK: &str = "Quick Terminal";
+const HIDE: &str = "Hide Ferma";
+
+/// FR-WIN-11: Window → Quick Terminal and the line under it are there while it is on.
+pub fn show_quick_item(on: bool) {
+    let menu = MainThreadMarker::new().and_then(|mtm| NSApplication::sharedApplication(mtm).windowsMenu());
+    let Some(menu) = menu else { return };
+    let at = menu.indexOfItemWithTitle(&NSString::from_str(QUICK));
+    for i in [at, at + 1] {
+        if let Some(item) = (at >= 0).then(|| menu.itemAtIndex(i)).flatten() {
+            item.setHidden(!on);
+        }
+    }
+}
+
+/// FR-WIN-11: Cmd+H hides the quick terminal alone while it has the keyboard. At all other times
+/// the item is AppKit's own `hide:`: while a question of Ferma is open nothing else is enabled.
+pub fn hide_item(quick: bool) {
+    let app = MainThreadMarker::new().map(NSApplication::sharedApplication);
+    let ferma = app.and_then(|a| a.mainMenu()).and_then(|m| m.itemAtIndex(0)).and_then(|i| i.submenu());
+    if let Some(hide) = ferma.and_then(|m| m.itemWithTitle(&NSString::from_str(HIDE))) {
+        // SAFETY: the application has the first, its delegate the second, both with this signature.
+        unsafe { hide.setAction(Some(if quick { sel!(hideFerma:) } else { sel!(hide:) })) };
+    }
+}
+
+/// The shortcuts of the menus with the names of their items, for one that must not take them from
+/// all of Ferma (FR-WIN-11). An item that does nothing now counts too.
+pub fn menu_shortcuts(mtm: MainThreadMarker) -> Vec<(ferma_config::Shortcut, String)> {
+    fn add(menu: &NSMenu, out: &mut Vec<(ferma_config::Shortcut, String)>) {
+        for item in menu.itemArray().iter() {
+            if let Some(sub) = item.submenu() {
+                add(&sub, out);
+                continue;
+            }
+            let key = item.keyEquivalent().to_string();
+            if key.is_empty() {
+                continue;
+            }
+            let has = |f| item.keyEquivalentModifierMask().contains(f);
+            let mut name = String::new();
+            for (on, m) in [
+                (has(NSEventModifierFlags::Command), "cmd+"),
+                (has(NSEventModifierFlags::Control), "ctrl+"),
+                (has(NSEventModifierFlags::Option), "alt+"),
+                (has(NSEventModifierFlags::Shift), "shift+"),
+            ] {
+                if on {
+                    name.push_str(m);
+                }
+            }
+            if let Some(s) = ferma_config::Shortcut::parse(&(name + &key)) {
+                out.push((s, item.title().to_string()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(menu) = NSApplication::sharedApplication(mtm).mainMenu() {
+        add(&menu, &mut out);
+    }
+    out
 }
 
 /// One key press made inside the app, as FERMA_DEBUG_KEYS and tests do: "cmd+shift+d" →
@@ -193,9 +262,9 @@ pub fn press(press: &str) {
     }
     let app = NSApplication::sharedApplication(mtm);
     // The first window, key or not: AppKit drops key events while another app has the focus.
-    let Some(target) = app.windows().iter().find(|w| w.isVisible() && w.title().to_string() != "Settings") else {
-        return;
-    };
+    let first = || app.windows().iter().find(|w| w.isVisible() && w.title().to_string() != "Settings");
+    // The quick terminal has the keyboard also then (FR-WIN-11), or the sheet on it.
+    let Some(target) = app.keyWindow().filter(|_| app::quick::has_keys(mtm)).or_else(first) else { return };
     let window = target.windowNumber();
     // A real key down carries what the key types with Shift ("}" for Shift+]); menus match on it.
     let typed = match named {
@@ -410,6 +479,9 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
         a.send(&ferma_proto::Msg::ReloadSettings);
         let dark = a.system_dark();
         a.send(&ferma_proto::Msg::Appearance { dark });
+        // FR-WIN-11: before this window takes its group: with the quick terminal off its tabs of
+        // the last run open as an ordinary window.
+        a.tell_quick();
     });
     build_menu(mtm, &app);
     let delegate = view::AppDelegate::new(mtm);
@@ -424,6 +496,11 @@ pub fn launch() -> (MainThreadMarker, Retained<NSApplication>) {
     notify::setup();
     super::timing::mark("menu");
     app::with(|a| a.open_window());
+    // FR-WIN-11: the shortcut is asked for after the first frame, or when none is drawn (the
+    // screen is locked, another window covers this one).
+    if let Ok(t) = dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(1)) {
+        let _ = dispatch2::DispatchQueue::main().after(t, app::quick::start);
+    }
     // FR-UPD-1: well after the window is up, off the main thread and at a low priority.
     super::update::start();
     (mtm, app)
@@ -507,6 +584,8 @@ fn debug_hooks(mtm: MainThreadMarker) {
                 _ => match action.as_str() {
                     "new_window" => app::open_new_window(0),
                     "merge" => app::merge_all(),
+                    // FR-WIN-11: as its shortcut.
+                    "quick" => app::quick::pressed(),
                     "pin" => app::later(|a| a.perform(ferma_config::KeyAction::PinTab)),
                     "move_tab" => app::later(|a| a.move_tab_to_new_window()),
                     "new_tab" => app::later(|a| a.new_tab()),

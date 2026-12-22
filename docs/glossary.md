@@ -39,6 +39,9 @@ access, mutable.
 
 **Memory pressure.** The macOS signal that the system is low on memory. On it the warm tier is flushed to disk.
 
+**Quick terminal.** A window at an edge of the screen that a shortcut calls from any program and hides (FR-WIN-11). One per Mac,
+with tabs of its own. The other windows of Ferma are ordinary ones.
+
 **Row ring.** Storage of the screen and hot history: rows in chunks of 64, the oldest row
 is evicted when the ring rotates.
 

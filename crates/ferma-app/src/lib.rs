@@ -9,6 +9,7 @@ pub mod links;
 pub mod palette;
 #[allow(unsafe_code)]
 pub mod platform;
+pub mod quick;
 pub mod state;
 pub mod status;
 pub mod tabbar;

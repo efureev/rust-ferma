@@ -9,6 +9,20 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **Quick terminal** (FR-WIN-11, FR-TAB-19). A window of Ferma slides in from an edge of the screen on a shortcut from any
+  program, a full-screen one too, and the same shortcut hides it. It has tabs of its own, and the programs in them go on while
+  it is hidden. The keyboard goes back where it was. Turn it on in Settings → Keyboard; the shortcut is ⌥ and the key under Esc
+  unless you set another. The edge, the size and the screen are there too. The Keep Open pin leaves the window on the screen
+  while you are in another one. Move Tab to Quick Terminal in the menu of a tab takes it there without interrupting its
+  program. While the quick terminal is on, Ferma stays in the Dock without windows; Cmd+Q quits it.
+
+### Fixed
+
+- After Keep Tab in Background, a tab from `fermactl new` went to the first window of Ferma, and a new window took its folder from
+  there, not from the window used last (FR-TAB-14).
+
 ## [0.1.37] — 2026-12-22
 
 ### Added

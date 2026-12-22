@@ -168,6 +168,39 @@ fn a_new_session_goes_there_only_while_it_is_shown_and_was_used_last() {
 }
 
 #[test]
+fn a_tab_kept_in_the_background_does_not_change_which_window_was_used_last() {
+    // 5.4, FR-TAB-13: Keep Tab in Background makes a window that hides at once.
+    let h = Home::new("");
+    let mut c = h.conn(ClientKind::Ctl);
+    let mut a = Window::open(&h);
+    let mut b = Window::open(&h);
+    let (keep_b, keep_q) = (b.tab(), new_session(&mut c, &["/bin/sh"]));
+    let background = |adopt: u32| {
+        let mut w = Window::blank(&h);
+        w.send(&Msg::WindowAttach { window: 0, adopt, cols: 60, rows: 10 });
+        w.send(&Msg::Detach);
+        w.settle();
+        w
+    };
+    a.settle();
+    let mut to_b = b.ids();
+    to_b.retain(|t| *t != keep_b && *t != keep_q);
+    // From the second of two ordinary windows: it was used last, not the first one.
+    let _one = background(keep_b);
+    to_b.push(keep_q);
+    to_b.push(new_session(&mut c, &["/bin/sh"]));
+    b.until("had its tab", |b| b.ids() == to_b);
+    // From the quick terminal on the screen.
+    let mut q = quick(&h);
+    q.send(&Msg::TabToWindow { session: keep_q, window: q.id, index: 1 });
+    q.until("took a tab", |q| q.ids().contains(&keep_q));
+    let mut to_q: Vec<u32> = q.ids().into_iter().filter(|t| *t != keep_q).collect();
+    let _two = background(keep_q);
+    to_q.push(new_session(&mut c, &["/bin/sh"]));
+    q.until("had its tab", |q| q.ids() == to_q);
+}
+
+#[test]
 fn with_no_ordinary_window_a_new_session_makes_one() {
     // 8: never the quick terminal nobody looks at.
     let h = Home::new("");

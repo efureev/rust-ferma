@@ -45,6 +45,7 @@ fn credits() -> Retained<NSMutableAttributedString> {
 }
 
 pub fn show(mtm: MainThreadMarker) {
+    super::app::quick::chosen();
     let app = NSApplication::sharedApplication(mtm);
     let name = NSString::from_str("Ferma");
     let version = NSString::from_str(env!("CARGO_PKG_VERSION"));

@@ -557,6 +557,52 @@ pub fn app_click(wid: usize, x: f32, y: f32) {
     }
 }
 
+/// The bundle id of the app in front (FR-WIN-11: the quick terminal leaves it there).
+pub fn front_app() -> String {
+    let app = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication();
+    app.and_then(|a| a.bundleIdentifier()).map(|b| b.to_string()).unwrap_or_default()
+}
+
+/// The Finder comes to the front, as a click on its Dock icon would have it; this app gives way.
+pub fn finder_front() {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let id = NSString::from_str("com.apple.finder");
+    let running = objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&id);
+    let Some(finder) = running.iter().next() else { return };
+    NSApplication::sharedApplication(mtm).yieldActivationToApplication(&finder);
+    let me = objc2_app_kit::NSRunningApplication::currentApplication();
+    finder.activateFromApplication_options(&me, objc2_app_kit::NSApplicationActivationOptions::empty());
+}
+
+/// The code and the modifiers of a key pressed in the settings window, where its field waits for a
+/// shortcut (FR-WIN-11): through the window, as AppKit gives it.
+pub fn press_in_settings(code: u16, chars: &str, flags: NSEventModifierFlags) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(window) = app.windows().iter().find(|w| w.isVisible() && w.title().to_string() == "Settings") else {
+        return;
+    };
+    let chars = NSString::from_str(chars);
+    let e = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        objc2_foundation::NSPoint::new(0.0, 0.0),
+        flags,
+        0.0,
+        window.windowNumber(),
+        None,
+        &chars,
+        &chars,
+        false,
+        code,
+    );
+    if let Some(e) = e
+        && !window.performKeyEquivalent(&e)
+        && let Some(r) = window.firstResponder()
+    {
+        r.keyDown(&e);
+    }
+}
+
 /// Ferma comes to the front as macOS tells it: the notification its app delegate hears
 /// (the settings file read again, the daily check of updates).
 pub fn become_active() {

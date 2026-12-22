@@ -4,6 +4,8 @@
 
 use ferma_config::{KeyAction, Shortcut};
 
+use crate::state::Home;
+
 /// What a row does when it is chosen.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
@@ -22,6 +24,10 @@ pub enum Act {
     SessionOverview,
     /// FR-TAB-10: the tab in front goes on in the background, out of the window.
     KeepInBackground,
+    /// FR-WIN-11: shows the quick terminal, or hides it.
+    QuickTerminal,
+    /// FR-TAB-19: the tab in front goes into the quick terminal.
+    MoveToQuick,
     /// The second step: the folders to open a tab, a window or Claude Code in.
     NewTabInFolder,
     /// A folder of that step (its path, not shortened).
@@ -295,6 +301,19 @@ pub fn shortcut_for(action: &KeyAction, keys: &[(Shortcut, KeyAction)]) -> Optio
     (!taken).then_some(default)
 }
 
+/// What a `[keys]` action is called in the menus (FR-WIN-11: the shortcut of the quick terminal
+/// may be taken by one).
+pub fn action_name(action: &KeyAction) -> Option<String> {
+    Some(match action {
+        KeyAction::Tab(9) => "Last Tab".into(),
+        KeyAction::Tab(n) => format!("Tab {n}"),
+        KeyAction::Settings => "Settings…".into(),
+        KeyAction::PinTab => "Pin Tab".into(),
+        KeyAction::CommandPalette => "Commands…".into(),
+        a => ACTIONS.iter().find(|x| KeyAction::parse(x.0).as_ref() == Some(a))?.2.into(),
+    })
+}
+
 /// A shortcut as menus show it: ⌃⌥⇧⌘ then the key ("⇧⌘G", "⌘}").
 pub fn shortcut_text(s: &Shortcut) -> String {
     let mut out = String::new();
@@ -345,6 +364,8 @@ pub struct TabItem {
     pub usage: Option<Usage>,
     /// FR-TAB-10: the session is in a hidden window; Enter brings it into this one.
     pub background: bool,
+    /// FR-TAB-19: in the quick terminal: Enter shows it there.
+    pub quick: bool,
     /// Its folder, not shortened (New Tab in Folder…).
     pub cwd: String,
     /// FR-TAB-15.
@@ -415,6 +436,8 @@ pub struct Context<'a> {
     pub resumable: bool,
     /// The other tabs of this window (Close Other Tabs, FR-TAB-3).
     pub others: usize,
+    /// FR-TAB-19: whether this is the quick terminal's window, or one beside it.
+    pub home: Home,
     /// The program of the `editor` setting ("Zed", "code"); empty: no such command.
     pub editor: String,
     pub tabs: Vec<TabItem>,
@@ -532,6 +555,16 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
             String::new(),
         );
     }
+    if ctx.home == Home::BesideQuick {
+        push(
+            Act::MoveToQuick,
+            Group::Tabs,
+            "Move Tab to Quick Terminal",
+            "its program goes on there".into(),
+            "drop down visor quake",
+            String::new(),
+        );
+    }
     if !ctx.ended {
         push(
             Act::KeepInBackground,
@@ -555,7 +588,19 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
         let s = short(&a);
         push(Act::Key(a), group, title, detail.to_string(), aliases, s);
     }
-    push(Act::FullScreen, Group::Ferma, "Enter Full Screen", String::new(), "zoom maximize", "⌃⌘F".into());
+    if ctx.home != Home::Quick {
+        push(Act::FullScreen, Group::Ferma, "Enter Full Screen", String::new(), "zoom maximize", "⌃⌘F".into());
+    }
+    if ctx.home != Home::Ordinary {
+        push(
+            Act::QuickTerminal,
+            Group::Ferma,
+            "Quick Terminal",
+            "shows it over any app, or hides it".into(),
+            "drop down visor hotkey quake show hide",
+            String::new(),
+        );
+    }
     if !ctx.folder.is_empty() {
         push(Act::ShowFolder, Group::Folder, "Show Folder in Finder", ctx.folder.clone(), "reveal open", String::new());
         push(Act::CopyFolder, Group::Folder, "Copy Folder Path", ctx.folder.clone(), "clipboard", String::new());
@@ -605,6 +650,8 @@ pub fn tab_commands(tabs: &[TabItem], sessions: bool) -> Vec<Command> {
             }
             if t.background {
                 detail.push("in background".into());
+            } else if t.quick {
+                detail.push("in quick terminal".into());
             }
             let mut shortcut = String::new();
             if sessions {
@@ -976,6 +1023,7 @@ mod tests {
             pinned: false,
             ended: false,
             others: 0,
+            home: Home::Ordinary,
             editor: "Zed".into(),
             tabs: vec![
                 TabItem {
@@ -1410,6 +1458,7 @@ mod tests {
             pinned: false,
             usage: None,
             background: false,
+            quick: false,
             cwd: String::new(),
             agent: String::new(),
         };

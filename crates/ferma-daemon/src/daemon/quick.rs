@@ -20,7 +20,13 @@ impl Daemon {
     /// Window `id` was used last. The quick terminal has a flag of its own: `last_window` stays
     /// the ordinary one the user comes back to.
     pub(super) fn used(&mut self, id: u32) {
-        self.quick_last = self.win(id).is_some_and(|w| self.windows[w].quick);
+        self.uses += 1;
+        let uses = self.uses;
+        let w = self.win(id);
+        if let Some(w) = w {
+            self.windows[w].used = uses;
+        }
+        self.quick_last = w.is_some_and(|w| self.windows[w].quick);
         if !self.quick_last {
             self.last_window = id;
         }

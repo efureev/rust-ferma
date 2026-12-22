@@ -87,6 +87,8 @@ pub enum Note {
     },
     /// No session is left: the app quits.
     NoSessions,
+    /// FR-TAB-19: the group of the quick terminal is not this window's any more: it closes.
+    QuickGone,
     Focus(u32),
     /// fermad passed the last paste piece to the program (FR-IN-6).
     PasteTaken(u32),
@@ -326,6 +328,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         }
         Msg::Ended { all, kept } => s.notes.push(Note::Ended { all, kept }),
         Msg::NoSessions => s.notes.push(Note::NoSessions),
+        Msg::QuickGone => s.notes.push(Note::QuickGone),
         Msg::Error { text } => s.notes.push(Note::Error(text.into())),
         Msg::HistorySaved { lines, lost, path, error, .. } => {
             s.notes.push(Note::HistorySaved { lines, lost, path: path.into(), error: error.into() })
@@ -350,13 +353,24 @@ pub enum TabAct {
     ShowFolder,
     CopyFolder,
     MoveToNewWindow,
+    MoveToQuick,
     KeepInBackground,
     CloseOthers,
     Close,
 }
 
+/// FR-TAB-19: where a tab is, for what its menu and the palette say of the quick terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Home {
+    #[default]
+    Ordinary,
+    /// In an ordinary window while the quick terminal is on.
+    BesideQuick,
+    Quick,
+}
+
 impl TabAct {
-    pub const ALL: [TabAct; 12] = [
+    pub const ALL: [TabAct; 13] = [
         TabAct::Pin,
         TabAct::Rename,
         TabAct::Mute,
@@ -366,6 +380,7 @@ impl TabAct {
         TabAct::ShowFolder,
         TabAct::CopyFolder,
         TabAct::MoveToNewWindow,
+        TabAct::MoveToQuick,
         TabAct::KeepInBackground,
         TabAct::CloseOthers,
         TabAct::Close,
@@ -377,7 +392,7 @@ pub type TabItem = Option<(TabAct, &'static str)>;
 
 /// The items of the menu of tab `id` among the `tabs` of its window. An item that does not
 /// apply is not there.
-pub fn tab_menu(tabs: &[Tab], id: u32) -> Vec<TabItem> {
+pub fn tab_menu(tabs: &[Tab], id: u32, home: Home) -> Vec<TabItem> {
     let Some(t) = tabs.iter().find(|t| t.id == id) else { return Vec::new() };
     let rests = t.asleep || t.status == Status::Exited;
     let others = tabs.iter().any(|o| o.id != id && !o.pinned);
@@ -395,7 +410,8 @@ pub fn tab_menu(tabs: &[Tab], id: u32) -> Vec<TabItem> {
             (!t.cwd.is_empty(), TabAct::CopyFolder, "Copy Folder Path"),
         ],
         &[
-            (tabs.len() > 1, TabAct::MoveToNewWindow, "Move Tab to New Window"),
+            (tabs.len() > 1 || home == Home::Quick, TabAct::MoveToNewWindow, "Move Tab to New Window"),
+            (home == Home::BesideQuick, TabAct::MoveToQuick, "Move Tab to Quick Terminal"),
             (!rests, TabAct::KeepInBackground, "Keep Tab in Background"),
         ],
         &[(others, TabAct::CloseOthers, "Close Other Tabs"), (true, TabAct::Close, "Close Tab")],
@@ -1121,7 +1137,7 @@ mod tests {
         // FR-TAB-16.
         let t = |id: u32| Tab { id, cwd: "/tmp".into(), status: Status::Idle, ..Tab::default() };
         let names = |tabs: &[Tab], id: u32| -> Vec<&'static str> {
-            tab_menu(tabs, id).iter().map(|i| i.map_or("—", |i| i.1)).collect()
+            tab_menu(tabs, id, Home::Ordinary).iter().map(|i| i.map_or("—", |i| i.1)).collect()
         };
         assert_eq!(
             names(&[t(1), t(2)], 2),
@@ -1169,7 +1185,7 @@ mod tests {
         let at = menu.iter().position(|n| *n == "Continue Conversation").unwrap();
         assert_eq!(menu[at + 1], "Restart Tab Command");
         assert!(names(&[Tab { resumable: true, ..t(1) }], 1).contains(&"Continue Conversation"));
-        assert!(tab_menu(&[t(1)], 9).is_empty(), "a tab that closed while the button was down");
+        assert!(tab_menu(&[t(1)], 9, Home::Ordinary).is_empty(), "a tab that closed while the button was down");
         // Every act has its own number in the menu.
         for (i, a) in TabAct::ALL.iter().enumerate() {
             assert_eq!(TabAct::ALL.iter().position(|b| b == a), Some(i));
