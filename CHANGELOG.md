@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.39] — 2026-12-23
+
 ### Changed
 
 - **Cmd+P shows what goes on in every tab** (FR-TAB-12). The list of tabs and Session Overview are one now. A tab has two
@@ -694,7 +696,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.38...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.39...HEAD
+[0.1.39]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.39
 [0.1.38]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.38
 [0.1.37]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.37
 [0.1.36]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.36
