@@ -5292,11 +5292,14 @@ fn progress_of_a_killed_program_goes_without_marks_too() {
 }
 
 /// A program that stands in for an agent, at `path`: built here, as in `a_prompt_helper_is_not_work`.
+/// It prints at its start, as every agent draws its screen: fermad looks for a silent program twice,
+/// 0.55 s after the shell's mark at the latest, and on a busy Mac the shell may start it later.
 fn stand_in(path: &Path) {
     use std::io::Write as _;
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let mut cc = Command::new("cc").args(["-x", "c", "-o"]).arg(path).arg("-").stdin(Stdio::piped()).spawn().unwrap();
-    cc.stdin.take().unwrap().write_all(b"#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n").unwrap();
+    let program = b"#include <unistd.h>\nint main(void) { write(1, \" \", 1); sleep(60); return 0; }\n";
+    cc.stdin.take().unwrap().write_all(program).unwrap();
     assert!(cc.wait().unwrap().success(), "cc did not build {}", path.display());
 }
 

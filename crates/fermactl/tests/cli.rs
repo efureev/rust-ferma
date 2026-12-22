@@ -882,7 +882,12 @@ fn the_hooks_tell_which_agent_asks_and_which_still_works() {
                 Msg::SessionEvent { event: Event::Status { status, wait, .. }, .. } => {
                     (last, shows) = (wait, Some(status))
                 }
-                Msg::Sessions(_) => break,
+                Msg::Sessions(l) => {
+                    // Told or not, the tab shows what came, or the request in front of it.
+                    let tab = l.sessions().map(|s| s.unwrap()).find(|s| s.id == id).unwrap().status;
+                    assert!(tab == want || matches!(tab, Status::Asking | Status::Waiting), "{tab:?} for {want:?}");
+                    break;
+                }
                 Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
                 _ => {}
             }
