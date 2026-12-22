@@ -65,6 +65,17 @@ description: Проверка Ferma своими глазами перед «г�
    Окно перезаписывает `FERMA_DEBUG_SNAPSHOT` при каждом кадре: скопируй нужный кадр сразу и смотри копию.
 5. Клавиатуру, IME, мышь и уведомления проверяет человек: синтетические нажатия попадут в чужое окно,
    если наше не впереди. Перечисли владельцу, что проверить руками.
+   Кнопки уведомления (FR-AG-14) проверяются в пробной копии рядом с Ferma владельца, и ей нужно своё:
+   - **bundle id.** Ответ из уведомления macOS отдаёт одному процессу на bundle id. С общим его получила Ferma владельца,
+     старая, и молча выбросила, а выглядело это как ошибка в новом коде. Скопируй `ditto` подписанную `target/Ferma.app` в
+     `target/Ferma Trial.app`, в Info.plist поменяй `CFBundleIdentifier` на `dev.ferma.trial` и имя, убери `NSServices` и
+     `CFBundleDocumentTypes`, подпиши заново тем же `SIGN_ID` и `scripts/tabs.entitlements`.
+   - **место.** Из `/private/tmp` macOS в уведомлениях отказывает (`didGrant: 0`), из `target` спрашивает разрешение.
+   - **окружение.** `open` передаёт своё: запускай через `env -i` с `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, иначе вкладка
+     находит `fermactl` из /Applications. `FERMA_SOCKET` и `FERMA_CONFIG` — через `open --env`.
+   До просьбы к владельцу проверь `which fermactl` во вкладке и `didGrant: 1` в журнале. Куда ушёл ответ:
+   `/usr/bin/log show --last 5m --predicate 'process == "usernoted"'`, строка «Notifying UserNotifications client
+   <bundle id>:<pid> about response».
 6. Ссылки и пути (FR-IN-10, FR-IN-11): сценарий AppKit `cmd_click_opens_paths_and_urls` и тест `ferma-app --test links`
    на записях cargo, tsc, pytest и Claude Code. Новый формат места в файле — сначала запись вывода этого инструмента
    (`scripts/record.py`), потом правка `links.rs`. Подчёркивание в кадре — `FERMA_DEBUG_SNAPSHOT` и сценарий,
