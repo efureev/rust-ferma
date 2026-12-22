@@ -916,15 +916,17 @@ fn the_hooks_tell_which_agent_asks_and_which_still_works() {
     // A question is answered in the tab, also one that begins like a request to allow something.
     let question = r#","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Allow the deploy?"}]}"#;
     assert_eq!(told("PermissionRequest", question, Status::Asking), 0);
-    assert_ne!(told("Stop", &stop(s1), Status::TurnDone), 0);
+    // FR-AG-15: s1 works on, and so does the tab.
+    assert_ne!(told("Stop", &stop(s1), Status::Working), 0);
     // A subagent's call opened the form of a server: the reply would be typed into it.
     let notice = |kind: &str| format!(r#","message":"m","notification_type":"{kind}""#);
     assert_eq!(told("Notification", &notice("elicitation_dialog"), Status::Waiting), 0);
     told("UserPromptSubmit", r#","prompt":"<task-notification>""#, Status::Working);
     assert_eq!(told("Stop", &stop(s1), Status::TurnDone), 0);
-    a.run(&a.by(&a.hook_of(&command_of(&hooks, "Notification"), "Notification", &notice("elicitation_response"))));
+    // The form is sent: a reply goes to the agent, which waits, from here on.
+    assert_ne!(told("Notification", &notice("elicitation_response"), Status::Working), 0);
     told("UserPromptSubmit", r#","prompt":"<task-notification>""#, Status::Working);
-    assert_ne!(told("Stop", &stop(s1), Status::TurnDone), 0);
+    told("Stop", &stop(s1), Status::Working);
 }
 
 #[test]
