@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.37] — 2026-12-22
+
 ### Добавлено
 
 - **Вкладка работает, пока работают субагенты** (FR-AG-15). Claude Code запускает их в фоне, отвечает и ждёт, и вкладка сразу
@@ -666,7 +668,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.36...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.37...HEAD
+[0.1.37]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.37
 [0.1.36]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.36
 [0.1.35]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.35
 [0.1.34]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.34
