@@ -1387,6 +1387,27 @@ fn an_ordinary_tab_has_its_history_again_after_the_disk_failed_or_fell_behind() 
 }
 
 #[test]
+fn a_disk_that_caught_up_after_the_output_ended_has_the_history_again() {
+    // NFR-REL-5, NFR-MEM-4: the blocks that found no place in the queue waited for the next output:
+    // until then the tab held up to twice its budget, and what was on disk was out of reach. The
+    // test above fell over it when the machine was busy.
+    let dir = temp_dir("behind-end");
+    let mut tab = Tab::new(1, &dir);
+    tab.h.budgets.warm = 256 * 1024;
+    tab.feed(0..100_000);
+    tab.idle();
+    STALLED.lock().unwrap().push(dir.clone());
+    tab.feed(100_000..500_000);
+    assert!(matches!(tab.h.warning.take(), Some(Warning::DiskBehind)));
+    assert!(tab.h.warm_bytes > tab.h.budgets.warm);
+    STALLED.lock().unwrap().retain(|d| *d != dir);
+    tab.idle();
+    assert!(tab.h.warm_bytes <= tab.h.budgets.warm, "{} bytes in memory", tab.h.warm_bytes);
+    let first = tab.h.range().0;
+    assert_eq!(crate::row::row_text(&tab.h.row(first).unwrap().1), "line 000000");
+}
+
+#[test]
 fn a_segment_deleted_under_the_thread_is_begun_anew() {
     // FR-HIS-9: the limit of all tabs deletes the files of one asleep, one of them still open in
     // the thread: shown again, the tab wrote on into a file nobody could open.

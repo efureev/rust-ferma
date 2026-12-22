@@ -1119,21 +1119,26 @@ impl History {
                 break;
             }
         }
+        while !self.spill_over() && self.warm_bytes > self.budgets.warm * 2 {
+            let b = self.warm.pop_front().unwrap();
+            self.warm_bytes -= b.size();
+            self.first = self.first.max(b.first + b.rows as u64);
+            self.recycle(b.lz4);
+            self.warning = Some(Warning::DiskBehind);
+        }
+    }
+
+    /// Hands over what is above the warm budget, oldest first. False when the thread takes no
+    /// more of it for now.
+    fn spill_over(&mut self) -> bool {
         while self.warm_bytes > self.budgets.warm && self.warm.len() > 1 {
             let b = self.warm.pop_front().unwrap();
             self.warm_bytes -= b.size();
             if !self.spill(b) {
-                if self.warm_bytes > self.budgets.warm * 2 {
-                    let b = self.warm.pop_front().unwrap();
-                    self.warm_bytes -= b.size();
-                    self.first = self.first.max(b.first + b.rows as u64);
-                    self.recycle(b.lz4);
-                    self.warning = Some(Warning::DiskBehind);
-                    continue;
-                }
-                break;
+                return false;
             }
         }
+        true
     }
 
     /// Frees the spare buffers kept for a stream: call when the output stopped or
@@ -1221,14 +1226,17 @@ impl History {
         // The disk was behind and rows were dropped: what is on it from before them is in reach
         // again once nothing waits.
         let hidden = |h: &History| h.disk_enabled() && h.cold.front().is_some_and(|c| c.first < h.first);
+        // The thread took some: those that waited go now, the output may have ended.
         if self.kept {
-            // The thread took some: those that waited go now.
             self.enforce();
             if self.warm.is_empty() && hidden(self) {
                 self.reach_back();
             }
-        } else if self.moving.is_empty() && self.warm_bytes <= self.budgets.warm && hidden(self) {
-            self.reach_back();
+        } else if self.disk_enabled() {
+            self.spill_over();
+            if self.moving.is_empty() && self.warm_bytes <= self.budgets.warm && hidden(self) {
+                self.reach_back();
+            }
         }
     }
 
