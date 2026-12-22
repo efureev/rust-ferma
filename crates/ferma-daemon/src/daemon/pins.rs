@@ -371,6 +371,8 @@ struct SavedWindow {
     frame: Frame,
     front: String,
     tabs: Vec<Meta>,
+    /// The quick terminal (FR-TAB-19).
+    quick: bool,
 }
 
 enum List {
@@ -399,6 +401,9 @@ fn pack_list(windows: &[SavedWindow], total_warned: bool) -> Vec<u8> {
         o.str(&t.key);
         talks::encode(t.talk.as_ref(), &mut o);
     }
+    // FR-TAB-19: the window that is the quick terminal, 0 for none; an older Ferma does not look
+    // here and opens it as an ordinary one.
+    o.u32(windows.iter().find(|w| w.quick).map_or(0, |w| w.id));
     let mut out = LIST_MAGIC.to_vec();
     out.push(ferma_history::SAVED_FORMAT);
     out.extend_from_slice(&ferma_history::checksum(&o.0).to_le_bytes());
@@ -427,7 +432,7 @@ fn unpack_list(file: &[u8]) -> List {
             for _ in 0..r.u32()? {
                 tabs.push(Meta::decode(&mut r)?);
             }
-            windows.push(SavedWindow { id, frame, front, tabs });
+            windows.push(SavedWindow { id, frame, front, tabs, quick: false });
         }
         // Not there in the file of an older Ferma.
         let mut told = || -> Option<()> {
@@ -437,6 +442,10 @@ fn unpack_list(file: &[u8]) -> List {
                 if let Some(t) = tab {
                     t.talk = talk;
                 }
+            }
+            let quick = r.u32()?;
+            for w in &mut windows {
+                w.quick = quick != 0 && w.id == quick;
             }
             Some(())
         };
@@ -805,9 +814,10 @@ impl Daemon {
 
     /// Where the pinned tabs of the closing window `w` go: another window the user sees, and
     /// not one that closes as well (Close All).
+    /// The quick terminal is none (FR-TAB-19): with nothing else they stay in their own.
     fn pins_go_to(&self, w: usize) -> Option<usize> {
         let shown = |i: usize| {
-            let Some(slot) = self.windows[i].client else { return false };
+            let Some(slot) = self.windows[i].client.filter(|_| !self.windows[i].quick) else { return false };
             let closing = self.pins.ending.iter().any(|e| e.client == slot);
             let c = self.clients.get(slot).and_then(Option::as_ref);
             i != w && !closing && c.is_some_and(|c| !c.hidden && !c.leaving)
@@ -1411,7 +1421,8 @@ impl Daemon {
             // In front as it was, else the pinned one that was in front last.
             let front = tabs.iter().find(|t| t.0 == w.active).or_else(|| tabs.iter().max_by_key(|t| t.1.shown));
             let front = front.map(|t| t.1.key.clone())?;
-            Some(SavedWindow { id: w.id, frame: w.frame, front, tabs: tabs.into_iter().map(|t| t.1).collect() })
+            let tabs = tabs.into_iter().map(|t| t.1).collect();
+            Some(SavedWindow { id: w.id, frame: w.frame, front, tabs, quick: w.quick })
         };
         self.windows.iter().filter_map(saved).collect()
     }
@@ -1564,7 +1575,8 @@ impl Daemon {
                 self.windows[w].active = front;
             }
         }
-        let seen = e.all || target.is_none();
+        // With the quick terminal on only Cmd+Q ends Ferma (FR-WIN-11).
+        let seen = e.all || (target.is_none() && !self.stays());
         let live = self.sessions.iter().flatten().any(|s| s.kill.is_none() && !s.rests());
         self.reply(e.client, &Msg::Ended { all: e.all, kept: e.kept });
         if let Some(c) = self.client(e.client) {
@@ -1814,17 +1826,24 @@ impl Daemon {
             log!("{} pinned tabs were not in the list", found.len());
             found.sort_by(|a, b| a.key.cmp(&b.key));
             self.list_now();
-            match windows.first_mut() {
+            match windows.iter_mut().find(|w| !w.quick) {
                 Some(w) => w.tabs.append(&mut found),
                 None => {
                     let front = found.iter().max_by_key(|t| t.shown).map(|t| t.key.clone()).unwrap_or_default();
-                    windows.push(SavedWindow { id: 0, frame: Frame::default(), front, tabs: found });
+                    windows.push(SavedWindow { id: 0, frame: Frame::default(), front, tabs: found, quick: false });
                 }
             }
         }
         let handed_over = !self.windows.is_empty();
         for saved in windows.into_iter().filter(|w| !w.tabs.is_empty()) {
-            let w = if handed_over { self.win(self.last_window).unwrap_or(0) } else { self.add_window() };
+            // After a hand-over: with their own kind.
+            let there = match saved.quick {
+                _ if !handed_over => None,
+                true => self.quick_group(),
+                false => self.win(self.last_window).or_else(|| self.ordinary(|_| true)),
+            };
+            let w = there.unwrap_or_else(|| self.add_window());
+            self.windows[w].quick = saved.quick;
             if !handed_over {
                 self.windows[w].frame = saved.frame;
                 if saved.id != 0 && self.win(saved.id).is_none() {
@@ -1845,8 +1864,8 @@ impl Daemon {
                 self.settle_tabs(w);
             }
         }
-        if !handed_over && let Some(w) = self.windows.first() {
-            self.last_window = w.id;
+        if !handed_over && let Some(w) = self.ordinary(|_| true) {
+            self.last_window = self.windows[w].id;
         }
         if !self.pins.asleep.is_empty() {
             log!("{} pinned tabs", self.pins.asleep.len());
@@ -2041,7 +2060,8 @@ mod tests {
     #[test]
     fn the_list_reads_as_it_was_written() {
         let frame = Frame { x: -1200, y: 40, w: 960, h: 620 };
-        let w = SavedWindow { id: 7, frame, front: "p2-1".into(), tabs: vec![meta("p1-1"), meta("p2-1")] };
+        let tabs = vec![meta("p1-1"), meta("p2-1")];
+        let w = SavedWindow { id: 7, frame, front: "p2-1".into(), tabs, quick: false };
         let bytes = pack_list(&[w], true);
         let List::Good(back, warned) = unpack_list(&bytes) else { panic!("not read") };
         assert!(warned && back.len() == 1);
@@ -2055,13 +2075,14 @@ mod tests {
         let id = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55".to_string();
         let talk = Some(Talk { id, pid: 4711, started: 1_797_364_440_123_456, ..Talk::default() });
         let tabs = vec![meta("p1-1"), Meta { talk: talk.clone(), ..meta("p2-1") }];
-        let one = |tabs| SavedWindow { id: 7, frame: Frame::default(), front: String::new(), tabs };
+        let one = |tabs| SavedWindow { id: 7, frame: Frame::default(), front: String::new(), tabs, quick: false };
         let bytes = pack_list(&[one(tabs.clone())], false);
         let List::Good(back, _) = unpack_list(&bytes) else { panic!("not read") };
         assert_eq!(back[0].tabs, tabs);
-        // What 0.1.24 writes ends where its reader stops: one count of none less.
+        // What 0.1.24 writes ends where its reader stops: the count of none and the number of the
+        // quick terminal (FR-TAB-19) less.
         let plain = pack_list(&[one(vec![meta("p1-1"), meta("p2-1")])], false);
-        let old = &plain[9..plain.len() - 4];
+        let old = &plain[9..plain.len() - 8];
         assert!(bytes[9..].starts_with(old), "nothing before the end has changed");
         let mut file = plain[..5].to_vec();
         file.extend_from_slice(&ferma_history::checksum(old).to_le_bytes());
@@ -2076,8 +2097,30 @@ mod tests {
     }
 
     #[test]
+    fn the_quick_terminal_is_after_all_that_an_older_ferma_reads() {
+        // FR-TAB-19: 0.1.37 stops before its number and opens its tabs in an ordinary window.
+        let one = |id, key, quick| {
+            let (frame, front) = (Frame::default(), String::new());
+            SavedWindow { id, frame, front, tabs: vec![meta(key)], quick }
+        };
+        let list = [one(3, "p1-1", false), one(5, "p2-1", true)];
+        let bytes = pack_list(&list, false);
+        let marks = |file: &[u8]| {
+            let List::Good(back, _) = unpack_list(file) else { panic!("not read") };
+            back.iter().map(|w| (w.id, w.tabs.len(), w.quick)).collect::<Vec<_>>()
+        };
+        assert_eq!(marks(&bytes), [(3, 1, false), (5, 1, true)]);
+        let old = &bytes[9..bytes.len() - 4];
+        let mut file = bytes[..5].to_vec();
+        file.extend_from_slice(&ferma_history::checksum(old).to_le_bytes());
+        file.extend_from_slice(old);
+        assert_eq!(marks(&file), [(3, 1, false), (5, 1, false)], "the list 0.1.37 writes");
+    }
+
+    #[test]
     fn a_damaged_list_is_bad_and_a_newer_one_is_left_alone() {
-        let w = SavedWindow { id: 1, frame: Frame::default(), front: String::new(), tabs: vec![meta("p1-1")] };
+        let (frame, front) = (Frame::default(), String::new());
+        let w = SavedWindow { id: 1, frame, front, tabs: vec![meta("p1-1")], quick: false };
         let bytes = pack_list(&[w], false);
         for n in 0..bytes.len() {
             assert!(!matches!(unpack_list(&bytes[..n]), List::Good(..)), "cut at {n}");

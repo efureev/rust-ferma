@@ -205,6 +205,8 @@ struct TabWindow {
     client: Option<usize>,
     /// Where it is on the screen, as the window last said.
     frame: ferma_proto::Frame,
+    /// The group of the quick terminal (FR-TAB-19); one at most.
+    quick: bool,
 }
 
 impl Client {
@@ -315,7 +317,12 @@ pub struct Daemon {
     next_window: u32,
     /// Where a session started by `fermactl new` goes, and the window a new window takes its
     /// folder from (FR-TAB-14): the shown window that came to the front last, or opened a tab.
+    /// An ordinary one always: that the quick terminal was used last is `quick_last`.
     last_window: u32,
+    /// FR-WIN-11: the quick terminal is on the screen and was used last; whether it is turned on,
+    /// once a window of Ferma said so.
+    quick_last: bool,
+    quick_on: Option<bool>,
     next_id: u32,
     buf: Box<[u8]>,
     more: Vec<usize>,
@@ -389,6 +396,7 @@ fn new_run() -> String {
 mod bytes;
 mod handover;
 mod pins;
+mod quick;
 mod talks;
 pub use handover::state_formats;
 pub use pins::Pin;
@@ -441,6 +449,8 @@ impl Daemon {
             windows: Vec::new(),
             next_window: 1,
             last_window: 0,
+            quick_last: false,
+            quick_on: None,
             next_id: 1,
             buf: vec![0u8; READ_BUDGET].into_boxed_slice(),
             more: Vec::new(),
@@ -772,6 +782,7 @@ impl Daemon {
         for w in &mut self.windows {
             if w.client == Some(slot) {
                 w.client = None;
+                self.quick_last &= !w.quick;
             }
         }
         self.windows.retain(|w| w.client.is_some() || !w.tabs.is_empty());
@@ -1175,12 +1186,14 @@ impl Daemon {
                 if (self.slot_of(session).is_some() || self.asleep(session).is_some())
                     && let Some(mut w) = self.window_of(session)
                 {
-                    // A tab in a group no window shows moves into a shown window first.
+                    // A tab in a group no window shows moves into a shown window first. Not out of
+                    // the quick terminal, nor into it (FR-TAB-19).
                     if self.windows[w].client.is_none()
+                        && !self.windows[w].quick
                         && let Some(to) = self
                             .win(self.last_window)
                             .filter(|&t| self.windows[t].client.is_some())
-                            .or_else(|| self.windows.iter().position(|x| x.client.is_some()))
+                            .or_else(|| self.ordinary(|x| x.client.is_some()))
                     {
                         let id = self.windows[to].id;
                         self.take_tab(session);
@@ -1484,31 +1497,27 @@ impl Daemon {
                 let millis = info.millis.or(so_far).unwrap_or(u32::MAX);
                 self.reply(slot, &Msg::CommandIs { request, exit, millis });
             }
-            // FR-TAB-13: a hidden window after a reconnect: bound again, nothing else.
+            // FR-TAB-13: a hidden window after a reconnect: bound again, nothing else. Its group may
+            // be gone (this fermad started afresh, the sessions were lost; its number may now be
+            // another window's): then it hears of a new empty one, and goes when another window is
+            // there. The last one stays: a session of `fermactl new` needs a window that tells of
+            // it (FR-TAB-19).
             Msg::WindowBind { window } => {
-                if self.win(window).is_some_and(|w| self.windows[w].client.is_none()) {
-                    self.attach_window(slot, window, 0);
-                    if let Some(c) = self.client(slot) {
-                        c.hidden = true;
-                    }
-                    // The Detach of the connection before may not have been read: it broke first.
-                    self.window_hides(slot);
-                    self.window_state_dirty = true;
-                } else {
-                    // Its group is gone (this fermad started afresh, the sessions were lost;
-                    // its number may now be another window's): the window hears it has no
-                    // tabs and goes, instead of telling of sessions that are no more.
-                    self.fill_ids(&[]);
-                    if let Some(c) = self.clients[slot].as_mut() {
-                        c.send(&Msg::WindowState { window, active: 0, unclaimed: 0, tabs: self.list.as_list() });
-                    }
+                self.attach_window(slot, window, 0);
+                if let Some(c) = self.client(slot) {
+                    c.hidden = true;
                 }
+                // The Detach of the connection before may not have been read: it broke first.
+                self.window_hides(slot);
+                self.window_state_dirty = true;
             }
+            Msg::Quick { on } => self.quick_turned(slot, on),
+            Msg::QuickAttach { adopt, cols, rows, hidden } => self.quick_attach(slot, adopt, cols, rows, hidden),
             Msg::TabNew { cols, rows } => {
                 let window = self.client_window(slot).map(|w| self.windows[w].id);
                 let (cwd, gone) = self.start_dir(false, window);
                 if let Some(id) = window {
-                    self.last_window = id;
+                    self.used(id);
                 }
                 match self.new_session(Vec::new(), cwd, String::new(), cols, rows, window) {
                     Ok(id) => {
@@ -1547,7 +1556,7 @@ impl Daemon {
                     }
                 };
                 if let Some(id) = window {
-                    self.last_window = id;
+                    self.used(id);
                 }
                 match self.new_session(argv, cwd, String::new(), cols, rows, window) {
                     Ok(id) => self.activate(id),
@@ -1574,7 +1583,7 @@ impl Daemon {
                 if let Some(w) = self.client_window(slot)
                     && self.windows[w].tabs.contains(&session)
                 {
-                    self.last_window = self.windows[w].id;
+                    self.used(self.windows[w].id);
                     self.activate(session);
                 }
             }
@@ -1623,7 +1632,7 @@ impl Daemon {
                         .and_then(Option::as_ref)
                         .is_some_and(|c| c.hidden);
                     if !hidden {
-                        self.last_window = id;
+                        self.used(id);
                     }
                     self.activate(session);
                     self.tell_window_again(id);
@@ -1638,7 +1647,7 @@ impl Daemon {
             Msg::WindowFront => {
                 let hidden = self.clients.get(slot).and_then(Option::as_ref).is_none_or(|c| c.hidden);
                 if let Some(w) = self.client_window(slot).filter(|_| !hidden) {
-                    self.last_window = self.windows[w].id;
+                    self.used(self.windows[w].id);
                 }
             }
             // NFR-REL-5: the user freed space or fixed the folder; disk history allowed by
@@ -2064,15 +2073,16 @@ impl Daemon {
     /// A window that hides is no place for new sessions (`fermactl new`, Focus): they go to a window
     /// that shows something (FR-TAB-13).
     fn window_hides(&mut self, slot: usize) {
-        if let Some(w) = self.client_window(slot)
-            && self.windows[w].id == self.last_window
-            && let Some(shown) = self.windows.iter().find(|x| {
+        let Some(w) = self.client_window(slot) else { return };
+        self.quick_last &= !self.windows[w].quick;
+        if self.windows[w].id == self.last_window
+            && let Some(shown) = self.ordinary(|x| {
                 x.client.is_some_and(|c| {
                     c != slot && self.clients.get(c).and_then(Option::as_ref).is_some_and(|c| c.view.is_some())
                 })
             })
         {
-            self.last_window = shown.id;
+            self.last_window = self.windows[shown].id;
         }
     }
 
@@ -2090,7 +2100,8 @@ impl Daemon {
 
     fn add_window(&mut self) -> usize {
         let frame = Default::default();
-        self.windows.push(TabWindow { id: self.next_window, tabs: Vec::new(), active: 0, client: None, frame });
+        let id = self.next_window;
+        self.windows.push(TabWindow { id, tabs: Vec::new(), active: 0, client: None, frame, quick: false });
         self.next_window += 1;
         self.windows.len() - 1
     }
@@ -2112,8 +2123,7 @@ impl Daemon {
             // window): an empty window of its own, not another's, and no shell (`WindowAttach`):
             // the window hears it has no tabs and goes.
             self.add_window()
-        } else if let Some(w) = self.windows.iter().position(|w| w.client.is_none() && (window == 0 || w.id == window))
-        {
+        } else if let Some(w) = self.ordinary(|w| w.client.is_none() && (window == 0 || w.id == window)) {
             w
         } else {
             self.add_window()
@@ -2156,12 +2166,12 @@ impl Daemon {
     fn close_window(&mut self, slot: usize, into: u32) {
         let Some(me) = self.client_window(slot) else { return };
         let my_id = self.windows[me].id;
-        // The asked window, else one a client shows, else any other.
+        // The asked window, else one a client shows, else any other; not the quick terminal.
         let target = self
             .win(into)
-            .filter(|&t| t != me)
-            .or_else(|| (0..self.windows.len()).find(|&t| t != me && self.windows[t].client.is_some()))
-            .or_else(|| (0..self.windows.len()).find(|&t| t != me));
+            .filter(|&t| t != me && !self.windows[t].quick)
+            .or_else(|| self.ordinary(|w| w.id != my_id && w.client.is_some()))
+            .or_else(|| self.ordinary(|w| w.id != my_id));
         let Some(target) = target else {
             // The only window: it keeps its tabs for the next start.
             self.windows[me].client = None;
@@ -2216,7 +2226,7 @@ impl Daemon {
         if !self.clients.iter().flatten().any(ready) {
             return;
         }
-        let unclaimed = self.windows.iter().filter(|w| w.client.is_none() && !w.tabs.is_empty()).count();
+        let unclaimed = self.windows.iter().filter(|w| w.client.is_none() && !w.quick && !w.tabs.is_empty()).count();
         let unclaimed = u16::try_from(unclaimed).unwrap_or(u16::MAX);
         for slot in 0..self.clients.len() {
             if !self.clients[slot].as_ref().is_some_and(ready) {
@@ -2263,11 +2273,13 @@ impl Daemon {
     }
 
     /// FR-TAB-14: the session a new tab or window takes its folder from: the tab in front of
-    /// `window`, else in front of the window used last, else the tab shown last.
+    /// `window`, else in front of the window used last (the quick terminal too, while it is
+    /// shown), else the tab shown last.
     fn current_tab(&self, window: Option<u32>) -> Option<u32> {
         let live = |id: u32| self.sessions.iter().flatten().any(|s| s.id == id && s.kill.is_none());
         let front = |w: u32| self.win(w).map(|w| self.windows[w].active).filter(|&a| live(a));
-        window.and_then(front).or_else(|| front(self.last_window)).or_else(|| {
+        let quick = self.quick_used().map(|w| self.windows[w].id);
+        window.and_then(front).or_else(|| quick.and_then(front)).or_else(|| front(self.last_window)).or_else(|| {
             self.sessions.iter().flatten().filter(|s| s.kill.is_none()).max_by_key(|s| s.last_shown).map(|s| s.id)
         })
     }
@@ -2294,8 +2306,13 @@ impl Daemon {
     /// new windows open (FR-TAB-14).
     fn window_attach(&mut self, slot: usize, window: u32, adopt: u32, cols: u16, rows: u16, cwd: &str) {
         let w = self.attach_window(slot, window, adopt);
-        let id = self.windows[w].id;
-        if self.windows[w].tabs.is_empty() && adopt == 0 {
+        self.show_group(slot, self.windows[w].id, adopt == 0, cols, rows, cwd);
+    }
+
+    /// The window of `slot` shows its group `id`, the quick terminal too; `fill`: with a shell
+    /// when it has no tabs.
+    fn show_group(&mut self, slot: usize, id: u32, fill: bool, cols: u16, rows: u16, cwd: &str) {
+        if fill && self.win(id).is_some_and(|w| self.windows[w].tabs.is_empty()) {
             // A new window (FR-TAB-14): the tab it takes its folder from is in another.
             let (cwd_dir, gone) = match self.chosen_folder(slot, cwd) {
                 Some(dir) => (Some(dir), None),
@@ -2317,15 +2334,19 @@ impl Daemon {
             win.active = win.tabs.first().copied().unwrap_or(0);
         }
         let active = win.active;
-        self.last_window = id;
-        // FR-TAB-15: where the windows of the last run were, before the tabs of this one.
-        let own = self.windows[w].frame;
-        let mut others = ListBuf::default();
-        for x in self.windows.iter().filter(|x| x.client.is_none() && !x.tabs.is_empty()) {
-            others.push_frame(x.id, &x.frame);
-        }
-        if own.is_known() || others.count > 0 {
-            self.reply(slot, &Msg::WindowPlaces { own, others: others.as_list() });
+        self.used(id);
+        // FR-TAB-15: where the windows of the last run were, before the tabs of this one; and
+        // whether the quick terminal has tabs (FR-TAB-19).
+        if !self.quick_last {
+            let own = self.windows[w].frame;
+            let mut others = ListBuf::default();
+            for x in self.windows.iter().filter(|x| x.client.is_none() && !x.quick && !x.tabs.is_empty()) {
+                others.push_frame(x.id, &x.frame);
+            }
+            let quick = self.quick_group().is_some_and(|g| !self.windows[g].tabs.is_empty());
+            if own.is_known() || others.count > 0 || quick {
+                self.reply(slot, &Msg::WindowPlaces { own, others: others.as_list(), quick });
+            }
         }
         self.wake(active, Some((cols, rows)));
         self.pins.check_limits = true;
@@ -2439,10 +2460,11 @@ impl Daemon {
         let slot = insert(&mut self.sessions, s);
         let fd = self.sessions[slot].as_ref().unwrap().pty.fd();
         self.poll.registry().register(&mut SourceFd(&fd), session_token(slot), Interest::READABLE)?;
-        // The asked window, else the one used last, else the first, else a new one.
-        let w = match window.and_then(|w| self.win(w)).or_else(|| self.win(self.last_window)) {
+        // The asked window, else the one used last, else the first, else a new one. The quick
+        // terminal only while it is on the screen (FR-TAB-19).
+        let asked = window.and_then(|w| self.win(w)).or_else(|| self.quick_used());
+        let w = match asked.or_else(|| self.win(self.last_window)).or_else(|| self.ordinary(|_| true)) {
             Some(w) => w,
-            None if !self.windows.is_empty() => 0,
             None => self.add_window(),
         };
         self.windows[w].tabs.push(id);
@@ -2589,14 +2611,14 @@ impl Daemon {
         // The user closed the last session (a tab, a window, exit, Cmd+Q): the window app
         // quits, and fermad follows once the sessions are gone and no client is left
         // (FR-WIN-3, FR-SES-7). Not when fermad itself stops (a shutdown sets `quit` first), nor
-        // while a pinned tab is left to look at (FR-TAB-15).
+        // while a pinned tab is left to look at (FR-TAB-15) or the quick terminal is on (FR-WIN-11).
         self.nothing_left();
         true
     }
 
     fn nothing_left(&mut self) {
         let tabs = self.windows.iter().any(|w| !w.tabs.is_empty());
-        if !self.quit && !tabs && self.sessions.iter().flatten().all(|s| s.kill.is_some()) {
+        if !self.quit && !self.stays() && !tabs && self.sessions.iter().flatten().all(|s| s.kill.is_some()) {
             for c in self.clients.iter_mut().flatten().filter(|c| c.is_window()) {
                 c.send(&Msg::NoSessions);
             }

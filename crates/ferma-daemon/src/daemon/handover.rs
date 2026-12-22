@@ -24,7 +24,7 @@ use crate::session::{Kill, KillStage, Session, Source};
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 7;
+const FORMAT: u8 = 8;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -294,6 +294,10 @@ impl Daemon {
                 o.str(what);
             }
         }
+        // Format 8 (FR-TAB-19): which window is the quick terminal, 0 for none; whether it is on: 0
+        // not told, 1 off, 2 on.
+        o.u32(self.quick_group().map_or(0, |w| self.windows[w].id));
+        o.u8(self.quick_on.map_or(0, |on| 1 + u8::from(on)));
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -381,6 +385,16 @@ impl Daemon {
                         };
                         behind.push(of);
                     }
+                    // Format 8: which window is the quick terminal, whether it is on (FR-TAB-19).
+                    if format >= 8
+                        && behind.len() == prompts.len()
+                        && let (Some(quick), Some(on)) = (r.u32(), r.u8())
+                    {
+                        for w in &mut self.windows {
+                            w.quick = quick != 0 && w.id == quick;
+                        }
+                        self.quick_on = [None, Some(false), Some(true)].get(usize::from(on)).copied().flatten();
+                    }
                 }
             }
         } else {
@@ -417,7 +431,7 @@ impl Daemon {
         let sessions = self.sessions.iter().flatten().filter(|s| s.kill.is_none());
         let orphans: Vec<u32> = sessions.map(|s| s.id).filter(|id| !shown.contains(id)).collect();
         if !orphans.is_empty() {
-            let w = if self.windows.is_empty() { self.add_window() } else { 0 };
+            let w = self.ordinary(|_| true).unwrap_or_else(|| self.add_window());
             self.windows[w].tabs.extend(orphans);
         }
         if !pins_told {
@@ -466,7 +480,7 @@ impl Daemon {
             let (id, active) = (r.u32()?, r.u32()?);
             let tabs = (0..r.u32()?).map(|_| r.u32()).collect::<Option<Vec<u32>>>()?;
             // Format 4 tells its place at the end (`decode_pins`).
-            self.windows.push(TabWindow { id, tabs, active, client: None, frame: Default::default() });
+            self.windows.push(TabWindow { id, tabs, active, client: None, frame: Default::default(), quick: false });
         }
         let now = Instant::now();
         for _ in 0..r.u32()? {

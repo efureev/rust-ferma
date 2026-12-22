@@ -8,6 +8,10 @@ use std::time::{Duration, Instant};
 use ferma_client::Conn;
 use ferma_proto::{ClientKind, EndHow, Event, Frame, ListBuf, Mirror, Msg, Notice, Progress, Status};
 
+/// The group of the quick terminal (FR-TAB-19), on the same bench: it is pinned, killed and
+/// handed over as any other.
+mod quick;
+
 /// A home of its own, where fermad runs one time after another.
 struct Home {
     dir: PathBuf,
@@ -225,6 +229,14 @@ struct Window {
     notices: Vec<(u32, Notice, String)>,
     others: Vec<(u32, Frame)>,
     own: Frame,
+    /// The windows no client shows, as the last list counted them; the quick terminal has tabs.
+    unclaimed: u16,
+    quick: bool,
+    /// The group went to another window, or the quick terminal is off.
+    gone: bool,
+    /// The tabs it was told to come forward with, and the messages of agents it heard.
+    focused: Vec<u32>,
+    said: Vec<(u32, String)>,
 }
 
 enum Got {
@@ -260,6 +272,11 @@ impl Window {
             notices: Vec::new(),
             others: Vec::new(),
             own: Frame::default(),
+            unclaimed: 0,
+            quick: false,
+            gone: false,
+            focused: Vec::new(),
+            said: Vec::new(),
         }
     }
 
@@ -275,15 +292,27 @@ impl Window {
                 self.m.apply(&u).unwrap();
                 Got::Screen
             }
-            Msg::WindowState { window, active, tabs, .. } => {
-                self.id = window;
+            Msg::WindowState { window, active, tabs, unclaimed } => {
+                (self.id, self.unclaimed) = (window, unclaimed);
                 self.active = active;
                 self.tabs = tabs.sessions().map(|s| row(s.unwrap())).collect();
                 Got::Tabs
             }
-            Msg::WindowPlaces { own, others } => {
-                self.own = own;
+            Msg::WindowPlaces { own, others, quick } => {
+                (self.own, self.quick) = (own, quick);
                 self.others = others.frames().map(|f| f.unwrap()).collect();
+                Got::Other
+            }
+            Msg::QuickGone => {
+                self.gone = true;
+                Got::Other
+            }
+            Msg::SessionEvent { session, event: Event::Focus } => {
+                self.focused.push(session);
+                Got::Other
+            }
+            Msg::SessionEvent { session, event: Event::Status { message, .. } } => {
+                self.said.push((session, message.into()));
                 Got::Other
             }
             Msg::SessionEvent { session, event: Event::Closed } => {

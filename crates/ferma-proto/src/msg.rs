@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 34;
+pub const VERSION: u16 = 35;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -904,8 +904,26 @@ pub enum Msg<'a> {
     /// A hidden window binds its tab group again (after a reconnect), without a screen:
     /// fermad tells it the states of its tabs; nothing is shown, activated, resized or
     /// marked seen, and new sessions do not go there (FR-TAB-13).
+    /// With a number fermad does not have, or that another window took, it gets a new empty
+    /// group: a session that lands there has a window to tell of it (FR-TAB-19).
     WindowBind {
         window: u32,
+    },
+    /// FR-WIN-11: whether the quick terminal is on, as an ordinary window of Ferma says it. On:
+    /// fermad does not tell the app to quit when the last session ends (FR-WIN-3). Off: the tabs
+    /// of its group go to the group of this window; with none yet (the start) the group opens as
+    /// an ordinary window.
+    Quick {
+        on: bool,
+    },
+    /// FR-TAB-19: the window of the quick terminal shows its group, the only marked one, made
+    /// when there is none; who asks last has it. `adopt` non-zero takes that tab into it;
+    /// `hidden` only binds the group: no screen and no new shell.
+    QuickAttach {
+        adopt: u32,
+        cols: u16,
+        rows: u16,
+        hidden: bool,
     },
     /// Cmd+↑ / Cmd+↓ (FR-HIS-8): the view of `session` moves to the prompt above (`up`) or
     /// below its top row; below the last one it goes back to the live screen.
@@ -1137,10 +1155,15 @@ pub enum Msg<'a> {
     },
     /// After `WindowAttach`, when a place is known: where this window was, and the windows no
     /// client shows with theirs (`List::frames`), for the app to open them there.
+    /// `quick`: the group of the quick terminal has tabs (FR-TAB-19); it is not among `others`.
     WindowPlaces {
         own: Frame,
         others: List<'a>,
+        quick: bool,
     },
+    /// The group of the quick terminal is not this window's any more, and it closes: another
+    /// connection asked for it, or the quick terminal is off. Its tabs go on.
+    QuickGone,
     /// `TabClose` needs a confirmation: something runs in the session (`what`, else empty), or
     /// the tab is pinned and its history of `lines` lines would be deleted (FR-TAB-15).
     ConfirmClose {
@@ -1253,6 +1276,8 @@ mod ty {
     pub const TAB_CONTINUE: u16 = 51;
     pub const DOING: u16 = 52;
     pub const ANSWER_AGENT: u16 = 53;
+    pub const QUICK: u16 = 54;
+    pub const QUICK_ATTACH: u16 = 55;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -1274,6 +1299,7 @@ mod ty {
     pub const WINDOW_PLACES: u16 = 118;
     pub const CONFIRM_UNSAVED: u16 = 119;
     pub const AGENT_ANSWERED: u16 = 120;
+    pub const QUICK_GONE: u16 = 121;
 }
 
 pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
@@ -1302,6 +1328,9 @@ impl<'a> Msg<'a> {
             Msg::ClearHistory { .. } => CLEAR_HISTORY,
             Msg::WindowAttach { .. } => WINDOW_ATTACH,
             Msg::WindowBind { .. } => WINDOW_BIND,
+            Msg::Quick { .. } => QUICK,
+            Msg::QuickAttach { .. } => QUICK_ATTACH,
+            Msg::QuickGone => QUICK_GONE,
             Msg::PromptJump { .. } => PROMPT_JUMP,
             Msg::CommandInfo { .. } => COMMAND_INFO,
             Msg::Search { .. } => SEARCH,
@@ -1373,6 +1402,7 @@ impl<'a> Msg<'a> {
             | Msg::ReloadSettings
             | Msg::RetryDisk
             | Msg::WindowFront
+            | Msg::QuickGone
             | Msg::NoSessions => {}
             Msg::New { cwd, name, argv, cols, rows } => {
                 put_str(out, cwd);
@@ -1389,6 +1419,13 @@ impl<'a> Msg<'a> {
             | Msg::Created { session }
             | Msg::PasteTaken { session } => put_u32(out, session),
             Msg::Appearance { dark } => put_u8(out, dark as u8),
+            Msg::Quick { on } => put_u8(out, u8::from(on)),
+            Msg::QuickAttach { adopt, cols, rows, hidden } => {
+                put_u32(out, adopt);
+                put_u16(out, cols);
+                put_u16(out, rows);
+                put_u8(out, u8::from(hidden));
+            }
             Msg::Rename { session, name } => {
                 put_u32(out, session);
                 put_str(out, name);
@@ -1531,9 +1568,10 @@ impl<'a> Msg<'a> {
                 put_u8(out, u8::from(pinned));
             }
             Msg::WindowFrame { frame } => frame.encode(out),
-            Msg::WindowPlaces { own, others } => {
+            Msg::WindowPlaces { own, others, quick } => {
                 own.encode(out);
                 others.encode(out);
+                put_u8(out, u8::from(quick));
             }
             Msg::ConfirmUnsaved { all, tabs, error } => {
                 put_u8(out, all as u8);
@@ -1673,6 +1711,9 @@ impl<'a> Msg<'a> {
             CLEAR_HISTORY => Msg::ClearHistory { session: d.u32()? },
             TAB_ACTIVATE => Msg::TabActivate { session: d.u32()? },
             WINDOW_BIND => Msg::WindowBind { window: d.u32()? },
+            QUICK => Msg::Quick { on: d.bool()? },
+            QUICK_ATTACH => Msg::QuickAttach { adopt: d.u32()?, cols: d.u16()?, rows: d.u16()?, hidden: d.bool()? },
+            QUICK_GONE => Msg::QuickGone,
             PROMPT_JUMP => Msg::PromptJump { session: d.u32()?, up: d.u8()? != 0 },
             COMMAND_INFO => Msg::CommandInfo { request: d.u32()?, session: d.u32()?, row: d.u64()? },
             CREATED => Msg::Created { session: d.u32()? },
@@ -1767,7 +1808,7 @@ impl<'a> Msg<'a> {
             WINDOW_STATE => {
                 Msg::WindowState { window: d.u32()?, active: d.u32()?, unclaimed: d.u16()?, tabs: List::decode(d)? }
             }
-            WINDOW_PLACES => Msg::WindowPlaces { own: Frame::decode(d)?, others: List::decode(d)? },
+            WINDOW_PLACES => Msg::WindowPlaces { own: Frame::decode(d)?, others: List::decode(d)?, quick: d.bool()? },
             CONFIRM_CLOSE => {
                 Msg::ConfirmClose { session: d.u32()?, what: d.str()?, pinned: d.bool()?, lines: d.u64()? }
             }

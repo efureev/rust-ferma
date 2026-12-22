@@ -155,6 +155,8 @@ pub struct Shared {
     /// FR-TAB-15: where this window was and where the ones no one shows were, as fermad told
     /// when it attached; taken by the main thread.
     pub places: Option<Places>,
+    /// FR-TAB-19: fermad has tabs of the quick terminal, told with the places.
+    pub quick_tabs: bool,
 }
 
 /// The place of a window and, by number, those of the windows to open.
@@ -299,8 +301,9 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         Msg::SearchHit { session, id, row, col, len, index, total } => {
             s.notes.push(Note::SearchHit { session, id, row, col, len, index, total })
         }
-        Msg::WindowPlaces { own, others } => {
+        Msg::WindowPlaces { own, others, quick } => {
             s.places = Some((own, others.frames().filter_map(Result::ok).collect()));
+            s.quick_tabs = quick;
         }
         Msg::ConfirmClose { session, what, pinned, lines } => {
             s.notes.push(Note::Confirm { session, what: what.into(), pinned, lines })
@@ -1211,7 +1214,8 @@ mod tests {
         let mut l = ferma_proto::ListBuf::default();
         let place = Frame { x: 1, y: 2, w: 3, h: 4 };
         l.push_frame(7, &place);
-        apply(&mut s, Msg::WindowPlaces { own: place, others: l.as_list() });
+        apply(&mut s, Msg::WindowPlaces { own: place, others: l.as_list(), quick: true });
+        assert!(s.quick_tabs, "FR-TAB-19: fermad keeps tabs of the quick terminal");
         assert_eq!(s.places, Some((place, vec![(7, place)])));
         let mut tabs = ferma_proto::ListBuf::default();
         tabs.push_session(&ferma_proto::SessionInfo { id: 1, pinned: true, asleep: true, ..Default::default() });

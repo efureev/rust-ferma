@@ -250,6 +250,111 @@ impl Shortcut {
     }
 }
 
+/// The key under Esc wherever a keyboard has it: § on a European one, ` on an American one.
+pub const BELOW_ESC: &str = "below_esc";
+
+impl Shortcut {
+    /// FR-WIN-11: a shortcut that works in every app, as `[quick_terminal]` has it: written as in
+    /// [keys], or with `below_esc`. None too for one that would take a plain key from all apps:
+    /// it has Cmd, Ctrl or Option, or is a function key.
+    pub fn parse_global(text: &str) -> Option<Shortcut> {
+        let text = text.trim().to_lowercase();
+        let s = match text.strip_suffix(BELOW_ESC) {
+            Some(mods) => Shortcut { key: BELOW_ESC.into(), ..Shortcut::parse(&format!("{mods}a"))? },
+            None => Shortcut::parse(&text)?,
+        };
+        s.is_global().then_some(s)
+    }
+
+    /// Whether an app may ask macOS for it (see [`Shortcut::parse_global`]).
+    pub fn is_global(&self) -> bool {
+        let function = self.key.len() > 1 && self.key.starts_with('f') && self.key[1..].parse::<u8>().is_ok();
+        self.cmd || self.ctrl || self.alt || function
+    }
+
+    /// As the settings file writes it.
+    pub fn id(&self) -> String {
+        let mut out = String::new();
+        for (on, name) in [(self.ctrl, "ctrl+"), (self.alt, "alt+"), (self.shift, "shift+"), (self.cmd, "cmd+")] {
+            if on {
+                out.push_str(name);
+            }
+        }
+        out + &self.key
+    }
+}
+
+/// FR-WIN-11: the side of the screen the quick terminal comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Top,
+    Bottom,
+    Left,
+    Right,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 4] = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Edge::Top => "top",
+            Edge::Bottom => "bottom",
+            Edge::Left => "left",
+            Edge::Right => "right",
+        }
+    }
+}
+
+/// FR-WIN-11: the screen the quick terminal comes on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnScreen {
+    Pointer,
+    Keyboard,
+}
+
+impl OnScreen {
+    pub fn id(self) -> &'static str {
+        match self {
+            OnScreen::Pointer => "pointer",
+            OnScreen::Keyboard => "keyboard",
+        }
+    }
+}
+
+/// `[quick_terminal]` (FR-WIN-11).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuickTerminal {
+    pub enabled: bool,
+    pub shortcut: Shortcut,
+    pub edge: Edge,
+    /// Percent of the free part of the screen: along the edge and away from it.
+    pub length: u8,
+    pub depth: u8,
+    pub screen: OnScreen,
+    /// It stays when the keyboard goes to another window.
+    pub keep_open: bool,
+}
+
+impl QuickTerminal {
+    /// The least of `length` and `depth`; the most is 100.
+    pub const LEAST: u8 = 20;
+}
+
+impl Default for QuickTerminal {
+    fn default() -> Self {
+        QuickTerminal {
+            enabled: false,
+            shortcut: Shortcut { cmd: false, ctrl: false, alt: true, shift: false, key: BELOW_ESC.into() },
+            edge: Edge::Top,
+            length: 80,
+            depth: 45,
+            screen: OnScreen::Pointer,
+            keep_open: false,
+        }
+    }
+}
+
 /// What a shortcut of [keys] does (FR-CFG-5).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum KeyAction {
@@ -376,6 +481,8 @@ pub struct Config {
     pub clipboard_notice: ClipboardNotice,
     /// FR-AG-5: at most one notification per session in this many seconds.
     pub notify_interval: f64,
+    /// FR-WIN-11.
+    pub quick: QuickTerminal,
     /// FR-CFG-5: shortcuts of [keys], later lines over earlier ones.
     pub keys: Vec<(Shortcut, KeyAction)>,
 }
@@ -465,6 +572,7 @@ impl Default for Config {
             bell_sound: false,
             clipboard_notice: ClipboardNotice::Unexpected,
             notify_interval: 30.0,
+            quick: QuickTerminal::default(),
             keys: Vec::new(),
         }
     }
@@ -497,7 +605,13 @@ pub fn load() -> (Config, Vec<String>) {
 pub fn load_over(previous: &Config) -> (Config, Vec<String>) {
     match std::fs::read_to_string(path()) {
         Ok(text) => parse_over(&text, previous),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Config::default(), Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // FR-WIN-11: an editor may write the file anew, and for a moment there is none: the
+            // quick terminal must not give its tabs away for that.
+            let mut c = Config::default();
+            c.quick.enabled = previous.quick.enabled;
+            (c, Vec::new())
+        }
         Err(e) => (previous.clone(), vec![format!("{}: {e}", path().display())]),
     }
 }
@@ -593,6 +707,7 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
     };
     let mut warnings = Vec::new();
     let mut section = String::new();
+    let mut quick_told = false;
     for (no, raw) in text.lines().enumerate() {
         let line = strip_comment(raw).trim();
         if line.is_empty() {
@@ -609,6 +724,7 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
         };
         let value = &line[eq + 1..];
         let full = if section.is_empty() { key.to_string() } else { format!("{section}.{key}") };
+        quick_told |= full == "quick_terminal.enabled";
         let Some(v) = parse_value(value) else {
             warnings.push(format!("line {at}: cannot read the value of {full}"));
             keep(&mut c, &full);
@@ -624,6 +740,10 @@ pub fn parse_over(text: &str, previous: &Config) -> (Config, Vec<String>) {
         // the history of open tabs, which a smaller limit for all tabs does at once.
         c.warm_total_bytes = c.warm_total_bytes.max(previous.warm_total_bytes);
         c.cold_total_bytes = c.cold_total_bytes.max(previous.cold_total_bytes);
+        // FR-WIN-11: nor turn the quick terminal off, which moves its tabs out of it.
+        if !quick_told {
+            c.quick.enabled = previous.quick.enabled;
+        }
     }
     // A theme the settings name but no file has stays named (a file may come back, and a change
     // elsewhere in the settings must not drop it); it draws as Ferma Dark meanwhile. Checked after
@@ -710,6 +830,33 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
             }
         }
         ("notifications.min_interval", Num(n)) if (0.0..=3600.0).contains(&n) => c.notify_interval = n,
+        ("quick_terminal.enabled", Bool(b)) => c.quick.enabled = b,
+        ("quick_terminal.keep_open", Bool(b)) => c.quick.keep_open = b,
+        ("quick_terminal.shortcut", Str(s)) => match Shortcut::parse_global(&s) {
+            Some(s) => c.quick.shortcut = s,
+            None => return false,
+        },
+        ("quick_terminal.edge", Str(s)) => match Edge::ALL.into_iter().find(|e| e.id() == s) {
+            Some(e) => c.quick.edge = e,
+            None => return false,
+        },
+        ("quick_terminal.length" | "quick_terminal.depth", Num(n))
+            if (f64::from(QuickTerminal::LEAST)..=100.0).contains(&n) =>
+        {
+            let n = n.round() as u8;
+            if key == "quick_terminal.length" {
+                c.quick.length = n;
+            } else {
+                c.quick.depth = n;
+            }
+        }
+        ("quick_terminal.screen", Str(s)) => {
+            c.quick.screen = match s.as_str() {
+                "pointer" => OnScreen::Pointer,
+                "keyboard" => OnScreen::Keyboard,
+                _ => return false,
+            }
+        }
         (k, Str(s)) if k.starts_with("keys.") => {
             let (Some(shortcut), Some(action)) = (Shortcut::parse(&k["keys.".len()..]), KeyAction::parse(&s)) else {
                 return false;
@@ -794,6 +941,13 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ("menu_bar_icon".into(), b(c.menu_bar_icon)),
         ("shell_integration".into(), b(c.shell_integration)),
         ("notifications.min_interval".into(), n(c.notify_interval)),
+        ("quick_terminal.enabled".into(), b(c.quick.enabled)),
+        ("quick_terminal.shortcut".into(), s(&c.quick.shortcut.id())),
+        ("quick_terminal.edge".into(), s(c.quick.edge.id())),
+        ("quick_terminal.length".into(), n(c.quick.length.into())),
+        ("quick_terminal.depth".into(), n(c.quick.depth.into())),
+        ("quick_terminal.screen".into(), s(c.quick.screen.id())),
+        ("quick_terminal.keep_open".into(), b(c.quick.keep_open)),
     ];
     let named = [
         ("foreground", c.colors.foreground),
@@ -1234,6 +1388,15 @@ mod tests {
             update_check: false,
             menu_bar_icon: true,
             shell_integration: false,
+            quick: QuickTerminal {
+                enabled: true,
+                shortcut: Shortcut::parse_global("ctrl+shift+f5").unwrap(),
+                edge: Edge::Left,
+                length: 100,
+                depth: 20,
+                screen: OnScreen::Keyboard,
+                keep_open: true,
+            },
             ..Config::default()
         };
         c.colors.foreground = Some([1, 2, 3]);
@@ -1536,6 +1699,83 @@ mod tests {
         let (after, warnings) = parse_over("[keys]\n\"cmd+w\" = \"nonee\"\n", &before);
         assert_eq!(after.keys, before.keys[..1], "the other one was taken out of the file");
         assert!(warnings.iter().any(|w| w.contains("cmd+w")), "{warnings:?}");
+    }
+
+    #[test]
+    fn the_quick_terminal_section() {
+        // FR-WIN-11: off until the user turns it on; the values of the section.
+        let (c, w) = parse("");
+        assert_eq!((c.quick, w.len()), (QuickTerminal::default(), 0));
+        let d = QuickTerminal::default();
+        assert_eq!(
+            (d.enabled, d.shortcut.id().as_str(), d.edge, d.length, d.depth),
+            (false, "alt+below_esc", Edge::Top, 80, 45)
+        );
+        assert_eq!((d.screen, d.keep_open), (OnScreen::Pointer, false));
+        let text = "[quick_terminal]\nenabled = true\nshortcut = \"cmd+Below_Esc\"\nedge = \"right\"\nlength = 20\n\
+                    depth = 100\nscreen = \"keyboard\"\nkeep_open = true\n";
+        let (c, w) = parse(text);
+        assert!(w.is_empty(), "{w:?}");
+        let q = c.quick;
+        assert_eq!(
+            (q.enabled, q.shortcut.id().as_str(), q.edge, q.length, q.depth),
+            (true, "cmd+below_esc", Edge::Right, 20, 100)
+        );
+        assert_eq!((q.screen, q.keep_open), (OnScreen::Keyboard, true));
+        for wrong in ["length = 19", "depth = 101", "edge = \"middle\"", "screen = \"main\"", "enabled = 1"] {
+            let (c, w) = parse(&format!("[quick_terminal]\n{wrong}\n"));
+            assert_eq!((c.quick, w.len()), (QuickTerminal::default(), 1), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_of_every_app_has_a_modifier_or_is_a_function_key() {
+        // FR-WIN-11: a plain key is not taken from all the other programs.
+        for (text, id) in [
+            ("alt+below_esc", "alt+below_esc"),
+            ("shift+cmd+BELOW_ESC", "shift+cmd+below_esc"),
+            ("opt+space", "alt+space"),
+            ("cmd+ctrl+t", "ctrl+cmd+t"),
+            ("f12", "f12"),
+            ("shift+f1", "shift+f1"),
+        ] {
+            assert_eq!(Shortcut::parse_global(text).map(|s| s.id()).as_deref(), Some(id), "{text}");
+        }
+        for text in ["below_esc", "shift+below_esc", "t", "shift+t", "f", "escape", "f13", "alt+", "", "hyper+t"] {
+            assert_eq!(Shortcut::parse_global(text), None, "{text}");
+        }
+        assert_eq!(Shortcut::parse("alt+below_esc"), None, "[keys] are of the window in front");
+    }
+
+    #[test]
+    fn a_typo_does_not_turn_the_quick_terminal_off() {
+        // FR-WIN-11, AT-13 12: off moves its tabs to an ordinary window. What the file says holds
+        // whatever else is wrong in it; what it does not say for sure stays as it was.
+        let on = Config { quick: QuickTerminal { enabled: true, ..Default::default() }, ..Config::default() };
+        let off = Config::default();
+        let after = |text: &str, before: &Config| parse_over(text, before).0.quick.enabled;
+        for text in [
+            "[quick_terminal]\nenabled = ture\n",
+            "[quick_terminal]\nenabled = \"yes\"\n",
+            "[quick_terminal]\nenabeld = true\n",
+            "[quick_termnal]\nenabled = true\n",
+            "[quick_terminal]\nenabled true\n",
+            "nosuch = 1\n",
+        ] {
+            assert!(after(text, &on), "stays on: {text}");
+            assert!(!after(text, &off), "nor is it turned on: {text}");
+        }
+        // Another mistake in the file is not in the way of the checkbox.
+        for (word, value) in [("true", true), ("false", false)] {
+            let text = format!("nosuch = 1\n[quick_terminal]\nenabled = {word}\nedge = \"up\"\n");
+            for before in [&on, &off] {
+                assert_eq!(after(&text, before), value, "{text}");
+            }
+        }
+        // Not in a file with nothing wrong: the default.
+        assert!(!after("font_size = 14\n", &on));
+        // A theme whose file is gone is no misspelt key.
+        assert!(!after("theme = \"Gone\"\n", &on));
     }
 
     #[test]
