@@ -6,8 +6,8 @@ pub mod screen;
 pub mod wire;
 
 pub use msg::{
-    Agent, ClientKind, DoingStep, EndHow, Event, Frame, Limits, List, ListBuf, Msg, Notice, Progress, STOPPING,
-    SessionInfo, Span, Status, VERSION,
+    A_FORM, ALLOW, ASIDE, Agent, ClientKind, DoingStep, EndHow, Event, FORM, Frame, Limits, List, ListBuf, Msg, Notice,
+    Progress, Refused, STOPPING, SessionInfo, Span, Status, VERSION,
 };
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};
@@ -62,14 +62,26 @@ mod tests {
             Msg::List,
             Msg::New { cwd: "/tmp", name: "x", argv: argv.as_list(), cols: 80, rows: 24 },
             Msg::Kill { session: 7 },
-            Msg::SetStatus { session: 1, status: Status::TurnDone, message: "готово", parts: 1 },
-            Msg::SetStatus { session: 1, status: Status::Asking, message: "A? (and 2 more)", parts: 3 },
+            Msg::SetStatus { session: 1, status: Status::TurnDone, message: "готово", parts: 1, who: "?" },
+            Msg::SetStatus { session: 1, status: Status::Asking, message: "A? (and 2 more)", parts: 3, who: "a24" },
             Msg::Input { session: 2, bytes: b"\x1b[A" },
             Msg::Paste { session: 2, bytes: b"text" },
             Msg::PasteTaken { session: 2 },
             Msg::ReloadSettings,
             Msg::WindowFront,
             Msg::SetMuted { session: 4, muted: true },
+            Msg::AnswerAgent { session: 4, wait: 1 << 40, reply: Some("почини тесты\nи отправь") },
+            Msg::AnswerAgent { session: 4, wait: 1 << 40, reply: Some("") },
+            Msg::AnswerAgent { session: 4, wait: 7, reply: None },
+            Msg::AgentAnswered { session: 4, wait: 7, refused: None },
+            Msg::AgentAnswered { session: 4, wait: 7, refused: Some(Refused::Old) },
+            Msg::AgentAnswered { session: 4, wait: 7, refused: Some(Refused::Draft) },
+            Msg::AgentAnswered { session: 4, wait: 7, refused: Some(Refused::Gone) },
+            Msg::AgentAnswered { session: 4, wait: 7, refused: Some(Refused::Busy) },
+            Msg::SessionEvent {
+                session: 1,
+                event: Event::Status { status: Status::Asking, message: "Allow Bash: ls", wait: u64::MAX },
+            },
             Msg::SetMuted { session: 4, muted: false },
             Msg::TabNewWith { cols: 80, rows: 24, cwd: "", argv: argv.as_list() },
             Msg::TabNewWith { cols: 80, rows: 24, cwd: "/tmp/a b", argv: none.as_list() },
@@ -89,6 +101,7 @@ mod tests {
             Msg::Doing { session: 5, step: DoingStep::Start, call: "toolu_01", text: "Editing term.rs" },
             Msg::Doing { session: 5, step: DoingStep::End, call: "toolu_01", text: "" },
             Msg::Doing { session: 5, step: DoingStep::Stop, call: "", text: "" },
+            Msg::Doing { session: 5, step: DoingStep::Batch, call: "", text: "a24" },
             Msg::TabReopen { cols: 120, rows: 40 },
             Msg::CopyLastOutput { request: 9, session: 2 },
             Msg::TurnText { session: 2, text: "Готово 😀\n```rust\nfn main() {}\n```" },

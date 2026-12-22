@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ferma_client::Conn;
-use ferma_proto::{ClientKind, DoingStep, ListBuf, Msg, SessionInfo, Status};
+use ferma_proto::{A_FORM, ALLOW, ASIDE, ClientKind, DoingStep, FORM, ListBuf, Msg, SessionInfo, Status};
 use ferma_pty::Program;
 
 const USAGE: &str = "usage: fermactl <command>
@@ -283,7 +283,7 @@ fn status(args: &[String]) -> io::Result<()> {
     let mut session = std::env::var("FERMA_SESSION").ok().and_then(|s| s.parse().ok());
     let above = ferma_pty::programs_above();
     let (caller, agent) = caller(&above);
-    let mut named = false;
+    let (mut named, mut form_ended) = (false, false);
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -301,17 +301,18 @@ fn status(args: &[String]) -> io::Result<()> {
                 let mut input = String::new();
                 let _ = io::stdin().take(8 << 20).read_to_string(&mut input);
                 let read = Hook::read(&input);
-                if let Some((asks, of)) = read.asks() {
-                    (status, message, parts) = (Status::Asking, asks, of);
-                } else if let Some(m) = &read.message {
-                    message.clone_from(m);
+                form_ended = read.ends_form();
+                if read.asks_nothing() && !form_ended {
+                    return Ok(());
                 }
+                (status, parts) = read.tells(status, &mut message);
                 hook = Some(read);
             }
             other => return Err(io::Error::other(format!("unknown option {other}"))),
         }
         i += 1;
     }
+    let who = hook.as_ref().unwrap_or(&Hook::default()).who(status);
     let Some(session) = session else { return Ok(()) };
     // FR-AG-11: an agent started by an agent (`claude -p` in one of its commands) has the tab's
     // number in its environment; the tab is not its own.
@@ -328,7 +329,11 @@ fn status(args: &[String]) -> io::Result<()> {
     if !named && std::env::var("FERMA_RUN").is_ok_and(|r| r != run) {
         return Ok(());
     }
-    c.send(&Msg::SetStatus { session, status, message: &message, parts })?;
+    if form_ended {
+        c.send(&Msg::Doing { session, step: DoingStep::Batch, call: "", text: A_FORM })?;
+        return expect_done(&mut c);
+    }
+    c.send(&Msg::SetStatus { session, status, message: &message, parts, who: &who })?;
     expect_done(&mut c)?;
     // A tmux that Ferma 0.1.24 started has no `FERMA_RUN` to tell the tab by: only an agent under
     // fermad is known to be of this tab.
@@ -418,6 +423,12 @@ fn doing(args: &[String]) -> io::Result<()> {
         if std::env::var("FERMA_RUN").is_ok_and(|r| r != run) {
             return Ok(());
         }
+        // FR-AG-14: nothing of this agent, or subagent, asks any more.
+        if text(&fields, "hook_event_name").as_deref() == Some("PostToolBatch") {
+            let of = text(&fields, "agent_id").unwrap_or_default();
+            c.send(&Msg::Doing { session, step: DoingStep::Batch, call: "", text: &of })?;
+            expect_done(&mut c)?;
+        }
         // A batch: each of its calls.
         let calls: Vec<String> = match hooks::field(&fields, "tool_calls") {
             Some(hooks::Value::Array(all)) => all
@@ -450,7 +461,7 @@ fn long_batch(head: &[u8], rest: &mut impl Read) -> Option<Vec<(String, hooks::V
     let mut text = head[calls_at..].to_vec();
     let mut piece = vec![0u8; 64 << 10];
     loop {
-        call_numbers(&text, &mut ids);
+        numbers(b"\"tool_use_id\"", &text, &mut ids);
         // A number cut between two pieces is whole in the next: a tail longer than one goes on.
         let tail = text.len().saturating_sub(256);
         text.drain(..tail);
@@ -463,18 +474,22 @@ fn long_batch(head: &[u8], rest: &mut impl Read) -> Option<Vec<(String, hooks::V
         .into_iter()
         .map(|id| hooks::Value::Object(vec![("\"tool_use_id\"".into(), hooks::Value::Raw(format!("\"{id}\"")))]))
         .collect();
-    Some(vec![
+    let mut fields = vec![
         ("\"hook_event_name\"".into(), hooks::Value::Raw("\"PostToolBatch\"".into())),
         ("\"tool_calls\"".into(), hooks::Value::Array(calls)),
-    ])
+    ];
+    // The subagent whose calls they are (FR-AG-14).
+    let mut of = Vec::new();
+    numbers(b"\"agent_id\"", &head[..calls_at], &mut of);
+    fields.extend(of.first().map(|id| ("\"agent_id\"".into(), hooks::Value::Raw(format!("\"{id}\"")))));
+    Some(fields)
 }
 
-/// The numbers `"tool_use_id": "…"` in `text` not in `ids` yet, up to 64 in all.
-fn call_numbers(text: &[u8], ids: &mut Vec<String>) {
-    const KEY: &[u8] = b"\"tool_use_id\"";
+/// The numbers `"tool_use_id": "…"` (`key`) in `text` not in `ids` yet, up to 64 in all.
+fn numbers(key: &[u8], text: &[u8], ids: &mut Vec<String>) {
     let mut i = 0;
-    while let Some(at) = text[i..].windows(KEY.len()).position(|w| w == KEY) {
-        i += at + KEY.len();
+    while let Some(at) = text[i..].windows(key.len()).position(|w| w == key) {
+        i += at + key.len();
         let Some(value) = text[i..].trim_ascii_start().strip_prefix(b":") else { continue };
         let Some(value) = value.trim_ascii_start().strip_prefix(b"\"") else { continue };
         let Some(end) = value.iter().position(|&c| c == b'"') else { continue };
@@ -553,6 +568,15 @@ struct Hook {
     kind: Option<String>,
     /// PermissionRequest: what it wants to do, in a line, and the parts of a question.
     wants: Option<(String, u8)>,
+    /// FR-AG-14: and it is to be allowed: no question, no plan.
+    permit: bool,
+    /// The number of the subagent that did it (a session started with `--agent` has only its type).
+    subagent: Option<String>,
+    /// Stop: the subagents that still work, a space between them.
+    living: Option<String>,
+    /// UserPromptSubmit: not the user's message but the report of a subagent or a command that ran
+    /// in the background (Claude Code 2.1.355 begins a turn with it).
+    report: bool,
 }
 
 /// The most of a question that is told: a line of a notification.
@@ -568,6 +592,7 @@ impl Hook {
             if !raw.starts_with('"') {
                 continue;
             }
+            h.report |= hooks::decode(k) == "prompt" && raw.starts_with("\"<task-notification>");
             let to = match hooks::decode(k).as_str() {
                 "hook_event_name" => &mut h.event,
                 "message" => &mut h.message,
@@ -579,8 +604,19 @@ impl Hook {
             };
             *to = Some(hooks::decode(raw));
         }
+        h.subagent = text(&fields, "agent_id");
+        if let Some(hooks::Value::Array(tasks)) = hooks::field(&fields, "background_tasks") {
+            let tasks = || tasks.iter().filter_map(|t| if let hooks::Value::Object(o) = t { Some(o) } else { None });
+            // The documents do not say that a teammate asks under the number it has here: with one,
+            // who still works is not known.
+            if !tasks().any(|t| text(t, "type").as_deref() == Some("teammate")) {
+                h.living = Some(tasks().filter_map(|t| text(t, "id")).take(64).collect::<Vec<_>>().join(" "));
+            }
+        }
         if h.event.as_deref() == Some("PermissionRequest") {
-            h.wants = text(&fields, "tool_name").map(|tool| wants(&tool, hooks::field(&fields, "tool_input")));
+            let tool = text(&fields, "tool_name");
+            h.permit = tool.as_ref().is_some_and(|t| t != "AskUserQuestion" && t != "ExitPlanMode");
+            h.wants = tool.map(|tool| wants(&tool, hooks::field(&fields, "tool_input")));
         }
         h
     }
@@ -595,6 +631,56 @@ impl Hook {
             "Notification" if self.kind.as_deref() == Some("permission_prompt") => Some((String::new(), 1)),
             _ => None,
         }
+    }
+
+    /// What to tell of the event, which `status` was written for in the hook, and its parts.
+    fn tells(&self, status: Status, message: &mut String) -> (Status, u8) {
+        if let Some((asks, parts)) = self.asks() {
+            *message = asks;
+            return (Status::Asking, if self.permit { ALLOW } else { parts });
+        }
+        if let Some(m) = &self.message {
+            message.clone_from(m);
+        }
+        // FR-AG-14: a form of a server, an address to open, a question of a subagent…: a text for
+        // the prompt is no answer to these.
+        let parts = match self.kind.as_deref() {
+            Some("elicitation_dialog" | "elicitation_url_dialog") if status == Status::Waiting => FORM,
+            Some("idle_prompt") if status == Status::Waiting => 1,
+            _ if status == Status::Waiting || self.report => ASIDE,
+            _ => 1,
+        };
+        (status, parts)
+    }
+
+    /// FR-AG-14: whose the status is, as `SetStatus` has it.
+    fn who(&self, status: Status) -> String {
+        match status {
+            Status::Asking => self.subagent.clone().unwrap_or_default(),
+            Status::TurnDone => self.living.clone().unwrap_or_else(|| "?".to_string()),
+            _ => String::new(),
+        }
+    }
+
+    /// A Notification that only tells of something: the agent does not wait for it, and what it
+    /// did before it goes on doing (FR-AG-3).
+    fn asks_nothing(&self) -> bool {
+        let told = [
+            "auth_success",
+            "auth_storage_failure",
+            "elicitation_complete",
+            "elicitation_response",
+            "agent_completed",
+            "quota_auto_resume_fired",
+            "plugin_notification",
+        ];
+        self.event.as_deref() == Some("Notification") && self.kind.as_deref().is_some_and(|k| told.contains(&k))
+    }
+
+    /// FR-AG-14: the form of a server is gone, sent or not.
+    fn ends_form(&self) -> bool {
+        self.event.as_deref() == Some("Notification")
+            && matches!(self.kind.as_deref(), Some("elicitation_complete" | "elicitation_response"))
     }
 
     /// FR-AG-11: the conversation the tab has from now on, "" for none; None when this event
@@ -630,8 +716,13 @@ fn wants(tool: &str, input: Option<&hooks::Value>) -> (String, u8) {
                 if let Some(hooks::Value::Array(a)) = hooks::field(input, "questions") { a } else { &[] };
             let first =
                 all.first().and_then(|q| if let hooks::Value::Object(o) = q { text(o, "question") } else { None });
-            let parts = u8::try_from(all.len().max(1)).unwrap_or(u8::MAX);
-            match first {
+            let parts = u8::try_from(all.len()).unwrap_or(u8::MAX).clamp(1, ALLOW - 1);
+            // Choices to tick: a digit ticks one, and so does Enter (Claude Code 2.1.355).
+            let ticks = all.iter().any(|q| {
+                let hooks::Value::Object(q) = q else { return false };
+                matches!(hooks::field(q, "multiSelect"), Some(hooks::Value::Raw(raw)) if raw.trim() == "true")
+            });
+            let (said, parts) = match first {
                 None => ("A question for you".to_string(), parts),
                 Some(q) if parts == 1 => (cut(line_of(&q), ASKS), 1),
                 // The first part cut to leave room for how many more there are.
@@ -639,7 +730,8 @@ fn wants(tool: &str, input: Option<&hooks::Value>) -> (String, u8) {
                     let more = format!(" (and {} more)", parts - 1);
                     (cut(line_of(&q), ASKS - more.chars().count()) + &more, parts)
                 }
-            }
+            };
+            (said, if ticks { FORM } else { parts })
         }
         _ => {
             // "mcp__server__tool" as "server tool".
@@ -1093,6 +1185,9 @@ mod tests {
             asked("AskUserQuestion", &format!(r#"{{"questions":[{{"question":"{first}"}},{{"question":"B?"}}]}}"#));
         assert_eq!(parts, 2);
         assert!(text.ends_with("… (and 1 more)") && text.chars().count() <= 200, "{text}");
+        // Choices to tick: a digit is no answer (Claude Code 2.1.355).
+        let ticks = r#"{"questions":[{"question":"A?","multiSelect":false},{"question":"B?","multiSelect":true}]}"#;
+        assert_eq!(asked("AskUserQuestion", ticks), ("A? (and 1 more)".to_string(), FORM));
         // The reminder says no more than that it waits; the others are no question.
         assert_eq!(of("PermissionRequest", r#""cwd":"/""#), Some((String::new(), 1)));
         assert_eq!(
@@ -1101,6 +1196,64 @@ mod tests {
         );
         assert_eq!(of("Notification", r#""message":"m","notification_type":"idle_prompt""#), None);
         assert_eq!(of("Stop", r#""last_assistant_message":"m""#), None);
+    }
+
+    #[test]
+    fn a_hook_tells_what_a_text_for_the_prompt_would_not_answer() {
+        // FR-AG-14, review: a reply from a notification went into a form of an MCP server, and a
+        // request of a subagent was taken for one of the main agent (fields of Claude Code 2.1.355).
+        let of = |status, rest: &str| {
+            let mut message = String::new();
+            let hook = Hook::read(&format!(r#"{{"session_id":"x",{rest}}}"#));
+            let (status, parts) = hook.tells(status, &mut message);
+            (status, parts, message, hook.who(status))
+        };
+        let event =
+            |kind: &str| format!(r#""hook_event_name":"Notification","message":"m","notification_type":"{kind}""#);
+        let waits = |kind: &str| of(Status::Waiting, &event(kind));
+        assert_eq!(waits("idle_prompt"), (Status::Waiting, 1, "m".into(), "".into()));
+        for (kind, parts) in [
+            ("elicitation_dialog", FORM),
+            ("elicitation_url_dialog", FORM),
+            ("agent_needs_input", ASIDE),
+            ("a new one", ASIDE),
+        ] {
+            assert_eq!(waits(kind), (Status::Waiting, parts, "m".into(), "".into()), "{kind}");
+        }
+        let ends = |kind: &str| Hook::read(&format!("{{{}}}", event(kind))).ends_form();
+        assert!(ends("elicitation_response") && ends("elicitation_complete") && !ends("elicitation_dialog"));
+        assert_eq!(waits("permission_prompt"), (Status::Asking, 1, "".into(), "".into()));
+        let old = of(Status::Waiting, r#""hook_event_name":"Notification","message":"m""#);
+        assert_eq!(old.1, ASIDE, "an older one does not tell a request from the end of a turn");
+        // These only tell of something: the tab said "waits for input" though nothing does.
+        let quiet = |kind: &str| Hook::read(&format!("{{{}}}", event(kind))).asks_nothing();
+        for kind in ["auth_success", "elicitation_response", "agent_completed", "quota_auto_resume_fired"] {
+            assert!(quiet(kind), "{kind}");
+        }
+        for kind in ["idle_prompt", "permission_prompt", "elicitation_dialog", "quota_auto_resume_stale", "a new one"] {
+            assert!(!quiet(kind), "{kind}");
+        }
+        let asks = r#""hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}"#;
+        assert_eq!(of(Status::Asking, asks), (Status::Asking, ALLOW, "Allow Bash: ls".into(), "".into()));
+        // A question is answered in the tab, whatever it begins with.
+        let question = r#""hook_event_name":"PermissionRequest","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Allow the deploy?"}]}"#;
+        assert_eq!(of(Status::Asking, question), (Status::Asking, 1, "Allow the deploy?".into(), "".into()));
+        let subagent = format!(r#"{asks},"agent_id":"a2a6cd2a76ac57b55","agent_type":"general-purpose""#);
+        assert_eq!(of(Status::Asking, &subagent).3, "a2a6cd2a76ac57b55");
+        // Who works still, for the requests of those that were stopped.
+        let stop = |rest: &str| of(Status::TurnDone, &format!(r#""hook_event_name":"Stop"{rest}"#));
+        assert_eq!(stop(""), (Status::TurnDone, 1, "".into(), "?".into()), "an older one does not tell");
+        assert_eq!(stop(r#","background_tasks":[]"#).3, "");
+        let two =
+            r#","background_tasks":[{"id":"a1","type":"subagent","status":"running"},{"id":"b2","type":"shell"}]"#;
+        assert_eq!(stop(two).3, "a1 b2");
+        let team = r#","background_tasks":[{"id":"a1","type":"subagent"},{"id":"t1","type":"teammate"}]"#;
+        assert_eq!(stop(team).3, "?", "a teammate may ask under another number");
+        // The report of a subagent is no message of the user: a draft lies there still.
+        let prompt =
+            |text: &str| of(Status::Working, &format!(r#""hook_event_name":"UserPromptSubmit","prompt":"{text}""#)).1;
+        assert_eq!(prompt("<task-notification>\\n<task-id>a1</task-id>"), ASIDE);
+        assert_eq!(prompt("what is a <task-notification>?"), 1);
     }
 
     #[test]

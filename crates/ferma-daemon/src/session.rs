@@ -160,12 +160,14 @@ pub struct Session {
     pub doing: Doing,
     /// FR-TAB-18: the agent in the foreground. Not handed over: the next list looks again.
     pub seen: crate::agent::Seen,
-    /// FR-AG-1: the answers the question of the agent still takes. Not handed over: after an
-    /// update the next answer is the last one.
-    pub answers_left: u8,
-    /// Characters typed into the question and not erased (a digit after them answers nothing).
-    pub typing: u16,
     pub title_sign: TitleSign,
+    /// FR-AG-14: the number of what the agent waits for, 0 for nothing (`wait`), and the last one
+    /// given. Not handed over: numbers start from the clock, so the next fermad gives none of
+    /// these again, and an older notification only opens the tab.
+    pub waits_for: u64,
+    pub last_wait: u64,
+    /// FR-AG-1, FR-AG-14: what the agent asks, and what may lie in its prompt.
+    pub prompt: crate::prompt::Prompt,
 }
 
 /// FR-AG-2: what the sign in front of the latest title says of the agent. Not handed over
@@ -191,19 +193,6 @@ impl TitleSign {
         let works = Self::of_work(title);
         !std::mem::replace(&mut self.works, works) && works
     }
-}
-
-/// Whether keys answer a question of an agent (Claude Code's dialogs): Enter, the number of a
-/// choice, Shift+Tab ("yes, to all"), Esc or Ctrl+C, as either key protocol writes them. An
-/// arrow, the mouse, a report of focus and letters (typed into "no, and say why") do not.
-pub fn answers(keys: &[u8]) -> bool {
-    if let Some(key) = keys.strip_prefix(b"\x1b[").and_then(|k| k.strip_suffix(b"u")) {
-        // kitty: code;modifiers, 1 or none for no modifier.
-        let plain = key.strip_suffix(b";1").unwrap_or(key);
-        return matches!(plain, b"13" | b"27" | b"99;5" | b"9;2");
-    }
-    matches!(keys, b"\x1b" | b"\x1b[Z")
-        || (keys.first() != Some(&0x1b) && keys.iter().any(|b| matches!(b, b'\r' | b'\n' | 0x03 | b'0'..=b'9')))
 }
 
 /// The progress of a program (FR-TAB-17) and what the windows know of it. Not handed over
@@ -570,9 +559,10 @@ impl Session {
             progress: Progress::default(),
             doing: Doing::default(),
             seen: crate::agent::Seen::default(),
-            answers_left: 1,
-            typing: 0,
             title_sign: TitleSign::default(),
+            waits_for: 0,
+            last_wait: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64),
+            prompt: Default::default(),
         }
     }
 
@@ -751,6 +741,7 @@ impl Session {
         // killed left "waits for an answer" for good, and after `/exit` no command of the shell
         // showed as working. One that is only stopped (Ctrl+Z) will go on with it.
         if had && self.seen.agent.is_none() && ferma_pty::process_started(pid).is_none() {
+            self.prompt.ended();
             changed |= self.agent_ended();
         }
         if changed && (self.seen.titled.is_none() || self.seen.titled == self.seen.group) {
@@ -849,6 +840,44 @@ impl Session {
         changed
     }
 
+    /// FR-AG-14: the agent told its status, which was `before`: what it waits for has a number when
+    /// an answer can only go to it. `parts` and `who` as in `Msg::SetStatus`.
+    pub fn told(&mut self, before: Status, changed: bool, parts: u8, who: &str) {
+        let ended = |s: Status| matches!(s, Status::TurnDone | Status::Waiting);
+        let (named, now) = (!self.status_message.is_empty(), Instant::now());
+        match self.status {
+            Status::Exited => return,
+            Status::Asking => self.prompt.asked(who, parts, named, now),
+            Status::Waiting if parts == ferma_proto::FORM => self.prompt.asked(ferma_proto::A_FORM, parts, true, now),
+            Status::TurnDone => self.prompt.turn_ended((who != "?").then_some(who)),
+            Status::Idle => self.prompt = Default::default(),
+            Status::Working if parts != ferma_proto::ASIDE => self.prompt.taken(now),
+            _ => {}
+        }
+        let answerable = match self.status {
+            // Esc goes to the first that was asked, not to the one the notification tells of. A
+            // question is answered in the tab, and a reminder does not say what it is of.
+            Status::Asking => named && parts == ferma_proto::ALLOW && self.prompt.sole(),
+            Status::TurnDone => !self.prompt.open(),
+            Status::Waiting => !self.prompt.open() && parts != ferma_proto::ASIDE,
+            _ => false,
+        };
+        // A turn that ended stays the same one when the agent reminds that it waits.
+        let same = self.waits_for != 0 && ended(before) && (self.status == Status::Waiting || !changed);
+        if !answerable {
+            self.waits_for = 0;
+        } else if !same {
+            self.last_wait += 1;
+            self.waits_for = self.last_wait;
+        }
+    }
+
+    /// FR-AG-14: the number of what the agent in front waits for, for the notification of it; 0
+    /// when none can answer: it is not known to be an agent, or the status is not of its telling.
+    pub fn wait(&self) -> u64 {
+        if self.source == Source::Explicit && self.seen.agent.is_some() { self.waits_for } else { 0 }
+    }
+
     /// The status an agent told is let go; one that says it is at work or waits is over.
     fn agent_ended(&mut self) -> bool {
         if self.source != Source::Explicit || self.status == Status::Exited {
@@ -861,46 +890,6 @@ impl Session {
         self.status = Status::Idle;
         self.status_message.clear();
         true
-    }
-
-    /// FR-AG-1: the agent asks a question of `parts` (fermactl counts them): one answer a part,
-    /// and one more for the Submit of a question in parts.
-    pub fn asked(&mut self, parts: u8) {
-        self.answers_left = if parts > 1 { parts.saturating_add(1) } else { 1 };
-        self.typing = 0;
-    }
-
-    /// Keys came while the agent asks: true when they answer all of it. Esc and Ctrl+C give up
-    /// on all. Once text is typed (for "no, and say why"), a digit is part of it: Enter sends it.
-    pub fn answer(&mut self, keys: &[u8]) -> bool {
-        let gives_up = matches!(keys, b"\x1b" | b"\x1b[27u" | b"\x1b[27;1u" | b"\x03" | b"\x1b[99;5u");
-        let enter = keys.contains(&b'\r') || keys.contains(&b'\n') || keys.starts_with(b"\x1b[13");
-        // Letters of any script, signs, a space; a digit only after them.
-        let text = keys.first() != Some(&0x1b)
-            && keys.iter().any(|&b| b >= 0x80 || b == b' ' || (b.is_ascii_graphic() && !b.is_ascii_digit()));
-        // Backspace erases one, Ctrl+U all of it.
-        let erased = keys.iter().filter(|&&b| b == 0x7f || b == 0x08).count();
-        if keys == b"\x15" {
-            self.typing = 0;
-            return false;
-        }
-        if erased > 0 && !text {
-            self.typing = self.typing.saturating_sub(erased as u16);
-            return false;
-        }
-        if !gives_up && !enter && (text || self.typing > 0) {
-            // Characters: a byte that starts one.
-            let typed = keys.iter().filter(|&&b| b & 0xC0 != 0x80).count();
-            self.typing = self.typing.saturating_add(typed as u16);
-            return false;
-        }
-        if !gives_up && !answers(keys) {
-            // Shift+Enter and the like: a new line of the text, no answer.
-            return false;
-        }
-        self.typing = 0;
-        self.answers_left = if gives_up { 0 } else { self.answers_left.saturating_sub(1) };
-        self.answers_left == 0
     }
 
     /// FR-AG-2: an agent that asks was answered, by keys (`answer`) or as its title tells

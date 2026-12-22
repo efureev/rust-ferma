@@ -31,6 +31,8 @@ pub enum Note {
         session: u32,
         status: Status,
         message: String,
+        /// What the agent waits for, for an answer from the notification (FR-AG-14).
+        wait: u64,
     },
     Exited {
         session: u32,
@@ -86,6 +88,12 @@ pub enum Note {
     Focus(u32),
     /// fermad passed the last paste piece to the program (FR-IN-6).
     PasteTaken(u32),
+    /// FR-AG-14: whether the answer from a notification went to the agent.
+    AgentAnswered {
+        session: u32,
+        wait: u64,
+        refused: Option<ferma_proto::Refused>,
+    },
     /// The session is gone (its tab was closed).
     Closed(u32),
     /// What fermad knows of a command (FR-HIS-8): for the tooltip of its mark.
@@ -265,8 +273,8 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                 Event::Notification { title, body } => {
                     Some(Note::Notification { session, title: title.into(), body: body.into() })
                 }
-                Event::Status { status, message } => {
-                    Some(Note::StatusChanged { session, status, message: message.into() })
+                Event::Status { status, message, wait } => {
+                    Some(Note::StatusChanged { session, status, message: message.into(), wait })
                 }
                 Event::Exited(code) => Some(Note::Exited { session, code }),
                 Event::Clipboard(data) => Some(Note::Clipboard { session, data: data.to_vec() }),
@@ -317,6 +325,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
             s.notes.push(Note::HistorySaved { lines, lost, path: path.into(), error: error.into() })
         }
         Msg::PasteTaken { session } => s.notes.push(Note::PasteTaken(session)),
+        Msg::AgentAnswered { session, wait, refused } => s.notes.push(Note::AgentAnswered { session, wait, refused }),
         _ => {}
     }
 }
@@ -542,6 +551,29 @@ pub fn notification(
         (None, Status::TurnDone) => Some("finished its turn".into()),
         (None, Status::Exited) => Some("exited".into()),
         (None, _) => None,
+    }
+}
+
+/// FR-AG-14: what a notification offers to do beside opening the tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// Nothing: what to answer is only in the tab.
+    Open,
+    /// A text for the agent, which has ended its turn.
+    Reply,
+    /// To refuse what the agent asks to be allowed. Allowing it is not offered: `body` names the
+    /// tool alone (FR-AG-1).
+    Decline,
+}
+
+/// The offer of a notification with the text `body` that tells of `status`; `wait`: what the
+/// agent waits for, 0 when it cannot be answered.
+pub fn offer(status: Status, wait: u64, body: &str) -> Offer {
+    match status {
+        _ if wait == 0 => Offer::Open,
+        Status::TurnDone | Status::Waiting => Offer::Reply,
+        Status::Asking if body.starts_with("Allow ") => Offer::Decline,
+        _ => Offer::Open,
     }
 }
 
@@ -828,7 +860,7 @@ mod tests {
         for m in [
             Msg::SessionEvent { session: 1, event: Event::Bell },
             Msg::SessionEvent { session: 1, event: Event::Notification { title: "t", body: "b" } },
-            Msg::SessionEvent { session: 2, event: Event::Status { status: Status::TurnDone, message: "ok" } },
+            Msg::SessionEvent { session: 2, event: Event::Status { status: Status::TurnDone, message: "ok", wait: 7 } },
             Msg::SessionEvent { session: 2, event: Event::Exited(3) },
             Msg::SessionEvent { session: 2, event: Event::Clipboard(b"cp") },
             Msg::SessionEvent { session: 4, event: Event::Focus },

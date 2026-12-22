@@ -314,6 +314,7 @@ Ferma, Alacritty, iTerm2, Терминал, Warp (Ghostty — 2026-12-07). Пр�
 | Показать экран записи | `cargo run -p ferma-core --example replay -- <файл> [100x30]` |
 | Длинный фаззинг | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
 | Долгий прогон снимков (восстановленный терминал против исходного) | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --lib snapshot_long -- --ignored --nocapture` |
+| Все состояния строки агента (FR-AG-14, 20 с) | `cargo test --release -p ferma-daemon --bin fermad every_state_long -- --ignored` |
 | Долгий разностный прогон | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --test fuzz differential_long -- --ignored --nocapture` |
 | Терминал против других, вживую (раздел 2.2) | `scripts/bench-terminals/bench.py <терминал> [--gb 10]` |
 | Скорость ядра и истории (NFR-PERF-1); пик памяти — с `/usr/bin/time -l` впереди | `cargo run --release -p ferma-history --example throughput -- <файл> [none\|history] [120x40]` (один раз пишет `<файл>.crlf` рядом с файлом) |

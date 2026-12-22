@@ -173,7 +173,7 @@ State machine per session:
 | `fermactl status working` / UserPromptSubmit | working | explicit |
 | `fermactl status asking` / PermissionRequest | needs an answer | explicit |
 | Enter, a digit, Shift+Tab, Esc, Ctrl+C in a tab that needs an answer (to every part of the question; a digit after typed text is text) | working | heuristic |
-| `fermactl status waiting` / Notification | waiting for input (`permission_prompt`: needs an answer) | explicit |
+| `fermactl status waiting` / Notification | waiting for input (`permission_prompt`: needs an answer; one that only tells of something, as `auth_success`: no change) | explicit |
 | `fermactl status turn-done --hook` / Stop | turn done (and the agent's last answer, FR-HIS-8) | explicit |
 | `fermactl status idle` / SessionEnd | idle | explicit |
 | OSC 9, OSC 777, BEL | waiting for input | terminal |
@@ -228,12 +228,13 @@ A newer `fermad` takes every session over from the running one; the programs nev
    program, an older `fermad`): the requester gets an error and nothing changes.
 3. It lets every parser come to rest (`Terminal::at_rest`) and acts on what they produced (replies to the programs,
    titles, bells), waits for the history thread to finish its writes and deletions (`Worker::idle`, at most 2 s) and
-   writes a state file next to the socket (0600). The file (format 5) starts with the id, PTY master and pid of every
+   writes a state file next to the socket (0600). The file (format 6) starts with the id, PTY master and pid of every
    session, a part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
    snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written; last, each
    session's arguments (format 3, for Restart Tab Command, FR-SES-5): formats 1 and 2 are read without them, and such
    a session is not restarted. After them format 4: Mute Tab and the pin of every session, the pinned tabs asleep and the
-   places of windows (FR-TAB-15); then format 5: the conversations with agents (FR-AG-11). Files of older formats are read
+   places of windows (FR-TAB-15); then format 5: the conversations with agents (FR-AG-11); then format 6: for each
+   session whether its agent may hold a draft, and the requests not answered yet (FR-AG-14). Files of older formats are read
    without it. Saves of a history (FR-HIS-7) stop first and take their temporary files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
@@ -278,13 +279,14 @@ is sent instead, so that the receiver does not drop the connection.
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: the rows of the last command's output (from its OSC 133;C to its D, kept by `Terminal::last_output`, also when the prompt went to the warm tier) as text from every tier, through `copy_text`; answered by `Text` or by `Error` saying why there is none |
 | `TurnText { session, text }` | FR-HIS-8: the agent's last answer, from its Stop hook (`fermactl status turn-done --hook` reads `last_assistant_message`); fermad keeps the last one a session (256 KB at most, control characters out, with `Terminal::command_starts` then) for `CopyLastOutput`, which gives it while no command started after it (a count, not a row: a reflow renumbers rows) |
-| `Doing { session, step, call, text }` | FR-AG-12: a hook of the agent tells of one of its calls: `Start` with its line, `End` (PostToolBatch, a call at a time; PermissionDenied; PostToolUse and PostToolUseFailure of 0.1.31), `Stop` (Interrupt; StopFailure with its error in `text`: the turn is done); `call` is its `tool_use_id`. Answered by `Done` (protocol 31) |
+| `Doing { session, step, call, text }` | FR-AG-12: a hook of the agent tells of one of its calls: `Start` with its line, `End` (PostToolBatch, a call at a time; PermissionDenied; PostToolUse and PostToolUseFailure of 0.1.31), `Stop` (Interrupt; StopFailure with its error in `text`: the turn is done), `Batch` (PostToolBatch once, the number of the subagent in `text`: nothing of it asks any more, FR-AG-14; protocol 33); `call` is its `tool_use_id`. Answered by `Done` (protocol 31) |
 | `TabReopen { cols, rows }` | FR-TAB-3, Reopen Closed Tab: the newest tab the user closed in this window (fermad keeps at most 10 and 64 KB, in memory) comes back in its place, its arguments in its folder, with its name and Mute Tab; nothing kept or its folder gone: `Error` |
 | `CloseOthers { session, force, asked }` | FR-TAB-3, Close Other Tabs: every tab of the session's window but this one closes; without `force`, work in any of them is answered by `ConfirmOthers { session, what, asked }` (one string a session, and the ids asked about) and nothing closes; with it, only the tabs `asked` names (a tab that came while the question was open stays) |
 | `TabRestart { session, cols, rows }` | FR-SES-5, Restart Tab Command: an ended session's arguments again (kept by fermad, handed over in format 3) in its folder, in its tab's place and with its name; the ended session goes. A session still running, or handed over without its arguments, is answered by `Error` |
 | `SaveHistory { session, path }` | The whole history of the session as text into the file at `path` (FR-HIS-7), on a thread; answered by `HistorySaved { session, lines, lost, path, error }` (lines written and blocks lost, or why there is no file) |
 | `WindowAttachIn { window, adopt, cols, rows, cwd }` | As `WindowAttach`, and a new window's first tab starts in `cwd` instead of the folder of the settings (New Tab in Folder… with Option); a folder that is not usable: the settings' folder, and `Error` |
 | `SetMuted { session, muted }` | The tab posts no notifications and is not counted on the Dock, or does again (FR-AG-10); fermad keeps the flag and every window hears it as bit 2 of the flags of `SessionInfo` |
+| `AnswerAgent { session, wait, reply }` | FR-AG-14: an answer from a notification to what the agent waited for (`wait`, from the status event): a text, or none to decline its request. Answered by `AgentAnswered` (protocol 33) |
 | `SetPinned { session, pinned }` | Pin the tab or make it an ordinary one again (FR-TAB-15); answered by `Done`, or `Error` saying why not; windows hear of the pin and of sleep as bits 3 and 4 of the flags of `SessionInfo` (protocol 26) |
 | `Conversation { session, agent, id, pid, started }` | The agent named its conversation in a hook (FR-AG-11); an empty `id` ends it. Answered by `Done`; anything but a UUID of an agent we know is dropped. One tab has a conversation: the last one that named it (protocol 27) |
 | `TabContinue { session, cols, rows }` | FR-AG-11, Continue Conversation: a shell gets the command on its line, a command of the tab's own runs with `--resume`; `Error` says why not. `SessionInfo` has the number, and bit 5 of its flags when it can go on now |
@@ -315,6 +317,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered), the progress of a program (FR-TAB-17: only to the window of its tab, at most once in 100 ms, the last value always comes), what the agent is doing (FR-AG-12: `Doing { text, running_ms }`, the same way), what it tells of itself (FR-AG-13: `Agent { model, effort, context }` to the window of its tab, `Limits` of the account to every window, when they change; protocol 32) |
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
+| `AgentAnswered { session, wait, refused }` | FR-AG-14: the answer went to the agent, or why not: it waits for something else, its prompt may hold a draft, no agent is in front, it takes no text (protocol 33) |
 | `PasteTaken { session }` | Paste chunk went to the program (or the session no longer exists) |
 | `WindowPlaces { own, others }` | After `WindowAttach`, when a place is known: where this window was and where those nobody shows were, with their numbers (FR-TAB-15; protocol 26) |
 | `ConfirmClose { session, what, pinned, lines }` | Closing the tab requires confirmation: something is running in it (`what`), or it is pinned and `lines` lines of history go with it (FR-TAB-15) |
@@ -503,6 +506,31 @@ has to be opened again — not reported as stopped. The row under a message is n
 
 Notifications are sent by the client via `UNUserNotificationCenter` on `SessionEvent` (FR-AG-5); for this
 the application is built as the Ferma.app bundle with an identifier. The Dock badge is `NSApp.dockTile` (FR-AG-6).
+
+An answer from a notification (FR-AG-14) is checked in `fermad`, not in the window: only it sees every key of every
+client and what is in front at that moment. A session numbers what its agent waits for: each request anew, a turn that
+ended once, with its reminders; any key but the wheel and the page keys ends the number. The status event carries it
+(`wait`), the window puts it into the identifier of the notification, and `AnswerAgent` brings it back. It is 0, and the
+notification only opens the tab, when no known agent is in front, when the status is not of its telling, and while an
+answer could go elsewhere. Numbers start from the clock in milliseconds, so a `fermad` after an update never gives an
+earlier one again though the run stays the same.
+
+What stands in front of the user there is kept by `prompt.rs`, with no input or output of its own: the requests not
+answered yet, in the order the agent shows them, and whether its prompt may hold a text. The hooks settle both: a
+request is over when its agent asks again, ends a batch of calls (`Doing` with `Batch`; one within 2 seconds after the
+request may be of the calls before, as this hook runs in the background), or is not among the subagents at work that
+Stop names (`who` of `SetStatus`); the form of a server is over by its own notice (`Batch` with `A_FORM`); a text is
+sent when UserPromptSubmit comes within 5 seconds after an Enter and is not the report of a subagent (`parts` =
+`ASIDE`). What a request is comes with it and stays with it (`parts`: `ALLOW`, `FORM` or the parts of a question): the
+text of the status is of the last one, and a reminder has none. Requests that came within 200 ms may have come in the
+other order: which of them a key answered only their agents tell. A key settles a request only when it can be nothing
+else; a click, or a key after letters that the dialog may have dropped, leaves it "perhaps answered": Reply is offered
+then, Decline is not. The rules are checked against a model of the agent over every state it can reach
+(`an_answer_goes_where_it_was_meant_to_in_every_state`, all of it at once in `every_state_long`): a new observation of
+the agent goes into the model first.
+
+The draft and the requests are handed over; after a `fermad` older than format 6 there is a draft. The window keeps the
+text of a reply until `AgentAnswered` and gives it back when it did not go, also when the connection is lost.
 
 What goes on beyond the window in front (`platform::overview`) is counted when tabs, statuses or windows change, never
 on a timer. A shown window with hidden windows beside it gets a chip at the right end of its tab bar (FR-TAB-13): a

@@ -316,6 +316,7 @@ is a check failure (NFR-MAINT-5). Measurements are run on the reference machine,
 | Show a recording's screen | `cargo run -p ferma-core --example replay -- <file> [100x30]` |
 | Long fuzzing | `FERMA_FUZZ_SECS=600 cargo test -p ferma-core --test fuzz fuzz_long -- --ignored --nocapture` |
 | Long snapshot run (a restored terminal against the original) | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --lib snapshot_long -- --ignored --nocapture` |
+| Every state of the agent's prompt (FR-AG-14, 20 s) | `cargo test --release -p ferma-daemon --bin fermad every_state_long -- --ignored` |
 | Long differential run | `FERMA_FUZZ_SECS=600 cargo test --release -p ferma-core --test fuzz differential_long -- --ignored --nocapture` |
 | A terminal against others, live (section 2.2) | `scripts/bench-terminals/bench.py <terminal> [--gb 10]` |
 | Core and history throughput (NFR-PERF-1); peak memory with `/usr/bin/time -l` in front | `cargo run --release -p ferma-history --example throughput -- <file> [none\|history] [120x40]` (writes `<file>.crlf` next to the file once) |

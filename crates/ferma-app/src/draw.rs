@@ -318,6 +318,8 @@ pub enum BannerAction {
     Commands,
     /// FR-WIN-9, the first start: Install Agent Hooks… (FR-AG-3).
     AgentHooks,
+    /// FR-AG-14: the reply that did not go to the agent, to the clipboard.
+    CopyReply,
 }
 
 impl BannerAction {
@@ -337,6 +339,7 @@ impl BannerAction {
             BannerAction::ReleasePage => "Release Page",
             BannerAction::Commands => "Commands…",
             BannerAction::AgentHooks => "Install Agent Hooks…",
+            BannerAction::CopyReply => "Copy Reply",
         }
     }
 }
@@ -363,6 +366,8 @@ pub enum Topic {
     Clipboard,
     /// A new release of Ferma and its install (FR-UPD-1).
     Update,
+    /// FR-AG-14: a reply from a notification that did not go to the agent.
+    Reply,
     /// FR-WIN-9: the card of the first start; it stays until closed.
     Welcome,
 }
@@ -424,7 +429,7 @@ impl Banner {
             Topic::Info => Kind::Info,
             Topic::Connection if actions.is_empty() => Kind::Progress,
             Topic::Connection => Kind::Error,
-            Topic::History | Topic::Limit | Topic::Settings | Topic::Folder => Kind::Warning,
+            Topic::History | Topic::Limit | Topic::Settings | Topic::Folder | Topic::Reply => Kind::Warning,
             Topic::Clipboard => Kind::Security,
             Topic::Update if actions.contains(&BannerAction::Update) => Kind::Offer,
             Topic::Update if actions.contains(&BannerAction::ReleasePage) => Kind::Error,

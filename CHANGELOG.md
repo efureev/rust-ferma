@@ -9,6 +9,20 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **Answer an agent from its notification** (FR-AG-14), without opening Ferma: Reply when it ended its turn, Decline when
+  it asks for a permission, Open Tab always. A notification answers only what it is about: after a new question, or once
+  something was typed in the tab, it just opens the tab; so it does while an earlier request waits for you. A reply does
+  not go where a draft lies in the agent's prompt, nor to a shell when the agent has ended: the tab opens and Copy Reply
+  gives the text back. On a locked Mac the password or Touch ID is needed.
+
+### Fixed
+
+- A notice of Claude Code that asks nothing (a sign-in that completed, a background session that finished) no longer turns
+  the tab into "waiting for input" (FR-AG-3).
+- The question mark of a question with choices to tick stays until the answer is sent, not until the first tick (FR-AG-1).
+
 ## [0.1.35] — 2026-12-22
 
 ### Fixed

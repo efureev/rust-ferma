@@ -24,7 +24,7 @@ use crate::session::{Kill, KillStage, Session, Source};
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 5;
+const FORMAT: u8 = 6;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -258,6 +258,19 @@ impl Daemon {
         self.encode_pins(&mut o);
         // Format 5: the conversations with agents (FR-AG-11).
         self.encode_talks(&mut o);
+        // Format 6 (FR-AG-14): whether the agent's prompt may have a text that was not sent, and the
+        // requests nobody answered yet.
+        o.u32(self.sessions.iter().flatten().count() as u32);
+        for s in self.sessions.iter().flatten() {
+            o.u32(s.id);
+            o.u8(s.prompt.text());
+            let asks = s.prompt.asks();
+            o.u8(asks.len() as u8);
+            for (of, what) in asks {
+                o.str(of);
+                o.u8(what);
+            }
+        }
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -300,6 +313,7 @@ impl Daemon {
         }
         let mut taken = Vec::new();
         let mut pins_told = false;
+        let mut prompts: Vec<(u32, crate::prompt::Prompt)> = Vec::new();
         if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
@@ -310,8 +324,24 @@ impl Daemon {
                 if format >= 4 && !pins_told {
                     log!("the hand-over state of the pinned tabs is cut short");
                 }
-                if format >= 5 && pins_told && self.decode_talks(&mut r).is_none() {
+                let talks_told = format >= 5 && pins_told && self.decode_talks(&mut r).is_some();
+                if format >= 5 && pins_told && !talks_told {
                     log!("the hand-over state of the conversations is cut short");
+                }
+                if format >= 6 && talks_told {
+                    for _ in 0..r.u32().unwrap_or(0) {
+                        let Some(of) = (|| {
+                            let (id, text) = (r.u32()?, r.u8()?);
+                            let asks: Vec<_> =
+                                (0..r.u8()?).map(|_| Some((r.str()?, r.u8()?))).collect::<Option<_>>()?;
+                            let mut prompt = crate::prompt::Prompt::default();
+                            prompt.take_over(text, asks.into_iter(), Instant::now());
+                            Some((id, prompt))
+                        })() else {
+                            break;
+                        };
+                        prompts.push(of);
+                    }
                 }
             }
         } else {
@@ -320,6 +350,17 @@ impl Daemon {
         for &(id, fd, pid) in owned.iter().filter(|o| !taken.iter().any(|t| t.0 == o.0 || (o.1 >= 0 && t.1 == o.1))) {
             self.adopt_blank(id, fd, pid);
             self.next_id = self.next_id.max(id + 1);
+        }
+        // FR-AG-14: a fermad older than format 6 told nothing of these: in doubt a reply is given
+        // back, until the next message sent in the tab.
+        for s in self.sessions.iter_mut().flatten() {
+            match prompts.iter_mut().find(|p| p.0 == s.id) {
+                Some(p) => s.prompt = std::mem::take(&mut p.1),
+                None => {
+                    let asks = (s.status == Status::Asking).then(Default::default);
+                    s.prompt.take_over(1, asks.into_iter(), Instant::now());
+                }
+            }
         }
         // Every session in some window: the first, or a new one when none was read. A
         // window reconnecting with a number that is gone gets one no client shows yet.

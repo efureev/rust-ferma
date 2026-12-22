@@ -1025,6 +1025,8 @@ impl Daemon {
         s.status = Status::Unknown;
         s.source = Source::Heuristic;
         s.status_message.clear();
+        s.waits_for = 0;
+        s.prompt = Default::default();
         s.commands.clear();
         s.line = Default::default();
         s.started = SystemTime::now();

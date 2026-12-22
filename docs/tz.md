@@ -451,6 +451,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     palette and the overview before the folder, in the menus of the Dock and the menu bar, in
     `fermactl list --json` (`message`). The notification names the tool alone ("Allow Bash"), a question and a plan as "needs
     your answer": a command may hold a secret, and the Notification Center keeps it. Such tabs come first wherever the waiting ones are listed.
+    A key that answers ends it; at choices to tick, where a digit ticks one, only the agent tells that they were sent.
 - **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9,
   OSC 777, BEL → "waiting for input"); output heuristic (output in progress → "working", silence longer than a configurable
   threshold → "idle"). The heuristic does not override an explicit status until the next explicit status, until the
@@ -464,7 +465,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   text typed or pasted (for "no, and say why") a digit is part of the text, and Enter is the answer.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
   "needs an answer" (the hook only tells: the user answers as before), Notification →
-  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PermissionDenied, PostToolBatch and Interrupt → what the agent is doing (FR-AG-12). Interrupt (Esc, a "no" to a question) and StopFailure (an API error: a rate limit, the account, a model) also end the turn: "working" or "needs an answer" become "turn finished" — no Stop comes after them; after StopFailure with the error as the agent shows it ("API error: rate_limit" when it shows none), in the notification too. The number of the
+  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, and one that only tells of something (a sign-in that completed, a background session that finished) changes nothing, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PermissionDenied, PostToolBatch and Interrupt → what the agent is doing (FR-AG-12). Interrupt (Esc, a "no" to a question) and StopFailure (an API error: a rate limit, the account, a model) also end the turn: "working" or "needs an answer" become "turn finished" — no Stop comes after them; after StopFailure with the error as the agent shows it ("API error: rate_limit" when it shows none), in the notification too. The number of the
   conversation comes with them (FR-AG-11).
   `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
   - **Install** (`fermactl hooks install [--file FILE] [--yes] [--dry-run]`, `~/.claude/settings.json` by default): prints
@@ -603,6 +604,31 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     agent, the limits above. `fermactl list --json`: `model`, `context`; `fermactl stats`: the limits.
   - **Cost:** the status line adds one `sh` an agent's message (0.6–0.75 a second in a busy turn), nothing else
     (`scripts/bench-agents`).
+- **FR-AG-14 (S).** An answer to an agent from the macOS notification (FR-AG-5), without opening Ferma. For a tab with a known
+  agent in front (FR-TAB-18) that told its status itself (FR-AG-3).
+  - **Turn finished or waiting for input:** Reply with a field for the text. The text goes to the agent as a paste and Enter:
+    a new line in it sends nothing by itself, a text that begins with `!` runs no command.
+  - **Asks for a permission ("Allow …"):** Decline, which is Esc. There is no Allow: the command is not shown in the
+    notification (FR-AG-1). While an earlier request is not answered there is only Open Tab, for a second request and for
+    the end of a turn: the agent shows the requests of its subagents one at a time, and Esc goes to the first. A request
+    is answered when the agent says that the calls of who asked have ended, or by a key that can only be its answer; after
+    a click it may be. A reminder (`permission_prompt`) does not say whose request it is: Open Tab alone.
+  - **A question with choices, a plan, a form of an MCP server:** answered in the tab only. Open Tab is always there and does what a click does.
+  - **A notification answers only what it is about.** The agent worked again, asked anew, something was typed in the tab, or
+    this notification was answered already: it only opens the tab. A reminder of the agent and scrolling do not make it old.
+    `fermad` checks at the moment of the answer. After an update of Ferma earlier notifications only open the tab.
+  - **A reply does not go** when the agent's prompt holds a draft that was not sent (Claude Code 2.1.355 joins the two into
+    one message), or when the agent is no longer in front: the shell would run the text as a command. What was typed is a
+    draft until the agent tells that it took the message (its hook UserPromptSubmit), also when Ctrl+C or Esc may have
+    brought the message back; so is, in doubt, what was typed before an update from 0.1.35 or older. Nor does it go while
+    the form of a server is open: a subagent may open one after the turn has ended, and the text would go into its field.
+    Claude Code tells of a form after 6 seconds without a key; until then it is not known.
+  - Not covered: an agent that hangs and reads nothing. A reply waits in its terminal, as typed keys do, and the shell gets
+    it if the agent is killed.
+  - A reply that was not sent is not lost: the tab opens, with "Your reply was not sent" at the bottom of the window, the
+    reason and a Copy Reply button.
+  - An answer counts as a look at the tab: what comes of it is notified at once, without the 30 seconds of FR-AG-5.
+  - On a locked Mac Reply and Decline need the password or Touch ID.
 ### 5.7 fermactl command line
 
 - **FR-CLI-1 (M).** `fermactl list`: id, name, folder, status, command; as a table or `--json`. Without `fermad` the list is

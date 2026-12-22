@@ -383,6 +383,29 @@ const SCENARIOS: &[Scenario] = &[
         steps: the_progress_of_a_program_is_a_strip_of_its_tab,
     },
     Scenario { name: "a_tab_with_an_agent_has_its_sign", config: "", steps: a_tab_with_an_agent_has_its_sign },
+    Scenario {
+        name: "a_reply_in_a_notification_reaches_the_agent",
+        config: "",
+        steps: a_reply_in_a_notification_reaches_the_agent,
+    },
+    Scenario {
+        name: "decline_in_a_notification_refuses_the_request",
+        config: "",
+        steps: decline_in_a_notification_refuses_the_request,
+    },
+    Scenario {
+        name: "an_old_notification_answers_no_new_question",
+        config: "",
+        steps: an_old_notification_answers_no_new_question,
+    },
+    Scenario { name: "a_reply_spares_a_draft", config: "", steps: a_reply_spares_a_draft },
+    Scenario { name: "a_reply_never_reaches_the_shell", config: "", steps: a_reply_never_reaches_the_shell },
+    Scenario {
+        name: "what_comes_of_a_reply_is_told_at_once",
+        config: "",
+        steps: what_comes_of_a_reply_is_told_at_once,
+    },
+    Scenario { name: "replies_that_did_not_go_are_all_kept", config: "", steps: replies_that_did_not_go_are_all_kept },
     Scenario { name: "a_tab_shows_what_its_agent_does", config: "", steps: a_tab_shows_what_its_agent_does },
     Scenario {
         name: "an_agent_tells_its_model_context_and_limits",
@@ -3875,6 +3898,253 @@ int main(void) {
     ]
 }
 
+/// Two tabs, an agent in the second, the first in front: what the agent tells comes as a
+/// notification. It writes all it reads to `agent-got`, and ends when `agent-ends` is there.
+fn an_agent_behind() -> Vec<Step> {
+    const SOURCE: &str = r#"#include <fcntl.h>
+#include <poll.h>
+#include <stdio.h>
+#include <termios.h>
+#include <unistd.h>
+int main(int argc, char **argv) {
+    struct termios was, raw;
+    if (argc < 2 || chdir(argv[1]) || tcgetattr(0, &was)) return 1;
+    raw = was;
+    cfmakeraw(&raw);
+    tcsetattr(0, TCSANOW, &raw);
+    int got = open("agent-got", O_WRONLY | O_CREAT | O_APPEND, 0600);
+    printf("\033[?2004h\033]2;✳ Fix the build\007");
+    fflush(stdout);
+    while (access("agent-ends", F_OK)) {
+        struct pollfd in = {0, POLLIN, 0};
+        char b[4096];
+        if (poll(&in, 1, 50) <= 0) continue;
+        ssize_t n = read(0, b, sizeof b);
+        if (n <= 0) break;
+        write(got, b, n);
+    }
+    printf("\033[?2004l");
+    fflush(stdout);
+    tcsetattr(0, TCSANOW, &was);
+    return 0;
+}
+"#;
+    vec![
+        until("the prompt", prompt),
+        act("Cmd+T", || press("cmd+t")),
+        until("the prompt of the second tab", || tabs().len() == 2 && active() == tabs()[1] && prompt()),
+        act("an agent in it", || {
+            use std::io::Write as _;
+            let program = config_file().with_file_name("claude");
+            let mut cc = Command::new("cc")
+                .args(["-x", "c", "-o"])
+                .arg(&program)
+                .arg("-")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            cc.stdin.take().unwrap().write_all(SOURCE.as_bytes()).unwrap();
+            assert!(cc.wait().unwrap().success(), "cc did not build it");
+            type_text(&format!("'{}' '{}'\n", program.display(), home_file("").display()));
+        }),
+        until("its sign on the tab", || front().bar_agents.get(1).is_some_and(Option::is_some)),
+        act("the first tab in front", || press("cmd+1")),
+        until("in front", || active() == tabs()[0]),
+    ]
+}
+
+/// A hook of the agent in the second tab.
+fn agent_says(status: ferma_proto::Status, message: &str) {
+    let session = tabs()[1];
+    let parts = if message.starts_with("Allow ") { ferma_proto::ALLOW } else { 1 };
+    app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message, parts, who: "" }));
+}
+
+/// What the agent read from its terminal.
+fn agent_got() -> String {
+    std::fs::read_to_string(home_file("agent-got")).unwrap_or_default()
+}
+
+/// The notifications so far, and a press of a button on number `i`.
+fn posted() -> Vec<ferma_app::platform::notify::Posted> {
+    ferma_app::platform::notify::POSTED.lock().unwrap().clone()
+}
+
+fn press_on_notification(i: usize, button: &str, text: &str) {
+    ferma_app::platform::notify::press(&posted()[i].id, button, text);
+}
+
+fn a_reply_in_a_notification_reaches_the_agent() -> Vec<Step> {
+    // FR-AG-14: the next task is written in the notification; no tab changes, Ferma stays behind.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("the turn ends", || agent_says(ferma_proto::Status::TurnDone, "")),
+        until("a notification", || posted().len() == 1),
+        check("with Reply", || posted()[0].buttons == ["Reply", "Open Tab"]),
+        // Claude Code reminds of itself a minute later: it still waits for the same.
+        act("its reminder", || agent_says(ferma_proto::Status::Waiting, "")),
+        act("a reply", || press_on_notification(0, "Reply", "fix the tests\nthen push")),
+        // A paste and Enter: a new line in it sends nothing by itself.
+        until("the agent has it", || agent_got() == "\x1b[200~fix the tests\nthen push\x1b[201~\r"),
+        pause(300),
+        check("the first tab stays in front", || active() == tabs()[0] && banner().is_none()),
+        act("the same notification again", || press_on_notification(0, "Reply", "once more")),
+        until("one notification, one reply: its tab opens", || active() == tabs()[1]),
+        check("nothing more was sent", || !agent_got().contains("once more")),
+    ]);
+    steps
+}
+
+fn decline_in_a_notification_refuses_the_request() -> Vec<Step> {
+    // FR-AG-14, FR-AG-1: the command is not shown there, so it can be refused and not allowed.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("a request", || agent_says(ferma_proto::Status::Asking, "Allow Bash: rm -rf secret-dir")),
+        until("a notification", || posted().len() == 1),
+        check("the tool alone, no Allow", || {
+            posted()[0].body == "Allow Bash" && posted()[0].buttons == ["Decline", "Open Tab"]
+        }),
+        act("Decline", || press_on_notification(0, "Decline", "")),
+        until("the agent got Esc", || agent_got() == "\x1b"),
+        pause(300),
+        check("the first tab stays in front", || active() == tabs()[0]),
+        // A question with choices or a plan: what to answer is only in the tab.
+        act("a question", || agent_says(ferma_proto::Status::Asking, "Which database?")),
+        until("its notification", || posted().len() == 2),
+        check("only to open", || posted()[1].buttons == ["Open Tab"]),
+        act("Open Tab", || press_on_notification(1, "Open Tab", "")),
+        until("its tab", || active() == tabs()[1]),
+        check("nothing was sent", || agent_got() == "\x1b"),
+    ]);
+    steps
+}
+
+fn an_old_notification_answers_no_new_question() -> Vec<Step> {
+    // FR-AG-14: Decline of a request that was answered meanwhile must not refuse the next one.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("a request", || agent_says(ferma_proto::Status::Asking, "Allow Bash: ls")),
+        until("a notification", || posted().len() == 1),
+        act("answered elsewhere, and the next request", || {
+            let session = tabs()[1];
+            app::with(|a| a.send(&ferma_proto::Msg::Input { session, bytes: b"1" }));
+            agent_says(ferma_proto::Status::Asking, "Allow Bash: ls");
+        }),
+        until("the second notification", || posted().len() == 2),
+        act("Decline on the first", || press_on_notification(0, "Decline", "")),
+        until("the tab opens, to see what it asks now", || active() == tabs()[1]),
+        pause(300),
+        check("the new request was not refused", || agent_got() == "1"),
+        act("back, Decline on the second", || {
+            press("cmd+1");
+            press_on_notification(1, "Decline", "");
+        }),
+        until("that one is refused", || agent_got() == "1\x1b"),
+    ]);
+    steps
+}
+
+/// A reply that was not sent: its tab opens, the window says so and gives the text back.
+fn reply_given_back(text: &'static str) -> Vec<Step> {
+    vec![
+        until("its tab opens", || active() == tabs()[1]),
+        until("the window says so", || banner().is_some_and(|b| b.contains("Your reply was not sent"))),
+        act("Copy Reply", || {
+            let (x, y) = banner_button("Copy Reply").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("the text is not lost", move || clipboard().as_deref() == Some(text)),
+    ]
+}
+
+fn a_reply_spares_a_draft() -> Vec<Step> {
+    // FR-AG-14: a text begun in the agent's prompt and not sent: Claude Code 2.1.355 joined the
+    // reply to it and sent both as one.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("a draft in the agent's tab", || {
+            let session = tabs()[1];
+            app::with(|a| a.send(&ferma_proto::Msg::Input { session, bytes: b"my draft" }));
+        }),
+        until("typed", || agent_got() == "my draft"),
+        act("the turn ends", || agent_says(ferma_proto::Status::TurnDone, "")),
+        until("a notification", || posted().len() == 1),
+        act("a reply", || press_on_notification(0, "Reply", "fix the tests")),
+    ]);
+    steps.extend(reply_given_back("fix the tests"));
+    steps.push(check("the draft is as it was", || agent_got() == "my draft"));
+    steps
+}
+
+fn a_reply_never_reaches_the_shell() -> Vec<Step> {
+    // FR-AG-14: the agent ended after its notification: the shell would run the reply.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("the turn ends", || agent_says(ferma_proto::Status::TurnDone, "")),
+        until("a notification", || posted().len() == 1),
+        act("the agent ends", || std::fs::write(home_file("agent-ends"), "").unwrap()),
+        until("no sign on the tab", || front().bar_agents.get(1).is_some_and(Option::is_none)),
+        act("a reply", || press_on_notification(0, "Reply", "echo it-ran")),
+    ]);
+    steps.extend(reply_given_back("echo it-ran"));
+    steps.push(check("nothing was typed in the shell", || !screen().iter().any(|l| l.contains("it-ran"))));
+    steps
+}
+
+fn what_comes_of_a_reply_is_told_at_once() -> Vec<Step> {
+    // FR-AG-14, FR-AG-5: the next turn ended within the 30 seconds between two notifications, and
+    // whoever talks to the agent from them heard nothing of it.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("the turn ends", || agent_says(ferma_proto::Status::TurnDone, "")),
+        until("a notification", || posted().len() == 1),
+        act("a reply", || press_on_notification(0, "Reply", "go on")),
+        until("the agent has it", || agent_got().ends_with("go on\x1b[201~\r")),
+        act("a short turn", || {
+            agent_says(ferma_proto::Status::Working, "");
+            agent_says(ferma_proto::Status::TurnDone, "");
+        }),
+        until("told too", || posted().len() == 2),
+        act("one more, not answered between", || {
+            agent_says(ferma_proto::Status::Working, "");
+            agent_says(ferma_proto::Status::TurnDone, "");
+        }),
+        pause(500),
+        check("not a flood", || posted().len() == 2),
+    ]);
+    steps
+}
+
+fn replies_that_did_not_go_are_all_kept() -> Vec<Step> {
+    // FR-AG-14: the second took the place of the first, whose text was gone. An empty one is only
+    // a way to the tab, and a notification of a fermad that is gone still gives its text back.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("the turn ends", || agent_says(ferma_proto::Status::TurnDone, "")),
+        until("a notification", || posted().len() == 1),
+        act("nothing written", || press_on_notification(0, "Reply", " ")),
+        until("its tab opens", || active() == tabs()[1]),
+        check("nothing was sent, nothing to give back", || agent_got().is_empty() && banner().is_none()),
+        act("something is typed there", || type_text("a")),
+        until("typed", || agent_got() == "a"),
+        act("a reply", || press_on_notification(0, "Reply", "one")),
+        until("the window says so", || banner().is_some_and(|b| b.contains("not sent"))),
+        act("another, to a fermad of before", || {
+            let id = posted()[0].id.rsplit_once('-').unwrap().0.to_string() + "-1";
+            ferma_app::platform::notify::press(&id, "Reply", "two");
+        }),
+        until("and why", || banner().is_some_and(|b| b.contains("not open any more"))),
+        act("Copy Reply", || {
+            let (x, y) = banner_button("Copy Reply").unwrap();
+            click(wid(), x, y, 1);
+        }),
+        until("both", || clipboard().as_deref() == Some("one\ntwo")),
+        until("the message goes", || banner().is_none()),
+        check("nothing was sent", || agent_got() == "a"),
+    ]);
+    steps
+}
+
 fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
     // FR-AG-13: what Claude Code gives its status line, as the status line of Install writes it
     // beside the socket, read by fermad at a hook of the tab: the share of context on the tab from
@@ -4669,7 +4939,7 @@ fn cmd_q_with_a_job_in_the_background_asks() -> Vec<Step> {
 fn cmd_j_goes_to_waiting_tabs() -> Vec<Step> {
     // FR-AG-7.
     fn set(session: u32, status: ferma_proto::Status, message: &str) {
-        app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message, parts: 1 }));
+        app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message, parts: 1, who: "" }));
     }
     let set_waiting = |session: u32| set(session, ferma_proto::Status::Waiting, "");
     vec![

@@ -6,6 +6,7 @@ mod agent_info;
 mod daemon;
 mod folder;
 mod place;
+mod prompt;
 mod save;
 mod search;
 mod session;

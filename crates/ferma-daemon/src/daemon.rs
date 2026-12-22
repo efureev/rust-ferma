@@ -14,10 +14,11 @@ use signal_hook_mio::v1_0::Signals;
 use ferma_core::{CursorView, Event as CoreEvent, Modes, NoScrollback, Terminal};
 use ferma_history::{Budgets, Worker};
 use ferma_proto::{
-    Agent, ClientKind, DoingStep, Event, FrameReader, Limits, ListBuf, Msg, Progress, STOPPING, Span, Status,
+    Agent, ClientKind, DoingStep, Event, FrameReader, Limits, ListBuf, Msg, Progress, Refused, STOPPING, Span, Status,
     TableMark, VERSION, ViewInfo, encode_screen,
 };
 
+use crate::prompt;
 use crate::session::{NewSession, Session, Source};
 use crate::talk::{Offer, Talk};
 use ferma_config::NewDir;
@@ -1047,22 +1048,23 @@ impl Daemon {
             Msg::SetStatus { status: Status::Exited, .. } => {
                 self.reply_error(slot, "the exited status is set by fermad");
             }
-            Msg::SetStatus { session, status, message, parts } => {
+            Msg::SetStatus { session, status, message, parts, who } => {
                 let changed = match self.session(session) {
                     // FR-AG-1: a reminder that it asks does not know what: what is told stays.
                     Some(s) if status == Status::Asking && message.is_empty() && s.status == status => Some(false),
                     Some(s) => {
                         let msg = plain(message, 512);
-                        if status == Status::Asking {
-                            s.asked(parts);
-                        }
                         s.idle_armed = false;
                         // FR-AG-12: a new prompt: what the agent did before is no more.
                         let cleared = status == Status::Working && s.doing.clear();
                         // FR-AG-13: the agent's session ended (SessionEnd; `/clear` starts another):
                         // what it told of itself goes with it.
                         let forgot = status == Status::Idle && s.forget_agent();
-                        Some(s.set_status(status, Source::Explicit, &msg) || cleared || forgot)
+                        let (before, was) = (s.status, s.wait());
+                        let changed = s.set_status(status, Source::Explicit, &msg);
+                        s.told(before, changed, parts, who);
+                        // The same request once more is another one: its notification has a number.
+                        Some(changed || cleared || forgot || s.wait() != was)
                     }
                     None => None,
                 };
@@ -1118,9 +1120,19 @@ impl Daemon {
                             let cleared = s.doing.clear();
                             if matches!(s.status, Status::Working | Status::Asking) {
                                 s.idle_armed = false;
+                                let before = s.status;
                                 turn_ended = s.set_status(Status::TurnDone, Source::Explicit, &plain(text, 512));
+                                s.told(before, turn_ended, 1, "?");
                             }
                             cleared
+                        }
+                        // FR-AG-14: a request of its was answered: what came of it is not known, and
+                        // a notification of it has nothing to answer any more.
+                        DoingStep::Batch => {
+                            if s.prompt.calls_ended(text, now) && s.status == Status::Asking {
+                                s.waits_for = 0;
+                            }
+                            false
                         }
                     };
                     if turn_ended {
@@ -1129,7 +1141,9 @@ impl Daemon {
                     if changed {
                         self.tell_doing(at, now);
                     }
-                    self.ask_agent(at, now, turn_ended);
+                    if step != DoingStep::Batch {
+                        self.ask_agent(at, now, turn_ended);
+                    }
                     self.reply(slot, &Msg::Done);
                 }
                 None => self.no_session(slot, session),
@@ -1256,43 +1270,16 @@ impl Daemon {
                     }
                     return;
                 }
-                if !told {
-                    self.touched(session);
-                    self.heard(sl, bytes, paste);
-                }
-                {
-                    let s = self.sessions[sl].as_mut().unwrap();
-                    s.typed |= paste || !bytes.starts_with(b"\x1b") && bytes.iter().any(|&b| b >= b' ' && b != 0x7f);
-                    if s.writeq.len() + bytes.len() > MAX_WRITE_QUEUE {
-                        self.reply_error(slot, "the program does not read its input");
-                        if paste {
-                            self.reply(slot, &Msg::PasteTaken { session });
-                        }
-                        return;
-                    }
+                if !self.type_in(sl, bytes, paste.then_some(slot), told) {
+                    self.reply_error(slot, "the program does not read its input");
                     if paste {
-                        // Answered once the piece has gone to the program (pty_write).
-                        s.paste_waiters.push(slot);
-                    }
-                    s.last_input = Instant::now();
-                    if s.source == Source::Terminal && !told {
-                        // The user answered: the terminal signal no longer holds.
-                        s.source = Source::Heuristic;
-                    }
-                    // Pasted text is text typed for the agent: a digit after it is part of it.
-                    if paste && s.status == Status::Asking {
-                        s.typing = s.typing.saturating_add(bytes.len().min(usize::from(u16::MAX)) as u16);
-                    }
-                    let answered = !paste && !told && s.status == Status::Asking && s.answer(bytes);
-                    if answered {
-                        s.answered(Instant::now());
-                    }
-                    s.writeq.extend(bytes);
-                    self.pty_write(sl);
-                    if answered {
-                        self.status_changed(session);
+                        self.reply(slot, &Msg::PasteTaken { session });
                     }
                 }
+            }
+            Msg::AnswerAgent { session, wait, reply } => {
+                let refused = self.answer_agent(session, wait, reply).err();
+                self.reply(slot, &Msg::AgentAnswered { session, wait, refused });
             }
             Msg::Resize { session, cols, rows } => self.resize_session(session, cols, rows),
             Msg::FrameReady => {
@@ -1960,11 +1947,98 @@ impl Daemon {
         }
     }
 
+    /// Keys go to the program of the session in slot `sl`, or a piece of a paste, with the client
+    /// that waits for it to be taken. `told`: a report the user did not make (`told_only`). False:
+    /// nothing went, the program does not read.
+    fn type_in(&mut self, sl: usize, bytes: &[u8], paste: Option<usize>, told: bool) -> bool {
+        let Some(session) = self.sessions[sl].as_ref().map(|s| s.id) else { return false };
+        if !told {
+            self.touched(session);
+            self.heard(sl, bytes, paste.is_some());
+        }
+        let s = self.sessions[sl].as_mut().unwrap();
+        s.typed |= paste.is_some() || !bytes.starts_with(b"\x1b") && bytes.iter().any(|&b| b >= b' ' && b != 0x7f);
+        if s.writeq.len() + bytes.len() > MAX_WRITE_QUEUE {
+            return false;
+        }
+        // Answered once the piece has gone to the program (pty_write).
+        s.paste_waiters.extend(paste);
+        s.last_input = Instant::now();
+        if s.source == Source::Terminal && !told {
+            // The user answered: the terminal signal no longer holds.
+            s.source = Source::Heuristic;
+        }
+        let (agent, asks) = (s.seen.agent.is_some(), s.status == Status::Asking);
+        let answered = !told && s.prompt.keys(bytes, paste.is_some(), agent, asks, s.last_input);
+        if !told && !prompt::looks_only(bytes) {
+            // FR-AG-14: somebody answered, or typed: no notification so far is about what comes now.
+            s.waits_for = 0;
+        }
+        if answered {
+            s.answered(Instant::now());
+        }
+        s.writeq.extend(bytes);
+        self.pty_write(sl);
+        if answered {
+            self.status_changed(session);
+        }
+        true
+    }
+
+    /// FR-AG-14: an answer from a notification, to the agent that waits for `wait` and to nothing
+    /// else: looked at now, as whoever answers does not see the tab.
+    fn answer_agent(&mut self, session: u32, wait: u64, reply: Option<&str>) -> Result<(), Refused> {
+        let sl = self.slot_of(session).ok_or(Refused::Gone)?;
+        let s = self.sessions[sl].as_mut().unwrap();
+        // The agent may have ended with no output since: the shell would run the text.
+        let changed = s.look_in_front().1;
+        self.window_state_dirty |= changed;
+        let s = self.sessions[sl].as_mut().unwrap();
+        if s.exit_code.is_some() || s.seen.agent.is_none() {
+            return Err(Refused::Gone);
+        }
+        let current = wait != 0 && s.wait() == wait;
+        let Some(text) = reply else {
+            if !current || s.status != Status::Asking {
+                return Err(Refused::Old);
+            }
+            // Esc as the window writes it (`ferma-app`, `keys::encode`).
+            let esc: &[u8] = if s.term.kitty_keyboard_flags() & 1 == 0 { b"\x1b" } else { b"\x1b[27u" };
+            return if self.type_in(sl, esc, None, false) { Ok(()) } else { Err(Refused::Busy) };
+        };
+        let ended = matches!(s.status, Status::TurnDone | Status::Waiting);
+        // Not "a draft" to whoever replies twice: the first reply is what lies there.
+        if ended && s.prompt.held() && (current || !s.prompt.entered()) {
+            return Err(Refused::Draft);
+        }
+        if !current || !ended {
+            return Err(Refused::Old);
+        }
+        // Without it each new line of the text would be an Enter; an agent at its prompt has it.
+        if !s.term.modes().contains(ferma_core::Modes::BRACKETED_PASTE) {
+            return Err(Refused::Busy);
+        }
+        let mut bytes = Vec::with_capacity(text.len() + 24);
+        // Nothing in the text ends the paste or is a key (FR-IN-5).
+        let plain: String = text.chars().filter(|&c| !c.is_control() || c == '\n' || c == '\t').collect();
+        bytes.extend_from_slice(b"\x1b[200~");
+        // Claude Code 2.1.355 runs a text that begins with `!` as a command, and asks nobody; and
+        // an Enter after a `\` begins a new line. A space makes a message of both.
+        bytes.extend(plain.starts_with('!').then_some(b' '));
+        bytes.extend_from_slice(plain.as_bytes());
+        bytes.extend(plain.ends_with('\\').then_some(b' '));
+        bytes.extend_from_slice(b"\x1b[201~\r");
+        if !self.type_in(sl, &bytes, None, false) {
+            return Err(Refused::Busy);
+        }
+        Ok(())
+    }
+
     fn status_changed(&mut self, id: u32) {
         let Some(slot) = self.slot_of(id) else { return };
         let s = self.sessions[slot].as_ref().unwrap();
-        let (status, message) = (s.status, s.status_message.clone());
-        self.broadcast_event(id, Event::Status { status, message: &message });
+        let (status, message, wait) = (s.status, s.status_message.clone(), s.wait());
+        self.broadcast_event(id, Event::Status { status, message: &message, wait });
         self.window_state_dirty = true;
     }
 
@@ -2965,6 +3039,10 @@ impl Daemon {
             s.trim_armed = s.history.spare_bytes() > 0 || s.history.pending_writes() > 0;
             s.progress.look = s.progress.now != Progress::None && s.default_shell && !s.marks;
             let tell = s.progress.now != s.progress.told;
+            if went_on {
+                // Of its request too that is not the one the status tells of.
+                s.prompt.goes_on();
+            }
             let went_on = went_on && s.status == Status::Asking;
             if went_on {
                 s.answered(now);

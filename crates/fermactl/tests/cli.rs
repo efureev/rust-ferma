@@ -847,6 +847,61 @@ fn a_start_late_after_the_turn_or_the_agent_brings_nothing_back() {
 }
 
 #[test]
+fn the_hooks_tell_which_agent_asks_and_which_still_works() {
+    // FR-AG-14, review: Decline from the notification of a second subagent refused the first one.
+    use ferma_proto::{ClientKind, Event, Msg, Status};
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let a = claude_tab(&ctl);
+    let id: u32 = a.id.parse().unwrap();
+    let mut w = ferma_client::Conn::connect(&ctl.socket).unwrap();
+    w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    w.hello(ClientKind::Window).unwrap();
+    w.send(&Msg::WindowAttach { window: 0, adopt: id, cols: 40, rows: 10 }).unwrap();
+    // What the window is told for the notification: 0 when it can only open the tab.
+    let mut told = |event: &str, more: &str, want: Status| {
+        a.run(&a.by(&a.hook_of(&command_of(&hooks, event), event, more)));
+        loop {
+            if let Msg::SessionEvent { event: Event::Status { status, wait, .. }, .. } = w.recv().unwrap()
+                && status == want
+            {
+                return wait;
+            }
+        }
+    };
+    let asks = |of: &str| {
+        format!(r#","tool_name":"Bash","tool_input":{{"command":"make {of}"}},"agent_id":"{of}","agent_type":"x""#)
+    };
+    let stop = |living: &str| format!(r#","stop_hook_active":false,"background_tasks":[{living}]"#);
+    let s1 = r#"{"id":"s1","type":"subagent","status":"running","description":"d","agent_type":"x"}"#;
+    assert_ne!(told("PermissionRequest", &asks("s1"), Status::Asking), 0);
+    assert_eq!(told("PermissionRequest", &asks("s2"), Status::Asking), 0, "the first one is in front");
+    std::thread::sleep(Duration::from_secs(2));
+    // Longer than fermactl reads whole: whose it is comes before the calls.
+    let long = format!(
+        r#","agent_id":"s2","agent_type":"x","tool_calls":[{{"tool_name":"Bash","tool_use_id":"t1","tool_response":"{}"}}]"#,
+        "QUJD".repeat(9 << 18)
+    );
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "PostToolBatch"), "PostToolBatch", &long)));
+    assert_eq!(told("Stop", &stop(s1), Status::TurnDone), 0, "s1 still asks");
+    // The report of the other begins a turn; s1 was stopped, which only the list tells.
+    told("UserPromptSubmit", r#","prompt":"<task-notification>\n<task-id>s2</task-id>""#, Status::Working);
+    assert_ne!(told("Stop", &stop(""), Status::TurnDone), 0);
+    // A question is answered in the tab, also one that begins like a request to allow something.
+    let question = r#","tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Allow the deploy?"}]}"#;
+    assert_eq!(told("PermissionRequest", question, Status::Asking), 0);
+    assert_ne!(told("Stop", &stop(s1), Status::TurnDone), 0);
+    // A subagent's call opened the form of a server: the reply would be typed into it.
+    let notice = |kind: &str| format!(r#","message":"m","notification_type":"{kind}""#);
+    assert_eq!(told("Notification", &notice("elicitation_dialog"), Status::Waiting), 0);
+    told("UserPromptSubmit", r#","prompt":"<task-notification>""#, Status::Working);
+    assert_eq!(told("Stop", &stop(s1), Status::TurnDone), 0);
+    a.run(&a.by(&a.hook_of(&command_of(&hooks, "Notification"), "Notification", &notice("elicitation_response"))));
+    told("UserPromptSubmit", r#","prompt":"<task-notification>""#, Status::Working);
+    assert_ne!(told("Stop", &stop(s1), Status::TurnDone), 0);
+}
+
+#[test]
 fn a_session_of_an_agent_type_is_no_subagent() {
     // FR-AG-12, review: `claude --agent X` gives its own calls `agent_type` too; a subagent has a
     // number besides it.

@@ -29,7 +29,7 @@ use crate::theme::Theme;
 use ferma_client::Writer;
 use ferma_config::{Config, OptionAsMeta};
 use ferma_core::Modes;
-use ferma_proto::{EndHow, Frame as Place, Msg, Span, Status};
+use ferma_proto::{EndHow, Frame as Place, Msg, Refused, Span, Status};
 use ferma_render::Renderer;
 
 use super::net::{Note, SharedRef};
@@ -972,6 +972,23 @@ pub fn focus_told(session: u32, run: &str) {
     focus_anywhere(if same { session } else { 0 });
 }
 
+/// FR-AG-14: an answer from a notification of `session` of `run`, about `wait`: a text for the
+/// agent, or None to decline its request. No window comes forward unless it cannot go.
+pub fn answer_told(session: u32, run: String, wait: u64, reply: Option<String>) {
+    later_global(move |apps| {
+        let owner = apps.iter_mut().flatten().find(|a| a.connected && a.run == run && a.has_tab(session));
+        if let Some(a) = owner {
+            return a.answer_agent(session, wait, reply);
+        }
+        if let Some(text) = reply
+            && let Some(a) = pick(apps, To::Front)
+        {
+            a.reply_unsent(text, "Your reply was not sent: its tab is not open any more.");
+        }
+        dispatch2::DispatchQueue::main().exec_async(move || focus_told(session, &run));
+    });
+}
+
 /// FR-TAB-10: a session chosen in window `wid`'s palette: one of a hidden window comes into
 /// `wid` (as Open Here), any other is shown where it is.
 /// When it cannot move now (this window not yet named by fermad, its owner reconnecting) it
@@ -1543,6 +1560,11 @@ pub struct App {
     sent_size: Option<(u32, u16, u16)>,
     banners: Banners,
     last_notified: HashMap<u32, Instant>,
+    /// FR-AG-14: the answers given to fermad for an agent, till it says whether they went: the
+    /// session, what for, the text of a reply.
+    answers: Vec<(u32, u64, Option<String>)>,
+    /// The replies that did not go, for Copy Reply, while the message of them is there.
+    unsent: Vec<String>,
     mouse_button: Option<u8>,
     connected: bool,
     /// Tab being renamed (FR-TAB-6) and the name typed so far.
@@ -1750,6 +1772,8 @@ impl App {
                 b
             },
             last_notified: HashMap::new(),
+            answers: Vec::new(),
+            unsent: Vec::new(),
             mouse_button: None,
             connected: true,
             renaming: None,
@@ -2471,6 +2495,7 @@ impl App {
             | Note::Exited { .. }
             | Note::Notification { .. }
             | Note::PasteTaken(_)
+            | Note::AgentAnswered { .. }
             | Note::Text { .. }
             | Note::CommandIs { .. }
             | Note::SearchFound { .. }
@@ -2595,6 +2620,15 @@ impl App {
                     self.connected = false;
                     // It will not answer for an end asked of it: Cmd+Q and the red button ask again.
                     self.end_pending = false;
+                    // Nor whether a reply went to its agent.
+                    for (_, _, reply) in std::mem::take(&mut self.answers) {
+                        if let Some(text) = reply {
+                            self.reply_unsent(
+                                text,
+                                "Your reply may not have been sent: the connection to fermad was lost.",
+                            );
+                        }
+                    }
                     self.reconnect();
                     // FR-TAB-13: its tabs are not told of while it has no fermad.
                     later_global(set_badge);
@@ -2604,6 +2638,7 @@ impl App {
                     self.paste.taken(session);
                     self.pump_paste();
                 }
+                Note::AgentAnswered { session, wait, refused } => self.agent_answered(session, wait, refused),
                 Note::Closed(session) => {
                     // The rest of a paste into a closed tab has nowhere to go.
                     if self.paste.session() == Some(session) {
@@ -2612,16 +2647,16 @@ impl App {
                 }
                 Note::Bell(session) => self.bell(session),
                 Note::Exited { session, code } => {
-                    self.maybe_notify(session, Some(format!("exited with code {code}")), false)
+                    self.maybe_notify(session, Some(format!("exited with code {code}")), None)
                 }
-                Note::StatusChanged { session, status, message } => {
+                Note::StatusChanged { session, status, message, wait } => {
                     if status.waits() || status == Status::TurnDone {
-                        self.maybe_notify(session, (!message.is_empty()).then_some(message), status == Status::Asking);
+                        self.maybe_notify(session, (!message.is_empty()).then_some(message), Some((status, wait)));
                     }
                 }
                 Note::Notification { session, title, body } => {
                     let text = if title.is_empty() { body } else { format!("{title}: {body}") };
-                    self.maybe_notify(session, Some(text), false);
+                    self.maybe_notify(session, Some(text), None);
                 }
             }
         }
@@ -2894,6 +2929,11 @@ impl App {
                     self.palette_toggle(crate::palette::Mode::Commands);
                 }
             }
+            BannerAction::CopyReply => {
+                set_clipboard(&std::mem::take(&mut self.unsent).join("\n"));
+                self.banners.clear(draw::Topic::Reply);
+                self.notices_sync();
+            }
             BannerAction::AgentHooks => {
                 self.banners.close();
                 self.notices_sync();
@@ -2939,7 +2979,7 @@ impl App {
     /// for a window nobody sees, or a tab scrolled out of the bar), the sound plays when the
     /// settings ask for it, and the notification goes out as for any wait (FR-AG-5).
     fn bell(&mut self, session: u32) {
-        self.maybe_notify(session, None, false);
+        self.maybe_notify(session, None, None);
         // Every window hears every BEL: the one with the tab answers it.
         if !self.has_tab(session) {
             return;
@@ -2979,8 +3019,9 @@ impl App {
     }
 
     /// FR-AG-5: notify when the session is not in front of the user, at most every N seconds.
-    /// `question`: an agent asks (FR-AG-1); it is told whenever it comes.
-    fn maybe_notify(&mut self, session: u32, detail: Option<String>, question: bool) {
+    /// `status`: what the agent's status became, and the number of what it waits for (FR-AG-14); a
+    /// question (FR-AG-1) is told whenever it comes.
+    fn maybe_notify(&mut self, session: u32, detail: Option<String>, status: Option<(Status, u64)>) {
         let (tab, active) = {
             let s = self.shared.lock().unwrap();
             (s.tabs.iter().find(|t| t.id == session).cloned(), s.active)
@@ -2989,9 +3030,55 @@ impl App {
         let seen = self.window_shown && self.focused && self.visible && active == session;
         let now = Instant::now();
         let since_last = self.last_notified.get(&session).map(|t| now.duration_since(*t));
+        let question = status.is_some_and(|s| s.0 == Status::Asking);
         let Some(body) = state::notification(&self.config, &tab, seen, since_last, detail, question) else { return };
         self.last_notified.insert(session, now);
-        notify::post(session, &self.run, &tab.title, &body);
+        let (offer, wait) = status.map_or((state::Offer::Open, 0), |(s, wait)| (state::offer(s, wait, &body), wait));
+        notify::post(&notify::About { session, wait, run: &self.run }, offer, &tab.title, &body);
+    }
+
+    /// FR-AG-14: an answer from a notification goes to fermad, which knows whether the agent still
+    /// waits for it (`agent_answered`).
+    fn answer_agent(&mut self, session: u32, wait: u64, reply: Option<String>) {
+        self.send(&Msg::AnswerAgent { session, wait, reply: reply.as_deref() });
+        self.answers.push((session, wait, reply));
+    }
+
+    /// An answer that did not go opens its tab, and the text of a reply is given back.
+    fn agent_answered(&mut self, session: u32, wait: u64, refused: Option<Refused>) {
+        let Some(i) = self.answers.iter().position(|a| (a.0, a.1) == (session, wait)) else { return };
+        let (_, _, reply) = self.answers.remove(i);
+        let Some(refused) = refused else {
+            // As good as a look at the tab: what comes of it is told at once.
+            self.last_notified.remove(&session);
+            return;
+        };
+        if let Some(text) = reply {
+            self.reply_unsent(
+                text,
+                match refused {
+                    Refused::Old => "Your reply was not sent: the agent went on, or was answered already.",
+                    Refused::Draft => "Your reply was not sent: the agent's prompt may have a text you have not sent.",
+                    Refused::Gone => "Your reply was not sent: the agent is no longer in front in this tab.",
+                    Refused::Busy => "Your reply was not sent: the agent takes no text now.",
+                },
+            );
+        }
+        focus_anywhere(session);
+    }
+
+    /// FR-AG-14: a reply that did not go is not lost: the window says why and has the text.
+    fn reply_unsent(&mut self, text: String, message: &str) {
+        if !self.banners.has(draw::Topic::Reply) {
+            self.unsent.clear();
+        }
+        self.unsent.push(text);
+        self.banners.answer(Banner::with(draw::Topic::Reply, message, &[BannerAction::CopyReply]));
+        self.notices_sync();
+        // macOS may keep Ferma behind: whoever replied takes the text for sent. Nothing when it is
+        // in front, and over once it comes there.
+        NSApplication::sharedApplication(self.mtm)
+            .requestUserAttention(objc2_app_kit::NSRequestUserAttentionType::CriticalRequest);
     }
 
     // ---- keyboard ----

@@ -5,11 +5,52 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 32;
+pub const VERSION: u16 = 33;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
 pub const STOPPING: &str = "fermad is stopping";
+
+/// FR-AG-14: the `parts` of a status that tells nothing of the agent's prompt: with Waiting,
+/// something else than the next message is waited for (a form of a server); with Working, the turn
+/// began with no message of the user (the report of a subagent).
+pub const ASIDE: u8 = 0;
+
+/// FR-AG-14: the `parts` of a request to allow one thing: Esc refuses it.
+pub const ALLOW: u8 = u8::MAX - 1;
+
+/// The `parts` of what no count of keys tells the end of: with Asking, choices to tick; with
+/// Waiting, a form of a server.
+pub const FORM: u8 = u8::MAX;
+
+/// FR-AG-14: the form of a server, for `DoingStep::Batch`: its hook does not name the agent.
+pub const A_FORM: &str = "?";
+
+/// FR-AG-14: why an answer from a notification did not go to the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// It waits for something else, or for nothing: it went on, was answered, or somebody typed.
+    Old = 1,
+    /// Its prompt may hold a text that was not sent.
+    Draft = 2,
+    /// No agent is in front in the tab.
+    Gone = 3,
+    /// It takes no text now.
+    Busy = 4,
+}
+
+impl Refused {
+    fn from_u8(v: u8) -> Result<Option<Refused>> {
+        Ok(match v {
+            0 => None,
+            1 => Some(Refused::Old),
+            2 => Some(Refused::Draft),
+            3 => Some(Refused::Gone),
+            4 => Some(Refused::Busy),
+            _ => return Err(ProtoError::BadValue),
+        })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClientKind {
@@ -275,6 +316,9 @@ pub enum DoingStep {
     /// The turn was interrupted (Interrupt: Esc, a "no" to a question) or an API error ended it
     /// (StopFailure, its text in `text`): nothing runs, and the turn is done.
     Stop = 3,
+    /// FR-AG-14: every call of a batch ended (PostToolBatch), so nothing of the agent asks: `text`
+    /// is the number of the subagent, empty for the agent itself.
+    Batch = 4,
 }
 
 impl DoingStep {
@@ -283,6 +327,7 @@ impl DoingStep {
             1 => DoingStep::Start,
             2 => DoingStep::End,
             3 => DoingStep::Stop,
+            4 => DoingStep::Batch,
             _ => return Err(ProtoError::BadValue),
         })
     }
@@ -556,9 +601,12 @@ pub enum Event<'a> {
     Title(&'a str),
     Cwd(&'a str),
     Bell,
+    /// `wait`: what the agent waits for now, by a number no other waiting of the session has
+    /// (`AnswerAgent`); 0 when no notification can answer it.
     Status {
         status: Status,
         message: &'a str,
+        wait: u64,
     },
     Notification {
         title: &'a str,
@@ -649,10 +697,11 @@ impl<'a> Event<'a> {
                 put_str(out, s);
             }
             Event::Bell => put_u8(out, 3),
-            Event::Status { status, message } => {
+            Event::Status { status, message, wait } => {
                 put_u8(out, 4);
                 put_u8(out, status as u8);
                 put_str(out, message);
+                put_u64(out, wait);
             }
             Event::Notification { title, body } => {
                 put_u8(out, 5);
@@ -702,7 +751,7 @@ impl<'a> Event<'a> {
             1 => Event::Title(d.str()?),
             2 => Event::Cwd(d.str()?),
             3 => Event::Bell,
-            4 => Event::Status { status: Status::from_u8(d.u8()?)?, message: d.str()? },
+            4 => Event::Status { status: Status::from_u8(d.u8()?)?, message: d.str()?, wait: d.u64()? },
             5 => Event::Notification { title: d.str()?, body: d.str()? },
             6 => Event::Clipboard(d.bytes()?),
             7 => Event::Exited(d.i32()?),
@@ -762,8 +811,13 @@ pub enum Msg<'a> {
         session: u32,
         status: Status,
         message: &'a str,
-        /// FR-AG-1: with Asking, the parts of the question (each takes an answer); 1 otherwise.
+        /// FR-AG-1: with Asking, the parts of the question (each takes an answer), or `ALLOW`,
+        /// `FORM`; 1 otherwise, or `ASIDE`, `FORM`.
         parts: u8,
+        /// FR-AG-14: with Asking, the number of the subagent that asks, empty for the agent itself;
+        /// with TurnDone, the subagents that still work, a space between them, or `?` when that is
+        /// not known; empty otherwise.
+        who: &'a str,
     },
     Focus {
         session: u32,
@@ -938,6 +992,13 @@ pub enum Msg<'a> {
         session: u32,
         muted: bool,
     },
+    /// FR-AG-14: from a notification, to what it told of (`Event::Status::wait`): a text for the
+    /// agent, or None to decline its request. Answered by `AgentAnswered`.
+    AnswerAgent {
+        session: u32,
+        wait: u64,
+        reply: Option<&'a str>,
+    },
     /// FR-TAB-15: the tab is pinned (true) or an ordinary one again; answered by `Done`, or by
     /// `Error` saying why not.
     SetPinned {
@@ -1074,6 +1135,12 @@ pub enum Msg<'a> {
     PasteTaken {
         session: u32,
     },
+    /// FR-AG-14: whether the answer went to the agent; None: it did.
+    AgentAnswered {
+        session: u32,
+        wait: u64,
+        refused: Option<Refused>,
+    },
     /// `End` with `EndHow::Ask` found work and ended nothing: what runs, one string a session;
     /// `pinned` of them are pinned tabs, whose history stays.
     ConfirmEnd {
@@ -1167,6 +1234,7 @@ mod ty {
     pub const CONVERSATION: u16 = 50;
     pub const TAB_CONTINUE: u16 = 51;
     pub const DOING: u16 = 52;
+    pub const ANSWER_AGENT: u16 = 53;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -1187,6 +1255,7 @@ mod ty {
     pub const SEARCH_HIT: u16 = 117;
     pub const WINDOW_PLACES: u16 = 118;
     pub const CONFIRM_UNSAVED: u16 = 119;
+    pub const AGENT_ANSWERED: u16 = 120;
 }
 
 pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
@@ -1222,6 +1291,7 @@ impl<'a> Msg<'a> {
             Msg::TabNew { .. } => TAB_NEW,
             Msg::TabNewWith { .. } => TAB_NEW_WITH,
             Msg::SetMuted { .. } => SET_MUTED,
+            Msg::AnswerAgent { .. } => ANSWER_AGENT,
             Msg::SetPinned { .. } => SET_PINNED,
             Msg::WindowFrame { .. } => WINDOW_FRAME,
             Msg::WindowPlaces { .. } => WINDOW_PLACES,
@@ -1265,6 +1335,7 @@ impl<'a> Msg<'a> {
             Msg::WindowState { .. } => WINDOW_STATE,
             Msg::ConfirmClose { .. } => CONFIRM_CLOSE,
             Msg::PasteTaken { .. } => PASTE_TAKEN,
+            Msg::AgentAnswered { .. } => AGENT_ANSWERED,
             Msg::ConfirmEnd { .. } => CONFIRM_END,
             Msg::Ended { .. } => ENDED,
             Msg::NoSessions => NO_SESSIONS,
@@ -1304,11 +1375,12 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 put_str(out, name);
             }
-            Msg::SetStatus { session, status, message, parts } => {
+            Msg::SetStatus { session, status, message, parts, who } => {
                 put_u32(out, session);
                 put_u8(out, status as u8);
                 put_str(out, message);
                 put_u8(out, parts);
+                put_str(out, who);
             }
             Msg::Attach { session, cols, rows } | Msg::Resize { session, cols, rows } => {
                 put_u32(out, session);
@@ -1419,6 +1491,17 @@ impl<'a> Msg<'a> {
                 put_u16(out, cols);
                 put_u16(out, rows);
                 put_str(out, cwd);
+            }
+            Msg::AnswerAgent { session, wait, reply } => {
+                put_u32(out, session);
+                put_u64(out, wait);
+                put_u8(out, u8::from(reply.is_some()));
+                put_str(out, reply.unwrap_or_default());
+            }
+            Msg::AgentAnswered { session, wait, refused } => {
+                put_u32(out, session);
+                put_u64(out, wait);
+                put_u8(out, refused.map_or(0, |r| r as u8));
             }
             Msg::SetMuted { session, muted } => {
                 put_u32(out, session);
@@ -1580,6 +1663,7 @@ impl<'a> Msg<'a> {
                 status: Status::from_u8(d.u8()?)?,
                 message: d.str()?,
                 parts: d.u8()?,
+                who: d.str()?,
             },
             ATTACH => Msg::Attach { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             RESIZE => Msg::Resize { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
@@ -1625,6 +1709,14 @@ impl<'a> Msg<'a> {
             },
             WINDOW_ATTACH_IN => {
                 Msg::WindowAttachIn { window: d.u32()?, adopt: d.u32()?, cols: d.u16()?, rows: d.u16()?, cwd: d.str()? }
+            }
+            ANSWER_AGENT => {
+                let (session, wait, told) = (d.u32()?, d.u64()?, d.bool()?);
+                let text = d.str()?;
+                Msg::AnswerAgent { session, wait, reply: told.then_some(text) }
+            }
+            AGENT_ANSWERED => {
+                Msg::AgentAnswered { session: d.u32()?, wait: d.u64()?, refused: Refused::from_u8(d.u8()?)? }
             }
             SET_MUTED => Msg::SetMuted { session: d.u32()?, muted: d.u8()? != 0 },
             SET_PINNED => Msg::SetPinned { session: d.u32()?, pinned: d.bool()? },
