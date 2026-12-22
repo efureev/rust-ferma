@@ -146,7 +146,7 @@ pub struct Shared {
     /// FR-AG-12: only what the agent of a tab is doing changed: its picture in the bar.
     pub doing_changed: bool,
     /// FR-AG-13: what an agent tells of itself, or the limits of the account, changed: the bar,
-    /// the session line, the overview.
+    /// the session line, the list of tabs.
     pub agent_changed: bool,
     /// FR-AG-13: the limits of the account the agents run on, as the latest of them told.
     pub limits: ferma_proto::Limits,
@@ -213,7 +213,6 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                     agent: t.agent,
                     pid: t.pid,
                     cwd: t.cwd.to_string(),
-                    started_unix: t.started_unix,
                     branch: t.branch.to_string(),
                     running: t.running_ms.map(|ms| {
                         let now = std::time::Instant::now();

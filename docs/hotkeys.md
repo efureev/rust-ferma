@@ -21,7 +21,7 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+9 | The last tab | `tab_9` |
 | Cmd+J | The next session that needs an answer, then one waiting for input | `next_waiting` |
 | Cmd+/ | The command palette ([below](#command-palette)); again closes it | `command_palette` |
-| Cmd+P | Go to a tab of any window: the palette at the search of tabs | `quick_open` |
+| Cmd+P | The tabs of every window: what each does, where, the agent's model and context, CPU and memory; Enter goes there | `quick_open` |
 | — | Window → Move Tab to New Window | `move_tab_to_new_window` |
 | — | Window → Merge All Windows | `merge_windows` |
 | ⌥ + the key under Esc (⌥§ or ⌥`), in any program | Show the quick terminal; again hides it. When it is on the screen without the keyboard, it takes the keyboard. Turned on and changed in Settings → Keyboard; the same as Window → Quick Terminal (FR-WIN-11) | — |
@@ -63,7 +63,7 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 
 ## Command palette
 
-Cmd+/ opens it over the terminal, Cmd+P at the search of tabs; also Window → Commands… and the first item of the menu
+Cmd+/ opens it over the terminal, Cmd+P at the list of tabs; also Window → Commands… and the first item of the menu
 beside "+" (FR-WIN-7). An empty field lists the commands without a shortcut of their own, the settings in one row and
 the tabs of every window; typing finds every command, with its shortcut beside it.
 
@@ -72,13 +72,13 @@ the tabs of every window; typing finds every command, with its shortcut beside i
 | Typing, Cmd+V | The query: the list follows it, the best match first |
 | ↑, ↓, Ctrl+P, Ctrl+N | Choose a row |
 | Tab | The chosen row's name into the field ("Settings: …" opens into the panes) |
-| Enter, a click on a row | Run the chosen row; the palette closes (Session Overview opens in it instead). A session in the background comes into this window |
+| Enter, a click on a row | Run the chosen row; the palette closes (Go to Tab… opens the list of tabs in it instead). A session in the background comes into this window |
 | Option+Enter, Cmd+Enter | New Tab in Folder…: a window in the folder chosen; Claude Code in it |
-| Backspace, Option+Backspace | Erase a character, a word; in the empty field of Session Overview or New Tab in Folder…, back to the commands |
+| Backspace, Option+Backspace | Erase a character, a word; in the empty field of the list of tabs or New Tab in Folder… opened from the commands, back to them |
 | Cmd+Backspace | Clear the query |
 | Esc, a click outside | Close the palette |
-| Cmd+/ | Close the list of commands; over the tabs (Cmd+P) or Session Overview, switch to the commands |
-| Cmd+P | Close the list of tabs; over the commands or Session Overview, switch to the tabs |
+| Cmd+/ | Close the list of commands; over the tabs (Cmd+P), switch to the commands |
+| Cmd+P | Close the list of tabs; over the commands, switch to the tabs |
 | Another Cmd shortcut | Close the palette and do what the shortcut does |
 | The wheel over it | Choose a row up or down |
 
@@ -167,5 +167,5 @@ Cmd+F opens it at the right of the top row; it searches the whole history of the
 | Click the Keep Open pin on the right (quick terminal) | Do not hide it when the keyboard goes to another window; again: hide it as before |
 | Drag the edge of the quick terminal opposite the wall, or a side one | Change its size: it is written to the settings |
 | Click the "… in background" chip | The sessions of hidden windows; Open Here moves a session to this window |
-| Click the mark of the account's limit ("5h 74%") | Session Overview: the limits, and the model and context of each agent (FR-AG-13) |
+| Click the mark of the account's limit ("5h 74%") | The list of tabs, as Cmd+P: the limits, and the model and context of each agent (FR-AG-13) |
 | Reply, Decline, Open Tab in a macOS notification of an agent | A text to the agent after its turn; Esc to its request; its tab, as a click on the notification does (FR-AG-14) |

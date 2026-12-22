@@ -10,6 +10,8 @@
 
 #[path = "appkit/quick.rs"]
 mod quick;
+#[path = "appkit/tabs_list.rs"]
+mod tabs_list;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -618,9 +620,9 @@ const SCENARIOS: &[Scenario] = &[
     },
 ];
 
-/// Those of the quick terminal are in a file of their own.
+/// Those of the quick terminal and of the list of tabs are in files of their own.
 fn all() -> impl Iterator<Item = &'static Scenario> {
-    SCENARIOS.iter().chain(quick::SCENARIOS)
+    SCENARIOS.iter().chain(quick::SCENARIOS).chain(tabs_list::SCENARIOS)
 }
 
 // ---- what the scenarios look at ----
@@ -4407,7 +4409,7 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
     // FR-AG-13: what Claude Code gives its status line, as the status line of Install writes it
     // beside the socket, read by fermad at a hook of the tab: the share of context on the tab from
     // 70%, the account's limit at the end of the bar from 50%, the session line of the agent's tab,
-    // the overview.
+    // the list of tabs, which a click on the limit opens.
     thread_local! {
         static TAB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
@@ -4447,11 +4449,6 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
     let line = || front().line.unwrap_or_default();
     let meters = || front().bar_meters;
     let limit = || front().bar_limit;
-    let open = || {
-        app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
-        app::later(|a| a.insert_text("session overview"));
-        app::later(|a| a.command("insertNewline:"));
-    };
     vec![
         until("the prompt", prompt),
         act("an agent", || {
@@ -4488,9 +4485,13 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
         until("its share, and the limit with when it resets", move || {
             meters() == ["93%", ""] && limit().is_some_and(|l| l.starts_with("5h 94% · "))
         }),
-        act("Session Overview", open),
-        until("the agent in the overview", || {
-            front().overview.is_some_and(|rows| rows.iter().any(|r| r.contains("Opus 5.5 · xhigh · context 93%")))
+        act("a click on the limit", || {
+            let w = front();
+            let &(_, x, y) = w.bar_buttons.iter().find(|b| b.0 == "limit").expect("the limit in the bar");
+            click(w.wid, x, y, 1);
+        }),
+        until("the agent in the list of tabs", || {
+            front().overview.is_some_and(|rows| rows.iter().any(|r| r.contains("| Opus 5.5 · xhigh | 93% |")))
         }),
     ]
 }

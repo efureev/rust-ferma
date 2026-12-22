@@ -203,11 +203,11 @@ pub struct Seen {
     pub palette: Option<(String, Option<String>, Vec<String>)>,
     /// A sheet (an alert) is on the window.
     pub sheet: bool,
-    /// FR-TAB-12: the overview's rows ("name | detail | right"), while it is open, and how
-    /// many samples it has taken in this window.
+    /// FR-TAB-12: the rows of the list of tabs (`TabItem::told`), while it is open, and how many
+    /// samples of processes it has taken in this window.
     pub overview: Option<Vec<String>>,
     pub overview_samples: u64,
-    /// The open palette's rows in the same form, in any list.
+    /// The open palette's rows, in any list.
     pub palette_lines: Option<Vec<String>>,
     pub found: Vec<(usize, usize, usize, bool)>,
 }
@@ -4629,6 +4629,7 @@ impl App {
     /// The tabs of this window as the menus show them.
     fn items(&self) -> Vec<super::overview::Item> {
         let s = self.shared.lock().unwrap();
+        let now = Instant::now();
         s.tabs
             .iter()
             .map(|t| super::overview::Item {
@@ -4637,14 +4638,25 @@ impl App {
                 cwd: t.cwd.clone(),
                 status: t.status,
                 pid: t.pid,
-                started_unix: t.started_unix,
                 hidden: self.ordinary() && !self.window_shown,
                 quick: !self.ordinary(),
                 pinned: t.pinned,
                 asleep: t.asleep,
                 // FR-AG-12: what its agent asks or does, before the folder.
-                line: crate::tabbar::agent_line(t, Instant::now()),
-                agent: agent_told(t),
+                line: crate::tabbar::agent_line(t, now),
+                mark: crate::tabbar::tab_mark(
+                    t,
+                    self.tab_watch.news(t.id),
+                    t.attention && t.id != s.active,
+                    &self.theme.notice_kinds,
+                ),
+                // One asleep has only what it was.
+                agent: t.agent.filter(|_| !t.asleep),
+                model: if t.agent.is_some() && !t.asleep { model_told(t) } else { String::new() },
+                context: t.context.filter(|_| t.agent.is_some() && !t.asleep),
+                now: crate::tabbar::going_on(t, now),
+                branch: t.branch.clone(),
+                front: t.id == s.active,
             })
             .collect()
     }
@@ -5160,6 +5172,9 @@ impl App {
         if let Some((sp, _)) = g.keep {
             out.push(("keep", mid(sp), y));
         }
+        if let Some(sp) = g.limit.filter(|_| self.bar_limit.is_some()) {
+            out.push(("limit", mid(sp), y));
+        }
         let empty = (g.menu.1 + crate::tabbar::DRAG_MIN / 2.0) as f32 * s;
         if g.is_empty_at(f64::from(empty / s)) {
             out.push(("empty", empty, y));
@@ -5228,11 +5243,11 @@ impl App {
                 if p.model.mode == crate::palette::Mode::Folders {
                     p.model.go_back();
                 }
-                // The tab rows again, the way this list shows them (the overview's had numbers).
+                // The tab rows again, the way this list shows them.
                 let tabs = p.model.tabs().to_vec();
                 p.model = crate::palette::Palette::new(mode, p.model.commands.clone(), super::palette::recent());
                 p.model.set_tabs(&tabs);
-                self.overview_gen += 1;
+                self.overview_restart();
                 self.palette_draw();
                 self.palette_say(true);
             }
@@ -5246,18 +5261,29 @@ impl App {
         self.palette_open(mode, own);
         let wid = self.wid;
         later_global(move |apps| {
-            let tabs: Vec<super::overview::Item> =
-                apps.iter().flatten().filter(|a| a.connected || a.reconnecting).flat_map(|a| a.items()).collect();
+            let tabs = Self::items_of_all(apps, wid);
             if let Some(a) = apps.get_mut(wid).and_then(Option::as_mut) {
                 a.palette_tabs(tabs);
+                // FR-TAB-12: the list is there first, what the tabs use comes into it.
+                a.overview_restart();
             }
         });
+    }
+
+    /// The tabs of every window, for a list in window `wid`: only its own tab is the one in front.
+    fn items_of_all(apps: &[Option<App>], wid: usize) -> Vec<super::overview::Item> {
+        apps.iter()
+            .flatten()
+            .filter(|a| a.connected || a.reconnecting)
+            .flat_map(|a| {
+                a.items().into_iter().map(move |i| super::overview::Item { front: i.front && a.wid == wid, ..i })
+            })
+            .collect()
     }
 
     fn palette_items(mut tabs: Vec<super::overview::Item>) -> Vec<crate::palette::TabItem> {
         // The palette puts those that wait first and keeps their order: agents that ask lead.
         tabs.sort_by_key(|t| t.status != Status::Asking);
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         tabs.into_iter()
             .map(|t| crate::palette::TabItem {
                 session: t.session,
@@ -5266,14 +5292,18 @@ impl App {
                 title: t.title,
                 folder: super::overview::folder(&t.cwd),
                 waiting: t.status.waits(),
-                // One asleep does not run: no age.
-                age: (t.started_unix > 0 && !t.asleep).then(|| now.saturating_sub(t.started_unix)),
                 pinned: t.pinned,
                 usage: None,
                 background: t.hidden,
                 quick: t.quick,
                 cwd: t.cwd,
+                mark: t.mark,
                 agent: t.agent,
+                model: t.model,
+                context: t.context,
+                now: t.now,
+                branch: t.branch,
+                here: t.front,
             })
             .collect()
     }
@@ -5438,29 +5468,28 @@ impl App {
         panel.beginSheetModalForWindow_completionHandler(&window, &done);
     }
 
-    /// FR-TAB-12: Session Overview: the palette lists every session, and samples what their
-    /// process trees use now and every 2 s after, while it is open and the window seen.
-    fn overview_open(&mut self) {
+    /// FR-TAB-12: Go to Tab… chosen among the commands: the list of tabs in their place.
+    fn palette_to_tabs(&mut self) {
         let Some(p) = self.palette.as_mut() else { return };
-        p.model.open_sessions();
-        self.overview_prev.clear();
+        p.model.open_tabs();
         self.overview_restart();
         self.palette_draw();
         self.palette_say(true);
     }
 
-    /// The overview is open in this window, and sampling `generation` is its chain.
+    /// The list of tabs is open in this window, and sampling `generation` is its chain.
     fn overview_live(&self, generation: u64) -> bool {
         self.overview_gen == generation
-            && self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Sessions)
+            && self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Tabs)
     }
 
-    /// A new chain of samples, the one before ends; none while the window is not seen.
+    /// A new chain of samples of what the tabs' processes use, the one before ends: now, soon after
+    /// (CPU is told by two) and every 2 s, while the list of tabs is open and the window seen.
     fn overview_restart(&mut self) {
         self.overview_gen += 1;
         // CPU over the last interval, not over the time the window was not seen.
         self.overview_prev.clear();
-        if self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Sessions)
+        if self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Tabs)
             && self.visible
             && self.window_shown
         {
@@ -5473,8 +5502,7 @@ impl App {
     fn overview_tick(&mut self, generation: u64) {
         let wid = self.wid;
         later_global(move |apps| {
-            let items: Vec<super::overview::Item> =
-                apps.iter().flatten().filter(|a| a.connected || a.reconnecting).flat_map(|a| a.items()).collect();
+            let items = Self::items_of_all(apps, wid);
             let Some(a) = apps.get_mut(wid).and_then(Option::as_mut) else { return };
             if !a.overview_live(generation) {
                 return;
@@ -5493,7 +5521,7 @@ impl App {
         });
     }
 
-    /// The rows of the overview with what each tab's processes use: `usage` in the order of
+    /// The rows of the list with what each tab's processes use: `usage` in the order of
     /// `items`; `prev`, the time they had used at the last sample, by session.
     fn with_usage(
         items: Vec<super::overview::Item>,
@@ -5516,7 +5544,7 @@ impl App {
                 (wall > 0.0).then(|| (u.cpu_ns.saturating_sub(ns) as f64 / wall).min(cores))
             });
             next.insert(*id, (u.cpu_ns, at));
-            t.usage = Some(crate::palette::Usage { cpu, bytes: u.footprint, procs: u.procs });
+            t.usage = Some(crate::palette::Usage { cpu, bytes: u.footprint });
         }
         (list, next)
     }
@@ -5533,10 +5561,13 @@ impl App {
         }
         self.overview_samples += 1;
         let (list, prev) = Self::with_usage(items, &usage, &self.overview_prev, at);
+        // Only tabs asleep have nothing to tell twice.
+        let first = self.overview_prev.is_empty() && !prev.is_empty();
+        let next = if first { OVERVIEW_SECOND } else { OVERVIEW_EVERY };
         self.overview_prev = prev;
         let Some(p) = self.palette.as_mut() else { return };
         let was = p.model.selected().map(|c| c.act.clone());
-        p.model.set_tabs(&list);
+        p.model.renew_tabs(&list);
         let now = p.model.selected().map(|c| c.act.clone());
         self.palette_draw();
         // The chosen session ended: VoiceOver says which is chosen now.
@@ -5544,7 +5575,7 @@ impl App {
             self.palette_say(false);
         }
         let wid = self.wid;
-        if let Ok(t) = dispatch2::DispatchTime::try_from(OVERVIEW_EVERY) {
+        if let Ok(t) = dispatch2::DispatchTime::try_from(next) {
             let _ = dispatch2::DispatchQueue::main().after(t, move || {
                 later_window(wid, move |a| {
                     // A window covered or hidden stops; seen again, it starts a new chain.
@@ -5556,19 +5587,20 @@ impl App {
         }
     }
 
-    /// FR-AG-13: the account's limits in a line, for the overview; empty when none is told.
+    /// FR-AG-13: the account's limits in a line, for the list of tabs; empty when none is told.
     fn limits_told(&self) -> String {
         let limits = self.shared.lock().unwrap().limits;
         limit_texts(&limits).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" · ")
     }
 
-    /// FERMA_DEBUG and the tests: the overview's rows, while it is open.
+    /// FERMA_DEBUG and the tests: the rows of the list of tabs, while it is open.
     pub fn overview_seen(&self) -> Option<Vec<String>> {
-        self.palette.as_ref().filter(|p| p.model.mode == crate::palette::Mode::Sessions)?;
+        self.palette.as_ref().filter(|p| p.model.mode == crate::palette::Mode::Tabs)?;
         self.palette_lines()
     }
 
-    /// The open palette's rows as "name | detail | right", in any list.
+    /// The open palette's rows as "name | detail | right", those of the list of tabs as
+    /// `TabItem::told`.
     pub fn palette_lines(&self) -> Option<Vec<String>> {
         let p = self.palette.as_ref()?;
         Some(
@@ -5578,7 +5610,10 @@ impl App {
                 .filter_map(|r| match r {
                     crate::palette::Row::Item { index, .. } => {
                         let c = &p.model.commands[*index];
-                        Some(format!("{} | {} | {}", c.name, c.detail, c.shortcut))
+                        Some(match &c.tab {
+                            Some(t) => t.told(),
+                            None => format!("{} | {} | {}", c.name, c.detail, c.shortcut),
+                        })
                     }
                     crate::palette::Row::Header(_) => None,
                 })
@@ -5643,13 +5678,14 @@ impl App {
     /// VoiceOver: the chosen row (and, on opening, what the palette is).
     fn palette_say(&self, opened: bool) {
         let Some(p) = self.palette.as_ref() else { return };
-        let sessions = p.model.mode == crate::palette::Mode::Sessions;
         let row = p
             .model
             .selected()
             .map(|c| {
-                if sessions {
-                    format!("{}, {}, {}", c.name, c.detail, c.shortcut)
+                if let Some(t) = &c.tab {
+                    let here = if t.here { ", this tab" } else { "" };
+                    let context = t.context.map(|c| format!(", context {c}%")).unwrap_or_default();
+                    format!("{}{here}, {}{context}", c.name, c.detail)
                 } else if c.detail.ends_with("in background") {
                     // FR-TAB-10: Enter moves it here rather than switching to it.
                     format!("{}, in background {}", c.name, c.shortcut)
@@ -5662,7 +5698,6 @@ impl App {
         let tabs = if hint.is_empty() { "Go to tab".to_string() } else { format!("Go to tab, {hint} for commands") };
         let what = match p.model.mode {
             crate::palette::Mode::Tabs => tabs.as_str(),
-            crate::palette::Mode::Sessions => "Session overview",
             crate::palette::Mode::Folders => {
                 "New tab in folder, Option Return for a window, Command Return for Claude Code"
             }
@@ -5703,8 +5738,14 @@ impl App {
         let limits_told = self.limits_told();
         let Some(p) = self.palette.as_mut() else { return };
         // As many rows as fit between the bar and the window's bottom, under the field and the
-        // footer (a row is 34 points).
-        p.model.set_visible(((place.height - bar - 2.0 * super::palette::GAP - 80.0 - 40.0) / 34.0).max(0.0) as usize);
+        // footer (and the names of the columns).
+        use ferma_render::palette::{COLUMNS_H, ROW_H, TAB_H};
+        let (row_h, names_h) = match p.model.mode {
+            crate::palette::Mode::Tabs => (TAB_H, COLUMNS_H),
+            _ => (ROW_H, 0.0),
+        };
+        let room = place.height - bar - 2.0 * super::palette::GAP - 80.0 - 40.0 - names_h;
+        p.model.set_visible((room / row_h).max(0.0) as usize);
         let m = &p.model;
         let width = (place.width - 2.0 * super::palette::SIDES).clamp(320.0, super::palette::WIDTH);
         let rows: Vec<ferma_render::palette::PaletteRow> = m
@@ -5717,6 +5758,7 @@ impl App {
                     detail: String::new(),
                     shortcut: String::new(),
                     selected: false,
+                    tab: None,
                 },
                 crate::palette::Row::Item { index, matched } => {
                     let c = &m.commands[*index];
@@ -5727,6 +5769,7 @@ impl App {
                         detail: c.detail.clone(),
                         shortcut: c.shortcut.clone(),
                         selected: i == m.sel,
+                        tab: c.tab.as_deref().map(|item| Box::new(tab_row(item, i == m.sel, t))),
                     }
                 }
             })
@@ -5740,23 +5783,20 @@ impl App {
             marked: p.marked.clone(),
             placeholder: match m.mode {
                 Mode::Tabs => "Go to tab…",
-                Mode::Sessions => "Find a session…",
                 Mode::Folders => "Find a folder…",
                 Mode::Commands => "Type a command or a tab…",
             }
             .into(),
             rows,
             nothing: format!("Nothing matches “{}”", m.query.trim()),
-            footer_left: crate::palette::footer(m.mode, m.query.is_empty(), &commands_key),
+            footer_left: m.footer(&commands_key),
             footer_right: match (m.mode, found) {
-                (Mode::Tabs, 1) => "1 tab".into(),
-                (Mode::Tabs, n) => format!("{n} tabs"),
-                (Mode::Sessions, n) => {
-                    // FR-AG-13: the account's limits, as its agents told them.
-                    let s = if n == 1 { "1 session".to_string() } else { format!("{n} sessions") };
+                (Mode::Tabs, n) => {
+                    let s = if n == 1 { "1 tab".to_string() } else { format!("{n} tabs") };
+                    // FR-AG-13: the account's limits, as its agents told them, where there is room.
                     match limits_told.as_str() {
-                        "" => format!("{s} · CPU · memory"),
-                        l => format!("{l}   ·   {s} · CPU · memory"),
+                        l if !l.is_empty() && width >= LIMITS_MIN_WIDTH => format!("{l}   ·   {s}"),
+                        _ => s,
                     }
                 }
                 (Mode::Folders, 1) => "1 folder".into(),
@@ -5764,10 +5804,12 @@ impl App {
                 (Mode::Commands, 1) => "1 result".into(),
                 (Mode::Commands, n) => format!("{n} results"),
             },
+            columns: m.mode == Mode::Tabs && found > 0,
             dark,
             card,
             text,
             dim,
+            quiet: crate::theme::card_color(t, selection, dim, 4.5),
             accent,
             selection,
             width,
@@ -5858,10 +5900,10 @@ impl App {
     /// Backspace takes a character; with Option, the last word.
     fn palette_backspace(&mut self, word: bool) {
         let Some(p) = self.palette.as_mut() else { return };
-        // FR-TAB-12: ⌫ in an empty field of the overview goes back to the commands.
+        // ⌫ in an empty field goes back to the commands, where the list came from them.
         if p.model.query.is_empty() {
             if p.model.go_back() {
-                self.overview_gen += 1;
+                self.overview_restart();
                 self.palette_draw();
                 self.palette_say(true);
             }
@@ -5921,8 +5963,8 @@ impl App {
         if !keyed {
             super::palette::ran(&act);
         }
-        if act == Act::SessionOverview {
-            self.overview_open();
+        if act == Act::Key(ferma_config::KeyAction::QuickOpen) {
+            self.palette_to_tabs();
             return;
         }
         if act == Act::NewTabInFolder {
@@ -5992,7 +6034,7 @@ impl App {
                     self.send(&Msg::TabContinue { session, cols, rows });
                 }
             }
-            Act::SettingsPanes | Act::SessionOverview | Act::NewTabInFolder => {}
+            Act::SettingsPanes | Act::NewTabInFolder => {}
         }
     }
 
@@ -6263,10 +6305,8 @@ impl App {
 
     /// The window can be seen again: a copy's card that waited for it gets its whole time now.
     fn seen_again(&mut self) {
-        // FR-TAB-12: an open overview samples again, a new chain (the old one stopped).
-        if self.palette.as_ref().is_some_and(|p| p.model.mode == crate::palette::Mode::Sessions) {
-            self.overview_restart();
-        }
+        // FR-TAB-12: an open list of tabs samples again, a new chain (the old one stopped).
+        self.overview_restart();
         if let Some(b) = self.notices.unseen.take()
             && self.banners.shown() == Some(&b)
             && let Some(after) = b.kind.lasts()
@@ -7338,8 +7378,8 @@ impl App {
                 Part::Sessions => {
                     from_run_loop(move || super::overview::pop_sessions_menu(wid));
                 }
-                // FR-AG-13: the overview tells the limits and the agents' contexts.
-                Part::Limit => self.overview_open(),
+                // FR-AG-13: the list of tabs tells the limits and the agents' contexts.
+                Part::Limit => self.palette_toggle(crate::palette::Mode::Tabs),
                 Part::Keep => self.quick_keep_open(),
                 Part::Menu => {
                     from_run_loop(move || super::overview::pop_new_menu(wid));
@@ -7977,16 +8017,9 @@ fn limit_texts(l: &ferma_proto::Limits) -> Vec<(String, crate::tabbar::Level)> {
         .collect()
 }
 
-/// FR-AG-13: what the agent of `t` tells of itself, as the overview says it.
-fn agent_told(t: &draw::Tab) -> String {
-    if t.agent.is_none() {
-        return String::new();
-    }
-    let mut parts: Vec<String> = [&t.model, &t.effort].into_iter().filter(|s| !s.is_empty()).cloned().collect();
-    if let Some(c) = t.context {
-        parts.push(format!("context {c}%"));
-    }
-    parts.join(" · ")
+/// FR-AG-13: the model and the effort of the agent of `t`, as the list of tabs says them.
+fn model_told(t: &draw::Tab) -> String {
+    [t.model.as_str(), t.effort.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 /// FR-AG-13: a time of the clock on the wall here, as "16:40".
@@ -8047,8 +8080,39 @@ fn with_no_animation(f: impl FnOnce()) {
 /// shorter than this.
 const REST_AFTER: Duration = Duration::from_secs(5);
 
-/// FR-TAB-12: how often the open overview samples the sessions' processes.
+/// FR-TAB-12: how often the open list of tabs samples the sessions' processes, and how soon after
+/// the first time: CPU is what was used between two samples.
 const OVERVIEW_EVERY: Duration = Duration::from_secs(2);
+const OVERVIEW_SECOND: Duration = Duration::from_millis(500);
+
+/// A list of tabs narrower than this (points) says no limits beside its keys.
+const LIMITS_MIN_WIDTH: f64 = 560.0;
+
+/// FR-TAB-12: a tab as its row is drawn, in the colours of the theme that read on its ground.
+fn tab_row(item: &crate::palette::TabItem, selected: bool, t: &Theme) -> ferma_render::palette::TabRow {
+    use crate::tabbar::{CONTEXT_SHOWN, Level, level};
+    let ground = if selected { t.selection } else { t.notice_card };
+    let card_color = |hue: ferma_render::Rgba, ratio: f32| crate::theme::card_color(t, ground, hue, ratio);
+    let ink = |lv: Level| match lv {
+        Level::Calm => None,
+        Level::Warn => Some(card_color(t.notice_kinds[Kind::Warning as usize], 4.5)),
+        Level::Bad => Some(card_color(t.notice_kinds[Kind::Error as usize], 4.5)),
+    };
+    ferma_render::palette::TabRow {
+        mark: (item.mark.0, card_color(item.mark.1, 3.0)),
+        sign: item.agent.map(|a| crate::tabbar::agent_sign_on_card(a, t, ground)),
+        pinned: item.pinned,
+        place: item.place(),
+        here: item.here,
+        now: item.now.parts().map(|(s, lv)| (s.to_string(), ink(lv))).collect(),
+        folder: item.folder.clone(),
+        branch: item.branch.clone(),
+        model: item.model.clone(),
+        context: item.context.map_or_else(Default::default, |c| (format!("{c}%"), ink(level(c, CONTEXT_SHOWN)))),
+        cpu: item.usage.as_ref().map(crate::palette::cpu_text).unwrap_or_default(),
+        memory: item.usage.as_ref().map(|u| crate::palette::bytes_text(u.bytes)).unwrap_or_default(),
+    }
+}
 
 fn schedule_rest(wid: usize, after: Duration) {
     if let Ok(t) = dispatch2::DispatchTime::try_from(after) {
@@ -8093,8 +8157,6 @@ fn pop_line_menu(wid: usize, at: NSPoint) {
     let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&view));
 }
 
-/// The home folder as the session's folder spells it: a process reports its folder with
-/// symlinks resolved (/private/var/… for /var/…), so the real path of HOME when they differ.
 /// A folder Finder would open as a document rather than show: anything with an extension
 /// (most packages have one; a plain folder rarely does), a folder with Contents (an app), or
 /// what LaunchServices takes for a package (the bundle bit, a package type of some app). It
@@ -8112,7 +8174,9 @@ pub fn cursor_is_hand() -> bool {
     NSCursor::currentCursor() == NSCursor::pointingHandCursor()
 }
 
-fn ferma_pty_home(cwd: &str) -> String {
+/// The home folder as the session's folder spells it: a process reports its folder with
+/// symlinks resolved (/private/var/… for /var/…), so the real path of HOME when they differ.
+pub(super) fn ferma_pty_home(cwd: &str) -> String {
     static REAL: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     let (home, real) = REAL.get_or_init(|| {
         let home = std::env::var("HOME").unwrap_or_default();
@@ -8479,6 +8543,36 @@ mod overview_tests {
     use super::*;
 
     #[test]
+    fn a_row_of_a_tab_takes_colours_that_read_on_its_own_ground() {
+        // FR-TAB-12: what an agent asks, an exit code, a full context, the mark: on the card and on
+        // the chosen row, in a dark theme and a light one.
+        use crate::tabbar::{Level, Now};
+        let what = vec![("Allow Bash: make".to_string(), Level::Warn), ("exit 2".to_string(), Level::Bad)];
+        for (id, dark) in [("dark", true), ("light", false)] {
+            let c = Config { theme: ferma_config::ThemeName::parse_id(id).unwrap(), ..Default::default() };
+            let t = Theme::from_config(&c);
+            assert_eq!(t.dark, dark, "{id}");
+            let item = crate::palette::TabItem {
+                now: Now { what: what.clone(), ..Default::default() },
+                mark: ("▲", t.notice_kinds[Kind::Error as usize]),
+                context: Some(93),
+                ..Default::default()
+            };
+            for (selected, ground) in [(false, t.notice_card), (true, t.selection)] {
+                let row = tab_row(&item, selected, &t);
+                let on = |c: ferma_render::Rgba| {
+                    crate::theme::contrast([c.0[0], c.0[1], c.0[2]], [ground.0[0], ground.0[1], ground.0[2]])
+                };
+                for (text, ink) in row.now.iter().chain([&row.context]) {
+                    let k = on(ink.expect("a colour of its own"));
+                    assert!(k >= 4.5, "{id}, selected {selected}: {text}: {k:.2}");
+                }
+                assert!(on(row.mark.1) >= 3.0, "{id}, selected {selected}: the mark");
+            }
+        }
+    }
+
+    #[test]
     fn each_row_of_the_overview_has_what_its_own_tab_uses() {
         // FR-TAB-12. Review: tabs that ask came first, and the numbers stayed in the order of
         // the windows: one tab's memory was shown at another's row.
@@ -8489,13 +8583,17 @@ mod overview_tests {
             cwd: String::new(),
             status,
             pid: 0,
-            started_unix: 0,
             hidden: false,
             pinned: false,
             asleep: false,
             line: String::new(),
-
-            agent: String::new(),
+            mark: Default::default(),
+            agent: None,
+            model: String::new(),
+            context: None,
+            now: Default::default(),
+            branch: String::new(),
+            front: false,
         };
         let items = vec![item(1, Status::Working), item(2, Status::Asking), item(3, Status::Waiting)];
         let usage = |mb: u64| ferma_pty::TreeUsage { cpu_ns: 0, footprint: mb << 20, procs: 1 };

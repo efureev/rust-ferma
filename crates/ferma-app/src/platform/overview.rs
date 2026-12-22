@@ -27,9 +27,8 @@ pub struct Item {
     pub title: String,
     pub cwd: String,
     pub status: Status,
-    /// The session's shell and when it started (Unix seconds): the overview (FR-TAB-12).
+    /// The session's shell: the list of tabs tells what its processes use (FR-TAB-12).
     pub pid: i32,
-    pub started_unix: u64,
     /// Its window is hidden (kept in the background).
     pub hidden: bool,
     /// FR-TAB-19: it is in the quick terminal, on the screen or not.
@@ -39,8 +38,15 @@ pub struct Item {
     pub asleep: bool,
     /// FR-AG-1, FR-AG-12: what its agent asks, otherwise what it is doing: its line.
     pub line: String,
-    /// FR-AG-13: what its agent tells of itself, for the overview ("Opus 5.5 · context 81%").
-    pub agent: String,
+    /// The rest is for the list of tabs (`palette::TabItem` has the same).
+    pub mark: (&'static str, ferma_render::Rgba),
+    pub agent: Option<ferma_proto::Agent>,
+    pub model: String,
+    pub context: Option<u8>,
+    pub now: crate::tabbar::Now,
+    pub branch: String,
+    /// The tab in front of its window.
+    pub front: bool,
 }
 
 impl Item {
@@ -301,12 +307,9 @@ pub(crate) fn status_word(s: Status) -> &'static str {
     }
 }
 
+/// A session's folder as shown: the home folder as ~, as the session line has it.
 pub(crate) fn folder(cwd: &str) -> String {
-    let home = std::env::var("HOME").unwrap_or_default();
-    match cwd.strip_prefix(&home) {
-        Some(rest) if !home.is_empty() => format!("~{rest}"),
-        _ => cwd.to_string(),
-    }
+    crate::palette::tilde(cwd, &[&app::ferma_pty_home(cwd)])
 }
 
 /// FR-TAB-13: the chip of window `wid` was clicked: its sessions in hidden windows.

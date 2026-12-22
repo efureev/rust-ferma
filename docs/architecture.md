@@ -633,7 +633,7 @@ with what it last read, as it does the settings file: a theme file added, edited
 ### 6.8 Command palette (FR-WIN-7)
 
 - **Model** (`palette.rs`, plain functions): the commands are the `[keys]` actions with the names of their menu items,
-  a few commands of their own (New Claude Code Tab Here, Session Overview, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, New Tab in Folder…, Restart Tab Command, Close Other Tabs, Keep Tab in Background, Save History to File…, Check for Updates…, the folder in Finder, its
+  a few commands of their own (New Claude Code Tab Here, Install Agent Hooks…, Rename Tab, Mute Tab or Unmute Tab, New Tab in Folder…, Restart Tab Command, Close Other Tabs, Keep Tab in Background, Save History to File…, Check for Updates…, the folder in Finder, its
   path, the folder in the editor, the panes of Settings) and the tabs of every window. An action's shortcut is the one `[keys]` binds to it, else
   the menu's unless `[keys]` gives that one away. An empty field shows the commands without a shortcut, the settings in
   one row and the tabs (those waiting first), the ones run last on top; a query keeps the commands whose name, detail
@@ -654,13 +654,16 @@ with what it last read, as it does the settings file: a theme file added, edited
   in memory). Enter sends `TabNewWith { cwd }`, Cmd+Enter the same with `claude`, Option+Enter opens a window whose
   App carries the folder into `WindowAttachIn`. Choose in Finder… is an `NSOpenPanel` sheet: no modal loop inside the
   app's borrow.
-- **Session Overview** (FR-TAB-12, FR-SES-8): the same panel lists every session of every window, with how long it
-  has run and, at the right, the CPU and memory of its process tree. `ferma_pty::tree_usage` walks the process list
+- **The list of tabs** (FR-TAB-12, FR-SES-8; `Mode::Tabs`, Cmd+P): the same panel with a row of two lines a tab
+  (`TabItem`: what the window's copy of the tab knows, `tabbar::going_on` for what goes on in it; `TabRow` in the
+  picture) and the CPU and memory of its process tree. `ferma_pty::tree_usage` walks the process list
   once for all sessions (`proc_listallpids`, the parent of each, `proc_pid_rusage` of the tree: own and reaped
   children's CPU time, phys footprint; 2.0 ms a walk of 987 processes, release, measured 2026-12-14) on a short-lived thread; the answer comes back
   to the main thread, which only fills the rows. A chain of samples every 2 s, named by a generation, runs only while
-  the overview is open and the window seen; leaving the overview, hiding or covering the window ends it, seeing it
-  again starts a new one. CPU is the difference of two samples over the time between them.
+  the list is open and the window seen; leaving the list, hiding or covering the window ends it, seeing it
+  again starts a new one. The second sample comes after 0.5 s: CPU is the difference of two samples over the time
+  between them. A sample brings the rows anew, of every window's tabs; opening waits for none (request to picture with
+  20 tabs: 8.9 ms, 9.3 ms before the rows had this; release, median of 12, 2026-12-22).
 - **Picture** (`ferma_render::palette`): drawn whole with Core Graphics and Core Text, as the notices, on a serial
   dispatch queue of its own, into an IOSurface: Core Animation shows a surface as it is, while a CGImage on a layer is
   copied, and malloc kept those copies after the palette closed (11.7 MB). The layer casts the shadow from its path.

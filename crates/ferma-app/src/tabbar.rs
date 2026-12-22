@@ -303,6 +303,77 @@ pub fn second_line(t: &crate::draw::Tab, now: std::time::Instant) -> String {
     if line.is_empty() { t.topic.clone() } else { line }
 }
 
+/// FR-TAB-12: what goes on in a tab, as the list of tabs tells it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Now {
+    /// What an agent asks or does, that a tab waits, the command that runs, or the last one and how
+    /// it ended; each with how urgent it is.
+    pub what: Vec<(String, Level)>,
+    /// How far the command is (FR-TAB-17).
+    pub progress: Option<(String, Level)>,
+    /// How long that has run, or took; empty for none.
+    pub time: String,
+}
+
+impl Now {
+    /// All of it, in the order it is told.
+    pub fn parts(&self) -> impl Iterator<Item = (&str, Level)> {
+        let time = (!self.time.is_empty()).then_some((self.time.as_str(), Level::Calm));
+        self.what.iter().chain(&self.progress).map(|(s, lv)| (s.as_str(), *lv)).chain(time)
+    }
+}
+
+pub fn going_on(t: &crate::draw::Tab, now: std::time::Instant) -> Now {
+    use ferma_proto::{Progress, Status};
+    let calm = |s: &str| (s.to_string(), Level::Calm);
+    let since = |at: std::time::Instant| crate::status::running_time(now.saturating_duration_since(at));
+    let only = |what: (String, Level)| Now { what: vec![what], ..Default::default() };
+    let exit = |code: i32| (code != 0).then(|| (format!("exit {code}"), Level::Bad));
+    if t.asleep {
+        return only(calm("Asleep"));
+    }
+    match t.status {
+        Status::Asking => {
+            let asks = if t.asks.is_empty() { "Needs your answer" } else { &t.asks };
+            return only((asks.to_string(), Level::Warn));
+        }
+        Status::Waiting => return only(("Waiting for input".into(), Level::Warn)),
+        Status::Exited => {
+            let what = std::iter::once(calm("Ended")).chain(exit(t.exit_code)).collect();
+            return Now { what, ..Default::default() };
+        }
+        _ if !t.doing.is_empty() => {
+            return Now { time: t.doing_since.map(since).unwrap_or_default(), ..only(calm(&t.doing)) };
+        }
+        Status::TurnDone => return only(calm("Turn done")),
+        _ => {}
+    }
+    let progress = match t.progress {
+        Progress::Share(p) => Some((format!("{p}%"), Level::Calm)),
+        Progress::Error(p) => Some((format!("failed at {p}%"), Level::Bad)),
+        Progress::Paused(p) => Some((format!("paused at {p}%"), Level::Warn)),
+        Progress::None | Progress::Busy => None,
+    };
+    if let Some((name, at)) = &t.running {
+        // The agent's own title says more than its name, when the tab's is the user's (FR-TAB-5).
+        if !t.topic.is_empty() {
+            return only(calm(&t.topic));
+        }
+        let name = if name.is_empty() { "Running" } else { name };
+        return Now { progress, time: since(*at), ..only(calm(name)) };
+    }
+    match &t.last {
+        // The shell tells where commands start and end, and none runs: it is at its prompt, though
+        // it may have printed that a moment ago. One that ended well and has no name says nothing.
+        Some((name, code, ms)) if !name.is_empty() || *code != 0 => {
+            let what = (!name.is_empty()).then(|| calm(name)).into_iter().chain(exit(*code)).collect();
+            Now { what, progress: None, time: crate::status::took(*ms) }
+        }
+        None if t.status == Status::Working => Now { progress, ..only(calm("Working")) },
+        _ => Now::default(),
+    }
+}
+
 /// FR-AG-12: when the line of a tab changes by itself: its time, at the next whole minute. None
 /// while nothing runs.
 pub fn agent_tick(t: &crate::draw::Tab, now: std::time::Instant) -> Option<std::time::Duration> {
@@ -414,10 +485,26 @@ pub fn agent_sign(
     agent: ferma_proto::Agent,
     t: &crate::theme::Theme,
 ) -> (ferma_render::tabbar::AgentSign, Vec<ferma_render::Rgba>) {
+    sign_in(agent, t.bar_text, |ink| crate::theme::sign_color(t, ink))
+}
+
+/// The same in the list of tabs, on the `ground` of its card or of a chosen row.
+pub fn agent_sign_on_card(
+    agent: ferma_proto::Agent,
+    t: &crate::theme::Theme,
+    ground: ferma_render::Rgba,
+) -> (ferma_render::tabbar::AgentSign, Vec<ferma_render::Rgba>) {
+    sign_in(agent, t.notice_title, |ink| crate::theme::card_color(t, ground, ink, 3.0))
+}
+
+fn sign_in(
+    agent: ferma_proto::Agent,
+    text: ferma_render::Rgba,
+    fit: impl Fn(ferma_render::Rgba) -> ferma_render::Rgba,
+) -> (ferma_render::tabbar::AgentSign, Vec<ferma_render::Rgba>) {
     use ferma_proto::Agent;
     use ferma_render::{Rgba, tabbar::AgentSign};
     let c = |v: u32| Rgba::rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
-    let text = t.bar_text;
     let (sign, inks) = match agent {
         Agent::Claude => (AgentSign::Claude, vec![c(0xd97757)]),
         Agent::Codex => (AgentSign::Codex, vec![text]),
@@ -430,7 +517,7 @@ pub fn agent_sign(
         Agent::Kimi => (AgentSign::Kimi, vec![text, c(0x1783ff)]),
         Agent::Grok => (AgentSign::Grok, vec![text]),
     };
-    let fitted: Vec<Rgba> = inks.iter().map(|&i| crate::theme::sign_color(t, i)).collect();
+    let fitted: Vec<Rgba> = inks.iter().map(|&i| fit(i)).collect();
     let as_they_are = inks.len() > 1 && inks.iter().zip(&fitted).any(|(a, b)| a == b);
     (sign, if as_they_are { inks } else { fitted })
 }
@@ -441,6 +528,63 @@ mod tests {
 
     fn tab(id: u32, last: Option<(&str, i32, u32)>) -> crate::draw::Tab {
         crate::draw::Tab { id, last: last.map(|(n, c, ms)| (n.to_string(), c, ms)), ..Default::default() }
+    }
+
+    #[test]
+    fn the_list_tells_what_goes_on_in_a_tab() {
+        // FR-TAB-12.
+        use crate::draw::Tab;
+        use ferma_proto::{Progress, Status};
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let ago = |s: u64| now.checked_sub(Duration::from_secs(s)).unwrap();
+        let told = |t: &Tab| {
+            let all: Vec<String> = going_on(t, now)
+                .parts()
+                .map(|(s, lv)| match lv {
+                    Level::Calm => s.to_string(),
+                    Level::Warn => format!("{s}?"),
+                    Level::Bad => format!("{s}!"),
+                })
+                .collect();
+            all.join(" · ")
+        };
+        let running = Some(("docker".to_string(), ago(75)));
+        let at = |status| Tab { status, running: running.clone(), ..tab(1, Some(("make", 2, 48_000))) };
+        assert_eq!(told(&at(Status::Idle)), "docker · 1 min", "what runs, not what ran before");
+        assert_eq!(told(&Tab { progress: Progress::Share(64), ..at(Status::Working) }), "docker · 64% · 1 min");
+        assert_eq!(
+            told(&Tab { progress: Progress::Error(64), ..at(Status::Working) }),
+            "docker · failed at 64%! · 1 min"
+        );
+        assert_eq!(
+            told(&Tab { progress: Progress::Paused(64), ..at(Status::Idle) }),
+            "docker · paused at 64%? · 1 min"
+        );
+        assert_eq!(told(&Tab { running: Some((String::new(), ago(4))), ..at(Status::Idle) }), "Running · 4 s");
+        assert_eq!(told(&Tab { running: None, ..at(Status::Idle) }), "make · exit 2! · 48 s");
+        assert_eq!(told(&tab(1, Some(("git", 0, 3_000)))), "git · 3.0 s");
+        assert_eq!(told(&tab(1, Some(("", 1, 3_000)))), "exit 1! · 3.0 s");
+        assert_eq!(told(&tab(1, Some(("", 0, 3_000)))), "", "nothing to say");
+        assert_eq!(told(&tab(1, None)), "");
+        assert_eq!(
+            told(&Tab { running: None, ..at(Status::Working) }),
+            "make · exit 2! · 48 s",
+            "it printed its prompt"
+        );
+        assert_eq!(told(&Tab { status: Status::Working, ..tab(1, None) }), "Working", "a shell without marks");
+        // Of an agent: what it asks or does comes before the program itself.
+        let doing = |status| Tab { doing: "cargo test".into(), doing_since: Some(ago(130)), ..at(status) };
+        assert_eq!(told(&doing(Status::Working)), "cargo test · 2 min");
+        assert_eq!(told(&Tab { doing_since: None, ..doing(Status::Working) }), "cargo test");
+        assert_eq!(told(&Tab { asks: "Allow Bash: make".into(), ..doing(Status::Asking) }), "Allow Bash: make?");
+        assert_eq!(told(&doing(Status::Asking)), "Needs your answer?", "asked by a hook that does not say what");
+        assert_eq!(told(&at(Status::Waiting)), "Waiting for input?");
+        assert_eq!(told(&at(Status::TurnDone)), "Turn done");
+        assert_eq!(told(&Tab { topic: "Fix the limit".into(), ..at(Status::Working) }), "Fix the limit");
+        assert_eq!(told(&at(Status::Exited)), "Ended");
+        assert_eq!(told(&Tab { exit_code: 9, ..at(Status::Exited) }), "Ended · exit 9!");
+        assert_eq!(told(&Tab { asleep: true, ..at(Status::Idle) }), "Asleep");
     }
 
     #[test]

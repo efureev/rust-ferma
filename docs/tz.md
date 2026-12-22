@@ -85,8 +85,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     Folder in Editor (the editor of `editor`). Ferma: Settings: <pane> — one row, opened into six panes by typing;
     Settings: Appearance has the aliases "theme", "colors", "font". No command of its own for the theme: it changes
     in Settings.
-  - **Later, each with its feature.** Without a shortcut (in the empty list): Mute Tab, Install Agent Hooks…, Session
-    Overview (FR-TAB-12), Keep Tab in Background (FR-TAB-10), New Tab in Folder…, Save History to File…, Restart Tab
+  - **Later, each with its feature.** Without a shortcut (in the empty list): Mute Tab, Install Agent Hooks…,
+    Keep Tab in Background (FR-TAB-10), New Tab in Folder…, Save History to File…, Restart Tab
     Command (the own command of an ended tab, again in its folder), Close Other Tabs, Check for Updates… (FR-UPD-2).
     With a shortcut (by typing only): Reopen Closed Tab ⇧⌘T, Copy Last Command Output ⇧⌘C.
   - **A second step.** A command with a choice opens it in the same panel; ⌫ in an empty field goes back. New Tab in
@@ -102,8 +102,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
       here: the folder chosen is. Home and Choose in Finder… show at once; the other folders follow when looked at,
       off the main thread. The lists show only folders on this Mac's disks: a path a program named (OSC 7)
       never has Ferma look at a network disk; such a folder is picked with Choose in Finder….
-  - **Cmd+P** (`quick_open`) is the same panel opened at the search of the tabs of all windows: name, folder and
-    status, those waiting for input on top. The palette opened by Cmd+/ finds tabs too, in a group after the commands.
+  - **Cmd+P** (`quick_open`) is the same panel opened at the list of the tabs of all windows: what each does, where and
+    what it uses (FR-TAB-12), those waiting for input on top. The palette opened by Cmd+/ finds tabs too, in a group after the commands.
     The footer of the Cmd+P list says how to get to the commands: "⌘/ commands", with the shortcut `[keys]` gives
     `command_palette` now; only one with Cmd (others go into the field while the panel is open), none when it has
     none. VoiceOver hears it when the list opens.
@@ -185,22 +185,33 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     Background does when a tab with work is closed (FR-WIN-3): into a hidden window, or, with none, a new one that
     never shows. With the last tab the window closes, as after Keep in Background (FR-WIN-3): Ferma stays in the Dock,
     and its icon brings back a window with the background tabs. An ended tab has no such command.
-  - Back: Open Here in the menu of the background chip (FR-TAB-13); in Go to Tab… (Cmd+P) and Session Overview a
+  - Back: Open Here in the menu of the background chip (FR-TAB-13); in Go to Tab… (Cmd+P) a
     background session is marked "in background", and Enter brings it into this window instead of showing the hidden
     window with all its tabs; so does the bar's button of all sessions (ADR-0020). The Dock menu, the menu bar and
     notifications show the session where it is. `fermactl focus` shows it where it is.
 - **FR-TAB-11 (S).** Splitting a tab into panes.
-- **FR-TAB-12 (S).** Session overview panel: status, folder, duration, CPU and memory of the process tree.
-  - **Session Overview** in the palette (FR-WIN-7) opens, in the same panel, every session of every window, hidden
-    ones too. A row: the title; the folder, status, how long the session has run and its number of processes; at the
-    right, the CPU and memory of the process tree (the shell and all its descendants, FR-SES-8). Sessions waiting for
-    input on top. Typing filters, Enter goes to the session, ⌫ in an empty field goes back to the commands, Esc
-    closes.
+- **FR-TAB-12 (S).** The list of tabs: what each does, where, what it uses. There is one: Cmd+P (`quick_open`), Go to
+  Tab… in the palette (found by "session overview", "memory", "cpu" too) and a click on the mark of the limit open the
+  same — the tabs of every window, those in the background and of the quick terminal too.
+  - **A row has two lines.** The first: the mark of the status, as on the tab, the sign of the agent (FR-TAB-18), the
+    name, the pin of a pinned one, "in background" or "in quick terminal"; at the right, under the names of the columns,
+    the agent's model and effort, its share of context (yellow from 70%, red from 90%), CPU, memory. The second: what
+    goes on — what the agent asks, what it does and for how long, the command with its progress (FR-TAB-17) and time, or
+    how the last one ended ("make · exit 2 · 48 s") — and at the right the folder and the branch. A long path is cut at
+    its start, a long command at its end; its code and time stay.
+  - The tab in front has a bar at the edge and a bold name. Those waiting for input on top, then the order of the
+    windows. A tab asleep says "Asleep" and has no numbers.
+  - Typing searches all that the row says except times and numbers: they change by themselves. What was
+    found stays in the list until the query changes, though its tab does something else by then. Enter goes there, Esc and
+    Cmd+P again close; ⌫ in an empty field goes back to the commands when the list was opened from them.
+  - In a narrow window the model and the limits of the footer go; "in background" and "in quick terminal" move to the
+    second line.
   - CPU is the share of one core over the last interval (100% is a whole core); before the second sample, "…".
-    Memory is the physical footprint, as Activity Monitor shows it.
-  - The numbers update every 2 s, only while the overview is open and the window is on screen and not covered; the
-    chosen row stays chosen across updates. Sampling runs on a background thread of the window, one walk of the process
-    list for all sessions; neither `fermad` nor the main thread computes anything. A closed overview does nothing.
+    Memory is the physical footprint, as Activity Monitor shows it, of the shell and all its descendants (FR-SES-8).
+  - The list shows at once, CPU and memory come after. All of the rows updates every 2 s, only while the list is open
+    and the window is on screen and not covered; the chosen tab stays chosen. Sampling runs on a background thread of the
+    window, one walk of the process list for all sessions; neither `fermad` nor the main thread computes anything. A
+    closed list does nothing.
 - **FR-TAB-13 (S).** Sessions of hidden windows (kept in the background) are told at the right end of the tab bar of a
   shown window: their number, how many wait for input and the mark of the most urgent. A click lists them; Open Here
   brings one into this window, Show Background Windows shows the hidden windows. The chip is a layer of its own: a
@@ -301,7 +312,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-SES-7 (M).** `fermad` is started by the client or `fermactl` on first access and exits on its own
   when there are neither sessions nor connected clients left. One that is stopping starts no sessions: they go to the next.
 - **FR-SES-8 (S).** Resource accounting for the session's process tree: CPU, memory, number of processes. The window
-  computes it when the session overview asks (FR-TAB-12); descendants are found by parent process, and a process
+  computes it when the list of tabs asks (FR-TAB-12); descendants are found by parent process, and a process
   handed to launchd is not counted. CPU time is that of living processes and of children that ended (their time goes
   to the parent); never more than every core. Processes of another user (`sudo`) the system does not show; they are not counted. An ended session
   shows no numbers.
@@ -463,7 +474,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   "finished (code N)", "unknown". The status is shown as an icon on the tab.
   - **"Needs an answer" (`asking`, S).** The agent stands still until you answer: it asks for a permission, has a question
     with choices or a plan. Which it is, in one line of up to 200 characters ("Allow Bash: rm -rf node_modules"; invisible characters and those that turn text round show as "�"): in the
-    palette and the overview before the folder, in the menus of the Dock and the menu bar, in
+    palette before the folder, in the list of tabs, in the menus of the Dock and the menu bar, in
     `fermactl list --json` (`message`). The notification names the tool alone ("Allow Bash"), a question and a plan as "needs
     your answer": a command may hold a secret, and the Notification Center keeps it. Such tabs come first wherever the waiting ones are listed.
     A key that answers ends it; at choices to tick, where a digit ticks one, only the agent tells that they were sent.
@@ -600,7 +611,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     "waiting" and "idle", when the agent leaves the foreground, and with the end of the session. While the agent asks, what
     it asks is in its place.
   - Where it shows: under the title of the tab, of a tab in the back too (not of a pinned one: it has too little room); in
-    the palette, the session overview and the menus of sessions before the folder, like the agent's question; in `fermactl list --json` as the
+    the palette and the menus of sessions before the folder, in the list of tabs, like the agent's question; in `fermactl list --json` as the
     fields `doing` and `doing_ms` (how long it has run, `null` once it has ended).
   - Not a frame of the terminal: only the picture of the tab changes, and only when the line does; the window hears of the
     line at most 10 times a second a tab, and the last word always comes; the time changes once a minute and only on a tab
@@ -631,8 +642,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     `fermactl stats`: `agents.files_read`.
   - **Where it shows.** The tab: the share of context from 70% on, in place of its number (from 90% red). The tab bar:
     one mark of the account's limit at its right end, from 50% on (70% yellow, 90% red, with the time it resets). The
-    session line of the tab in front: model, effort, context, limits. The session overview: model and context of each
-    agent, the limits above. `fermactl list --json`: `model`, `context`; `fermactl stats`: the limits.
+    session line of the tab in front: model, effort, context, limits. The list of tabs (Cmd+P): model and context of each
+    agent, the limits below; a click on the mark of the limit opens it too. `fermactl list --json`: `model`, `context`; `fermactl stats`: the limits.
   - **Cost:** the status line adds one `sh` an agent's message (0.6–0.75 a second in a busy turn), nothing else
     (`scripts/bench-agents`).
 - **FR-AG-14 (S).** An answer to an agent from the macOS notification (FR-AG-5), without opening Ferma. For a tab with a known

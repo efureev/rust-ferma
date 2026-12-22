@@ -9,6 +9,18 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- **Cmd+P shows what goes on in every tab** (FR-TAB-12). The list of tabs and Session Overview are one now. A tab has two
+  lines: what its agent asks or does, the command that runs and for how long, how the last one ended, the folder and the
+  branch; in columns the model, context, CPU and memory; the agent's logo and the mark of the status, as on the tab. Any of
+  it can be searched, a branch or a command for example. The list opens as fast as before, the numbers come after. The words
+  "session overview" in the palette find it too.
+
+### Fixed
+
+- A click on the mark of the account's limit in the tab bar did nothing. It opens the list of tabs with the limits (FR-AG-13).
+
 ## [0.1.38] — 2026-12-22
 
 ### Added

@@ -49,7 +49,7 @@ fn toward_white(c: [u8; 3], t: f32) -> [u8; 3] {
 }
 
 /// WCAG contrast ratio of two colours.
-fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
+pub(crate) fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
     let lum = |c: [u8; 3]| {
         let ch = |v: u8| {
             let v = v as f32 / 255.0;
@@ -80,6 +80,15 @@ pub fn sign_color(t: &Theme, hue: Rgba) -> Rgba {
     let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
     let reads = |c: &Rgba| [t.bar, bar_hover(t), t.background].iter().all(|&g| contrast(c3(*c), c3(g)) >= 3.05);
     (0..=100).map(|k| mix(t.bar_text, hue, k as f32 / 100.0)).find(reads).unwrap_or(t.bar_text)
+}
+
+/// `hue`, as little toward the text of the cards as reads on `ground` (a card, a chosen row of a
+/// list on it): `ratio` is 4.5 for text (WCAG 1.4.3), 3 for a sign (1.4.11). The text itself where
+/// nothing does.
+pub fn card_color(t: &Theme, ground: Rgba, hue: Rgba, ratio: f32) -> Rgba {
+    let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+    let reads = |c: &Rgba| contrast(c3(*c), c3(ground)) >= ratio + 0.05;
+    (0..=100).map(|k| mix(t.notice_title, hue, k as f32 / 100.0)).find(reads).unwrap_or(t.notice_title)
 }
 
 /// `a` weighted by `t`, `b` by 1 - t.
@@ -234,6 +243,34 @@ mod tests {
                 for (ground, g) in [("bar", t.bar), ("hover", bar_hover(&t)), ("front", t.background)] {
                     let k = inks.iter().map(|&i| contrast(c3(i), c3(g))).fold(0.0, f32::max);
                     assert!(k >= 3.0, "{}: {agent:?} on the {ground}: {k:.2}", e.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_of_tabs_reads_in_every_theme() {
+        // FR-TAB-12: its small coloured and quiet texts 4.5:1, its marks and signs 3:1, on the card
+        // and on a chosen row, or as well as the theme's own text there.
+        use crate::draw::Kind;
+        let c3 = |x: Rgba| [x.0[0], x.0[1], x.0[2]];
+        for e in ferma_config::themes::list() {
+            let c =
+                ferma_config::Config { theme: ferma_config::ThemeName::parse_id(&e.id).unwrap(), ..Default::default() };
+            let t = Theme::from_config(&c);
+            for ground in [t.notice_card, t.selection] {
+                let on = |x: Rgba| contrast(c3(x), c3(ground));
+                let own = on(t.notice_title);
+                for kind in [Kind::Warning, Kind::Error, Kind::Progress, Kind::Done] {
+                    let hue = t.notice_kinds[kind as usize];
+                    assert!(on(card_color(&t, ground, hue, 4.5)) >= own.min(4.5), "{}: {kind:?} as text", e.id);
+                    assert!(on(card_color(&t, ground, hue, 3.0)) >= own.min(3.0), "{}: {kind:?} as a mark", e.id);
+                }
+                assert!(on(card_color(&t, ground, t.notice_text, 4.5)) >= own.min(4.5), "{}: quiet", e.id);
+                for &agent in ferma_proto::Agent::ALL {
+                    let (_, inks) = crate::tabbar::agent_sign_on_card(agent, &t, ground);
+                    let k = inks.iter().map(|&i| on(i)).fold(0.0, f32::max);
+                    assert!(k >= own.min(3.0), "{}: {agent:?}: {k:.2}", e.id);
                 }
             }
         }

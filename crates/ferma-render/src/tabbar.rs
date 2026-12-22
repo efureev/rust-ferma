@@ -30,7 +30,7 @@ const SMALL_SIZE: f64 = 11.0;
 /// Of a pinned tab (FR-TAB-15), everything but its title: the pads, the mark, the pin.
 pub const PIN_PARTS: f64 = TAB_PAD_LEFT + MARK + TAB_GAP + TAB_GAP + TAB_CLOSE + TAB_PAD_RIGHT;
 /// The room of a mark in a pinned tab: all of them are at most this wide.
-const MARK: f64 = 11.0;
+pub(crate) const MARK: f64 = 11.0;
 /// The mark of a tab without a program (FR-SES-12): a circle of dashes, drawn as a path.
 pub const ASLEEP: &str = "◌";
 
@@ -108,20 +108,20 @@ pub fn title_width(title: &str) -> f64 {
     font(TITLE_SIZE, true).and_then(|f| line(title, &f)).map_or(0.0, |l| width_of(&l))
 }
 
-fn font(size: f64, strong: bool) -> Option<CFRetained<CTFont>> {
+pub(crate) fn font(size: f64, strong: bool) -> Option<CFRetained<CTFont>> {
     let kind = if strong { CTFontUIFontType::EmphasizedSystem } else { CTFontUIFontType::System };
     // SAFETY: CoreText makes the system UI font; no language is given.
     unsafe { CTFont::new_ui_font_for_language(kind, size, None) }
 }
 
-fn line(text: &str, f: &CTFont) -> Option<CFRetained<CTLine>> {
+pub(crate) fn line(text: &str, f: &CTFont) -> Option<CFRetained<CTLine>> {
     let a = attributed(text, f)?;
     // SAFETY: a valid attributed string.
     Some(unsafe { CTLine::with_attributed_string(&a) })
 }
 
 /// `l` cut to `width` points with "…" (at its end, or its start for a name being typed).
-fn fit(l: CFRetained<CTLine>, width: f64, f: &CTFont, from_start: bool) -> CFRetained<CTLine> {
+pub(crate) fn fit(l: CFRetained<CTLine>, width: f64, f: &CTFont, from_start: bool) -> CFRetained<CTLine> {
     if width_of(&l) <= width {
         return l;
     }
@@ -132,7 +132,7 @@ fn fit(l: CFRetained<CTLine>, width: f64, f: &CTFont, from_start: bool) -> CFRet
 }
 
 /// Ascent and descent of a line.
-fn metrics(l: &CTLine) -> (f64, f64) {
+pub(crate) fn metrics(l: &CTLine) -> (f64, f64) {
     let (mut a, mut d): (CGFloat, CGFloat) = (0.0, 0.0);
     // SAFETY: a valid line; the out pointers are to live locals.
     unsafe { l.typographic_bounds(&mut a, &mut d, std::ptr::null_mut()) };
@@ -153,7 +153,7 @@ fn context(w: f64, h: f64, scale: f64) -> Option<CFRetained<CGContext>> {
     Some(ctx)
 }
 
-fn draw_at(c: &CGContext, l: &CTLine, x: f64, baseline: f64, color: Rgba) {
+pub(crate) fn draw_at(c: &CGContext, l: &CTLine, x: f64, baseline: f64, color: Rgba) {
     let k = rgb(color, 1.0);
     CGContext::set_rgb_fill_color(Some(c), k[0], k[1], k[2], k[3]);
     CGContext::set_text_position(Some(c), x, baseline);
@@ -167,7 +167,7 @@ fn centred(h: f64, (a, d): (f64, f64)) -> f64 {
 }
 
 /// The baseline that puts the middle of a line of these metrics at `mid` (from the bottom).
-fn around(mid: f64, (a, d): (f64, f64)) -> f64 {
+pub(crate) fn around(mid: f64, (a, d): (f64, f64)) -> f64 {
     (mid - (a + d) / 2.0 + d).round()
 }
 
@@ -194,7 +194,7 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
         // A font's ◌ is a letter's base: too large and too faint here.
         asleep(c, x + width_of(&mark) / 2.0, mid, s.mark_color);
     } else if s.mark == ASKS {
-        asks(c, x + MARK / 2.0, mid, s.mark_color)?;
+        asks(c, x + MARK / 2.0, mid, s.mark_color, None)?;
     } else if !s.mark.trim().is_empty() {
         draw_at(c, &mark, x, around(mid, metrics(&mark)), s.mark_color);
     }
@@ -269,22 +269,25 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
 }
 
 /// The disc of a tab whose agent asks, its middle at (`x`, `y`): what is cut out of it shows the
-/// tab's ground, so it reads in every theme.
-fn asks(c: &CGContext, x: f64, y: f64, color: Rgba) -> Option<()> {
+/// tab's ground, so it reads in every theme. On a picture with a ground of its own the question
+/// is drawn in that colour (`ground`).
+pub(crate) fn asks(c: &CGContext, x: f64, y: f64, color: Rgba, ground: Option<Rgba>) -> Option<()> {
     const R: f64 = 6.0;
     let q = line("?", &*font(9.5, true)?)?;
     fill(c, &rounded(rect(x - R, y - R, 2.0 * R, 2.0 * R), R), rgb(color, 1.0));
     CGContext::save_g_state(Some(c));
-    CGContext::set_blend_mode(Some(c), CGBlendMode::Clear);
+    if ground.is_none() {
+        CGContext::set_blend_mode(Some(c), CGBlendMode::Clear);
+    }
     let (a, d) = metrics(&q);
     // By the height of its capitals, not of the line: its middle is the disc's.
-    draw_at(c, &q, x - width_of(&q) / 2.0, y - (a - d) / 2.0 + 0.6, color);
+    draw_at(c, &q, x - width_of(&q) / 2.0, y - (a - d) / 2.0 + 0.6, ground.unwrap_or(color));
     CGContext::restore_g_state(Some(c));
     Some(())
 }
 
 /// The circle of dashes of a tab asleep, its middle at (`x`, `y`).
-fn asleep(c: &CGContext, x: f64, y: f64, color: Rgba) {
+pub(crate) fn asleep(c: &CGContext, x: f64, y: f64, color: Rgba) {
     const DASHES: usize = 8;
     let k = rgb(color, 1.0);
     CGContext::set_rgb_stroke_color(Some(c), k[0], k[1], k[2], k[3]);
@@ -300,7 +303,7 @@ fn asleep(c: &CGContext, x: f64, y: f64, color: Rgba) {
 
 /// The pin, leaning to the right: its head, its body and its needle, in a square of 24 units
 /// around (0, 0), scaled to `size` points.
-fn pin(c: &CGContext, size: f64, color: Rgba) {
+pub(crate) fn pin(c: &CGContext, size: f64, color: Rgba) {
     let k = rgb(color, 1.0);
     CGContext::save_g_state(Some(c));
     CGContext::set_rgb_fill_color(Some(c), k[0], k[1], k[2], k[3]);

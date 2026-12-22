@@ -164,7 +164,7 @@ statuses of agents. The differences:
 | Move Tab to Quick Terminal; a tab dropped on its bar with the mouse | An item of the menu of a tab of an ordinary window and of the palette, while the quick terminal is on. The tab moves, the quick terminal appears with it. The only tab of an ordinary window is moved by the menu item alone; the emptied window closes by the usual rules |
 | Merge All Windows | Does not concern it: neither its tabs, nor into it. Called from it, the command gathers into the ordinary window used last |
 | Keep Tab in Background | As in an ordinary window: the tab goes to the background, into a hidden ordinary window |
-| Go to Tab…, Session Overview, the button of all sessions | Its tabs are marked “in quick terminal”; Enter shows the quick terminal with this tab and does not move it |
+| Go to Tab… (Cmd+P), the button of all sessions | Its tabs are marked “in quick terminal”; Enter shows the quick terminal with this tab and does not move it |
 | The Dock icon, the menus of the Dock and the menu bar | Count and show its sessions, as all others |
 | The chip of background sessions (FR-TAB-13) | Does not count it: it is hidden almost always, and the chip would be lit for no reason |
 | Cmd+N in it | An ordinary window; Ferma comes to the front, the quick terminal hides |

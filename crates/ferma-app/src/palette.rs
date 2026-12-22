@@ -20,8 +20,6 @@ pub enum Act {
     MuteTab,
     /// FR-AG-3: Ferma's hooks into the agent's settings, after showing what changes.
     InstallHooks,
-    /// FR-TAB-12: every session with what its processes use, in the same panel.
-    SessionOverview,
     /// FR-TAB-10: the tab in front goes on in the background, out of the window.
     KeepInBackground,
     /// FR-WIN-11: shows the quick terminal, or hides it.
@@ -100,16 +98,16 @@ pub struct Command {
     pub aliases: &'static str,
     /// As the menu shows it ("⇧⌘G"); empty: none.
     pub shortcut: String,
+    /// FR-TAB-12: the tab, in the list of tabs: its row tells all of it.
+    pub tab: Option<Box<TabItem>>,
 }
 
-/// Cmd+/ opens the commands, Cmd+P the same panel at the search of tabs; Session Overview
-/// turns it into the list of sessions with what they use (FR-TAB-12); New Tab in Folder… into
-/// the folders.
+/// Cmd+/ opens the commands, Cmd+P the same panel at the tabs with what they do and use
+/// (FR-TAB-12); New Tab in Folder… turns it into the folders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Commands,
     Tabs,
-    Sessions,
     Folders,
 }
 
@@ -150,7 +148,6 @@ pub fn welcome(keys: &[(Shortcut, KeyAction)]) -> String {
 pub fn footer(mode: Mode, query_empty: bool, commands: &str) -> String {
     match mode {
         Mode::Commands if query_empty => "commands with a shortcut: type to find them".into(),
-        Mode::Sessions => "↑↓ select    ↵ go to    ⌫ back    esc close".into(),
         Mode::Folders => "↵ tab    ⌥↵ window    ⌘↵ Claude Code    ⌫ back".into(),
         Mode::Tabs if !commands.is_empty() => format!("↑↓ select    ↵ go to    {commands} commands    esc close"),
         Mode::Tabs => "↑↓ select    ↵ go to    esc close".into(),
@@ -211,6 +208,7 @@ pub fn folder_commands(tabs: &[TabItem], recent: &[String], homes: &[&str]) -> V
         }
     }
     let row = |path: &str, group: Group, detail: String| Command {
+        tab: None,
         act: Act::Folder(path.to_string()),
         group,
         name: tilde(path, homes),
@@ -233,6 +231,7 @@ pub fn folder_commands(tabs: &[TabItem], recent: &[String], homes: &[&str]) -> V
         out.push(Command { aliases: "home", ..row(home, Group::OtherFolders, "Home Folder".into()) });
     }
     out.push(Command {
+        tab: None,
         act: Act::ChooseFolder,
         group: Group::OtherFolders,
         name: "Choose in Finder…".into(),
@@ -358,9 +357,7 @@ pub struct TabItem {
     /// folder, which may take all the room.
     pub asks: String,
     pub waiting: bool,
-    /// FR-TAB-12: seconds the session has run, and what its process tree uses (the overview
-    /// shows them).
-    pub age: Option<u64>,
+    /// FR-TAB-12: what its process tree uses; None before the first sample, and without a program.
     pub usage: Option<Usage>,
     /// FR-TAB-10: the session is in a hidden window; Enter brings it into this one.
     pub background: bool,
@@ -370,30 +367,75 @@ pub struct TabItem {
     pub cwd: String,
     /// FR-TAB-15.
     pub pinned: bool,
-    /// FR-AG-13: what its agent tells of itself ("Opus 5.5 · context 81%"): the overview shows it.
-    pub agent: String,
+    /// What follows is for the list of tabs alone (FR-TAB-12). Its mark, as in the bar.
+    pub mark: (&'static str, ferma_render::Rgba),
+    /// FR-TAB-18: the agent in the foreground; FR-AG-13: its model and effort, how full its
+    /// context is, in percent.
+    pub agent: Option<ferma_proto::Agent>,
+    pub model: String,
+    pub context: Option<u8>,
+    /// What goes on in it.
+    pub now: crate::tabbar::Now,
+    pub branch: String,
+    /// The tab in front of the window the list is in.
+    pub here: bool,
 }
 
-/// What a session's process tree uses (FR-SES-8), as the overview shows it.
+impl TabItem {
+    /// Where it is, when not in an ordinary window on the screen.
+    pub fn place(&self) -> &'static str {
+        match (self.background, self.quick) {
+            (true, _) => "in background",
+            (_, true) => "in quick terminal",
+            _ => "",
+        }
+    }
+
+    /// Its row in words: they are searched, and VoiceOver reads them. Without the times and
+    /// the numbers, which change every moment: a row found by them would go at once.
+    fn words(&self) -> String {
+        let now: Vec<&str> = self.now.what.iter().map(|(s, _)| s.as_str()).collect();
+        let now = now.join(" · ");
+        let status = if now.eq_ignore_ascii_case(&self.status) { "" } else { self.status.as_str() };
+        let agent = self.agent.map(|a| format!("{a:?}")).unwrap_or_default();
+        let pinned = if self.pinned { "pinned" } else { "" };
+        [&now, status, &self.folder, &self.branch, &agent, &self.model, pinned, self.place()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    /// Its row as FERMA_DEBUG and the tests read it.
+    pub fn told(&self) -> String {
+        let now: Vec<&str> = self.now.parts().map(|(s, _)| s).collect();
+        let branch = if self.branch.is_empty() { String::new() } else { format!(" ⎇ {}", self.branch) };
+        let mut more = vec![self.mark.0.to_string()];
+        more.extend(self.agent.map(|a| format!("{a:?}")));
+        more.extend(self.pinned.then(|| "pinned".to_string()));
+        more.extend((!self.place().is_empty()).then(|| self.place().to_string()));
+        more.extend(self.here.then(|| "here".to_string()));
+        [
+            self.title.clone(),
+            now.join(" · "),
+            format!("{}{branch}", self.folder),
+            self.model.clone(),
+            self.context.map(|c| format!("{c}%")).unwrap_or_default(),
+            self.usage.as_ref().map(cpu_text).unwrap_or_default(),
+            self.usage.as_ref().map(|u| bytes_text(u.bytes)).unwrap_or_default(),
+            more.join(" "),
+        ]
+        .join(" | ")
+    }
+}
+
+/// What a session's process tree uses (FR-SES-8), as the list of tabs shows it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
     /// Share of one core over the last interval (1.0: a whole core); None before a second
     /// sample.
     pub cpu: Option<f64>,
     pub bytes: u64,
-    pub procs: u32,
-}
-
-/// "45 s", "12 min", "3 h 5 min", "2 d 4 h".
-pub fn age_text(secs: u64) -> String {
-    match secs {
-        0..60 => format!("{secs} s"),
-        60..3600 => format!("{} min", secs / 60),
-        3600..86400 if (secs % 3600) / 60 == 0 => format!("{} h", secs / 3600),
-        3600..86400 => format!("{} h {} min", secs / 3600, (secs % 3600) / 60),
-        _ if (secs % 86400) / 3600 == 0 => format!("{} d", secs / 86400),
-        _ => format!("{} d {} h", secs / 86400, (secs % 86400) / 3600),
-    }
 }
 
 /// "820 KB", "240 MB", "1.2 GB" (1000s, as Activity Monitor counts).
@@ -408,14 +450,12 @@ pub fn bytes_text(b: u64) -> String {
     }
 }
 
-/// The right column of a session in the overview: "12% · 240 MB"; CPU is "…" before a
-/// second sample.
-pub fn usage_text(u: &Usage) -> String {
-    let cpu = match u.cpu {
+/// "12%" of a core; "…" before a second sample.
+pub fn cpu_text(u: &Usage) -> String {
+    match u.cpu {
         None => "…".to_string(),
         Some(c) => format!("{:.0}%", (c * 100.0).max(0.0)),
-    };
-    format!("{cpu} · {}", bytes_text(u.bytes))
+    }
 }
 
 /// What the commands are made of, gathered by the window.
@@ -452,7 +492,13 @@ const ACTIONS: [(&str, Group, &str, &str, &str); 21] = [
     ("reopen_closed_tab", Group::Tabs, "Reopen Closed Tab", "the last one closed in this window", "undo restore again"),
     ("next_tab", Group::Tabs, "Next Tab", "", "switch"),
     ("previous_tab", Group::Tabs, "Previous Tab", "", "switch"),
-    ("quick_open", Group::Tabs, "Go to Tab…", "by name, folder, status", "switch find"),
+    (
+        "quick_open",
+        Group::Tabs,
+        "Go to Tab…",
+        "what each one does, where, its CPU and memory",
+        "switch find session overview sessions list processes cpu memory resources activity monitor agents",
+    ),
     ("move_tab_to_new_window", Group::Tabs, "Move Tab to New Window", "", "split"),
     ("merge_windows", Group::Tabs, "Merge All Windows", "", "join"),
     ("find", Group::Output, "Find in History", "the whole history of the tab", "search scrollback"),
@@ -480,18 +526,10 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
     let short = |a: &KeyAction| shortcut_for(a, ctx.keys).map(|s| shortcut_text(&s)).unwrap_or_default();
     let mut out = Vec::new();
     let mut push = |act: Act, group: Group, name: &str, detail: String, aliases: &'static str, shortcut: String| {
-        out.push(Command { act, group, name: name.to_string(), detail, aliases, shortcut });
+        out.push(Command { act, group, name: name.to_string(), detail, aliases, shortcut, tab: None });
     };
     let here = if ctx.folder.is_empty() { String::new() } else { format!("claude in {}", ctx.folder) };
     push(Act::NewClaudeTab, Group::Agents, "New Claude Code Tab Here", here, "agent claude new", String::new());
-    push(
-        Act::SessionOverview,
-        Group::Agents,
-        "Session Overview",
-        "every session: status, how long, CPU and memory".into(),
-        "sessions processes cpu memory resources activity monitor agents",
-        String::new(),
-    );
     if ctx.resumable {
         push(
             Act::ContinueTab,
@@ -633,46 +671,32 @@ pub fn commands(ctx: &Context<'_>) -> Vec<Command> {
 }
 
 /// The rows of the open tabs: those waiting first, then the others as the windows have them.
-/// In the overview (`sessions`) a row tells how long the session has run and how many
-/// processes it has, and at the right what they use.
-pub fn tab_commands(tabs: &[TabItem], sessions: bool) -> Vec<Command> {
+/// `full`: for the list of tabs, whose rows tell all of a tab (FR-TAB-12); among the commands a
+/// tab has a line: what its agent asks or does, its folder, its status.
+pub fn tab_commands(tabs: &[TabItem], full: bool) -> Vec<Command> {
     let mut tabs = tabs.to_vec();
     tabs.sort_by_key(|t| !t.waiting);
     tabs.into_iter()
         .map(|t| {
-            let asks = (!t.asks.is_empty()).then(|| t.asks.clone());
-            let mut detail: Vec<String> = asks.into_iter().chain([t.folder.clone()]).collect();
-            if t.asks.is_empty() && !t.status.is_empty() {
-                detail.push(t.status.clone());
-            }
-            if t.pinned {
-                detail.push("pinned".into());
-            }
-            if t.background {
-                detail.push("in background".into());
-            } else if t.quick {
-                detail.push("in quick terminal".into());
-            }
-            let mut shortcut = String::new();
-            if sessions {
-                if !t.agent.is_empty() {
-                    detail.insert(usize::from(!t.asks.is_empty()), t.agent.clone());
-                }
-                if let Some(age) = t.age {
-                    detail.push(age_text(age));
-                }
-                if let Some(u) = &t.usage {
-                    detail.push(if u.procs == 1 { "1 process".into() } else { format!("{} processes", u.procs) });
-                    shortcut = usage_text(u);
-                }
-            }
+            let detail = if full {
+                t.words()
+            } else {
+                let status = if t.asks.is_empty() { t.status.as_str() } else { "" };
+                let pinned = if t.pinned { "pinned" } else { "" };
+                // The folder always, an unknown one too: the rows keep their form.
+                let folder = std::iter::once(t.folder.as_str());
+                let asks = std::iter::once(t.asks.as_str()).filter(|s| !s.is_empty());
+                let rest = [status, pinned, t.place()].into_iter().filter(|s| !s.is_empty());
+                asks.chain(folder).chain(rest).collect::<Vec<_>>().join(" · ")
+            };
             Command {
                 act: Act::Tab(t.session),
                 group: Group::Open,
-                detail: detail.join(" · "),
-                name: t.title,
+                name: t.title.clone(),
+                detail,
                 aliases: "tab",
-                shortcut,
+                shortcut: String::new(),
+                tab: full.then(|| Box::new(t)),
             }
         })
         .collect()
@@ -699,6 +723,9 @@ fn find_chars(hay: &str, needle: &[char]) -> Option<usize> {
     let hay: Vec<char> = hay.chars().map(lower).collect();
     hay.windows(needle.len()).position(|w| w == needle)
 }
+
+/// The rank of a command found by its detail or aliases alone, the last.
+const BY_DETAIL: u8 = 7;
 
 /// How well `c` answers `words` (lower case); lower is better, None: not at all. The name
 /// counts first: its start, then the start of a word in it, then anywhere; then the detail
@@ -735,7 +762,7 @@ fn score(c: &Command, words: &[Vec<char>], by_path: bool) -> Option<(u8, Option<
     } else if let Some(at) = find_chars(&c.name, first) {
         (4 + place(at), Some((at, at + first.len())))
     } else {
-        (7, None)
+        (BY_DETAIL, None)
     };
     Some((rank, lit))
 }
@@ -743,8 +770,14 @@ fn score(c: &Command, words: &[Vec<char>], by_path: bool) -> Option<(u8, Option<
 /// The rows for `query`: an empty field shows the recent commands, then the groups, then
 /// the open tabs; a query shows the commands it finds best first, then the tabs it finds.
 pub fn rows(commands: &[Command], query: &str, mode: Mode, recent: &[Act]) -> Vec<Row> {
+    rows_with(commands, query, mode, recent, &[])
+}
+
+/// The same, with the tabs `found` before by this query, whatever they do now.
+fn rows_with(commands: &[Command], query: &str, mode: Mode, recent: &[Act], found: &[Act]) -> Vec<Row> {
+    let before = found;
     let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.chars().map(lower).collect()).collect();
-    let tabs_only = matches!(mode, Mode::Tabs | Mode::Sessions);
+    let tabs_only = mode == Mode::Tabs;
     let mut out = Vec::new();
     if words.is_empty() {
         let mut taken = vec![false; commands.len()];
@@ -781,7 +814,11 @@ pub fn rows(commands: &[Command], query: &str, mode: Mode, recent: &[Act]) -> Ve
         .iter()
         .enumerate()
         .filter(|(_, c)| c.act != Act::SettingsPanes && (!tabs_only || c.group == Group::Open))
-        .filter_map(|(i, c)| score(c, &words, mode == Mode::Folders).map(|(r, lit)| (r, i, lit)))
+        .filter_map(|(i, c)| {
+            // Not found by its name, as one found by what it did: its place stays too.
+            let kept = || before.contains(&c.act).then_some((BY_DETAIL, None));
+            score(c, &words, mode == Mode::Folders).or_else(kept).map(|(r, lit)| (r, i, lit))
+        })
         .collect();
     found.sort_by_key(|&(r, i, _)| (commands[i].group == Group::Open, r, i));
     let mut header = false;
@@ -813,7 +850,7 @@ pub struct Palette {
     recent: Vec<Act>,
     /// The open tabs as last given, so that a change of list shows them its way.
     tabs: Vec<TabItem>,
-    /// Where ⌫ in an empty field goes back to (the overview came from the commands).
+    /// Where ⌫ in an empty field goes back to (the list came from the commands).
     back: Option<Mode>,
     /// The commands a step replaced, for ⌫ to bring back.
     stash: Option<Vec<Command>>,
@@ -842,11 +879,10 @@ impl Palette {
         p
     }
 
-    /// FR-TAB-12: the overview of sessions in place of the commands; ⌫ in an empty field
-    /// comes back.
-    pub fn open_sessions(&mut self) {
+    /// FR-TAB-12: the list of tabs in place of the commands; ⌫ in an empty field comes back.
+    pub fn open_tabs(&mut self) {
         self.back = Some(self.mode);
-        self.mode = Mode::Sessions;
+        self.mode = Mode::Tabs;
         self.query.clear();
         self.moved = false;
         self.relist();
@@ -885,7 +921,16 @@ impl Palette {
         self.keep_in_sight();
     }
 
-    /// ⌫ in an empty field: the list the overview came from; false when there is none.
+    /// The left of the panel's footer ([`footer`]); over the tabs that came from the commands, how
+    /// to get back to them.
+    pub fn footer(&self, commands: &str) -> String {
+        if self.mode == Mode::Tabs && self.back.is_some() {
+            return "↑↓ select    ↵ go to    ⌫ back    esc close".into();
+        }
+        footer(self.mode, self.query.is_empty(), commands)
+    }
+
+    /// ⌫ in an empty field: the list this one came from; false when there is none.
     pub fn go_back(&mut self) -> bool {
         let Some(mode) = self.back.take() else { return false };
         if let Some(commands) = self.stash.take() {
@@ -901,7 +946,7 @@ impl Palette {
     /// The tab rows again, the way the mode shows them; the first item chosen.
     fn relist(&mut self) {
         self.commands.retain(|c| c.group != Group::Open);
-        self.commands.extend(tab_commands(&self.tabs, self.mode == Mode::Sessions));
+        self.commands.extend(tab_commands(&self.tabs, self.mode == Mode::Tabs));
         self.refilter();
     }
 
@@ -914,19 +959,33 @@ impl Palette {
 
     /// The open tabs again (those of the other windows come a moment after the palette opens):
     /// a row the user chose stays chosen when it is still there; otherwise the first row is.
-    /// In the overview the chosen row always stays: its numbers change every 2 s.
     pub fn set_tabs(&mut self, tabs: &[TabItem]) {
+        self.put_tabs(tabs, self.moved, &[]);
+    }
+
+    /// FR-TAB-12: news of the tabs in an open list: the chosen row stays, whoever chose it —
+    /// Enter goes where it was a moment ago. So do the rows the query found, by what their tabs did
+    /// then: they go with the next letter, or when their tabs do.
+    pub fn renew_tabs(&mut self, tabs: &[TabItem]) {
+        let act = |r: &Row| match r {
+            Row::Item { index, .. } => self.commands.get(*index).map(|c| c.act.clone()),
+            Row::Header(_) => None,
+        };
+        let found: Vec<Act> = self.rows.iter().filter_map(act).collect();
+        self.put_tabs(tabs, true, &found);
+    }
+
+    fn put_tabs(&mut self, tabs: &[TabItem], keep: bool, found: &[Act]) {
         // The folders are a list of their own: the tabs are kept for the way back.
         if self.mode == Mode::Folders {
             self.tabs = tabs.to_vec();
             return;
         }
-        let keep = self.moved || self.mode == Mode::Sessions;
         let chosen = self.selected().map(|c| c.act.clone()).filter(|_| keep);
         self.tabs = tabs.to_vec();
         self.commands.retain(|c| c.group != Group::Open);
-        self.commands.extend(tab_commands(tabs, self.mode == Mode::Sessions));
-        self.rows = rows(&self.commands, &self.query, self.mode, &self.recent);
+        self.commands.extend(tab_commands(tabs, self.mode == Mode::Tabs));
+        self.rows = rows_with(&self.commands, &self.query, self.mode, &self.recent, found);
         let at = |act: &Act| {
             self.rows.iter().position(|r| matches!(r, Row::Item { index, .. } if self.commands[*index].act == *act))
         };
@@ -990,9 +1049,10 @@ impl Palette {
         }
     }
 
-    /// As many rows as the window has room for (at least 3, at most [`VISIBLE`]).
+    /// As many rows as the window has room for (at least 3, of the higher ones of tabs 2; at most
+    /// [`VISIBLE`]).
     pub fn set_visible(&mut self, rows: usize) {
-        self.visible = rows.clamp(3, VISIBLE);
+        self.visible = rows.clamp(if self.mode == Mode::Tabs { 2 } else { 3 }, VISIBLE);
         self.keep_in_sight();
     }
 
@@ -1205,7 +1265,7 @@ mod tests {
     #[test]
     fn keep_in_background_and_what_is_there() {
         // FR-TAB-10: the command for a tab that runs, none for one that ended; a session of a
-        // hidden window is marked so in Go to Tab… and the overview.
+        // hidden window is marked so in the list of tabs.
         let mut c = ctx(&[]);
         c.tabs[1].background = true;
         let cs = commands(&c);
@@ -1230,73 +1290,142 @@ mod tests {
     }
 
     #[test]
-    fn numbers_of_the_overview_read_short() {
+    fn numbers_of_the_tabs_read_short() {
         // FR-TAB-12.
-        assert_eq!(age_text(45), "45 s");
-        assert_eq!(age_text(12 * 60 + 5), "12 min");
-        assert_eq!(age_text(3 * 3600), "3 h");
-        assert_eq!(age_text(3 * 3600 + 5 * 60), "3 h 5 min");
-        assert_eq!(age_text(2 * 86400 + 4 * 3600 + 7), "2 d 4 h");
-        assert_eq!(age_text(86400), "1 d");
         assert_eq!(bytes_text(820_000), "820 KB");
         assert_eq!(bytes_text(240_400_000), "240 MB");
         assert_eq!(bytes_text(1_250_000_000), "1.2 GB");
-        let u = Usage { cpu: None, bytes: 240_000_000, procs: 3 };
-        assert_eq!(usage_text(&u), "… · 240 MB");
-        assert_eq!(usage_text(&Usage { cpu: Some(0.124), ..u }), "12% · 240 MB");
-        assert_eq!(usage_text(&Usage { cpu: Some(2.0), ..u }), "200% · 240 MB", "two cores");
+        let u = Usage { cpu: None, bytes: 240_000_000 };
+        assert_eq!(cpu_text(&u), "…");
+        assert_eq!(cpu_text(&Usage { cpu: Some(0.124), ..u }), "12%");
+        assert_eq!(cpu_text(&Usage { cpu: Some(2.0), ..u }), "200%", "two cores");
     }
 
     #[test]
-    fn the_overview_lists_sessions_and_comes_back() {
-        // FR-TAB-12: Session Overview turns the commands into the sessions, waiting on top,
-        // with how long, how many processes and what they use; ⌫ in an empty field goes back.
+    fn go_to_tab_among_the_commands_turns_them_into_the_tabs_and_comes_back() {
+        // FR-TAB-12: one list of tabs, under the words of the overview it was; waiting on top, each
+        // with all of it; ⌫ in an empty field goes back to the commands.
         let c = ctx(&[]);
         let mut p = Palette::new(Mode::Commands, commands(&c), Vec::new());
         let mut tabs = c.tabs.clone();
-        tabs[0].age = Some(125);
-        tabs[0].usage = Some(Usage { cpu: Some(0.5), bytes: 2_000_000, procs: 1 });
-        tabs[1].age = Some(7200);
-        tabs[1].usage = Some(Usage { cpu: None, bytes: 300_000_000, procs: 4 });
+        tabs[0].usage = Some(Usage { cpu: Some(0.5), bytes: 2_000_000 });
+        tabs[1].usage = Some(Usage { cpu: None, bytes: 300_000_000 });
         p.set_tabs(&tabs);
-        assert!(p.commands.iter().any(|c| c.act == Act::SessionOverview && c.group == Group::Agents));
-        let shown = |p: &Palette| -> Vec<(String, String, String)> {
+        for q in ["go to tab", "overview", "session overview", "memory"] {
+            p.set_query(q.into());
+            assert_eq!(p.selected().unwrap().act, Act::Key(KeyAction::QuickOpen), "{q}");
+        }
+        p.set_query(String::new());
+        let told = |p: &Palette| -> Vec<String> {
             p.rows
                 .iter()
-                .map(|r| match r {
-                    Row::Item { index, .. } => {
-                        let c = &p.commands[*index];
-                        (c.name.clone(), c.detail.clone(), c.shortcut.clone())
-                    }
-                    Row::Header(g) => (format!("# {}", g.title()), String::new(), String::new()),
+                .filter_map(|r| match r {
+                    Row::Item { index, .. } => p.commands[*index].tab.as_ref().map(|t| t.told()),
+                    Row::Header(_) => None,
                 })
                 .collect()
         };
-        assert!(shown(&p).iter().any(|r| r.0 == "tests" && r.2.is_empty()), "the commands show no numbers");
-        p.open_sessions();
-        assert_eq!(p.mode, Mode::Sessions);
+        assert!(told(&p).is_empty(), "among the commands a tab has a line");
+        p.open_tabs();
+        assert_eq!(p.mode, Mode::Tabs);
+        assert!(p.footer("⌘/").contains("⌫ back"));
+        assert!(Palette::new(Mode::Tabs, Vec::new(), Vec::new()).footer("⌘/").contains("⌘/ commands"));
         assert_eq!(
-            shown(&p),
-            vec![
-                ("api agent".into(), "~/api · waits · 2 h · 4 processes".into(), "… · 300 MB".into()),
-                ("tests".into(), "~/ferma · done · 2 min · 1 process".into(), "50% · 2 MB".into()),
-            ]
+            told(&p),
+            ["api agent |  | ~/api |  |  | … | 300 MB | ", "tests |  | ~/ferma |  |  | 50% | 2 MB | "],
+            "the one that waits first"
         );
-        p.step(1);
-        assert_eq!(p.selected().unwrap().name, "tests");
-        // The next sample: the order may change, the chosen session stays chosen.
+        // The next sample: the chosen tab stays so, whoever chose it (the first row was not
+        // touched): Enter goes where it was a moment ago.
+        tabs[0].waiting = true;
         tabs[1].waiting = false;
-        tabs.swap(0, 1);
-        p.set_tabs(&tabs);
-        assert_eq!(p.selected().unwrap().name, "tests", "still chosen");
+        p.renew_tabs(&tabs);
+        assert_eq!(names(&p.commands, &p.rows), ["tests", "api agent"]);
+        assert_eq!(p.selected().unwrap().name, "api agent", "still chosen");
+        // One that ended leaves the choice to the first.
+        p.renew_tabs(&tabs[..1]);
+        assert_eq!(p.selected().unwrap().name, "tests");
+        p.renew_tabs(&tabs);
         p.set_query("api".into());
-        assert_eq!(shown(&p).len(), 1);
+        assert_eq!(told(&p).len(), 1);
         p.set_query(String::new());
         assert!(p.go_back());
         assert_eq!(p.mode, Mode::Commands);
-        assert!(shown(&p).iter().any(|r| r.0 == "Session Overview"));
-        assert!(shown(&p).iter().filter(|r| r.0 == "tests").all(|r| r.2.is_empty()), "no numbers again");
+        assert!(told(&p).is_empty(), "no numbers again");
         assert!(!p.go_back(), "nowhere further back");
+    }
+
+    #[test]
+    fn what_a_query_found_stays_while_its_tabs_go_on() {
+        // Review: found by what its agent did, a tab went with the next sample, two seconds later;
+        // another became the chosen one, and Enter went there.
+        use crate::tabbar::{Level, Now};
+        let does = |session, what: &str| TabItem {
+            session,
+            title: format!("t{session}"),
+            now: Now { what: vec![(what.into(), Level::Calm)], ..Default::default() },
+            ..Default::default()
+        };
+        let mut p = Palette::new(Mode::Tabs, Vec::new(), Vec::new());
+        p.set_tabs(&[does(1, "cargo test"), does(2, "npm run dev"), does(3, "cargo build")]);
+        p.set_query("cargo".into());
+        assert_eq!(names(&p.commands, &p.rows), ["t1", "t3"]);
+        let next = [does(1, "Reading app.rs"), does(2, "cargo fmt"), does(3, "cargo build")];
+        p.renew_tabs(&next);
+        assert_eq!(names(&p.commands, &p.rows), ["t1", "t2", "t3"], "in their places, and one found now");
+        assert_eq!(p.selected().unwrap().name, "t1", "still chosen");
+        p.renew_tabs(&next);
+        assert_eq!(names(&p.commands, &p.rows), ["t1", "t2", "t3"], "at every sample");
+        p.renew_tabs(&next[1..]);
+        assert_eq!(names(&p.commands, &p.rows), ["t2", "t3"], "a tab closed goes");
+        p.renew_tabs(&next);
+        p.set_query("cargo ".into());
+        assert_eq!(names(&p.commands, &p.rows), ["t2", "t3"], "the next letter looks at what they do now");
+    }
+
+    #[test]
+    fn a_tab_is_found_by_all_its_row_tells() {
+        // FR-TAB-12: by its folder, branch, command, model, agent and place, not by times and
+        // shares, which change under the query.
+        use crate::tabbar::{Level, Now};
+        let t = TabItem {
+            session: 1,
+            title: "api".into(),
+            folder: "~/work/service".into(),
+            status: "working".into(),
+            mark: ("●", Default::default()),
+            agent: Some(ferma_proto::Agent::Claude),
+            model: "Opus 5.5 · xhigh".into(),
+            context: Some(93),
+            now: Now {
+                what: vec![("cargo test".into(), Level::Calm), ("exit 3".into(), Level::Bad)],
+                progress: Some(("64%".into(), Level::Calm)),
+                time: "2 min".into(),
+            },
+            branch: "fix-limits".into(),
+            pinned: true,
+            background: true,
+            here: true,
+            usage: Some(Usage { cpu: Some(1.0), bytes: 5_000_000 }),
+            ..Default::default()
+        };
+        assert_eq!(
+            t.told(),
+            "api | cargo test · exit 3 · 64% · 2 min | ~/work/service ⎇ fix-limits | Opus 5.5 · xhigh | 93% | 100% | 5 MB | \
+             ● Claude pinned in background here"
+        );
+        let other = TabItem { session: 2, title: "web".into(), folder: "~/web".into(), ..Default::default() };
+        let cs = tab_commands(&[t.clone(), other], true);
+        for q in ["API", "service", "fix-lim", "cargo", "exit", "opus", "claude", "working", "pinned", "background"] {
+            assert_eq!(names(&cs, &rows(&cs, q, Mode::Tabs, &[])), ["api"], "{q}");
+        }
+        for q in ["93%", "64%", "5 MB", "2 min"] {
+            assert!(rows(&cs, q, Mode::Tabs, &[]).is_empty(), "{q}");
+        }
+        // What goes on is not said twice where the status is the same words.
+        let now = Now { what: vec![("Needs your answer".into(), Level::Warn)], ..Default::default() };
+        let asks = TabItem { now, status: "needs your answer".into(), ..t };
+        assert!(!asks.words().contains("needs your answer"), "{}", asks.words());
     }
 
     fn names(cs: &[Command], rows: &[Row]) -> Vec<String> {
@@ -1454,13 +1583,7 @@ mod tests {
             status: "needs your answer".into(),
             asks: "Allow Bash: rm -rf node_modules".into(),
             waiting: true,
-            age: None,
-            pinned: false,
-            usage: None,
-            background: false,
-            quick: false,
-            cwd: String::new(),
-            agent: String::new(),
+            ..Default::default()
         };
         let detail = |t: &TabItem| tab_commands(std::slice::from_ref(t), false)[0].detail.clone();
         assert_eq!(detail(&t), "Allow Bash: rm -rf node_modules · ~/projects/api");

@@ -59,7 +59,7 @@ There were no tasks on GitHub. A right click on the tab bar did nothing.
 - **Motion.** Pin: the tab slides into its part and narrows (0.18 s, as when tabs are reordered), the close button turns into
   the pin (0.12 s). With Reduce Motion it is there at once.
 - **Renaming** in a narrow tab: while the name is typed the tab widens to 160 pt.
-- In lists (the menu of all sessions, “+N”, Cmd+P, Session Overview) a pinned tab says “pinned”, one asleep “asleep”.
+- In lists (the menu of all sessions, “+N”, the palette) a pinned tab says “pinned”, one asleep “asleep”; in Cmd+P a pinned one has the pin.
 
 ### A tab that came back
 

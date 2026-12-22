@@ -83,8 +83,6 @@ pub struct Tab {
     /// from (FR-IN-11).
     pub pid: i32,
     pub cwd: String,
-    /// When the session started (Unix seconds), for the overview (FR-TAB-12).
-    pub started_unix: u64,
     /// FR-WIN-6: the git branch of `cwd`, the command running (its name and when it started)
     /// and the last one that ended (name, exit code, ms).
     pub branch: String,
