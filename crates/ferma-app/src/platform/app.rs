@@ -3030,8 +3030,9 @@ impl App {
         let seen = self.window_shown && self.focused && self.visible && active == session;
         let now = Instant::now();
         let since_last = self.last_notified.get(&session).map(|t| now.duration_since(*t));
-        let question = status.is_some_and(|s| s.0 == Status::Asking);
-        let Some(body) = state::notification(&self.config, &tab, seen, since_last, detail, question) else { return };
+        let Some(body) = state::notification(&self.config, &tab, seen, since_last, detail, status.map(|s| s.0)) else {
+            return;
+        };
         self.last_notified.insert(session, now);
         let (offer, wait) = status.map_or((state::Offer::Open, 0), |(s, wait)| (state::offer(s, wait, &body), wait));
         notify::post(&notify::About { session, wait, run: &self.run }, offer, &tab.title, &body);

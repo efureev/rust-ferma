@@ -512,15 +512,17 @@ pub fn next_waiting(tabs: &[Tab], active: u32) -> Option<u32> {
 
 /// The text of a notification for `tab`, or None: notifications off, the tab is
 /// in front of the user, one came less than `notifications.min_interval` ago, or
-/// the status is not one that asks for attention.
+/// the status is not one that asks for attention. `status` is the one an event told: the list of
+/// tabs comes after the event, and a window that takes the event first has the former one there.
 pub fn notification(
     config: &Config,
     tab: &Tab,
     seen: bool,
     since_last: Option<Duration>,
     detail: Option<String>,
-    question: bool,
+    status: Option<Status>,
 ) -> Option<String> {
+    let question = status == Some(Status::Asking);
     // FR-AG-10: a muted tab tells nothing.
     if !config.notifications || seen || tab.muted {
         return None;
@@ -544,7 +546,7 @@ pub fn notification(
         };
         return Some(tool.filter(named).map_or_else(|| "needs your answer".to_string(), |t| format!("Allow {t}")));
     }
-    match (detail, tab.status) {
+    match (detail, status.unwrap_or(tab.status)) {
         (Some(d), _) => Some(d),
         (None, Status::Asking) => Some("needs your answer".into()),
         (None, Status::Waiting) => Some("waiting for input".into()),
@@ -951,8 +953,8 @@ mod tests {
         let on = Config::default();
         let mut waiting = tab(1, Status::Waiting);
         waiting.muted = true;
-        assert_eq!(notification(&on, &waiting, false, None, None, false), None);
-        assert_eq!(notification(&on, &waiting, false, None, Some("needs input".into()), false), None);
+        assert_eq!(notification(&on, &waiting, false, None, None, None), None);
+        assert_eq!(notification(&on, &waiting, false, None, Some("needs input".into()), None), None);
     }
 
     #[test]
@@ -960,33 +962,34 @@ mod tests {
         // FR-AG-5.
         let on = Config { notifications: true, notify_interval: 10.0, ..Config::default() };
         let waiting = tab(1, Status::Waiting);
-        assert_eq!(notification(&on, &waiting, false, None, None, false).as_deref(), Some("waiting for input"));
+        assert_eq!(notification(&on, &waiting, false, None, None, None).as_deref(), Some("waiting for input"));
         assert_eq!(
-            notification(&on, &tab(1, Status::TurnDone), false, None, None, false).as_deref(),
+            notification(&on, &tab(1, Status::TurnDone), false, None, None, None).as_deref(),
             Some("finished its turn")
         );
-        assert_eq!(notification(&on, &tab(1, Status::Exited), false, None, None, false).as_deref(), Some("exited"));
+        assert_eq!(notification(&on, &tab(1, Status::Exited), false, None, None, None).as_deref(), Some("exited"));
         assert_eq!(
-            notification(&on, &tab(1, Status::Asking), false, None, None, false).as_deref(),
+            notification(&on, &tab(1, Status::Asking), false, None, None, None).as_deref(),
             Some("needs your answer")
         );
-        assert_eq!(notification(&on, &tab(1, Status::Working), false, None, None, false), None);
+        assert_eq!(notification(&on, &tab(1, Status::Working), false, None, None, None), None);
         assert_eq!(
-            notification(&on, &tab(1, Status::Working), false, None, Some("build done".into()), false).as_deref(),
+            notification(&on, &tab(1, Status::Working), false, None, Some("build done".into()), None).as_deref(),
             Some("build done"),
             "the text of the program wins"
         );
-        assert_eq!(notification(&on, &waiting, true, None, None, false), None, "the user is looking at it");
-        assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None, false), None);
-        assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None, false).is_some());
+        assert_eq!(notification(&on, &waiting, true, None, None, None), None, "the user is looking at it");
+        assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None, None), None);
+        assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None, None).is_some());
         // An agent that asks stands still: a second question soon after the first is told too.
         let asks = Some("Allow Bash: curl -H 'Authorization: Bearer x' api".to_string());
         let asking = tab(1, Status::Asking);
         // The owner: the tool alone, the command stays in Ferma (a secret in it would be kept by
         // the Notification Center).
-        let told = |asks: &str| notification(&on, &asking, false, None, Some(asks.into()), true);
+        let told = |asks: &str| notification(&on, &asking, false, None, Some(asks.into()), Some(Status::Asking));
         assert_eq!(
-            notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone(), true).as_deref(),
+            notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone(), Some(Status::Asking))
+                .as_deref(),
             Some("Allow Bash")
         );
         assert_eq!(told("Allow github create_issue").as_deref(), Some("Allow github create_issue"));
@@ -996,12 +999,24 @@ mod tests {
         assert_eq!(told("Allow me: sk-live-123").as_deref(), Some("Allow me"));
         assert_eq!(told("Allow Bash").as_deref(), Some("Allow Bash"));
         assert_eq!(told("The plan is ready for your answer").as_deref(), Some("needs your answer"));
-        assert_eq!(notification(&on, &asking, true, None, asks, true), None, "seen");
+        assert_eq!(notification(&on, &asking, true, None, asks, Some(Status::Asking)), None, "seen");
         // Only the question: a program that rings or sends notices meanwhile keeps the limit.
         let notice = Some("a notice".to_string());
-        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), notice, false), None);
+        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), notice, None), None);
         let off = Config { notifications: false, ..on.clone() };
-        assert_eq!(notification(&off, &waiting, false, None, None, false), None);
+        assert_eq!(notification(&off, &waiting, false, None, None, None), None);
+    }
+
+    #[test]
+    fn a_status_is_told_before_the_list_of_tabs_has_it() {
+        // FR-AG-5: on a busy Mac the window took the event first, and the end of a turn was lost.
+        let on = Config::default();
+        for was in [Status::Idle, Status::Working, Status::Asking] {
+            let told = |now| notification(&on, &tab(1, was), false, None, None, Some(now));
+            assert_eq!(told(Status::TurnDone).as_deref(), Some("finished its turn"), "{was:?}");
+            assert_eq!(told(Status::Waiting).as_deref(), Some("waiting for input"), "{was:?}");
+            assert_eq!(told(Status::Asking).as_deref(), Some("needs your answer"), "{was:?}");
+        }
     }
 
     #[test]
