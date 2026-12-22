@@ -1026,6 +1026,7 @@ impl Daemon {
         s.source = Source::Heuristic;
         s.status_message.clear();
         s.waits_for = 0;
+        s.behind = Default::default();
         s.prompt = Default::default();
         s.commands.clear();
         s.line = Default::default();

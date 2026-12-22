@@ -10,6 +10,7 @@ use ferma_history::{Budgets, History, Worker};
 use ferma_proto::{Agent, SessionInfo, Status};
 use ferma_pty::{Pty, Signal, SpawnSpec};
 
+use crate::behind::Behind;
 use crate::prompt::Front;
 use crate::talk::{Offer, Talk};
 
@@ -159,6 +160,8 @@ pub struct Session {
     pub progress: Progress,
     /// FR-AG-12: what the agent is doing, by its hooks.
     pub doing: Doing,
+    /// FR-AG-15: the agents that go on once the agent of the tab has ended its turn.
+    pub behind: Behind,
     /// FR-TAB-18: the agent in the foreground. Not handed over: the next list looks again.
     pub seen: crate::agent::Seen,
     pub title_sign: TitleSign,
@@ -266,6 +269,10 @@ pub struct Doing {
     call: String,
     /// When that call started; None once it has ended.
     since: Option<Instant>,
+    /// FR-AG-15: the line is of the agents that go on behind the agent of the tab, and since when.
+    of_agents: bool,
+    /// And that agent waits: a call that starts is one of theirs, or late, and changes no line.
+    free: bool,
     /// Calls whose end came before their start: the start that comes late is of no call that
     /// runs. At most `ENDED`, newest last.
     ended: VecDeque<String>,
@@ -295,11 +302,14 @@ impl Doing {
 
     /// A call starts with this line (made plain and short already). True when that changes what
     /// is shown.
-    pub fn start(&mut self, call: &str, line: &str, now: Instant) -> bool {
+    /// `theirs`: a call of a subagent, which does not take the line of those that work on (FR-AG-15).
+    pub fn start(&mut self, call: &str, line: &str, theirs: bool, now: Instant) -> bool {
         let call = Self::call(call);
-        if !call.is_empty() && self.ended.iter().any(|c| c == call) {
+        let late = !call.is_empty() && self.ended.iter().any(|c| c == call);
+        if self.free || theirs && self.of_agents || late {
             return false;
         }
+        self.of_agents = false;
         let changed = self.text != line || self.since.is_none();
         self.text.clear();
         self.text.push_str(line);
@@ -313,7 +323,7 @@ impl Doing {
     /// call that runs.
     pub fn end(&mut self, call: &str) -> bool {
         let call = Self::call(call);
-        if self.since.is_some() && self.call == call {
+        if self.since.is_some() && !self.of_agents && self.call == call {
             self.since = None;
             return true;
         }
@@ -335,13 +345,24 @@ impl Doing {
         self.text.clear();
         self.call.clear();
         self.since = None;
+        (self.of_agents, self.free) = (false, false);
         was
+    }
+
+    /// FR-AG-15: the line of the agents that go on; `free`: the agent of the tab waits meanwhile,
+    /// otherwise its next call takes the line. True when that changes what is shown.
+    pub fn agents(&mut self, line: &str, since: Instant, free: bool) -> bool {
+        let changed = self.text != line || self.since != Some(since);
+        self.clear();
+        self.text.push_str(line);
+        (self.since, self.of_agents, self.free) = (Some(since), true, free);
+        changed
     }
 
     /// The call shown waited for the user's answer (PreToolUse comes before the question): it
     /// runs from now. True when one runs.
     pub fn restart(&mut self, now: Instant) -> bool {
-        let runs = self.since.is_some();
+        let runs = self.since.is_some() && !self.of_agents;
         if runs {
             self.since = Some(now);
         }
@@ -561,6 +582,7 @@ impl Session {
             look_again: None,
             progress: Progress::default(),
             doing: Doing::default(),
+            behind: Behind::default(),
             seen: crate::agent::Seen::default(),
             title_sign: TitleSign::default(),
             waits_for: 0,
@@ -736,6 +758,11 @@ impl Session {
         if had && self.seen.agent.is_none() {
             self.doing.clear();
         }
+        // FR-AG-15: back in front (`fg`), and its agents go on with it.
+        if !had && self.seen.agent.is_some() && self.agent_free() {
+            let line = self.behind.line();
+            changed |= line.is_some_and(|(line, since)| self.doing.agents(&line, since, true));
+        }
         // FR-AG-13: another agent, or none: what the one before told of itself is not of it.
         if self.seen.agent != before {
             self.forget_agent();
@@ -745,6 +772,7 @@ impl Session {
         // showed as working. One that is only stopped (Ctrl+Z) will go on with it.
         if had && self.seen.agent.is_none() && ferma_pty::process_started(pid).is_none() {
             self.prompt.ended();
+            self.behind = Behind::default();
             changed |= self.agent_ended();
         }
         if changed && (self.seen.titled.is_none() || self.seen.titled == self.seen.group) {
@@ -846,8 +874,10 @@ impl Session {
     /// The agent told its status (`Msg::SetStatus`). FR-AG-1: a request that nobody answered stands
     /// in front of all else, and is what the tab says: a subagent that asks does not go on, whether
     /// the agent itself ended its turn or began another. True when there is something to tell the
-    /// windows. FR-AG-14: what it waits for has a number when an answer can only go to it.
-    pub fn agent_told(&mut self, status: Status, message: &str, parts: u8, who: &str) -> bool {
+    /// windows beside the line of what it does (`Doing::untold`). FR-AG-14: what it waits for has a
+    /// number when an answer can only go to it. FR-AG-15: `agents`: who works on when the turn ends;
+    /// the tab works then too.
+    pub fn agent_told(&mut self, status: Status, message: &str, parts: u8, who: &str, agents: Option<&str>) -> bool {
         if self.status == Status::Exited {
             return false;
         }
@@ -874,14 +904,32 @@ impl Session {
             }
             _ => {}
         }
-        if status == Status::Working && parts != ferma_proto::ASIDE {
+        let report = status == Status::Working && parts == ferma_proto::ASIDE;
+        if status == Status::Working && !report {
             self.prompt.taken(now);
         }
-        // FR-AG-12: the turn ended or another began: what the agent did before is no more.
-        let cleared = status != Status::Asking && self.doing.clear();
+        match status {
+            Status::TurnDone => self.behind.turn_ends(agents, !message.is_empty(), now),
+            Status::Working => self.behind.turn_begins(report.then_some(who)),
+            Status::Idle if agents.is_none() => self.behind.talk_cleared(),
+            Status::Idle => self.behind = Behind::default(),
+            // The reminder comes only when no agent works (the documents of Claude Code).
+            Status::Waiting if parts == 1 => self.behind = Behind::default(),
+            _ => {}
+        }
+        // FR-AG-12: the turn ended or another began: what the agent did before is no more. FR-AG-15:
+        // the line of its agents stays while a report is taken, but for the one that ended.
+        let cleared = match self.behind.line() {
+            _ if status == Status::Asking => false,
+            Some((line, since)) if self.behind.free() || report && self.behind.reported() => {
+                self.doing.agents(&line, since, self.behind.free())
+            }
+            _ => self.doing.clear(),
+        };
         let changed = if !self.show_front() {
             let said = if reminds { self.prompt.first_says().to_string() } else { message.to_string() };
-            self.set_status(status, Source::Explicit, &said)
+            let goes_on = matches!(status, Status::TurnDone | Status::Idle) && self.behind.free();
+            self.set_status(if goes_on { Status::Working } else { status }, Source::Explicit, &said)
         } else {
             self.status != before || self.prompt.front_n() != shown
         };
@@ -891,11 +939,15 @@ impl Session {
             Status::Asking => self.prompt.refusable(),
             Status::TurnDone => self.prompt.takes_a_message(),
             Status::Waiting => self.prompt.takes_a_message() && parts != ferma_proto::ASIDE,
-            _ => false,
+            _ => self.takes_a_reply() && self.prompt.takes_a_message(),
         };
         let same = if asks {
             // Once a key was pressed there, no notification so far is about it.
             before == self.status && self.prompt.front_n() == shown
+        } else if self.takes_a_reply() {
+            // It waits for the same message as before the report, and takes it now too.
+            self.waits_for = self.behind.wait;
+            !self.agent_free() || self.behind.wait != 0 && !self.behind.tells()
         } else {
             // A turn that ended stays the same one when the agent reminds that it waits.
             was != 0 && ended(before) && (self.status == Status::Waiting || !changed)
@@ -905,7 +957,44 @@ impl Session {
         } else if !same {
             self.new_wait();
         }
-        changed && !again || cleared || (self.waits_for != was && self.waits_for != 0)
+        if self.agent_free() {
+            self.behind.wait = self.waits_for;
+        }
+        // Neither a new line nor an answer behind it is a word of a request that waits: it would be
+        // a second notification.
+        let more = (cleared || self.behind.tells()) && self.prompt.front_n().is_none();
+        changed && !again || more || (self.waits_for != was && self.waits_for != 0)
+    }
+
+    /// FR-AG-15: what to tell the windows of the agents, once; a request in front goes first.
+    pub fn tell_of_agents(&mut self) -> Option<u16> {
+        let waits = self.status == Status::Asking || self.prompt.front_n().is_some();
+        if waits { None } else { self.behind.take_tell() }
+    }
+
+    /// FR-AG-14, FR-AG-15: the tab works, and the agent takes a message: it waits at its prompt, or
+    /// takes the report of another, which makes no notification old.
+    pub fn takes_a_reply(&self) -> bool {
+        self.agent_free() || self.behind.takes_report() && self.status == Status::Working
+    }
+
+    /// FR-AG-15: the agent waits at its prompt, and the tab works, as others do.
+    pub fn agent_free(&self) -> bool {
+        self.behind.free() && self.status == Status::Working
+    }
+
+    /// FR-AG-15: nothing stands in front of the agents that go on any more: the tab says so again.
+    pub fn agents_go_on(&mut self) {
+        let Some((line, since)) = self.behind.line() else { return };
+        self.doing.agents(&line, since, true);
+        (self.status, self.source, self.idle_armed) = (Status::Working, Source::Explicit, false);
+        self.status_message.clear();
+        if self.behind.tells() && self.prompt.takes_a_message() {
+            // Its answer stood behind the request, and is told now.
+            self.new_wait();
+            self.behind.wait = self.waits_for;
+        }
+        self.waits_for = if self.prompt.takes_a_message() { self.behind.wait } else { 0 };
     }
 
     /// What takes the keys, for `Prompt::keys`.
@@ -983,6 +1072,9 @@ impl Session {
     /// (`TitleSign`). No hook says so before the command it allowed has ended: from here on the
     /// output tells, until the next hook.
     fn answered(&mut self, now: Instant) {
+        if self.behind.free() {
+            return self.agents_go_on();
+        }
         self.status = Status::Working;
         self.source = Source::Heuristic;
         self.status_message.clear();
@@ -1011,9 +1103,9 @@ impl Session {
 
     /// FR-AG-12: a call of the agent starts. After the agent's own end (SessionEnd) or the end of
     /// the session none is to come: one that comes is late, its hook ran in the background.
-    pub fn doing_starts(&mut self, call: &str, line: &str, now: Instant) -> bool {
+    pub fn doing_starts(&mut self, call: &str, line: &str, theirs: bool, now: Instant) -> bool {
         let gone = self.status == Status::Exited || (self.status == Status::Idle && self.source == Source::Explicit);
-        !gone && self.doing.start(call, line, now)
+        !gone && self.doing.start(call, line, theirs, now)
     }
 
     /// Rows above the screen in all tiers.

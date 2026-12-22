@@ -389,6 +389,22 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_reply_in_a_notification_reaches_the_agent,
     },
     Scenario {
+        name: "agents_in_the_back_hold_the_tab_until_the_last_is_done",
+        config: "",
+        steps: agents_in_the_back_hold_the_tab_until_the_last_is_done,
+    },
+    Scenario {
+        name: "a_request_of_an_agent_in_the_back_is_answered_and_the_agents_go_on",
+        config: "",
+        steps: a_request_of_an_agent_in_the_back_is_answered_and_the_agents_go_on,
+    },
+    Scenario { name: "a_command_in_the_back_holds_no_tab", config: "", steps: a_command_in_the_back_holds_no_tab },
+    Scenario {
+        name: "agents_stopped_by_hand_let_the_tab_go",
+        config: "",
+        steps: agents_stopped_by_hand_let_the_tab_go,
+    },
+    Scenario {
         name: "decline_in_a_notification_refuses_the_request",
         config: "",
         steps: decline_in_a_notification_refuses_the_request,
@@ -3978,7 +3994,7 @@ int main(int argc, char **argv) {
 fn agent_says(status: ferma_proto::Status, message: &str) {
     let session = tabs()[1];
     let parts = if message.starts_with("Allow ") { ferma_proto::ALLOW } else { 1 };
-    app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message, parts, who: "" }));
+    app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message, parts, who: "", agents: "?" }));
 }
 
 /// What the agent read from its terminal.
@@ -4012,6 +4028,160 @@ fn a_reply_in_a_notification_reaches_the_agent() -> Vec<Step> {
         act("the same notification again", || press_on_notification(0, "Reply", "once more")),
         until("one notification, one reply: its tab opens", || active() == tabs()[1]),
         check("nothing more was sent", || !agent_got().contains("once more")),
+    ]);
+    steps
+}
+
+/// A hook of the agent in the second tab, as Claude Code 2.1.355 runs it: its input on stdin.
+fn agent_hook(event: &'static str, more: &str) {
+    use std::io::Write as _;
+    let args: &[&str] = match event {
+        "UserPromptSubmit" => &["status", "working", "--hook"],
+        "PermissionRequest" => &["status", "asking", "--hook"],
+        "Stop" => &["status", "turn-done", "--hook"],
+        _ => &["doing", "--hook"],
+    };
+    let mut c = Command::new(std::env::var_os("FERMA_FERMACTL").unwrap())
+        .args(args)
+        .env("FERMA_SESSION", tabs()[1].to_string())
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = format!(r#"{{"hook_event_name":"{event}"{more}}}"#);
+    c.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    assert!(c.wait().unwrap().success(), "{event}");
+}
+
+/// The end of a turn with these agents still at work: number and what each does.
+fn turn_ends_with(agents: &[(&str, &str)]) {
+    let tasks: Vec<String> = agents
+        .iter()
+        .map(|(id, what)| {
+            format!(r#"{{"id":"{id}","type":"subagent","status":"running","description":"{what}","agent_type":"x"}}"#)
+        })
+        .collect();
+    agent_hook("Stop", &format!(r#","last_assistant_message":"ok","background_tasks":[{}]"#, tasks.join(",")));
+}
+
+/// The report of an agent, which begins a turn by itself.
+fn agent_reports(id: &str) {
+    agent_hook(
+        "UserPromptSubmit",
+        &format!(r#","prompt":"<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>""#),
+    );
+}
+
+/// The second tab: its mark, the line under its title, and how many notifications there were.
+fn behind(mark: &str, line: &str, notifications: usize) -> bool {
+    let w = front();
+    w.tab_marks.get(1) == Some(&mark)
+        && w.bar_doing.get(1).is_some_and(|l| l == line)
+        && posted().len() == notifications
+}
+
+const TESTS: (&str, &str) = ("a01", "Fix the tests");
+const DOCS: (&str, &str) = ("a02", "Read the docs");
+
+fn agents_in_the_back_hold_the_tab_until_the_last_is_done() -> Vec<Step> {
+    // FR-AG-15: the agent answers and waits, its agents work on for an hour: the tab said "done".
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("a task", || agent_hook("UserPromptSubmit", r#","prompt":"fix it""#)),
+        until("it works", || behind("●", "", 0)),
+        act("it answers, two agents work on", || turn_ends_with(&[TESTS, DOCS])),
+        until("the tab works, and tells of them", || behind("●", "2 agents", 1)),
+        check("the notification: the turn, and who works on", || {
+            posted()[0].body == "finished its turn, 2 agents still working"
+                && posted()[0].buttons == ["Reply", "Open Tab"]
+        }),
+        act("a call of one of them", || {
+            agent_hook("PreToolUse", r#","tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"ls"},"agent_id":"a01","agent_type":"x""#);
+        }),
+        pause(400),
+        check("the line stays: the agent itself is free", || behind("●", "2 agents", 1)),
+        act("the first reports", || agent_reports("a01")),
+        act("its report is taken", || turn_ends_with(&[DOCS])),
+        until("what the other does", || behind("●", "Read the docs", 1)),
+        pause(400),
+        check("and no notification", || behind("●", "Read the docs", 1)),
+        act("a message to the agent meanwhile", || press_on_notification(0, "Reply", "hi")),
+        until("it has it", || agent_got() == "\x1b[200~hi\x1b[201~\r"),
+        act("it takes it", || agent_hook("UserPromptSubmit", r#","prompt":"hi""#)),
+        until("it is at work itself", || behind("●", "", 1)),
+        act("it answers", || turn_ends_with(&[DOCS])),
+        until("an answer to the user: told at once", || behind("●", "Read the docs", 2)),
+        check("of one agent", || posted()[1].body == "finished its turn, 1 agent still working"),
+        act("the last one reports", || agent_reports("a02")),
+        act("the agent sums up", || turn_ends_with(&[])),
+        until("done, and told however soon", || behind("✓", "", 3)),
+        check("that it is all", || {
+            posted()[2].body == "all its agents have finished" && posted()[2].buttons == ["Reply", "Open Tab"]
+        }),
+        // Two reports that came together make two turns, a second apart.
+        act("one more end of a turn", || {
+            agent_reports("a02");
+            turn_ends_with(&[]);
+        }),
+        pause(400),
+        check("one notification of the end", || behind("✓", "", 3)),
+    ]);
+    steps
+}
+
+fn a_request_of_an_agent_in_the_back_is_answered_and_the_agents_go_on() -> Vec<Step> {
+    // FR-AG-15, FR-AG-1.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("it answers, two agents work on", || {
+            agent_hook("UserPromptSubmit", r#","prompt":"fix it""#);
+            turn_ends_with(&[TESTS, DOCS]);
+        }),
+        until("the tab works", || behind("●", "2 agents", 1)),
+        act("one of them asks", || {
+            agent_hook(
+                "PermissionRequest",
+                r#","tool_name":"Bash","tool_input":{"command":"make"},"agent_id":"a01","agent_type":"x""#,
+            );
+        }),
+        until("the tab asks", || behind("?", "Allow Bash: make", 2)),
+        act("Decline", || press_on_notification(1, "Decline", "")),
+        until("they work on", || behind("●", "2 agents", 2)),
+        // The silence of an agent that waits is no end of its agents.
+        pause(6500),
+        check("still", || behind("●", "2 agents", 2)),
+    ]);
+    steps
+}
+
+fn a_command_in_the_back_holds_no_tab() -> Vec<Step> {
+    // FR-AG-15: a server started for the work runs until somebody stops it.
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("it answers, a server runs on", || {
+            agent_hook("UserPromptSubmit", r#","prompt":"start it""#);
+            agent_hook("Stop", r#","background_tasks":[{"id":"b01","type":"shell","status":"running","description":"Dev server","command":"npm run dev"}]"#);
+        }),
+        until("done", || behind("✓", "", 1)),
+        check("told as any turn", || posted()[0].body == "finished its turn"),
+    ]);
+    steps
+}
+
+fn agents_stopped_by_hand_let_the_tab_go() -> Vec<Step> {
+    // FR-AG-15: Ctrl+X Ctrl+K twice: both reports at once, then one turn (Claude Code 2.1.355).
+    let mut steps = an_agent_behind();
+    steps.extend(vec![
+        act("it answers, two agents work on", || {
+            agent_hook("UserPromptSubmit", r#","prompt":"fix it""#);
+            turn_ends_with(&[TESTS, DOCS]);
+        }),
+        until("a notification", || posted().len() == 1),
+        act("both stopped", || {
+            agent_reports("a01");
+            agent_reports("a02");
+            turn_ends_with(&[]);
+        }),
+        until("done", || behind("✓", "", 2)),
     ]);
     steps
 }
@@ -4960,7 +5130,9 @@ fn cmd_q_with_a_job_in_the_background_asks() -> Vec<Step> {
 fn cmd_j_goes_to_waiting_tabs() -> Vec<Step> {
     // FR-AG-7.
     fn set(session: u32, status: ferma_proto::Status, message: &str) {
-        app::with(|a| a.send(&ferma_proto::Msg::SetStatus { session, status, message, parts: 1, who: "" }));
+        app::with(|a| {
+            a.send(&ferma_proto::Msg::SetStatus { session, status, message, parts: 1, who: "", agents: "?" })
+        });
     }
     let set_waiting = |session: u32| set(session, ferma_proto::Status::Waiting, "");
     vec![

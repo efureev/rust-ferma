@@ -315,6 +315,15 @@ fn status(args: &[String]) -> io::Result<()> {
     // A script tells no end of what it asked: with another status it is over (FR-AG-1).
     let plain = || if status == Status::Asking { String::new() } else { "?".to_string() };
     let who = hook.as_ref().map_or_else(plain, |h| h.who(status));
+    let agents = match hook.as_ref() {
+        // FR-AG-15: after `/clear` and `/resume` they go on, and with the agent they end.
+        Some(h) if status != Status::Idle || matches!(h.reason.as_deref(), Some("clear" | "resume")) => {
+            h.agents.clone()
+        }
+        _ if status == Status::Idle => Some(String::new()),
+        _ => None,
+    };
+    let agents = agents.unwrap_or_else(|| "?".to_string());
     let Some(session) = session else { return Ok(()) };
     // FR-AG-11: an agent started by an agent (`claude -p` in one of its commands) has the tab's
     // number in its environment; the tab is not its own.
@@ -335,7 +344,7 @@ fn status(args: &[String]) -> io::Result<()> {
         c.send(&Msg::Doing { session, step: DoingStep::Batch, call: "", text: A_FORM })?;
         return expect_done(&mut c);
     }
-    c.send(&Msg::SetStatus { session, status, message: &message, parts, who: &who })?;
+    c.send(&Msg::SetStatus { session, status, message: &message, parts, who: &who, agents: &agents })?;
     expect_done(&mut c)?;
     // A tmux that Ferma 0.1.24 started has no `FERMA_RUN` to tell the tab by: only an agent under
     // fermad is known to be of this tab.
@@ -390,6 +399,7 @@ fn doing(args: &[String]) -> io::Result<()> {
             // its type alone, and its calls are no subagent's.
             let agent = text(&fields, "agent_type").filter(|a| !a.is_empty() && text(&fields, "agent_id").is_some());
             match doing_line(&tool, hooks::field(&fields, "tool_input"), agent.as_deref()) {
+                Some(line) if agent.is_some() => (DoingStep::StartAside, line),
                 Some(line) => (DoingStep::Start, line),
                 None => return Ok(()),
             }
@@ -496,11 +506,9 @@ fn numbers(key: &[u8], text: &[u8], ids: &mut Vec<String>) {
         let Some(value) = value.trim_ascii_start().strip_prefix(b"\"") else { continue };
         let Some(end) = value.iter().position(|&c| c == b'"') else { continue };
         let id = &value[..end];
-        if (1..=64).contains(&id.len()) && id.iter().all(|&c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-') {
-            let id = String::from_utf8_lossy(id).into_owned();
-            if ids.len() < 64 && !ids.contains(&id) {
-                ids.push(id);
-            }
+        let id = String::from_utf8_lossy(id).into_owned();
+        if is_number(&id) && ids.len() < 64 && !ids.contains(&id) {
+            ids.push(id);
         }
     }
 }
@@ -576,9 +584,12 @@ struct Hook {
     subagent: Option<String>,
     /// Stop: the subagents that still work, a space between them.
     living: Option<String>,
+    /// FR-AG-15, Stop: the agents that still work, as `SetStatus` has them.
+    agents: Option<String>,
     /// UserPromptSubmit: not the user's message but the report of a subagent or a command that ran
-    /// in the background (Claude Code 2.1.355 begins a turn with it).
-    report: bool,
+    /// in the background (Claude Code 2.1.355 begins a turn with it), and the numbers of those that
+    /// report, a space between them.
+    report: Option<String>,
 }
 
 /// The most of a question that is told: a line of a notification.
@@ -594,7 +605,9 @@ impl Hook {
             if !raw.starts_with('"') {
                 continue;
             }
-            h.report |= hooks::decode(k) == "prompt" && raw.starts_with("\"<task-notification>");
+            if hooks::decode(k) == "prompt" && raw.starts_with("\"<task-notification>") {
+                h.report = Some(reports(&hooks::decode(raw)));
+            }
             let to = match hooks::decode(k).as_str() {
                 "hook_event_name" => &mut h.event,
                 "message" => &mut h.message,
@@ -611,9 +624,19 @@ impl Hook {
             let tasks = || tasks.iter().filter_map(|t| if let hooks::Value::Object(o) = t { Some(o) } else { None });
             // The documents do not say that a teammate asks under the number it has here: with one,
             // who still works is not known.
-            if !tasks().any(|t| text(t, "type").as_deref() == Some("teammate")) {
+            let kind = |t: &[(String, hooks::Value)]| text(t, "type").unwrap_or_default();
+            if !tasks().any(|t| kind(t) == "teammate") {
                 h.living = Some(tasks().filter_map(|t| text(t, "id")).take(64).collect::<Vec<_>>().join(" "));
             }
+            // FR-AG-15: what ends by itself and reports. A command may be a server, and a teammate
+            // stays until it is let go.
+            let agents = tasks().filter(|t| matches!(kind(t).as_str(), "subagent" | "workflow"));
+            let line = |t: &Vec<(String, hooks::Value)>| {
+                let id = text(t, "id").filter(|id| is_number(id))?;
+                let what = text(t, "description").or_else(|| text(t, "name")).unwrap_or_default();
+                Some(format!("{id} {}", line_of(&what).chars().take(80).collect::<String>()))
+            };
+            h.agents = Some(agents.filter_map(line).take(64).collect::<Vec<_>>().join("\n"));
         }
         if h.event.as_deref() == Some("PermissionRequest") {
             let tool = text(&fields, "tool_name");
@@ -649,7 +672,7 @@ impl Hook {
         let parts = match self.kind.as_deref() {
             Some("elicitation_dialog" | "elicitation_url_dialog") if status == Status::Waiting => FORM,
             Some("idle_prompt") if status == Status::Waiting => 1,
-            _ if status == Status::Waiting || self.report => ASIDE,
+            _ if status == Status::Waiting || self.report.is_some() => ASIDE,
             _ => 1,
         };
         (status, parts)
@@ -660,6 +683,7 @@ impl Hook {
         match status {
             Status::Asking => self.subagent.clone().unwrap_or_default(),
             Status::TurnDone => self.living.clone().unwrap_or_else(|| "?".to_string()),
+            Status::Working => self.report.clone().unwrap_or_default(),
             _ => String::new(),
         }
     }
@@ -693,6 +717,21 @@ impl Hook {
             _ => self.id.clone(),
         }
     }
+}
+
+/// The number of a task, as Claude Code gives them.
+fn is_number(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+}
+
+/// FR-AG-15: the numbers of those whose reports are in the prompt `s`, a space between them. Only
+/// where a report begins: what an agent wrote in its own may look the same.
+fn reports(s: &str) -> String {
+    let id = |part: &str| {
+        let (id, _) = part.trim_start().strip_prefix("<task-id>")?.split_once("</task-id>")?;
+        is_number(id).then(|| id.to_string())
+    };
+    s.split("<task-notification>").filter_map(id).take(64).collect::<Vec<_>>().join(" ")
 }
 
 /// The string `key` of an object, its escapes undone.
@@ -1256,6 +1295,40 @@ mod tests {
             |text: &str| of(Status::Working, &format!(r#""hook_event_name":"UserPromptSubmit","prompt":"{text}""#)).1;
         assert_eq!(prompt("<task-notification>\\n<task-id>a1</task-id>"), ASIDE);
         assert_eq!(prompt("what is a <task-notification>?"), 1);
+    }
+
+    #[test]
+    fn a_hook_tells_which_agents_work_on_and_which_report() {
+        // FR-AG-15: the fields of Claude Code 2.1.355, its other kinds of tasks as its documents
+        // name them.
+        let task =
+            |id: &str, kind: &str, more: &str| format!(r#"{{"id":"{id}","type":"{kind}","status":"running"{more}}}"#);
+        let stop = |tasks: &[String]| {
+            Hook::read(&format!(r#"{{"hook_event_name":"Stop","background_tasks":[{}]}}"#, tasks.join(","))).agents
+        };
+        let said = |d: &str| format!(r#","description":"{d}""#);
+        let all = [
+            task("a1", "subagent", &said("Fix the\\n tests")),
+            task("b1", "shell", &said("Dev server")),
+            task("w1", "workflow", r#","name":"review-changes""#),
+            task("m1", "monitor", &said("The log")),
+            task("t1", "teammate", &said("Anna")),
+            task("c1", "cloud session", &said("x")),
+            task("a2", "subagent", ""),
+            task("a 3", "subagent", &said("no number")),
+        ];
+        assert_eq!(stop(&all).as_deref(), Some("a1 Fix the …\nw1 review-changes\na2 "));
+        assert_eq!(stop(&all[1..2]).as_deref(), Some(""), "a server holds no tab");
+        assert_eq!(Hook::read(r#"{"hook_event_name":"Stop"}"#).agents, None, "an older one does not tell");
+        assert!(stop(&[task("a1", "subagent", &said(&"x".repeat(1000)))]).unwrap().len() < 100);
+        let report = |prompt: &str| {
+            Hook::read(&format!(r#"{{"hook_event_name":"UserPromptSubmit","prompt":"{prompt}"}}"#)).who(Status::Working)
+        };
+        let of =
+            |id: &str, more: &str| format!("<task-notification>\\n<task-id>{id}</task-id>{more}</task-notification>");
+        assert_eq!(report(&of("a1", "")), "a1");
+        assert_eq!(report(&(of("a1", "<result>a<task-id>a9</task-id></result>") + "\\n" + &of("b2", ""))), "a1 b2");
+        assert_eq!(report("go on"), "");
     }
 
     #[test]

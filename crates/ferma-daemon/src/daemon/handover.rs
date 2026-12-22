@@ -275,11 +275,22 @@ impl Daemon {
                 o.u8(what);
             }
         }
-        // Format 7 (FR-AG-1): what each of them asks.
+        // Format 7 (FR-AG-1): what each of them asks; then (FR-AG-15) the agents that go on behind
+        // the agent of each session.
         for s in self.sessions.iter().flatten() {
             let texts = s.prompt.texts();
             o.u8(texts.len() as u8);
             for what in texts {
+                o.str(what);
+            }
+        }
+        for s in self.sessions.iter().flatten() {
+            let (flags, ms, agents) = s.behind.hand_over();
+            o.u8(flags);
+            o.u64(ms);
+            o.u8(agents.len() as u8);
+            for (id, what) in agents {
+                o.str(id);
                 o.str(what);
             }
         }
@@ -327,6 +338,7 @@ impl Daemon {
         let mut pins_told = false;
         let mut prompts: Vec<(u32, crate::prompt::Prompt)> = Vec::new();
         let mut texts: Vec<Vec<String>> = Vec::new();
+        let mut behind: Vec<crate::behind::Behind> = Vec::new();
         if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
@@ -359,6 +371,16 @@ impl Daemon {
                         let Some(of) = (|| (0..r.u8()?).map(|_| r.str()).collect::<Option<_>>())() else { break };
                         texts.push(of);
                     }
+                    for _ in 0..if texts.len() == prompts.len() { texts.len() } else { 0 } {
+                        let Some(of) = (|| {
+                            let (flags, ms) = (r.u8()?, r.u64()?);
+                            let agents = (0..r.u8()?).map(|_| Some((r.str()?, r.str()?))).collect::<Option<_>>()?;
+                            Some(crate::behind::Behind::take_over(flags, ms, agents, Instant::now()))
+                        })() else {
+                            break;
+                        };
+                        behind.push(of);
+                    }
                 }
             }
         } else {
@@ -376,6 +398,7 @@ impl Daemon {
                 Some(i) => {
                     s.prompt = std::mem::take(&mut prompts[i].1);
                     asks = texts.get_mut(i).map(std::mem::take);
+                    s.behind = behind.get_mut(i).map(std::mem::take).unwrap_or_default();
                 }
                 None => {
                     let asks = (s.status == Status::Asking).then(Default::default);
@@ -383,6 +406,9 @@ impl Daemon {
                 }
             }
             s.prompt.take_over_texts(asks, if s.status == Status::Asking { &s.status_message } else { "" });
+            if s.agent_free() {
+                s.agents_go_on();
+            }
         }
         // Every session in some window: the first, or a new one when none was read. A
         // window reconnecting with a number that is gone gets one no client shows yet.

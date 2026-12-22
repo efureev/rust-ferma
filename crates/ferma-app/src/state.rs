@@ -33,6 +33,8 @@ pub enum Note {
         message: String,
         /// What the agent waits for, for an answer from the notification (FR-AG-14).
         wait: u64,
+        /// FR-AG-15: how many of its agents work on, as `Event::Status` has it.
+        agents: Option<u16>,
     },
     Exited {
         session: u32,
@@ -274,8 +276,8 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                 Event::Notification { title, body } => {
                     Some(Note::Notification { session, title: title.into(), body: body.into() })
                 }
-                Event::Status { status, message, wait } => {
-                    Some(Note::StatusChanged { session, status, message: message.into(), wait })
+                Event::Status { status, message, wait, agents } => {
+                    Some(Note::StatusChanged { session, status, message: message.into(), wait, agents })
                 }
                 Event::Exited(code) => Some(Note::Exited { session, code }),
                 Event::Clipboard(data) => Some(Note::Clipboard { session, data: data.to_vec() }),
@@ -515,6 +517,8 @@ pub fn next_waiting(tabs: &[Tab], active: u32) -> Option<u32> {
 /// in front of the user, one came less than `notifications.min_interval` ago, or
 /// the status is not one that asks for attention. `status` is the one an event told: the list of
 /// tabs comes after the event, and a window that takes the event first has the former one there.
+/// `agents` (FR-AG-15): the agent answered while so many of its agents work on, or 0: the last of
+/// them is done, which is told however soon it comes: nothing else will tell it.
 pub fn notification(
     config: &Config,
     tab: &Tab,
@@ -522,6 +526,7 @@ pub fn notification(
     since_last: Option<Duration>,
     detail: Option<String>,
     status: Option<Status>,
+    agents: Option<u16>,
 ) -> Option<String> {
     let question = status == Some(Status::Asking);
     // FR-AG-10: a muted tab tells nothing.
@@ -531,7 +536,7 @@ pub fn notification(
     // The limit is for a flood of bells. A question stands until it is answered, and a hook tells
     // it once: left out, it would leave the agent waiting for good.
     let too_soon = since_last.is_some_and(|d| d < Duration::from_secs_f64(config.notify_interval));
-    if too_soon && !question {
+    if too_soon && !question && agents != Some(0) {
         return None;
     }
     if question {
@@ -546,6 +551,14 @@ pub fn notification(
                 && t.split(' ').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)))
         };
         return Some(tool.filter(named).map_or_else(|| "needs your answer".to_string(), |t| format!("Allow {t}")));
+    }
+    match agents {
+        Some(0) => return Some(detail.unwrap_or_else(|| "all its agents have finished".into())),
+        Some(n) => {
+            let turn = detail.unwrap_or_else(|| "finished its turn".into());
+            return Some(format!("{turn}, {n} agent{} still working", if n == 1 { "" } else { "s" }));
+        }
+        None => {}
     }
     match (detail, status.unwrap_or(tab.status)) {
         (Some(d), _) => Some(d),
@@ -574,7 +587,8 @@ pub enum Offer {
 pub fn offer(status: Status, wait: u64, body: &str) -> Offer {
     match status {
         _ if wait == 0 => Offer::Open,
-        Status::TurnDone | Status::Waiting => Offer::Reply,
+        // Working: it answered, and its agents go on (FR-AG-15).
+        Status::TurnDone | Status::Waiting | Status::Working => Offer::Reply,
         Status::Asking if body.starts_with("Allow ") => Offer::Decline,
         _ => Offer::Open,
     }
@@ -890,7 +904,10 @@ mod tests {
         for m in [
             Msg::SessionEvent { session: 1, event: Event::Bell },
             Msg::SessionEvent { session: 1, event: Event::Notification { title: "t", body: "b" } },
-            Msg::SessionEvent { session: 2, event: Event::Status { status: Status::TurnDone, message: "ok", wait: 7 } },
+            Msg::SessionEvent {
+                session: 2,
+                event: Event::Status { status: Status::TurnDone, message: "ok", wait: 7, agents: Some(0) },
+            },
             Msg::SessionEvent { session: 2, event: Event::Exited(3) },
             Msg::SessionEvent { session: 2, event: Event::Clipboard(b"cp") },
             Msg::SessionEvent { session: 4, event: Event::Focus },
@@ -907,7 +924,7 @@ mod tests {
         let want = [
             "Bell(1)",
             "Notification { session: 1, title: \"t\", body: \"b\" }",
-            "StatusChanged { session: 2, status: TurnDone, message: \"ok\", wait: 7 }",
+            "StatusChanged { session: 2, status: TurnDone, message: \"ok\", wait: 7, agents: Some(0) }",
             "Exited { session: 2, code: 3 }",
             "Clipboard { session: 2, data: [99, 112] }",
             "Focus(4)",
@@ -981,8 +998,8 @@ mod tests {
         let on = Config::default();
         let mut waiting = tab(1, Status::Waiting);
         waiting.muted = true;
-        assert_eq!(notification(&on, &waiting, false, None, None, None), None);
-        assert_eq!(notification(&on, &waiting, false, None, Some("needs input".into()), None), None);
+        assert_eq!(notification(&on, &waiting, false, None, None, None, None), None);
+        assert_eq!(notification(&on, &waiting, false, None, Some("needs input".into()), None, None), None);
     }
 
     #[test]
@@ -990,33 +1007,36 @@ mod tests {
         // FR-AG-5.
         let on = Config { notifications: true, notify_interval: 10.0, ..Config::default() };
         let waiting = tab(1, Status::Waiting);
-        assert_eq!(notification(&on, &waiting, false, None, None, None).as_deref(), Some("waiting for input"));
+        assert_eq!(notification(&on, &waiting, false, None, None, None, None).as_deref(), Some("waiting for input"));
         assert_eq!(
-            notification(&on, &tab(1, Status::TurnDone), false, None, None, None).as_deref(),
+            notification(&on, &tab(1, Status::TurnDone), false, None, None, None, None).as_deref(),
             Some("finished its turn")
         );
-        assert_eq!(notification(&on, &tab(1, Status::Exited), false, None, None, None).as_deref(), Some("exited"));
         assert_eq!(
-            notification(&on, &tab(1, Status::Asking), false, None, None, None).as_deref(),
+            notification(&on, &tab(1, Status::Exited), false, None, None, None, None).as_deref(),
+            Some("exited")
+        );
+        assert_eq!(
+            notification(&on, &tab(1, Status::Asking), false, None, None, None, None).as_deref(),
             Some("needs your answer")
         );
-        assert_eq!(notification(&on, &tab(1, Status::Working), false, None, None, None), None);
+        assert_eq!(notification(&on, &tab(1, Status::Working), false, None, None, None, None), None);
         assert_eq!(
-            notification(&on, &tab(1, Status::Working), false, None, Some("build done".into()), None).as_deref(),
+            notification(&on, &tab(1, Status::Working), false, None, Some("build done".into()), None, None).as_deref(),
             Some("build done"),
             "the text of the program wins"
         );
-        assert_eq!(notification(&on, &waiting, true, None, None, None), None, "the user is looking at it");
-        assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None, None), None);
-        assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None, None).is_some());
+        assert_eq!(notification(&on, &waiting, true, None, None, None, None), None, "the user is looking at it");
+        assert_eq!(notification(&on, &waiting, false, Some(Duration::from_secs(9)), None, None, None), None);
+        assert!(notification(&on, &waiting, false, Some(Duration::from_secs(10)), None, None, None).is_some());
         // An agent that asks stands still: a second question soon after the first is told too.
         let asks = Some("Allow Bash: curl -H 'Authorization: Bearer x' api".to_string());
         let asking = tab(1, Status::Asking);
         // The owner: the tool alone, the command stays in Ferma (a secret in it would be kept by
         // the Notification Center).
-        let told = |asks: &str| notification(&on, &asking, false, None, Some(asks.into()), Some(Status::Asking));
+        let told = |asks: &str| notification(&on, &asking, false, None, Some(asks.into()), Some(Status::Asking), None);
         assert_eq!(
-            notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone(), Some(Status::Asking))
+            notification(&on, &asking, false, Some(Duration::from_secs(1)), asks.clone(), Some(Status::Asking), None)
                 .as_deref(),
             Some("Allow Bash")
         );
@@ -1027,12 +1047,26 @@ mod tests {
         assert_eq!(told("Allow me: sk-live-123").as_deref(), Some("Allow me"));
         assert_eq!(told("Allow Bash").as_deref(), Some("Allow Bash"));
         assert_eq!(told("The plan is ready for your answer").as_deref(), Some("needs your answer"));
-        assert_eq!(notification(&on, &asking, true, None, asks, Some(Status::Asking)), None, "seen");
+        assert_eq!(notification(&on, &asking, true, None, asks, Some(Status::Asking), None), None, "seen");
         // Only the question: a program that rings or sends notices meanwhile keeps the limit.
         let notice = Some("a notice".to_string());
-        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), notice, None), None);
+        assert_eq!(notification(&on, &asking, false, Some(Duration::from_secs(1)), notice, None, None), None);
         let off = Config { notifications: false, ..on.clone() };
-        assert_eq!(notification(&off, &waiting, false, None, None, None), None);
+        assert_eq!(notification(&off, &waiting, false, None, None, None, None), None);
+        // FR-AG-15: the agent answered and its agents go on: a turn as any other; the last end is
+        // told however soon, as nothing else will tell it.
+        let soon = Some(Duration::from_secs(1));
+        let working = tab(1, Status::Working);
+        let agents = |n, since, said: Option<&str>| {
+            let status = Some(if n == 0 { Status::TurnDone } else { Status::Working });
+            notification(&on, &working, false, since, said.map(Into::into), status, Some(n))
+        };
+        assert_eq!(agents(2, None, None).as_deref(), Some("finished its turn, 2 agents still working"));
+        assert_eq!(agents(1, None, None).as_deref(), Some("finished its turn, 1 agent still working"));
+        assert_eq!(agents(1, None, Some("API error")).as_deref(), Some("API error, 1 agent still working"));
+        assert_eq!(agents(1, soon, None), None);
+        assert_eq!(agents(0, soon, None).as_deref(), Some("all its agents have finished"));
+        assert_eq!(agents(0, soon, Some("API error")).as_deref(), Some("API error"));
     }
 
     #[test]
@@ -1040,7 +1074,7 @@ mod tests {
         // FR-AG-5: on a busy Mac the window took the event first, and the end of a turn was lost.
         let on = Config::default();
         for was in [Status::Idle, Status::Working, Status::Asking] {
-            let told = |now| notification(&on, &tab(1, was), false, None, None, Some(now));
+            let told = |now| notification(&on, &tab(1, was), false, None, None, Some(now), None);
             assert_eq!(told(Status::TurnDone).as_deref(), Some("finished its turn"), "{was:?}");
             assert_eq!(told(Status::Waiting).as_deref(), Some("waiting for input"), "{was:?}");
             assert_eq!(told(Status::Asking).as_deref(), Some("needs your answer"), "{was:?}");

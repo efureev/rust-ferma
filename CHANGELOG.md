@@ -9,6 +9,15 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- **A tab works while the subagents do** (FR-AG-15). Claude Code starts them in the background, answers and waits, and the
+  tab showed ✓ at once, though they could go on for an hour. Now ✓ comes when the last of them is done, and until then the
+  tab says "working", with "2 agents" or the description of the one left as its second line. There are two notifications:
+  the agent has answered ("finished its turn, 2 agents still working"; Reply works), and all are done ("all its agents
+  have finished"). Commands in the background, a development server say, do not hold the tab. The hooks need no
+  installing again.
+
 ### Fixed
 
 - **A tab asks until its request is answered** (FR-AG-1). The "?" went away when a subagent in the background waited for a

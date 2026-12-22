@@ -482,7 +482,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   what the tab itself asked: a script has no hook for the answer.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
   "needs an answer" (the hook only tells: the user answers as before), Notification →
-  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, and one that only tells of something (a sign-in that completed, a background session that finished) changes nothing, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PermissionDenied, PostToolBatch and Interrupt → what the agent is doing (FR-AG-12). Interrupt (Esc, a "no" to a question) and StopFailure (an API error: a rate limit, the account, a model) also end the turn: "working" or "needs an answer" become "turn finished" — no Stop comes after them; after StopFailure with the error as the agent shows it ("API error: rate_limit" when it shows none), in the notification too. The number of the
+  "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, and one that only tells of something (a sign-in that completed, a background session that finished) changes nothing, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PermissionDenied, PostToolBatch and Interrupt → what the agent is doing (FR-AG-12). Interrupt (Esc, a "no" to a question) and StopFailure (an API error: a rate limit, the account, a model) also end the turn: "working" or "needs an answer" become "turn finished" — no Stop comes after them; after StopFailure with the error as the agent shows it ("API error: rate_limit" when it shows none), in the notification too. While its subagents work, the end of a turn leaves "working" (FR-AG-15). The number of the
   conversation comes with them (FR-AG-11).
   `fermactl hooks install` (S) adds the fragment to the chosen settings file after confirmation.
   - **Install** (`fermactl hooks install [--file FILE] [--yes] [--dry-run]`, `~/.claude/settings.json` by default): prints
@@ -510,7 +510,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   code 0.
 - **FR-AG-5 (M).** A macOS notification when a session moves to "needs an answer", "waiting for input", "turn finished" or "finished"
   while not visible to the user (the window is not in focus or the tab is not active). Clicking the notification opens
-  the tab. From one session — no more often than once every 30 seconds (configurable); the question of an agent ("needs an answer") always.
+  the tab. From one session — no more often than once every 30 seconds (configurable); the question of an agent ("needs an answer")
+  and the end of its last subagent (FR-AG-15) always.
 - **FR-AG-6 (M).** The Dock icon badge — the number of sessions with the statuses "needs an answer" and "waiting for input".
 - **FR-AG-7 (M).** Cmd+J jumps to the next session with status "needs an answer", with none of those "waiting for input", cyclically.
 - **FR-AG-8 (S).** Deferred 2026-12-21 (roadmap, section 2); a draft follows. An agent in a git worktree of its own: the
@@ -582,7 +583,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     session started with `--agent` is no subagent.
   - An action that runs over a minute shows its time too ("cargo test · 2m"); a call that waited for an answer to a
     permission counts from the answer; when it ends, the time goes and the line stays
-    until the next action. The line goes when the turn ends or is interrupted (Stop, Interrupt), with a new prompt, with
+    until the next action. The line goes when the turn ends or is interrupted (Stop, Interrupt; while its subagents work,
+    the line is of them: FR-AG-15), with a new prompt, with
     "waiting" and "idle", when the agent leaves the foreground, and with the end of the session. While the agent asks, what
     it asks is in its place.
   - Where it shows: under the title of the tab, of a tab in the back too (not of a pinned one: it has too little room); in
@@ -623,7 +625,7 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     (`scripts/bench-agents`).
 - **FR-AG-14 (S).** An answer to an agent from the macOS notification (FR-AG-5), without opening Ferma. For a tab with a known
   agent in front (FR-TAB-18) that told its status itself (FR-AG-3).
-  - **Turn finished or waiting for input:** Reply with a field for the text. The text goes to the agent as a paste and Enter:
+  - **Turn finished, waiting for input, or answered while its subagents work (FR-AG-15):** Reply with a field for the text. The text goes to the agent as a paste and Enter:
     a new line in it sends nothing by itself, a text that begins with `!` runs no command.
   - **Asks for a permission ("Allow …"):** Decline, which is Esc. There is no Allow: the command is not shown in the
     notification (FR-AG-1). The agent shows the requests of its subagents one at a time, and Esc goes to the first, so the
@@ -648,6 +650,31 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - An agent is not answered from a locked Mac. macOS 27 shows no buttons on the lock screen: log in first, then answer
     (checked by hand with 0.1.36). Reply and Decline are marked as needing the password or Touch ID all the same, for a
     macOS that shows them there.
+- **FR-AG-15 (S).** The agent has answered, and its subagents still work. Claude Code starts them in the background, ends
+  its turn and waits at its prompt; they may go on for an hour. The tab says "working" until the last of them is done: ✓
+  means that everything is.
+  - **The second line** is "2 agents", and with one left, its description ("Fix the tests"); the time is shown as for an
+    action (FR-AG-12), from the first of the turns that left somebody at work. The calls of the subagents do not change
+    it. While the agent works on a message of yours, the line is of what it does itself; with the end of the turn it is of
+    them again.
+  - **There are two notifications.** "finished its turn, 2 agents still working": the agent has answered, the turn was of a
+    message of yours. "all its agents have finished": a turn ended that leaves nobody at work, and it comes even when the
+    last one was less than 30 seconds ago (FR-AG-5). The report of a subagent begins a turn by itself, and while others
+    work there is no notification of it. A turn that ended with an error of the API tells the error.
+  - **A reply** to the first one goes while they work (FR-AG-14): the agent waits at its prompt, and a message in the
+    middle of a report it takes and answers after it. The reports of others do not make the notification old. A message
+    that waited for the end of another turn has an end of its own, and a notification of it too.
+  - **A request of a subagent** is "needs an answer", as ever (FR-AG-1); once it is answered, the tab tells of those at
+    work again. When the agent answered with the request on the screen, the notification of that comes once the request is
+    answered.
+  - **What counts**: subagents and workflows, which end by themselves and report. A command in the background (a
+    development server may live for days), a monitor, a teammate and a cloud session do not hold the tab.
+  - **The source** is the hook Stop, which names all that work (`background_tasks`); who has reported, UserPromptSubmit
+    tells. No new hooks are needed. Esc, an error of the API, `/clear` and `/resume` do not stop the subagents, and
+    their hooks do not name them: those already known stay. The ones started in the very turn that was interrupted show with the next
+    report. With the end of the agent (`/exit`, killed) they are gone. An update of Ferma keeps them.
+  - Other agents do not tell of their subagents: the tab shows the end of the turn, as before.
+
 ### 5.7 fermactl command line
 
 - **FR-CLI-1 (M).** `fermactl list`: id, name, folder, status, command; as a table or `--json`. Without `fermad` the list is

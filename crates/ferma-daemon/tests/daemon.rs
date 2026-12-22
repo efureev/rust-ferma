@@ -257,7 +257,8 @@ fn statuses_follow_hooks_terminal_signals_and_silence() {
     wait_for("idle after silence", Duration::from_secs(5), || status(&mut c) == Status::Idle);
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     wait_for("BEL means waiting", Duration::from_secs(5), || status(&mut c) == Status::Waiting);
-    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "", parts: 1, who: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "", parts: 1, who: "", agents: "?" })
+        .unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     std::thread::sleep(Duration::from_millis(800));
@@ -2821,7 +2822,8 @@ fn bad_requests_get_errors() {
     };
     c.send(&Msg::Input { session: 999, bytes: b"x" }).unwrap();
     expect_error(&mut c);
-    c.send(&Msg::SetStatus { session: 999, status: Status::Exited, message: "", parts: 1, who: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: 999, status: Status::Exited, message: "", parts: 1, who: "", agents: "?" })
+        .unwrap();
     expect_error(&mut c);
     let started = Instant::now();
     c.send(&Msg::New { cwd: "", name: "", argv: ferma_proto::List { count: u32::MAX, data: &[] }, cols: 10, rows: 5 })
@@ -3406,7 +3408,8 @@ fn a_quiet_session_gives_its_spare_history_buffers_back_whatever_its_status() {
     let d = Daemon::start(&["--idle-after", "0.3"]);
     let mut c = d.conn(ClientKind::Ctl);
     let id = new_session(&mut c, &["sh", "-c", "read x; head -c 12000000 /dev/urandom | base64; sleep 30"]);
-    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "", parts: 1, who: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "", parts: 1, who: "", agents: "?" })
+        .unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     let spare = |c: &mut Conn| counter(c, "memory.history_spare_bytes");
@@ -5376,7 +5379,7 @@ fn a_list_for_another_client_hides_no_agent_from_the_window() {
     w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
     until_agent(&mut w, id, Some(Agent::Claude), "its start");
     let mut c = d.conn(ClientKind::Ctl);
-    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "", agents: "?" }).unwrap();
     std::thread::sleep(Duration::from_millis(1200));
     let pids = pids_of(&format!("^{}$", program.display()));
     assert!(Command::new("kill").arg(pids[0].to_string()).status().unwrap().success());
@@ -5407,7 +5410,7 @@ fn an_agent_that_ended_in_a_shell_inside_the_shell_goes_too() {
     w.send(&Msg::Input { session: id, bytes: line.as_bytes() }).unwrap();
     until_agent(&mut w, id, Some(Agent::Claude), "its start");
     let mut c = d.conn(ClientKind::Ctl);
-    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "", agents: "?" }).unwrap();
     std::thread::sleep(Duration::from_millis(800));
     let pids = pids_of(&format!("^{}$", program.display()));
     assert!(Command::new("kill").arg(pids[0].to_string()).status().unwrap().success());
@@ -5457,7 +5460,7 @@ fn an_agent_is_told_in_a_shell_without_marks_whatever_prints() {
     std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let (mut w, (_, id, _, _)) = attach(&d, 0);
     let mut c = d.conn(ClientKind::Ctl);
-    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "", agents: "?" }).unwrap();
     for turn in ["the first", "the second"] {
         w.send(&Msg::Input { session: id, bytes: format!("{}\r", agent.display()).as_bytes() }).unwrap();
         until_agent(&mut w, id, Some(Agent::Claude), turn);
@@ -5566,7 +5569,7 @@ fn an_agent_that_ended_in_a_shell_without_marks_goes() {
     // The status is of its hook, the last one at its end (SessionEnd): the silence after it changes
     // no status and sends no list for that.
     let mut c = d.conn(ClientKind::Ctl);
-    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "" }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "", agents: "?" }).unwrap();
     std::thread::sleep(Duration::from_millis(800));
     let pids = pids_of(&format!("^{}$", program.display()));
     assert_eq!(pids.len(), 1, "{pids:?}");
@@ -5837,7 +5840,7 @@ fn an_agent_that_asks_waits_for_the_answer_and_then_goes_on() {
         }
     };
     let told = |c: &mut Conn, status, message, parts| {
-        c.send(&Msg::SetStatus { session: id, status, message, parts, who: "" }).unwrap();
+        c.send(&Msg::SetStatus { session: id, status, message, parts, who: "", agents: "?" }).unwrap();
         assert!(matches!(c.recv().unwrap(), Msg::Done));
     };
     let say = |c: &mut Conn, status, message| told(c, status, message, 1);
@@ -6043,7 +6046,8 @@ fn a_window_that_comes_later_is_told_the_limits() {
     let end = Instant::now() + Duration::from_secs(10);
     while limit(&mut c) != Some(74) {
         assert!(Instant::now() < end, "the limits were not read");
-        c.send(&Msg::SetStatus { session: id, status: Status::TurnDone, message: "", parts: 0, who: "" }).unwrap();
+        c.send(&Msg::SetStatus { session: id, status: Status::TurnDone, message: "", parts: 0, who: "", agents: "?" })
+            .unwrap();
         assert!(matches!(c.recv().unwrap(), Msg::Done));
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -6121,7 +6125,7 @@ fn a_window_is_told_when_what_the_agent_told_is_forgotten() {
         let Msg::Counters(l) = c.recv().unwrap() else { panic!("counters") };
         l.counters().filter_map(Result::ok).find(|(k, _)| *k == "agents.files_read").map_or(0, |(_, v)| v)
     };
-    let status = |status| Msg::SetStatus { session: id, status, message: "", parts: 0, who: "" };
+    let status = |status| Msg::SetStatus { session: id, status, message: "", parts: 0, who: "", agents: "?" };
     let (first, second) = ("3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55", "0b54d7aa-1111-4222-8333-123456789abc");
     ask(&mut c, &Msg::Conversation { session: id, agent: "claude", id: first, pid: 0, started: 0 });
     write(first, 40);
@@ -6281,7 +6285,7 @@ fn what_an_agent_told_ends_with_it() {
     };
     let status = |c: &mut Conn| list(c).iter().find(|r| r.id == id).unwrap().status;
     let tell = |c: &mut Conn, status| {
-        c.send(&Msg::SetStatus { session: id, status, message: "Allow Bash", parts: 1, who: "" }).unwrap();
+        c.send(&Msg::SetStatus { session: id, status, message: "Allow Bash", parts: 1, who: "", agents: "?" }).unwrap();
         assert!(matches!(c.recv().unwrap(), Msg::Done));
     };
     let front = || {
@@ -6427,7 +6431,7 @@ fn an_agent_that_goes_on_was_answered_by_whatever_means() {
         (r.status, r.title)
     };
     let hook = |c: &mut Conn, status, message, parts| {
-        c.send(&Msg::SetStatus { session: id, status, message, parts, who: "" }).unwrap();
+        c.send(&Msg::SetStatus { session: id, status, message, parts, who: "", agents: "?" }).unwrap();
         assert!(matches!(c.recv().unwrap(), Msg::Done));
     };
     let mut n = 0;
@@ -6615,7 +6619,7 @@ fn told_wait(d: &Daemon, w: &mut Conn, id: u32, want: Status, message: &str) -> 
 fn told_of(d: &Daemon, w: &mut Conn, id: u32, want: Status, message: &str, parts: u8, who: &str) -> u64 {
     last_wait(w, id);
     let mut c = d.conn(ClientKind::Ctl);
-    c.send(&Msg::SetStatus { session: id, status: want, message, parts, who }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status: want, message, parts, who, agents: "?" }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
     let wait = last_wait(w, id);
     let shows = list(&mut c).into_iter().find(|r| r.id == id).unwrap().status;
@@ -6993,7 +6997,7 @@ fn an_older_fermad_told_nothing_of_a_draft() {
 /// FR-AG-1: a hook of the agent, whatever comes of it.
 fn hook(d: &Daemon, id: u32, status: Status, message: &str, parts: u8, who: &str) {
     let mut c = d.conn(ClientKind::Ctl);
-    c.send(&Msg::SetStatus { session: id, status, message, parts, who }).unwrap();
+    c.send(&Msg::SetStatus { session: id, status, message, parts, who, agents: "?" }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
 }
 
@@ -7386,6 +7390,252 @@ fn a_request_makes_one_notification() {
     hook(&d, id, Status::TurnDone, "", 1, "s1 s2");
     assert_eq!(says(&d, id), asks_for("git push"));
     assert_eq!(events(&mut w), [""; 0]);
+}
+
+/// FR-AG-15: the end of a turn with these agents still at work (`Msg::SetStatus::agents`).
+fn ends_with(d: &Daemon, id: u32, agents: &str) {
+    let mut c = d.conn(ClientKind::Ctl);
+    let who: Vec<&str> = agents.lines().map(|l| l.split(' ').next().unwrap()).collect();
+    let (status, who) = (Status::TurnDone, who.join(" "));
+    c.send(&Msg::SetStatus { session: id, status, message: "", parts: 1, who: &who, agents }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+}
+
+/// The tab: its status, and the line about its agent.
+fn works_on(d: &Daemon, id: u32) -> (Status, String) {
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::List).unwrap();
+    loop {
+        if let Msg::Sessions(l) = c.recv().unwrap() {
+            let tab = l.sessions().map(Result::unwrap).find(|s| s.id == id).unwrap();
+            assert_eq!(tab.doing_ms.is_some(), !tab.doing.is_empty(), "how long they work: {tab:?}");
+            return (tab.status, tab.doing.to_string());
+        }
+    }
+}
+
+/// What the window was told of the status since the last look: the number for an answer, and the
+/// agents. A notification comes of each with agents, with a status that waits, and of a turn done.
+fn told_agents(w: &mut Conn, id: u32) -> Vec<(Status, u64, Option<u16>)> {
+    let mut said = Vec::new();
+    w.send(&Msg::List).unwrap();
+    loop {
+        match w.recv().unwrap() {
+            Msg::SessionEvent { session, event: Event::Status { status, wait, agents, .. } } if session == id => {
+                said.push((status, wait, agents));
+            }
+            Msg::Sessions(_) => return said,
+            Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
+            _ => {}
+        }
+    }
+}
+
+const TWO: &str = "s1 Fix the tests\ns2 Read the docs";
+
+#[test]
+fn a_tab_works_while_the_agents_of_its_agent_do() {
+    // FR-AG-15: the agent answers and waits, and its agents work on, for an hour maybe.
+    let d = Daemon::start(&["--idle-after", "1"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    let working = |line: &str| (Status::Working, line.to_string());
+    hook(&d, id, Status::Working, "", 1, "");
+    told_agents(&mut w, id);
+    ends_with(&d, id, TWO);
+    assert_eq!(works_on(&d, id), working("2 agents"));
+    let told = told_agents(&mut w, id);
+    let first = told[0].1;
+    assert_eq!(told, [(Status::Working, first, Some(2))]);
+    assert_ne!(first, 0, "it can be answered");
+    // A call of theirs is not what the agent does: it waits.
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Doing { session: id, step: DoingStep::Start, call: "t1", text: "x: ls" }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(works_on(&d, id), working("2 agents"), "nor does its silence end them");
+    // The report of one: its turn is told to nobody, and the answer still goes.
+    hook(&d, id, Status::Working, "", ASIDE, "s1");
+    assert_eq!(works_on(&d, id), working("Read the docs"));
+    ends_with(&d, id, "s2 Read the docs");
+    assert_eq!(works_on(&d, id), working("Read the docs"));
+    let told = told_agents(&mut w, id);
+    assert!(told.iter().all(|t| t.0 == Status::Working && t.2.is_none()), "{told:?}");
+    assert_eq!(told.last().unwrap().1, first, "it waits for the same");
+    assert_eq!(answer(&mut w, id, first, Some("hi")), None);
+    wait_for("the reply", Duration::from_secs(5), || std::fs::read(&got).unwrap().ends_with(b"\x1b[201~\r"));
+    assert_eq!(answer(&mut w, id, first, Some("hi")), Some(Refused::Old), "one answer");
+    // A turn of the user: the agent's own calls are the line, and its end is an answer.
+    hook(&d, id, Status::Working, "", 1, "");
+    assert_eq!(works_on(&d, id), working(""));
+    c.send(&Msg::Doing { session: id, step: DoingStep::Start, call: "t2", text: "cargo test" }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    assert_eq!(works_on(&d, id), working("cargo test"));
+    told_agents(&mut w, id);
+    ends_with(&d, id, "s2 Read the docs");
+    let told = told_agents(&mut w, id);
+    assert_eq!((told.len(), told[0].2), (1, Some(1)));
+    assert!(told[0].1 != 0 && told[0].1 != first, "another answer is waited for");
+    // The last one: done, and that is told, once.
+    hook(&d, id, Status::Working, "", ASIDE, "s2");
+    assert_eq!(works_on(&d, id), working(""));
+    ends_with(&d, id, "");
+    assert_eq!(works_on(&d, id), (Status::TurnDone, String::new()));
+    let told = told_agents(&mut w, id);
+    assert_eq!(told.last().map(|t| (t.0, t.2)), Some((Status::TurnDone, Some(0))));
+    hook(&d, id, Status::Working, "", ASIDE, "s3");
+    ends_with(&d, id, "");
+    assert!(told_agents(&mut w, id).iter().all(|t| t.2.is_none()));
+}
+
+#[test]
+fn the_end_of_a_turn_tells_no_request_again() {
+    // FR-AG-15, FR-AG-1: the line under the title changed, and with it the window was told once more
+    // that the tab asks: a second notification of one request.
+    let d = Daemon::start(&["--idle-after", "1"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    step(&d, id, DoingStep::Start, "x: npm publish");
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    told_agents(&mut w, id);
+    ends_with(&d, id, TWO);
+    assert_eq!(told_agents(&mut w, id), []);
+    assert_eq!(works_on(&d, id), (Status::Asking, "2 agents".into()));
+    // Answered: they work on, however long the agent itself says nothing. Its answer stood behind
+    // the request and is told now (review: nobody was told of it).
+    press(&mut w, id, &got, b"1");
+    let told = told_agents(&mut w, id);
+    let wait = told[0].1;
+    assert_eq!(told, [(Status::Working, wait, Some(2))]);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(works_on(&d, id), (Status::Working, "2 agents".into()));
+    assert_eq!(told_agents(&mut w, id), []);
+    assert_eq!(answer(&mut w, id, wait, Some("hi")), None);
+}
+
+#[test]
+fn an_answer_is_told_behind_every_request_in_front_of_it() {
+    // FR-AG-15, FR-AG-1: the word of the next request took it along, and it was told to nobody.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    std::thread::sleep(Duration::from_millis(300));
+    hook(&d, id, Status::Asking, "Allow Bash: git push", ALLOW, "s2");
+    ends_with(&d, id, TWO);
+    told_agents(&mut w, id);
+    press(&mut w, id, &got, b"1");
+    let told = told_agents(&mut w, id);
+    assert_eq!(told.iter().map(|t| (t.0, t.2)).collect::<Vec<_>>(), [(Status::Asking, None)], "the next request");
+    press(&mut w, id, &got, b"1");
+    let told = told_agents(&mut w, id);
+    assert_eq!(told.iter().map(|t| (t.0, t.2)).collect::<Vec<_>>(), [(Status::Working, Some(2))]);
+}
+
+#[test]
+fn a_reply_goes_to_an_agent_that_takes_a_report() {
+    // FR-AG-15, review: it went or was refused by the second in which it was sent. Seen in Claude Code
+    // 2.1.355: a message in the middle of that turn is taken, and answered after it.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    ends_with(&d, id, "s1 A\ns2 B\ns3 C");
+    let first = told_agents(&mut w, id).last().unwrap().1;
+    hook(&d, id, Status::Working, "", ASIDE, "s1");
+    // A call of another is not the line meanwhile; one of the agent itself is.
+    step(&d, id, DoingStep::StartAside, "x: ls");
+    assert_eq!(works_on(&d, id), (Status::Working, "2 agents".into()));
+    step(&d, id, DoingStep::Start, "Reading a.rs");
+    assert_eq!(works_on(&d, id), (Status::Working, "Reading a.rs".into()));
+    ends_with(&d, id, "s2 B\ns3 C");
+    hook(&d, id, Status::Working, "", ASIDE, "s2 s3");
+    assert_eq!(answer(&mut w, id, first, Some("hi")), None, "of the last ones too");
+    wait_for("the reply", Duration::from_secs(5), || std::fs::read(&got).unwrap().ends_with(b"hi\x1b[201~\r"));
+    assert_eq!(answer(&mut w, id, first, Some("hi")), Some(Refused::Old), "one answer");
+    // It asks in such a turn: the text would go to its dialog.
+    hook(&d, id, Status::Working, "", 1, "");
+    ends_with(&d, id, TWO);
+    let next = told_agents(&mut w, id).last().unwrap().1;
+    hook(&d, id, Status::Working, "", ASIDE, "s1");
+    hook(&d, id, Status::Asking, "Allow Bash: ls", ALLOW, "");
+    assert_eq!(answer(&mut w, id, next, Some("hi")), Some(Refused::Old));
+}
+
+#[test]
+fn esc_ends_the_turn_and_not_the_agents() {
+    // FR-AG-15: seen in Claude Code 2.1.355: the hook Interrupt does not tell of them, and they work
+    // on; so they do after `/clear`. With the agent itself they are gone.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    ends_with(&d, id, TWO);
+    hook(&d, id, Status::Working, "", 1, "");
+    step(&d, id, DoingStep::Stop, "");
+    assert_eq!(works_on(&d, id), (Status::Working, "2 agents".into()));
+    let session_ends = |agents: &str| {
+        let mut c = d.conn(ClientKind::Ctl);
+        c.send(&Msg::SetStatus { session: id, status: Status::Idle, message: "", parts: 1, who: "", agents }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    told_agents(&mut w, id);
+    session_ends("?");
+    assert_eq!(works_on(&d, id), (Status::Working, "2 agents".into()), "/clear: their reports are still to come");
+    assert!(told_agents(&mut w, id).iter().all(|t| t.2.is_none()), "and it is no answer");
+    session_ends("");
+    assert_eq!(works_on(&d, id), (Status::Idle, String::new()), "the session of the agent ended");
+    // Another one in the same tab has no agents.
+    hook(&d, id, Status::Working, "", 1, "");
+    step(&d, id, DoingStep::Stop, "");
+    assert_eq!(works_on(&d, id), (Status::TurnDone, String::new()));
+}
+
+#[test]
+fn the_agents_of_a_killed_agent_are_gone() {
+    // FR-AG-15, FR-AG-2: no hook tells of its end, and the next one in the tab has none. Those of one
+    // that was only stopped (Ctrl+Z) go on with it (review: the line did not come back).
+    let d = Daemon::start_env(&["--idle-after", "0.5"], "", &[("SHELL", "/bin/zsh")]);
+    let claude = d.dir.join("claude");
+    stand_in(&claude);
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    let start = |w: &mut Conn| {
+        w.send(&Msg::Input { session: id, bytes: format!("{}\r", claude.display()).as_bytes() }).unwrap();
+        until_agent(w, id, Some(Agent::Claude), "started");
+        hook(&d, id, Status::Working, "", 1, "");
+    };
+    start(&mut w);
+    ends_with(&d, id, TWO);
+    assert_eq!(works_on(&d, id), (Status::Working, "2 agents".into()));
+    w.send(&Msg::Input { session: id, bytes: b"\x1a" }).unwrap();
+    until_agent(&mut w, id, None, "Ctrl+Z");
+    w.send(&Msg::Input { session: id, bytes: b"fg\r" }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "fg");
+    assert_eq!(works_on(&d, id), (Status::Working, "2 agents".into()));
+    let killed = Command::new("pkill").args(["-9", "-f", &format!("^{}$", claude.display())]).status().unwrap();
+    assert!(killed.success());
+    until_agent(&mut w, id, None, "killed");
+    wait_for("the tab to rest", Duration::from_secs(3), || works_on(&d, id) == (Status::Idle, String::new()));
+    start(&mut w);
+    step(&d, id, DoingStep::Stop, "");
+    assert_eq!(works_on(&d, id), (Status::TurnDone, String::new()));
+}
+
+#[test]
+fn an_update_keeps_the_agents_that_go_on() {
+    // FR-AG-15, FR-SES-10: they may work for an hour, and Ferma is updated meanwhile.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    ends_with(&d, id, TWO);
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    let (mut w, _) = attach(&d, id);
+    until_agent_listed(&d, id);
+    assert_eq!(works_on(&d, id), (Status::Working, "2 agents".into()));
+    hook(&d, id, Status::Working, "", ASIDE, "s1 s2");
+    ends_with(&d, id, "");
+    let told = told_agents(&mut w, id);
+    assert_eq!(told.last().map(|t| (t.0, t.2)), Some((Status::TurnDone, Some(0))));
 }
 
 /// Waits until a list names the agent of the session.

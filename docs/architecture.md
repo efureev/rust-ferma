@@ -240,8 +240,8 @@ A newer `fermad` takes every session over from the running one; the programs nev
    a session is not restarted. After them format 4: Mute Tab and the pin of every session, the pinned tabs asleep and the
    places of windows (FR-TAB-15); then format 5: the conversations with agents (FR-AG-11); then format 6: for each
    session whether its agent may hold a draft, and the requests not answered yet (FR-AG-14); then format 7: what each of
-   them asks (FR-AG-1). Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take
-   their temporary files away.
+   them asks (FR-AG-1), and who works on behind the agent of each session (FR-AG-15). Files of older formats are read
+   without it. Saves of a history (FR-HIS-7) stop first and take their temporary files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
    its children, the lock is never released and the socket keeps accepting connections.
@@ -543,6 +543,16 @@ The rules are checked against a model of the agent over every state it can reach
 
 The draft and the requests are handed over; after a `fermad` older than format 6 there is a draft. The window keeps the
 text of a reply until `AgentAnswered` and gives it back when it did not go, also when the connection is lost.
+
+Who works on once the agent has answered (FR-AG-15) is kept by `behind.rs`, with no input or output either: up to 64
+subagents and workflows, the number and up to 80 characters of the description of each. The whole list comes with the end
+of a turn (`agents` of `SetStatus`, a line for each; `?` when it is not told, and those known stay), and a report names
+those that have ended (`who` with "working" and `parts` = `ASIDE`). An agent that is free while its subagents work is the
+status "working" told by a hook, with the line of them in `Doing`, which their calls (`Doing` with `StartAside`) do not
+take. It waits for the same as after its answer, so the number (`wait`) outlives the turns of the reports and is good
+during them. What the user is to be told is settled in `fermad`: the field `agents` of the status event is there only for an
+answer (how many work on) and for the end of the last one (0), and the window makes its notification of it; while a request
+stands in front, it waits.
 
 What goes on beyond the window in front (`platform::overview`) is counted when tabs, statuses or windows change, never
 on a timer. A shown window with hidden windows beside it gets a chip at the right end of its tab bar (FR-TAB-13): a

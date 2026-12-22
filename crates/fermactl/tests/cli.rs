@@ -928,6 +928,54 @@ fn the_hooks_tell_which_agent_asks_and_which_still_works() {
 }
 
 #[test]
+fn a_tab_works_until_the_last_agent_reports() {
+    // FR-AG-15: from the hooks as Install writes them, with what Claude Code 2.1.355 gave them: a
+    // command in the background is no agent.
+    let ctl = Ctl::new();
+    let hooks = installed(&ctl);
+    let a = claude_tab(&ctl);
+    let run = |event: &str, more: &str| a.run(&a.by(&a.hook_of(&command_of(&hooks, event), event, more)));
+    let stop = |tasks: &[&str]| run("Stop", &format!(r#","background_tasks":[{}]"#, tasks.join(",")));
+    let shows = || (field(&ctl, "status"), field(&ctl, "doing"));
+    let is = |status: &str, line: &str| (status.to_string(), line.to_string());
+    let call = |of: &str| {
+        let more = format!("{}{of}", tool("Bash", "t1", r#"{"command":"cargo test"}"#));
+        run("PreToolUse", &more);
+    };
+    let server = r#"{"id":"b1","type":"shell","status":"running","description":"Dev server","command":"npm run dev"}"#;
+    let one = r#"{"id":"a1","type":"subagent","status":"running","description":"Fix the tests","agent_type":"x"}"#;
+    let two = r#"{"id":"a2","type":"subagent","status":"running","description":"Read the docs","agent_type":"x"}"#;
+    let report = |id: &str| {
+        run(
+            "UserPromptSubmit",
+            &format!(r#","prompt":"<task-notification>\n<task-id>{id}</task-id>\n<status>killed</status>""#),
+        );
+    };
+    run("UserPromptSubmit", r#","prompt":"fix it""#);
+    stop(&[server, one, two]);
+    assert_eq!(shows(), is("working", "2 agents"));
+    report("a2");
+    assert_eq!(shows(), is("working", "Fix the tests"), "at once, before the turn of the report ends");
+    call(r#","agent_id":"a1","agent_type":"Explore""#);
+    assert_eq!(shows(), is("working", "Fix the tests"), "a call of the other");
+    call("");
+    assert_eq!(shows(), is("working", "cargo test"), "its own");
+    stop(&[server, one]);
+    assert_eq!(shows(), is("working", "Fix the tests"));
+    for reason in ["clear", "resume"] {
+        run("SessionEnd", &format!(r#","reason":"{reason}""#));
+        assert_eq!(shows(), is("working", "Fix the tests"), "{reason}: it reports in the new conversation");
+    }
+    report("a1");
+    stop(&[server]);
+    assert_eq!(shows(), is("turn-done", "null"));
+    run("UserPromptSubmit", r#","prompt":"again""#);
+    stop(&[one]);
+    run("SessionEnd", r#","reason":"prompt_input_exit""#);
+    assert_eq!(shows(), is("idle", "null"), "they ended with it");
+}
+
+#[test]
 fn a_session_of_an_agent_type_is_no_subagent() {
     // FR-AG-12, review: `claude --agent X` gives its own calls `agent_type` too; a subagent has a
     // number besides it.

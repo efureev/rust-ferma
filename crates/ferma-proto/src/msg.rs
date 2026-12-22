@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 33;
+pub const VERSION: u16 = 34;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -319,6 +319,8 @@ pub enum DoingStep {
     /// FR-AG-14: every call of a batch ended (PostToolBatch), so nothing of the agent asks: `text`
     /// is the number of the subagent, empty for the agent itself.
     Batch = 4,
+    /// FR-AG-15: as `Start`, for a call of a subagent.
+    StartAside = 5,
 }
 
 impl DoingStep {
@@ -328,6 +330,7 @@ impl DoingStep {
             2 => DoingStep::End,
             3 => DoingStep::Stop,
             4 => DoingStep::Batch,
+            5 => DoingStep::StartAside,
             _ => return Err(ProtoError::BadValue),
         })
     }
@@ -607,6 +610,9 @@ pub enum Event<'a> {
         status: Status,
         message: &'a str,
         wait: u64,
+        /// FR-AG-15: with Working: the agent answered, and so many of its agents work on; with
+        /// TurnDone, 0: the last of them is done. Both are to be told; None otherwise.
+        agents: Option<u16>,
     },
     Notification {
         title: &'a str,
@@ -697,11 +703,12 @@ impl<'a> Event<'a> {
                 put_str(out, s);
             }
             Event::Bell => put_u8(out, 3),
-            Event::Status { status, message, wait } => {
+            Event::Status { status, message, wait, agents } => {
                 put_u8(out, 4);
                 put_u8(out, status as u8);
                 put_str(out, message);
                 put_u64(out, wait);
+                put_u16(out, agents.map_or(u16::MAX, |n| n.min(u16::MAX - 1)));
             }
             Event::Notification { title, body } => {
                 put_u8(out, 5);
@@ -751,7 +758,12 @@ impl<'a> Event<'a> {
             1 => Event::Title(d.str()?),
             2 => Event::Cwd(d.str()?),
             3 => Event::Bell,
-            4 => Event::Status { status: Status::from_u8(d.u8()?)?, message: d.str()?, wait: d.u64()? },
+            4 => Event::Status {
+                status: Status::from_u8(d.u8()?)?,
+                message: d.str()?,
+                wait: d.u64()?,
+                agents: Some(d.u16()?).filter(|&n| n != u16::MAX),
+            },
             5 => Event::Notification { title: d.str()?, body: d.str()? },
             6 => Event::Clipboard(d.bytes()?),
             7 => Event::Exited(d.i32()?),
@@ -816,9 +828,14 @@ pub enum Msg<'a> {
         parts: u8,
         /// FR-AG-14: with Asking, the number of the subagent that asks, empty for the agent itself;
         /// with TurnDone, the subagents that still work, a space between them, or `?` when that is
-        /// not known; with Working and Waiting, `?` when no hook of an agent tells it (a script):
-        /// what it asked before is over; empty otherwise.
+        /// not known; with Working and `ASIDE`, those whose reports began the turn; with Working and
+        /// Waiting, `?` when no hook of an agent tells it (a script): what it asked before is over;
+        /// empty otherwise.
         who: &'a str,
+        /// FR-AG-15: with TurnDone, the agents that still work, one a line: its number, a space and
+        /// what it does; `?` when that is not known. Not in it: commands, servers, teammates. With
+        /// Idle, `?` when only the conversation ended (`/clear`, `/resume`): they go on.
+        agents: &'a str,
     },
     Focus {
         session: u32,
@@ -1376,12 +1393,13 @@ impl<'a> Msg<'a> {
                 put_u32(out, session);
                 put_str(out, name);
             }
-            Msg::SetStatus { session, status, message, parts, who } => {
+            Msg::SetStatus { session, status, message, parts, who, agents } => {
                 put_u32(out, session);
                 put_u8(out, status as u8);
                 put_str(out, message);
                 put_u8(out, parts);
                 put_str(out, who);
+                put_str(out, agents);
             }
             Msg::Attach { session, cols, rows } | Msg::Resize { session, cols, rows } => {
                 put_u32(out, session);
@@ -1665,6 +1683,7 @@ impl<'a> Msg<'a> {
                 message: d.str()?,
                 parts: d.u8()?,
                 who: d.str()?,
+                agents: d.str()?,
             },
             ATTACH => Msg::Attach { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             RESIZE => Msg::Resize { session: d.u32()?, cols: d.u16()?, rows: d.u16()? },

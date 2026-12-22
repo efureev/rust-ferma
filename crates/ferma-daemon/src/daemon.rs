@@ -1048,14 +1048,15 @@ impl Daemon {
             Msg::SetStatus { status: Status::Exited, .. } => {
                 self.reply_error(slot, "the exited status is set by fermad");
             }
-            Msg::SetStatus { session, status, message, parts, who } => {
+            Msg::SetStatus { session, status, message, parts, who, agents } => {
                 let changed = match self.session(session) {
                     Some(s) => {
                         s.idle_armed = false;
                         // FR-AG-13: the agent's session ended (SessionEnd; `/clear` starts another):
                         // what it told of itself goes with it.
                         let forgot = status == Status::Idle && s.forget_agent();
-                        Some(s.agent_told(status, &plain(message, 512), parts, who) || forgot)
+                        let agents = agents_told(agents);
+                        Some(s.agent_told(status, &plain(message, 512), parts, who, agents.as_deref()) || forgot)
                     }
                     None => None,
                 };
@@ -1064,7 +1065,10 @@ impl Daemon {
                         self.status_changed(session);
                         self.reply(slot, &Msg::Done);
                     }
-                    Some(false) => self.reply(slot, &Msg::Done),
+                    Some(false) => {
+                        self.window_state_dirty |= self.session(session).is_some_and(|s| s.doing.untold());
+                        self.reply(slot, &Msg::Done);
+                    }
                     None => self.no_session(slot, session),
                 }
                 // FR-AG-13: a turn starts or ends: what the agent tells of itself, at once.
@@ -1101,7 +1105,10 @@ impl Daemon {
                     let s = self.sessions[at].as_mut().unwrap();
                     let (mut turn_ended, mut answered) = (false, false);
                     let changed = match step {
-                        DoingStep::Start => s.doing_starts(call, &plain(text, crate::session::Doing::LINE), now),
+                        DoingStep::Start | DoingStep::StartAside => {
+                            let line = plain(text, crate::session::Doing::LINE);
+                            s.doing_starts(call, &line, step == DoingStep::StartAside, now)
+                        }
                         DoingStep::End => s.doing.end(call),
                         // Interrupt: Esc, or a "no" to a question; StopFailure: an API error, with
                         // what the agent shows of it. The turn ends, and no Stop comes (journal of
@@ -1112,10 +1119,10 @@ impl Daemon {
                             // A form of a server ends with the turn too, and shows as "waiting".
                             if matches!(s.status, Status::Working | Status::Asking) || s.prompt.front_n().is_some() {
                                 s.idle_armed = false;
-                                turn_ended = s.agent_told(Status::TurnDone, &plain(text, 512), 1, "?");
+                                turn_ended = s.agent_told(Status::TurnDone, &plain(text, 512), 1, "?", None);
                                 // Whether the request of a subagent is there still is not told: a
                                 // notification of it opens the tab.
-                                s.waits_for *= u64::from(s.status == Status::TurnDone);
+                                s.waits_for *= u64::from(s.status == Status::TurnDone || s.agent_free());
                             }
                             cleared
                         }
@@ -1968,7 +1975,7 @@ impl Daemon {
         let answered = !told && s.prompt.keys(bytes, paste.is_some(), front, asks, s.last_input);
         if !told && !prompt::looks_only(bytes) {
             // FR-AG-14: somebody answered, or typed: no notification so far is about what comes now.
-            s.waits_for = 0;
+            (s.waits_for, s.behind.wait) = (0, 0);
         }
         // The next request, if there is one: with a number of its own.
         let answered = s.next_request(shown, answered, s.last_input);
@@ -2001,7 +2008,7 @@ impl Daemon {
             let esc: &[u8] = if s.term.kitty_keyboard_flags() & 1 == 0 { b"\x1b" } else { b"\x1b[27u" };
             return if self.type_in(sl, esc, None, false) { Ok(()) } else { Err(Refused::Busy) };
         };
-        let ended = matches!(s.status, Status::TurnDone | Status::Waiting);
+        let ended = matches!(s.status, Status::TurnDone | Status::Waiting) || s.takes_a_reply();
         // Not "a draft" to whoever replies twice: the first reply is what lies there.
         if ended && s.prompt.held() && (current || !s.prompt.entered()) {
             return Err(Refused::Draft);
@@ -2031,9 +2038,9 @@ impl Daemon {
 
     fn status_changed(&mut self, id: u32) {
         let Some(slot) = self.slot_of(id) else { return };
-        let s = self.sessions[slot].as_ref().unwrap();
-        let (status, message, wait) = (s.status, s.status_message.clone(), s.wait());
-        self.broadcast_event(id, Event::Status { status, message: &message, wait });
+        let s = self.sessions[slot].as_mut().unwrap();
+        let (status, message, wait, agents) = (s.status, s.status_message.clone(), s.wait(), s.tell_of_agents());
+        self.broadcast_event(id, Event::Status { status, message: &message, wait, agents });
         self.window_state_dirty = true;
     }
 
@@ -3466,6 +3473,11 @@ fn guarded(s: &mut Session, f: impl FnOnce(&mut Session)) -> bool {
 /// and names end up in other terminals (`fermactl list`) and in notifications.
 pub(crate) fn printable(s: &str, max: usize) -> String {
     s.chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+/// FR-AG-15: who works on, as `Msg::SetStatus` has it, each line made plain; None when not known.
+fn agents_told(s: &str) -> Option<String> {
+    (s != "?").then(|| s.lines().take(64).map(|l| plain(l, 160)).collect::<Vec<_>>().join("\n"))
 }
 
 /// Text the user decides by (what an agent asks): as [`printable`], and what would turn it round
