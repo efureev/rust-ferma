@@ -5824,9 +5824,10 @@ fn a_retry_takes_the_message_down_in_a_window_without_the_tab() -> Vec<Step> {
 }
 
 fn the_overview_samples_only_while_open() -> Vec<Step> {
-    // FR-TAB-12: Session Overview lists every session with its processes, CPU and memory;
-    // the numbers come again every 2 s; Enter goes to the session; ⌫ in an empty field goes
-    // back to the commands; a closed overview samples nothing.
+    // FR-TAB-12: the list of tabs has the CPU and memory of every session's processes; the
+    // numbers come again every 2 s; Enter goes to the session; ⌫ in an empty field goes back to
+    // the commands it was opened from; a closed list samples nothing. The words of the Session
+    // Overview it was once still find it.
     let overview = || shown().first().and_then(|w| w.overview.clone());
     let palette = || shown().first().and_then(|w| w.palette.clone());
     let samples = || shown().first().map_or(0, |w| w.overview_samples);
@@ -5835,8 +5836,9 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
         app::later(|a| a.insert_text("session overview"));
         app::later(|a| a.command("insertNewline:"));
     };
-    // The busy tab's row: "name | detail | 97% · 3 MB".
-    let cpu = |row: &str| -> Option<u32> { row.rsplit(" | ").next()?.split('%').next()?.trim().parse().ok() };
+    // Of the busy tab's row (`TabItem::told`).
+    let cpu = |row: &str| -> Option<u32> { row.split(" | ").nth(5)?.strip_suffix('%')?.parse().ok() };
+    let measured = |row: &String| row.contains(" MB") || row.contains(" KB");
     let first = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let (f1, f2) = (first.clone(), first.clone());
     let count = std::rc::Rc::new(std::cell::Cell::new(0u64));
@@ -5854,15 +5856,9 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
             app::later(|a| a.perform(ferma_config::KeyAction::NewTab));
         }),
         until("two tabs, the second in front", move || tabs().len() == 2 && active() == tabs()[1]),
-        act("Session Overview", open),
-        until("both sessions, with processes and memory", move || {
-            overview().is_some_and(|rows| {
-                rows.len() == 2
-                    && rows.iter().all(|r| r.contains(" process") && (r.ends_with(" MB") || r.ends_with(" KB")))
-            })
-        }),
-        check("the first tab has its shell, the loop and the sleep", move || {
-            overview().is_some_and(|rows| rows[0].contains(" processes") && !rows[0].contains(" · 1 process"))
+        act("the list of tabs", open),
+        until("both sessions, with their memory", move || {
+            overview().is_some_and(|rows| rows.len() == 2 && rows.iter().all(measured))
         }),
         until("a second sample: the loop takes a core", move || {
             overview().is_some_and(|rows| cpu(&rows[0]).is_some_and(|c| c >= 50))
@@ -5875,7 +5871,7 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
         act("count the samples", move || c3.set(samples())),
         pause(4500),
         check("no sample once it went to the session", move || samples() == c4.get()),
-        act("Session Overview again", open),
+        act("the list again", open),
         until("open", move || overview().is_some()),
         // A covered window samples nothing, its overview still open (it keeps the keyboard);
         // seen again, it samples again.
@@ -5889,7 +5885,7 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
         until("samples again", move || samples() > c7.get()),
         act("⌫ in the empty field", || app::later(|a| a.command("deleteBackward:"))),
         until("the commands again", move || {
-            overview().is_none() && palette().is_some_and(|(_, _, rows)| rows.contains(&"Session Overview".to_string()))
+            overview().is_none() && palette().is_some_and(|(_, _, rows)| rows.contains(&"Rename Tab".to_string()))
         }),
         act("Esc", move || {
             app::later(|a| a.command("cancelOperation:"));
@@ -5899,7 +5895,7 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
         pause(4500),
         check("no sample once closed", move || samples() == c2.get()),
         // Hidden, the window loses the keyboard, and the overview closes with it (FR-WIN-7).
-        act("Session Overview once more", open),
+        act("the list once more", open),
         until("open once more", move || overview().is_some()),
         act("the window hidden", || app::later(|a| a.hide_window())),
         until("the overview gone", move || shown().is_empty() && app::seen()[0].overview.is_none()),
@@ -5910,21 +5906,12 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
         act("the window shown", || app::later(|a| a.show_window())),
         until("on the screen", || shown().first().is_some_and(|w| w.on_screen)),
         check("and the overview does not come back", move || overview().is_none()),
-        // Review: Cmd+P from the overview listed the tabs with the overview's numbers, frozen.
-        act("Session Overview, then Cmd+P", open),
-        until("the overview", move || {
-            overview().is_some_and(|rows| rows.iter().all(|r| r.contains(" MB") || r.contains(" KB")))
-        }),
+        // It is the list of Cmd+P: the same keys close it.
+        act("the list, then Cmd+P", open),
+        until("the list with its numbers", move || overview().is_some_and(|rows| rows.iter().all(measured))),
         act("Cmd+P", || app::later(|a| a.perform(ferma_config::KeyAction::QuickOpen))),
-        until("the tabs, without numbers", move || {
-            overview().is_none()
-                && shown().first().and_then(|w| w.palette_lines.clone()).is_some_and(|rows| {
-                    rows.len() == 2 && rows.iter().all(|r| r.ends_with(" | ") && !r.contains("process"))
-                })
-        }),
-        act("Esc", || app::later(|a| a.command("cancelOperation:"))),
         until("closed again", move || palette().is_none()),
-        // The sessions of a hidden window are in the overview too.
+        // The sessions of a hidden window are in the list too.
         act("a third tab", || app::later(|a| a.new_tab())),
         until("three tabs", || tabs().len() == 3),
         act("into a window of its own", || app::later(|a| a.move_tab_to_new_window())),
@@ -5934,7 +5921,7 @@ fn the_overview_samples_only_while_open() -> Vec<Step> {
             app::with_window(w, |a| a.hide_window());
         }),
         until("one shown", || shown().len() == 1),
-        act("Session Overview in the shown one", || {
+        act("the list in the shown one", || {
             let w = wid();
             app::later_window(w, |a| a.perform(ferma_config::KeyAction::CommandPalette));
             app::later_window(w, |a| a.insert_text("session overview"));
