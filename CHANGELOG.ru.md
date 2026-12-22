@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.38] — 2026-12-22
+
 ### Добавлено
 
 - **Быстрый терминал** (FR-WIN-11, FR-TAB-19). Окно Ferma выезжает от края экрана по сочетанию клавиш из любой программы, в том
@@ -684,7 +686,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.37...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.38...HEAD
+[0.1.38]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.38
 [0.1.37]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.37
 [0.1.36]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.36
 [0.1.35]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.35

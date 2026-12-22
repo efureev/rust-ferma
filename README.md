@@ -9,8 +9,8 @@ The focus: a small memory footprint, high speed and zero cost when idle. Session
 process `fermad`, so they survive closing the window.
 
 **Status:** stage 6, compatibility and release. The core, the background process, the tabbed window with pinned tabs,
-agent statuses, notifications, three-tier history with search, command marks, the command palette and updates work;
-measurement results are in [docs/testing.md](docs/testing.md).
+agent statuses, notifications, three-tier history with search, command marks, the command palette, the quick terminal
+and updates work; measurement results are in [docs/testing.md](docs/testing.md).
 
 ## Benchmarks
 
