@@ -171,7 +171,6 @@ fn a_kept_history_moves_its_files_and_goes_to_disk_at_once() {
     for f in files(&pinned, "") {
         assert_eq!(std::fs::metadata(pinned.join(&f)).unwrap().permissions().mode() & 0o777, 0o600, "{f}");
     }
-    std::fs::remove_dir_all(&pinned).unwrap();
 }
 
 #[test]
@@ -195,7 +194,6 @@ fn a_saved_history_comes_back_whole() {
     let mut again = Tab::load(3, &dir, &state, budgets());
     expect_lines(&again.rows(), 0..60_000);
     assert!(again.owner == 3 && again.rows().len() > 59_000);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -223,7 +221,6 @@ fn blocks_written_after_the_saved_state_are_cut_off() {
     let mut again = Tab::load(3, &dir, &state, budgets());
     assert_eq!(again.rows(), before);
     assert!(!again.rows().iter().any(|r| r.contains("unavailable")));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -252,7 +249,6 @@ fn looking_at_a_saved_history_writes_nothing() {
     drop(back);
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(stamp(&dir), before);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -275,7 +271,6 @@ fn a_lost_or_damaged_index_is_made_again_from_the_blocks() {
         let mut back = Tab::load(2, &dir, &state, budgets());
         expect_lines(&back.rows(), 0..20_000);
         assert!(back.rows().len() > 19_000, "{damage}: {}", back.rows().len());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -330,7 +325,6 @@ fn over_its_limit_a_kept_history_says_that_older_lines_are_gone() {
     assert!(row::row_text(&back.h.row(first).unwrap().1).contains("older lines removed"));
     back.h.clear();
     assert!(!back.h.trimmed());
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -414,7 +408,6 @@ fn a_state_is_saved_whole_or_not_at_all() {
     bad[mid] ^= 0x40;
     std::fs::write(dir.join(SCREEN_FILE), &bad).unwrap();
     assert!(read_state(&dir).is_none());
-    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -468,7 +461,6 @@ fn what_is_erased_goes_from_the_old_folder_too_when_the_move_failed() {
     tab.idle();
     assert_eq!(files(&cache, ""), Vec::<String>::new(), "nothing erased is left");
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _ = std::fs::remove_dir_all(parent);
 }
 
 #[test]
@@ -490,7 +482,6 @@ fn an_unpinned_history_that_could_not_move_back_goes_with_its_session() {
     }
     assert!(!pinned.exists(), "FR-HIS-5: {:?}", files(&pinned, ""));
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _ = std::fs::remove_dir_all(parent);
 }
 
 #[test]
@@ -534,7 +525,6 @@ fn without_a_state_the_rows_on_disk_come_back() {
     assert!(freed > 0 && bytes_of(&dir) < before && files(&dir, ".ix").is_empty());
     assert!(drop_oldest_segment(&dir).is_none());
     assert_eq!(History::recover(3, dir.clone(), budgets(), None).range(), (0, 0));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn bytes_of(dir: &Path) -> u64 {
@@ -575,7 +565,6 @@ fn a_hand_over_gives_the_history_thread_nothing_more_to_write() {
     let mut back = Tab::open(3, &dir, &saved);
     expect_lines(&back.rows(), 0..330_000);
     assert!(back.rows().len() > 329_000);
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -620,7 +609,6 @@ fn a_block_written_twice_costs_nothing_after_it() {
         expect_lines(&rows, 0..from as usize + 20_000);
         let once = |h: &History| h.cold.iter().zip(h.cold.iter().skip(1)).all(|(a, b)| a.first < b.first);
         assert!(once(&back.h), "index {index}: a block counts twice");
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -654,7 +642,6 @@ fn a_save_has_room_in_the_queue_during_a_flood() {
         assert!(tab.w.has_room() && tab.w.results().iter().all(|r| r.outcome == Outcome::Done));
         expect_lines(&tab.rows(), 0..400_000);
         drop((states, tab));
-        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
 
@@ -672,7 +659,6 @@ fn a_failed_save_gives_its_state_back() {
     let (ticket, state) = r[0].state.as_ref().unwrap();
     assert!(h.is_current(ticket) && state == b"the only copy");
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let _ = std::fs::remove_dir_all(parent);
 }
 
 /// The numbers of the lines in `rows`, and how many rows say that some are missing.
@@ -729,13 +715,12 @@ fn the_disk_turned_off_and_on_keeps_what_was_saved() {
         let saved = tab.state();
         tab.idle();
         let range = tab.h.range();
-        let other = dir.with_file_name("copy");
+        let other = temp_dir("copy");
         copy(&dir, &other);
         let mut back = Tab::open(2, &other, &saved);
         assert_eq!(back.h.range(), range);
         assert_eq!(back.rows(), rows);
         drop(back);
-        std::fs::remove_dir_all(other).unwrap();
         let w = Worker::start(Box::new(|| {}));
         let h = History::take_over(1, dir.clone(), budgets(), Some(w.clone()), &tab.h.hand_over()).unwrap();
         let old = std::mem::replace(&mut tab.h, h);
@@ -745,7 +730,6 @@ fn the_disk_turned_off_and_on_keeps_what_was_saved() {
         tab.w = w;
         assert_eq!(tab.rows(), rows);
     }
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn copy(from: &Path, to: &Path) {
@@ -771,7 +755,6 @@ fn after_a_panic_the_whole_blocks_stay() {
     let rows = tab.rows();
     assert_eq!(rows[end as usize - 1], format!("line {:06}", end - 1));
     assert_eq!(rows[end as usize], "line 050000", "the next row follows at once");
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -822,7 +805,6 @@ fn half_a_block_left_by_a_full_disk_hides_nothing_after_it() {
             std::fs::remove_file(dir.join("p").join(f)).unwrap();
         }
         assert_eq!(Tab::open(3, &dir.join("p"), &saved).rows(), rows);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -881,7 +863,6 @@ fn erased_again_and_again_the_last_state_stays_until_the_next() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(files(&dir, "").is_empty(), "{:?}", files(&dir, ""));
-    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 #[test]
@@ -905,7 +886,6 @@ fn a_cleared_folder_is_emptied_and_not_made_anew() {
     std::fs::write(aside.join(SCREEN_FILE), b"erased").unwrap();
     finish_wipes(&root);
     assert!(files(&root.join("p2"), "").is_empty() && root.join("p2").is_dir() && !aside.exists());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -937,7 +917,6 @@ fn on_a_full_disk_the_erased_makes_room_for_the_next_state() {
         let state = read_state(&dir).unwrap();
         assert_eq!(state, if erased { &b"the second"[..] } else { b"the first" });
         assert_eq!(dir.join("seg000000.fz").exists(), !erased);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
 
@@ -964,7 +943,6 @@ fn what_was_erased_goes_when_asked_after_what_is_queued() {
     // What came after the erasing is whole.
     let (n, holes) = lines_and_holes(&tab.rows());
     assert_eq!((n[0], n[n.len() - 1], holes), (20_000, 39_996, 0));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -1001,7 +979,6 @@ fn the_erased_counts_as_there_until_the_thread_says_otherwise() {
     assert!(!tab.h.erase_waits());
     // The folder is being emptied under another name meanwhile.
     tab.idle();
-    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// Lines with a mark, so that those of two lives with the same numbers are told apart.
@@ -1067,7 +1044,6 @@ fn what_a_full_disk_would_not_cut_off_never_comes_back() {
         assert_eq!(count("new") + 3, 50_000, "{way}: the last three are on the screen");
         drop(tab);
         assert!(Tab::open(4, &dir, &saved).rows() == rows, "{way}: after the next start");
-        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
@@ -1112,7 +1088,6 @@ fn after_a_block_that_failed_none_is_written_before_it() {
         assert_eq!(rows.len(), 119_997);
         drop(tab);
         assert!(Tab::open(2, &dir, &saved).rows() == rows, "retry {retry}, slow {slow}: after the next start");
-        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
     }
 }
 
@@ -1228,15 +1203,13 @@ fn a_disk_that_fell_behind_hides_nothing_that_is_on_it() {
         // The same in the next run.
         let saved = tab.state();
         tab.idle();
-        let other = dir.with_file_name("copy");
+        let other = temp_dir("copy");
         copy(&dir, &other);
         let mut back = Tab::open(2, &other, &saved);
         assert_eq!(back.h.range(), tab.h.range());
         assert!(back.rows() == rows);
         drop(back);
-        std::fs::remove_dir_all(other).unwrap();
     }
-    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
 }
 
 // ---- review of the whole project, 2026-12-22 ----

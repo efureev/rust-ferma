@@ -6441,12 +6441,14 @@ fn run_one(s: &Scenario, i: usize, daemon: &Path) -> (bool, String) {
     (status.is_some_and(|s| s.success()), log)
 }
 
-/// fermad of the scenario ends with it.
+/// fermad of the scenario ends with it, and is waited for: it writes into its folder to the last.
 fn shutdown(socket: &Path) {
     if let Ok(mut c) = ferma_client::Conn::connect(socket)
         && c.hello(ferma_proto::ClientKind::Ctl).is_ok()
+        && c.set_read_timeout(Some(Duration::from_secs(10))).is_ok()
+        && c.send(&ferma_proto::Msg::Shutdown).is_ok()
     {
-        let _ = c.send(&ferma_proto::Msg::Shutdown);
+        while c.recv().is_ok() {}
     }
 }
 
