@@ -43,7 +43,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - A copy from the older history takes what was selected after a composed emoji (👩‍💻) too: it began a couple of characters to
   the left.
 - Save History writes a line of any length without gathering it in memory, saves to disks without `F_FULLFSYNC`, and
-  through a link whose file is not there yet.
+  through a link whose file is not there yet. A link of another user, in /tmp say, is refused.
 - **A question or a menu no longer stops the windows** (FR-TAB-3): while "Close this tab?" was open no output was drawn and
   no notification came.
 - Update works with a sheet open too (Install Agent Hooks…): Ferma did not quit and said nothing (FR-UPD-1). If it cannot

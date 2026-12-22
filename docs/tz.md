@@ -405,9 +405,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - `fermad` writes the file on a thread of its own, from the blocks as they are (no copy of the history in memory),
     into a temporary file renamed into place when done: a failure leaves no half file. The file is the user's only
     (0600): a history holds what was typed. The tab and the window go on meanwhile; one save at a time per window. A file that
-    is a symbolic link is written where it points. While a full-screen program shows (the alternate screen), the
-    file ends with its frame, as the search sees it (FR-HIS-6). A save under way when fermad hands over to a new
-    version (FR-UPD-1) stops and leaves nothing.
+    is a symbolic link is written where it points, there or not yet; a link of another user is refused: in a folder
+    everybody writes to it could lead the history into the user's home. While a full-screen program shows (the
+    alternate screen), the file ends with its frame, as the search sees it (FR-HIS-6). A save under way when fermad
+    hands over to a new version (FR-UPD-1) stops and leaves nothing.
 - **FR-HIS-8 (S).** Jumping between prompts using OSC 133 marks: Cmd+↑/↓ go to the previous and next prompt in
   every tier; each command shows whether it ran, ended well or failed, and its exit code and duration on hover. zsh and
   fish 4 give the marks by themselves, bash and fish 3 by one line (`fermactl shell-integration`); refined in ADR-0016.
