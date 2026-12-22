@@ -172,7 +172,7 @@ State machine per session:
 |---|---|---|
 | `fermactl status working` / UserPromptSubmit | working | explicit |
 | `fermactl status asking` / PermissionRequest | needs an answer | explicit |
-| Enter, a digit, Shift+Tab, Esc, Ctrl+C in a tab that needs an answer (to every part of the question; a digit after typed text is text) | working | heuristic |
+| Enter, a digit, Shift+Tab, Esc in a tab that needs an answer (to every part of the question; a digit after typed text is text); Ctrl+C when no known agent is in front | needs an answer to the next request, with none left working | heuristic |
 | `fermactl status waiting` / Notification | waiting for input (`permission_prompt`: needs an answer; one that only tells of something, as `auth_success`: no change) | explicit |
 | `fermactl status turn-done --hook` / Stop | turn done (and the agent's last answer, FR-HIS-8) | explicit |
 | `fermactl status idle` / SessionEnd | idle | explicit |
@@ -180,6 +180,11 @@ State machine per session:
 | Output arrived, no explicit status | working | heuristic |
 | Silence longer than the threshold, no explicit status | idle | heuristic |
 | Process exited | finished (code N) | process |
+
+A request that nobody answered outranks any other word of the agent (`Session::agent_told`, FR-AG-1): a hook changes what
+is known of the requests (`prompt.rs`), and the tab tells of the one on the screen; the status of the hook is set when no
+request is open. The windows get an event only when the status or the request changed, or when it has a new number
+(FR-AG-14): each event of "needs an answer" makes a notification.
 
 An explicit status holds until the next explicit one, until the process exits or until the agent that told it ends
 (FR-AG-2; one stopped by Ctrl+Z has not). Terminal signals override the
@@ -228,14 +233,15 @@ A newer `fermad` takes every session over from the running one; the programs nev
    program, an older `fermad`): the requester gets an error and nothing changes.
 3. It lets every parser come to rest (`Terminal::at_rest`) and acts on what they produced (replies to the programs,
    titles, bells), waits for the history thread to finish its writes and deletions (`Worker::idle`, at most 2 s) and
-   writes a state file next to the socket (0600). The file (format 6) starts with the id, PTY master and pid of every
+   writes a state file next to the socket (0600). The file (format 7) starts with the id, PTY master and pid of every
    session, a part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
    snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written; last, each
    session's arguments (format 3, for Restart Tab Command, FR-SES-5): formats 1 and 2 are read without them, and such
    a session is not restarted. After them format 4: Mute Tab and the pin of every session, the pinned tabs asleep and the
    places of windows (FR-TAB-15); then format 5: the conversations with agents (FR-AG-11); then format 6: for each
-   session whether its agent may hold a draft, and the requests not answered yet (FR-AG-14). Files of older formats are read
-   without it. Saves of a history (FR-HIS-7) stop first and take their temporary files away.
+   session whether its agent may hold a draft, and the requests not answered yet (FR-AG-14); then format 7: what each of
+   them asks (FR-AG-1). Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take
+   their temporary files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
    its children, the lock is never released and the socket keeps accepting connections.
@@ -518,16 +524,18 @@ earlier one again though the run stays the same.
 What stands in front of the user there is kept by `prompt.rs`, with no input or output of its own: the requests not
 answered yet, in the order the agent shows them, and whether its prompt may hold a text. The hooks settle both: a
 request is over when its agent asks again, ends a batch of calls (`Doing` with `Batch`; one within 2 seconds after the
-request may be of the calls before, as this hook runs in the background), or is not among the subagents at work that
-Stop names (`who` of `SetStatus`); the form of a server is over by its own notice (`Batch` with `A_FORM`); a text is
-sent when UserPromptSubmit comes within 5 seconds after an Enter and is not the report of a subagent (`parts` =
-`ASIDE`). What a request is comes with it and stays with it (`parts`: `ALLOW`, `FORM` or the parts of a question): the
-text of the status is of the last one, and a reminder has none. Requests that came within 200 ms may have come in the
-other order: which of them a key answered only their agents tell. A key settles a request only when it can be nothing
-else; a click, or a key after letters that the dialog may have dropped, leaves it "perhaps answered": Reply is offered
-then, Decline is not. The rules are checked against a model of the agent over every state it can reach
-(`an_answer_goes_where_it_was_meant_to_in_every_state`, all of it at once in `every_state_long`): a new observation of
-the agent goes into the model first.
+request is of the calls before, as this hook runs in the background: the request stays, its number does not), or is not
+among the subagents at work that Stop names (`who` of `SetStatus`); the form of a server is over by its own notice
+(`Batch` with `A_FORM`); a text is sent when UserPromptSubmit comes within 5 seconds after an Enter and is not the
+report of a subagent (`parts` = `ASIDE`). What a request is and its text come with it and stay with it (`parts`:
+`ALLOW`, `FORM` or the parts of a question; up to 32 requests of 512 bytes a session); a reminder has no text. The sign
+of work in the title means that no request is on the screen: those of others are then "perhaps answered", its own are
+over. Requests that came within 200 ms may have come in the other order: which of them a key answered only their agents
+tell. A key settles a request only when it can be nothing else; a click, or a key after letters that the dialog may have
+dropped, leaves it "perhaps answered": Reply is offered then, Decline is not. The rules are checked against a model of
+the agent over every state it can reach (`an_answer_goes_where_it_was_meant_to_in_every_state`,
+`a_tab_says_what_waits_in_every_state`, all of it at once in `every_state_long`): a new observation of the agent goes
+into the model first.
 
 The draft and the requests are handed over; after a `fermad` older than format 6 there is a draft. The window keeps the
 text of a reply until `AgentAnswered` and gives it back when it did not go, also when the connection is lost.

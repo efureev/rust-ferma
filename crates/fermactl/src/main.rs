@@ -312,7 +312,9 @@ fn status(args: &[String]) -> io::Result<()> {
         }
         i += 1;
     }
-    let who = hook.as_ref().unwrap_or(&Hook::default()).who(status);
+    // A script tells no end of what it asked: with another status it is over (FR-AG-1).
+    let plain = || if status == Status::Asking { String::new() } else { "?".to_string() };
+    let who = hook.as_ref().map_or_else(plain, |h| h.who(status));
     let Some(session) = session else { return Ok(()) };
     // FR-AG-11: an agent started by an agent (`claude -p` in one of its commands) has the tab's
     // number in its environment; the tab is not its own.

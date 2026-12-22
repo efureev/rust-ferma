@@ -1050,21 +1050,12 @@ impl Daemon {
             }
             Msg::SetStatus { session, status, message, parts, who } => {
                 let changed = match self.session(session) {
-                    // FR-AG-1: a reminder that it asks does not know what: what is told stays.
-                    Some(s) if status == Status::Asking && message.is_empty() && s.status == status => Some(false),
                     Some(s) => {
-                        let msg = plain(message, 512);
                         s.idle_armed = false;
-                        // FR-AG-12: a new prompt: what the agent did before is no more.
-                        let cleared = status == Status::Working && s.doing.clear();
                         // FR-AG-13: the agent's session ended (SessionEnd; `/clear` starts another):
                         // what it told of itself goes with it.
                         let forgot = status == Status::Idle && s.forget_agent();
-                        let (before, was) = (s.status, s.wait());
-                        let changed = s.set_status(status, Source::Explicit, &msg);
-                        s.told(before, changed, parts, who);
-                        // The same request once more is another one: its notification has a number.
-                        Some(changed || cleared || forgot || s.wait() != was)
+                        Some(s.agent_told(status, &plain(message, 512), parts, who) || forgot)
                     }
                     None => None,
                 };
@@ -1108,7 +1099,7 @@ impl Daemon {
                 Some(at) => {
                     let now = Instant::now();
                     let s = self.sessions[at].as_mut().unwrap();
-                    let mut turn_ended = false;
+                    let (mut turn_ended, mut answered) = (false, false);
                     let changed = match step {
                         DoingStep::Start => s.doing_starts(call, &plain(text, crate::session::Doing::LINE), now),
                         DoingStep::End => s.doing.end(call),
@@ -1120,22 +1111,23 @@ impl Daemon {
                             let cleared = s.doing.clear();
                             if matches!(s.status, Status::Working | Status::Asking) {
                                 s.idle_armed = false;
-                                let before = s.status;
-                                turn_ended = s.set_status(Status::TurnDone, Source::Explicit, &plain(text, 512));
-                                s.told(before, turn_ended, 1, "?");
+                                turn_ended = s.agent_told(Status::TurnDone, &plain(text, 512), 1, "?");
                             }
                             cleared
                         }
                         // FR-AG-14: a request of its was answered: what came of it is not known, and
                         // a notification of it has nothing to answer any more.
                         DoingStep::Batch => {
-                            if s.prompt.calls_ended(text, now) && s.status == Status::Asking {
+                            let shown = s.prompt.front_n();
+                            let asks = s.status == Status::Asking || shown.is_some();
+                            if s.prompt.calls_ended(text, now) && asks {
                                 s.waits_for = 0;
+                                answered = s.next_request(shown, s.prompt.none_left(), now);
                             }
                             false
                         }
                     };
-                    if turn_ended {
+                    if turn_ended || answered {
                         self.status_changed(session);
                     }
                     if changed {
@@ -1968,15 +1960,14 @@ impl Daemon {
             // The user answered: the terminal signal no longer holds.
             s.source = Source::Heuristic;
         }
-        let (agent, asks) = (s.seen.agent.is_some(), s.status == Status::Asking);
+        let (agent, asks, shown) = (s.seen.agent.is_some(), s.status == Status::Asking, s.prompt.front_n());
         let answered = !told && s.prompt.keys(bytes, paste.is_some(), agent, asks, s.last_input);
         if !told && !prompt::looks_only(bytes) {
             // FR-AG-14: somebody answered, or typed: no notification so far is about what comes now.
             s.waits_for = 0;
         }
-        if answered {
-            s.answered(Instant::now());
-        }
+        // The next request, if there is one: with a number of its own.
+        let answered = s.next_request(shown, answered, s.last_input);
         s.writeq.extend(bytes);
         self.pty_write(sl);
         if answered {
@@ -3040,12 +3031,9 @@ impl Daemon {
             s.progress.look = s.progress.now != Progress::None && s.default_shell && !s.marks;
             let tell = s.progress.now != s.progress.told;
             if went_on {
-                // Of its request too that is not the one the status tells of.
+                let shown = s.prompt.front_n();
                 s.prompt.goes_on();
-            }
-            let went_on = went_on && s.status == Status::Asking;
-            if went_on {
-                s.answered(now);
+                went_on = s.next_request(shown, s.status == Status::Asking, now);
             }
             let mut status_changed = went_on || !echo && s.set_status(Status::Working, Source::Heuristic, "");
             let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));

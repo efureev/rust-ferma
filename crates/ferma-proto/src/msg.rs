@@ -816,7 +816,8 @@ pub enum Msg<'a> {
         parts: u8,
         /// FR-AG-14: with Asking, the number of the subagent that asks, empty for the agent itself;
         /// with TurnDone, the subagents that still work, a space between them, or `?` when that is
-        /// not known; empty otherwise.
+        /// not known; with Working and Waiting, `?` when no hook of an agent tells it (a script):
+        /// what it asked before is over; empty otherwise.
         who: &'a str,
     },
     Focus {

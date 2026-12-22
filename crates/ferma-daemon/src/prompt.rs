@@ -1,7 +1,8 @@
-//! FR-AG-14: what stands in front of the user in the tab of an agent: its requests that nobody
-//! answered, and a text at its prompt that was typed and not sent. An answer from a notification
-//! must not go to another request, nor a reply be joined to a draft (Claude Code 2.1.355 sent both
-//! as one message).
+//! FR-AG-1, FR-AG-14: what stands in front of the user in the tab of an agent: its requests that
+//! nobody answered, and a text at its prompt that was typed and not sent. The tab says that it asks
+//! until the last request is answered, whatever else the agent does meanwhile. An answer from a
+//! notification must not go to another request, nor a reply be joined to a draft (Claude Code
+//! 2.1.355 sent both as one message).
 //!
 //! Neither is guessed by the keys alone. The agent tells of the end of what it asked (its hooks
 //! PostToolBatch and Stop, with the number of the subagent) and of each message it takes (its hook
@@ -36,6 +37,10 @@ const NUMBER: usize = 64;
 struct Ask {
     /// The number of the subagent that asks; empty: the agent itself.
     of: String,
+    /// FR-AG-1: what it asks, in a line; empty when that was not told.
+    what: String,
+    /// Tells it from the others of the tab.
+    n: u32,
     /// "Allow …?": letters do nothing before a Tab ("tab to amend"), and a paste goes to the prompt
     /// behind it. Any other may have a field, which a text goes to.
     allow: bool,
@@ -52,8 +57,12 @@ struct Ask {
 #[derive(Clone, Debug, Default)]
 pub struct Prompt {
     asks: VecDeque<Ask>,
+    /// The number of the last one.
+    last: u32,
     /// Of the first ones, which came together, so many were answered: which of them is not known.
     one_of: usize,
+    /// And one of these answers was a click, which may have missed.
+    missed: bool,
     /// Characters typed into the question and not erased (a digit after them answers nothing).
     typing: u16,
     /// Tab at "Allow …?": the text that follows goes with the answer.
@@ -94,15 +103,55 @@ impl Prompt {
         self.asks.iter().any(|a| !a.maybe)
     }
 
-    /// Whether an answer can only go to the request told last.
-    pub fn sole(&self) -> bool {
+    /// The request on the screen, unless it may be answered already.
+    fn front(&self) -> Option<&Ask> {
+        self.asks.iter().skip(self.one_of).find(|a| !a.maybe)
+    }
+
+    /// Its number.
+    pub fn front_n(&self) -> Option<u32> {
+        self.front().map(|a| a.n)
+    }
+
+    /// FR-AG-1: what the tab says of it: whether it is the form of a server, and the text.
+    pub fn front_says(&self) -> Option<(bool, &str)> {
+        self.front().map(|a| (a.of == A_FORM, a.what.as_str()))
+    }
+
+    /// The text of the first request, answered or not: something reminds that one is there.
+    pub fn first_says(&self) -> &str {
+        self.asks.front().map_or("", |a| &a.what)
+    }
+
+    /// No request is left, not even one that may be answered.
+    pub fn none_left(&self) -> bool {
+        self.asks.is_empty()
+    }
+
+    /// FR-AG-14: a message typed now goes to the agent's prompt, and not to the form of a server,
+    /// which may be there still.
+    pub fn takes_a_message(&self) -> bool {
+        !self.open() && self.asks.iter().all(|a| a.of != A_FORM)
+    }
+
+    fn sole(&self) -> bool {
         self.asks.len() == 1
     }
 
-    /// A question of `parts` (`Msg::SetStatus`) by the subagent `of`. `named`: it was told what
-    /// for; a reminder is not, and is of one that is known, if there is any.
-    pub fn asked(&mut self, of: &str, parts: u8, named: bool, now: Instant) {
-        if !named && !self.asks.is_empty() {
+    /// FR-AG-14: Esc refuses the request on the screen, and nothing else: it is the only one, and
+    /// asks to be allowed.
+    pub fn refusable(&self) -> bool {
+        self.sole() && self.front().is_some_and(|a| a.allow && !a.what.is_empty())
+    }
+
+    /// A question of `parts` (`Msg::SetStatus`) by the subagent `of`. `what` is empty for a
+    /// reminder, which is of one that is known, if there is any.
+    pub fn asked(&mut self, of: &str, what: &str, parts: u8, now: Instant) {
+        if what.is_empty() && !self.asks.is_empty() {
+            // The agent reminds when no key came for a while: the click has missed.
+            if self.sole() {
+                self.asks[0].maybe = false;
+            }
             return;
         }
         // FR-AG-1: one answer a part, and one more for the Submit of a question in parts.
@@ -112,7 +161,17 @@ impl Prompt {
         self.over(|a| a.of == of);
         if self.asks.len() < ASKS {
             let (allow, ticks) = (parts == ALLOW, parts == FORM);
-            self.asks.push_back(Ask { of, allow, ticks, left, maybe: false, at: now });
+            self.last += 1;
+            self.asks.push_back(Ask {
+                of,
+                what: what.to_string(),
+                n: self.last,
+                allow,
+                ticks,
+                left,
+                maybe: false,
+                at: now,
+            });
         }
         if !self.sole() {
             self.text_went();
@@ -127,7 +186,7 @@ impl Prompt {
         if of == A_FORM {
             self.typing *= u16::from(i != 0);
         } else if now.duration_since(self.asks[i].at) < LATE {
-            self.asks[i].maybe = true;
+            // Of the calls before it, for no key answered it: it is there still.
             return true;
         }
         self.over(|a| a.of == of);
@@ -140,16 +199,31 @@ impl Prompt {
         self.fresh = None;
         self.over(|a| match (a.of.as_str(), living) {
             ("", _) | (_, Some("")) => true,
-            // Of the agent itself, or of a subagent: that is not told.
-            (A_FORM, living) => living.is_none(),
+            (A_FORM, _) => false,
             (of, Some(living)) => living.split(' ').all(|id| id != of),
             (_, None) => false,
         });
+        if living.is_none() {
+            // Of the agent itself, or of a subagent: that is not told.
+            self.asks.iter_mut().filter(|a| a.of == A_FORM).for_each(|a| a.maybe = true);
+        }
     }
 
-    /// The title of the agent (it tells nothing of a subagent): it works, so nothing of it asks.
-    pub fn goes_on(&mut self) {
+    /// What the agent itself asked is over, a script tells: it has no hook for the end of it.
+    pub fn own_over(&mut self) {
         self.over(|a| a.of.is_empty());
+    }
+
+    /// The title of the agent: it works. Claude Code 2.1.355 has the sign of work there only when no
+    /// request is on the screen, also none of a subagent. Whether an older one does is not known,
+    /// so that of a subagent only may be over: the tab does not ask, and no notification answers.
+    pub fn goes_on(&mut self) {
+        self.own_over();
+        let open = self.open();
+        self.asks.iter_mut().for_each(|a| a.maybe = true);
+        if open && !self.open() {
+            self.text_went();
+        }
     }
 
     /// The agent tells that these requests are over.
@@ -159,6 +233,7 @@ impl Prompt {
         let (was, n) = (front(self), self.asks.len());
         self.asks.retain(|a| !over(a));
         self.one_of = if self.together() > 1 { self.one_of.saturating_sub(n - self.asks.len()) } else { 0 };
+        self.missed &= self.one_of > 0;
         if was.is_none() || was != front(self) || !self.sole() {
             self.text_went();
         }
@@ -192,8 +267,10 @@ impl Prompt {
     }
 
     /// Keys, or a piece of a paste, went to the program. `agent`: one is in front. `asks`: the
-    /// status of the tab says that it asks. True when they answer all of the question.
+    /// status of the tab says that it asks. True when they answer all of the question on the screen.
     pub fn keys(&mut self, keys: &[u8], paste: bool, agent: bool, asks: bool, now: Instant) -> bool {
+        // Another terminal pastes through `fermactl attach` as one input.
+        let paste = paste || keys.starts_with(b"\x1b[200~") && keys.ends_with(b"\x1b[201~");
         let (typed, open) = (self.typing > 0, self.open());
         // A text in the prompt has the keys, and the dialog above it says "Send or clear your
         // message to answer": but Esc refuses the request all the same, and leaves the text. After
@@ -207,13 +284,34 @@ impl Prompt {
         }
         // Not when the tab no longer says that it asks: it may be answered on a phone.
         let field = asks && sole.is_some();
-        if paste && (asks || open) {
+        if agent && (asks || open) && matches!(keys, b"\x03" | b"\x1b[99;5u") {
+            // Claude Code 2.1.355: one alone empties the field and refuses nothing; two at once
+            // end the turn, and its hook tells.
+            if field {
+                self.typing = 0;
+            }
+            if !at_dialog {
+                self.typed(keys, now);
+            } else if self.fresh.is_some() {
+                // If the request is gone, it brings back the message just sent.
+                self.hold();
+            }
+            return false;
+        }
+        // The prompt has them: no digit of that text is an answer, nor its Enter.
+        let to_prompt = agent && self.draft && !self.doubtful && !gives_up(keys)
+            || agent && paste && at_dialog && self.asks.iter().all(|a| a.allow);
+        if paste && (asks || open) && !to_prompt {
             // Pasted text is text typed for the agent: a digit after it is part of it.
             self.typing = self.typing.saturating_add(keys.len().min(usize::from(u16::MAX)) as u16);
         }
-        let done = (asks || open) && !paste && self.answer(keys);
+        let done = (asks || open) && !paste && !to_prompt && self.answer(keys);
         let answered = asks && done;
         if !agent {
+            if answered {
+                // In tmux or over ssh: its hooks tell what it asks, and that it is there is not seen.
+                self.front_answered(true);
+            }
             // A shell, which tells of nothing, takes a line with its Enter.
             if paste || !types_nothing(keys) {
                 self.line = paste || !enters(keys);
@@ -222,8 +320,11 @@ impl Prompt {
         }
         if paste {
             if !at_dialog || !field {
-                let doubtful = self.asks.iter().any(|a| !a.allow);
+                let doubtful = !to_prompt && self.asks.iter().any(|a| !a.allow);
                 (self.draft, self.doubtful, self.entered) = (true, doubtful, None);
+                if !doubtful {
+                    self.typing = 0;
+                }
             }
             return false;
         }
@@ -232,7 +333,7 @@ impl Prompt {
             return answered;
         }
         let esc = matches!(keys, b"\x1b" | b"\x1b[27u" | b"\x1b[27;1u");
-        if self.doubtful && answers(keys) {
+        if self.doubtful && answers(keys) && !(done && esc) {
             self.front_answered(false);
         }
         if done && (at_dialog || esc) {
@@ -262,15 +363,19 @@ impl Prompt {
     fn front_answered(&mut self, sure: bool) {
         let n = self.together();
         match self.asks.front() {
-            Some(a) if a.of == A_FORM => {}
+            Some(a) if !a.maybe && a.of == A_FORM => {}
             // The hooks of two that ask at once may come in the other order: their agents will
             // tell which one it was, if it was not the last of them.
             Some(a) if n > 1 && !a.maybe => {
+                // Even a click answers no more than one: the others are there still.
                 self.one_of += 1;
-                if !sure {
-                    self.asks.iter_mut().take(n).for_each(|a| a.maybe = true);
-                } else if self.one_of == n {
-                    self.asks.drain(..n);
+                self.missed |= !sure;
+                if self.one_of >= n {
+                    if std::mem::take(&mut self.missed) {
+                        self.asks.iter_mut().take(n).for_each(|a| a.maybe = true);
+                    } else {
+                        self.asks.drain(..n);
+                    }
                     self.one_of = 0;
                 }
             }
@@ -284,7 +389,8 @@ impl Prompt {
 
     fn perhaps_answered(&mut self) {
         if let Some(a) = self.asks.iter_mut().find(|a| !a.maybe) {
-            a.maybe = a.of != A_FORM;
+            // A click ticks a choice, or it is Submit: then the agent tells at once.
+            a.maybe = !a.ticks;
         }
     }
 
@@ -354,6 +460,11 @@ impl Prompt {
         u8::from(self.held()) | u8::from(self.fresh.is_some()) << 1
     }
 
+    /// What each request asks (hand-over format 7).
+    pub fn texts(&self) -> impl ExactSizeIterator<Item = &str> {
+        self.asks.iter().map(|a| a.what.as_str())
+    }
+
     /// And whose each request is, and what it is.
     pub fn asks(&self) -> impl ExactSizeIterator<Item = (&str, u8)> {
         let bits = |a: &Ask| u8::from(a.maybe) | u8::from(a.allow) << 1 | u8::from(a.ticks) << 2;
@@ -364,12 +475,27 @@ impl Prompt {
     pub fn take_over(&mut self, text: u8, asks: impl Iterator<Item = (String, u8)>, now: Instant) {
         let ask = |(of, bits): (String, u8)| {
             let is = |bit: u8| bits & bit != 0;
-            Ask { of, maybe: is(1), allow: is(2), ticks: is(4), left: 1, at: now }
+            Ask { of, what: String::new(), n: 0, maybe: is(1), allow: is(2), ticks: is(4), left: 1, at: now }
         };
         self.asks = asks.take(ASKS).map(ask).collect();
+        for a in &mut self.asks {
+            self.last += 1;
+            a.n = self.last;
+        }
         self.fresh = (text & 2 != 0).then_some(now);
         if text & 1 != 0 {
             self.hold();
+        }
+    }
+}
+
+impl Prompt {
+    /// From a hand-over: what the requests ask, or (`told` is what the tab says) what only the last
+    /// one does: a fermad before format 7 kept no more.
+    pub fn take_over_texts(&mut self, texts: Option<Vec<String>>, told: &str) {
+        match texts {
+            Some(texts) => self.asks.iter_mut().zip(texts).for_each(|(a, what)| a.what = what),
+            None => self.asks.iter_mut().next_back().into_iter().for_each(|a| a.what = told.to_string()),
         }
     }
 }
@@ -567,12 +693,12 @@ mod tests {
         let now = Instant::now();
         for (keys, paste) in [("green tea", false), ("green tea", true)] {
             let mut p = Prompt::default();
-            p.asked("", 1, true, now);
+            p.asked("", "Allow", 1, now);
             assert!(!p.keys(keys.as_bytes(), paste, true, true, now));
             assert!(p.keys(b"\r", false, true, true, now), "answered");
             assert!(!p.held() && !p.open());
             // Not sent: it may have gone to the prompt behind the question.
-            p.asked("", 1, true, now);
+            p.asked("", "Allow", 1, now);
             p.keys(keys.as_bytes(), paste, true, true, now);
             p.keys(b"\x1b", false, true, true, now);
             assert!(p.held());
@@ -584,10 +710,10 @@ mod tests {
         // FR-AG-14.
         let (mut p, now) = (Prompt::default(), Instant::now());
         for of in ["s1", "s2", "s1"] {
-            p.asked(of, 1, true, now);
+            p.asked(of, "Allow", 1, now);
         }
         assert_eq!(p.asks().collect::<Vec<_>>(), [("s2", 0), ("s1", 0)], "one an agent");
-        p.asked("", 1, false, now);
+        p.asked("", "", 1, now);
         assert_eq!(p.asks().len(), 2, "a reminder, of one that is known");
         assert!(!p.calls_ended("s3", now + LATE) && p.calls_ended("s2", now + LATE) && p.sole());
         // Stopped by the user (Ctrl+X Ctrl+K): only the list of those at work tells.
@@ -599,7 +725,7 @@ mod tests {
         assert!(!p.open());
         // More than there are subagents: none is told from the others, and nothing grows.
         for i in 0..100 {
-            p.asked(&"x".repeat(i), 1, true, now);
+            p.asked(&"x".repeat(i), "Allow", 1, now);
         }
         assert_eq!(p.asks().len(), ASKS);
         assert!(p.asks().all(|(of, _)| of.len() <= NUMBER));
@@ -613,27 +739,27 @@ mod tests {
         let now = Instant::now();
         let key = |p: &mut Prompt, keys: &str| p.keys(keys.as_bytes(), false, true, true, now);
         let mut p = Prompt::default();
-        p.asked("", FORM, true, now);
+        p.asked("", "Allow", FORM, now);
         for keys in ["1", "3", "\r", "\x1b[B", "tea", "\r"] {
             assert!(!key(&mut p, keys) && p.open() && !p.held(), "{keys:?}");
         }
         assert!(key(&mut p, "\x1b") && !p.open(), "Esc gives up on it");
         // A request of a subagent behind a question of the agent takes none of its answers.
-        p.asked("", 2, true, now);
-        p.asked("s1", ALLOW, true, now + LATE);
+        p.asked("", "Allow", 2, now);
+        p.asked("s1", "Allow", ALLOW, now + LATE);
         assert!(!key(&mut p, "1") && !key(&mut p, "2") && key(&mut p, "\r"));
         assert_eq!(p.asks().collect::<Vec<_>>(), [("s1", 2)]);
         // A digit past the choices of a dialog does nothing, and how many there are is not told.
         for (digit, sure) in [("1", true), ("2", true), ("4", false)] {
             let mut p = Prompt::default();
-            p.asked("s1", ALLOW, true, now);
+            p.asked("s1", "Allow", ALLOW, now);
             key(&mut p, digit);
-            p.asked("s2", ALLOW, true, now + LATE);
+            p.asked("s2", "Allow", ALLOW, now + LATE);
             assert_eq!(p.sole(), sure, "{digit}");
         }
         // The form of a server tells of its end itself, and takes what is typed meanwhile.
         let mut p = Prompt::default();
-        p.asked(A_FORM, FORM, true, now);
+        p.asked(A_FORM, "Allow", FORM, now);
         for keys in ["Ann", "\r", "\t", "1", "x"] {
             p.keys(keys.as_bytes(), false, true, false, now);
         }
@@ -643,10 +769,52 @@ mod tests {
         p.calls_ended(A_FORM, now);
         assert!(!p.open() && !p.held());
         for living in [Some(""), None] {
-            p.asked(A_FORM, FORM, true, now);
+            p.asked(A_FORM, "Allow", FORM, now);
             p.turn_ended(living);
             assert!(!p.open(), "nobody is left whose it is: {living:?}");
         }
+    }
+
+    #[test]
+    fn a_request_is_not_taken_for_answered_by_what_answers_nothing() {
+        // FR-AG-1: each of these took the "?" away, or the one of the next request.
+        let now = Instant::now();
+        let key = |p: &mut Prompt, keys: &str| p.keys(keys.as_bytes(), false, true, true, now);
+        let front = |p: &Prompt| p.front().map(|a| a.of.clone());
+        // A letter that "Allow …?" lets fall, and Esc: it refuses one request, not two.
+        let mut p = Prompt::default();
+        p.asked("s1", "Allow", ALLOW, now);
+        p.asked("s2", "Allow", ALLOW, now + LATE);
+        key(&mut p, "x");
+        key(&mut p, "\x1b");
+        assert_eq!(front(&p).as_deref(), Some("s2"));
+        // A text lies in the prompt and has the keys: a question of two parts takes no answer.
+        let mut p = after(&["x"], now);
+        p.asked("", "Which?", 2, now);
+        for keys in ["1", "\r", "2"] {
+            assert!(!key(&mut p, keys) && p.open(), "{keys:?}");
+            p.taken(now);
+        }
+        // A message pasted after a letter is sent past the request: then a digit answers it.
+        let mut p = Prompt::default();
+        p.asked("s1", "Allow", ALLOW, now);
+        key(&mut p, "x");
+        p.keys(b"do B", true, true, true, now);
+        key(&mut p, "\r");
+        p.taken(now);
+        assert!(p.open() && key(&mut p, "1") && !p.open() && !p.held());
+        // A click ticks a choice.
+        let mut p = Prompt::default();
+        p.asked("", "Which?", FORM, now);
+        key(&mut p, "\x1b[<0;5;9m");
+        assert!(p.open());
+        // One beside the choices of "Allow …?" leaves a doubt, and the reminder ends it.
+        let mut p = Prompt::default();
+        p.asked("s1", "Allow", ALLOW, now);
+        key(&mut p, "\x1b[<0;5;9m");
+        assert!(!p.open());
+        p.asked("", "", 1, now);
+        assert_eq!(front(&p).as_deref(), Some("s1"));
     }
 
     #[test]
@@ -656,7 +824,7 @@ mod tests {
         let mut p = after(&["fix", "\r"], now);
         p.taken(now);
         for (of, parts) in [("s1", ALLOW), ("s2", 1), ("s3", FORM)] {
-            p.asked(of, parts, true, now);
+            p.asked(of, "Allow", parts, now);
         }
         p.perhaps_answered();
         let mut next = Prompt::default();
@@ -685,7 +853,7 @@ mod tests {
         field: bool,
         /// The message just sent, that Esc and Ctrl+C bring back.
         fresh: bool,
-        /// The tab shows "asks".
+        /// The tab shows "asks" (FR-AG-1, `Session::agent_told`, `Session::next_request`).
         asking: bool,
     }
 
@@ -707,7 +875,7 @@ mod tests {
         Late(&'static str),
         /// The hook Stop, with the subagents at work.
         TurnEnds,
-        /// The title of the main agent: it works.
+        /// The title: it works. There is no such sign while a dialog is on the screen, whosever.
         Title,
         /// The report of a subagent begins a turn.
         Report,
@@ -725,13 +893,15 @@ mod tests {
         /// Tab, a letter and Enter: "yes, and …".
         Amend,
         Esc,
-        /// Ctrl+C at a dialog was not looked at: it refuses, or does nothing.
-        CtrlC(bool),
+        /// One empties the field of a dialog, and does nothing else there.
+        CtrlC,
+        /// Two at once end the turn (the hook Interrupt).
+        CtrlCTwice,
         /// A click on "Yes", and one beside it.
         Click(bool),
-        /// Answered on a phone. The title of the main agent tells of its own at once.
+        /// Answered on a phone. The title tells of the last one at once.
         Phone,
-        /// Ctrl+X Ctrl+K twice: the subagents are stopped, and no hook tells.
+        /// Ctrl+X Ctrl+K twice: the subagents are stopped, and with no dialog left the title tells.
         Kill,
     }
 
@@ -763,8 +933,8 @@ mod tests {
         Step::Submit,
         Step::Amend,
         Step::Esc,
-        Step::CtrlC(true),
-        Step::CtrlC(false),
+        Step::CtrlC,
+        Step::CtrlCTwice,
         Step::Click(true),
         Step::Click(false),
         Step::Phone,
@@ -776,22 +946,48 @@ mod tests {
             self.dialogs.iter().any(|d| d.0 == of)
         }
 
-        /// The first dialog is gone. A form has a hook of its own for that; that the main agent
-        /// goes on, its title tells at once (FR-AG-2).
-        fn answered(&mut self, p: &mut Prompt, now: Instant) {
+        /// Something came that may have answered a request: the tab goes on to the next one.
+        /// `done`: with none left it shows none.
+        fn next(&mut self, p: &Prompt, done: bool) {
+            match p.front_says() {
+                Some((form, _)) => self.asking = !form,
+                None => self.asking &= !done,
+            }
+        }
+
+        /// The first dialog is gone. A form has a hook of its own for that, and so has a "no" to the
+        /// main agent (Interrupt), which ends its turn.
+        fn answered(&mut self, p: &mut Prompt, yes: bool, now: Instant) {
             if self.dialogs.is_empty() {
                 return;
             }
             self.field = false;
             let (of, parts) = self.dialogs.remove(0);
-            if of == A_FORM {
+            if of.is_empty() && !yes {
+                self.fresh = false;
+                p.turn_ended(None);
+                self.next(p, true);
+            } else if of == A_FORM {
                 p.calls_ended(of, now);
-                return;
+                self.next(p, true);
+            } else {
+                self.running.push(of);
             }
-            self.running.push(of);
-            if of.is_empty() && parts != ALLOW {
-                self.asking = false;
+            if of.is_empty() && yes && parts == FORM && !self.dialogs.is_empty() {
+                // The calls of a question end with it.
+                self.running.retain(|r| !r.is_empty());
+                self.fresh = false;
+                let over = p.calls_ended(of, now + LATE * 100);
+                self.next(p, over && p.none_left());
+            }
+            self.title(p, of == A_FORM);
+        }
+
+        /// With no dialog left the title tells at once that something works (FR-AG-2).
+        fn title(&mut self, p: &mut Prompt, works: bool) {
+            if self.dialogs.is_empty() && (works || !self.running.is_empty()) {
                 p.goes_on();
+                self.next(p, true);
             }
         }
 
@@ -799,7 +995,8 @@ mod tests {
             self.running.retain(|r| *r != of);
             self.dialogs.push((of, parts));
             self.fresh &= !of.is_empty();
-            p.asked(of, parts, true, at);
+            p.asked(of, "Allow", parts, at);
+            self.next(p, true);
         }
 
         /// What the step does to the agent and to `p`; false when it cannot come now.
@@ -809,49 +1006,45 @@ mod tests {
             // The dialog has the keys only when the prompt is empty.
             let dialog = self.dialogs.first().map(|d| d.1).filter(|_| !self.text);
             let main = self.asks("");
+            let own = self.dialogs.first().is_some_and(|d| d.0.is_empty());
             let mut keys = |p: &mut Prompt, bytes: &[u8]| {
-                if p.keys(bytes, false, true, self.asking, now) {
-                    self.asking = false;
-                }
+                let done = p.keys(bytes, false, true, self.asking, now);
+                self.next(p, done);
             };
             match step {
                 Step::Asks(of) => {
                     if self.asks(of) {
                         return false;
                     }
-                    self.asking = true;
                     self.shows(p, of, ALLOW, at);
                 }
                 Step::AskTogether => {
                     if self.asks("s1") || self.asks("s2") {
                         return false;
                     }
-                    self.asking = true;
                     self.shows(p, "s1", ALLOW, at);
                     self.shows(p, "s2", ALLOW, at);
                     p.asks.retain(|a| a.of != "s1");
-                    p.asked("s1", ALLOW, true, at);
+                    p.asked("s1", "Allow", ALLOW, at);
                 }
                 Step::Question(parts) => {
                     if main {
                         return false;
                     }
-                    self.asking = true;
                     self.shows(p, "", parts, at);
                 }
                 Step::Form => {
                     if self.asks(A_FORM) {
                         return false;
                     }
-                    self.asking = false;
                     self.shows(p, A_FORM, FORM, at);
                 }
                 Step::Reminds => {
-                    if self.asking || self.dialogs.first().is_none_or(|d| d.0 == A_FORM) {
+                    if self.dialogs.first().is_none_or(|d| d.0 == A_FORM) {
                         return false;
                     }
-                    self.asking = true;
-                    p.asked("", 1, false, at);
+                    p.asked("", "", 1, at);
+                    self.asking = p.front_says().is_none_or(|(form, _)| !form);
                 }
                 Step::Ended(of) => {
                     if !self.running.contains(&of) && (!of.is_empty() || main) {
@@ -859,13 +1052,15 @@ mod tests {
                     }
                     self.fresh &= !of.is_empty();
                     self.running.retain(|r| *r != of);
-                    p.calls_ended(of, at + LATE);
+                    let over = p.calls_ended(of, at + LATE);
+                    self.next(p, over && p.none_left());
                 }
                 Step::Late(of) => {
                     if !self.asks(of) {
                         return false;
                     }
-                    p.calls_ended(of, now);
+                    let over = p.calls_ended(of, now);
+                    self.next(p, over && p.none_left());
                 }
                 Step::TurnEnds => {
                     if main {
@@ -875,21 +1070,22 @@ mod tests {
                     let form = self.asks(A_FORM).then_some("s3");
                     let asking = self.dialogs.iter().map(|d| d.0).filter(|d| *d != A_FORM);
                     let living: Vec<_> = asking.chain(self.running.iter().copied()).chain(form).collect();
-                    (self.asking, self.fresh) = (false, false);
+                    self.fresh = false;
                     p.turn_ended(Some(&living.join(" ")));
+                    self.next(p, true);
                 }
                 Step::Title => {
-                    if main {
+                    if !self.dialogs.is_empty() {
                         return false;
                     }
-                    self.asking = false;
                     p.goes_on();
+                    self.next(p, true);
                 }
                 Step::Report => {
                     if main {
                         return false;
                     }
-                    self.asking = false;
+                    self.next(p, true);
                 }
                 Step::Letter | Step::Slash => {
                     keys(p, if step == Step::Slash { b"\\" } else { b"x" });
@@ -925,18 +1121,19 @@ mod tests {
                         None => (self.text, self.slash) = (true, false),
                         Some(FORM) => {}
                         Some(_) if self.field => {}
-                        Some(_) => self.answered(p, now),
+                        Some(_) => self.answered(p, true, now),
                     }
                 }
                 Step::Enter => {
                     keys(p, b"\r");
                     match dialog {
                         Some(FORM) => {}
-                        Some(_) => self.answered(p, now),
+                        Some(_) => self.answered(p, true, now),
                         None if self.slash => self.slash = false,
                         None if self.text => {
-                            (self.text, self.fresh, self.asking) = (false, true, false);
+                            (self.text, self.fresh) = (false, true);
                             p.taken(now);
+                            self.next(p, true);
                         }
                         None => {}
                     }
@@ -947,7 +1144,7 @@ mod tests {
                     }
                     keys(p, b"\x1b[B");
                     keys(p, b"\r");
-                    self.answered(p, now);
+                    self.answered(p, true, now);
                 }
                 Step::Amend => {
                     for key in [&b"\t"[..], b"x", b"\r"] {
@@ -955,48 +1152,53 @@ mod tests {
                     }
                     match dialog {
                         Some(FORM) => self.field = true,
-                        Some(_) => self.answered(p, now),
+                        Some(_) => self.answered(p, true, now),
                         None => {
-                            (self.text, self.slash, self.fresh, self.asking) = (false, false, true, false);
+                            (self.text, self.slash, self.fresh) = (false, false, true);
                             p.taken(now);
+                            self.next(p, true);
                         }
                     }
                 }
                 Step::Esc => {
                     keys(p, b"\x1b");
                     if !self.dialogs.is_empty() {
-                        self.answered(p, now);
+                        self.answered(p, false, now);
                     } else if std::mem::take(&mut self.fresh) {
                         self.text = true;
                     }
                 }
-                Step::CtrlC(refuses) => {
+                Step::CtrlC => {
                     keys(p, b"\x03");
-                    if dialog.is_some() && refuses {
-                        self.answered(p, now);
+                    if dialog.is_some() {
+                        self.field = false;
                     } else if self.dialogs.is_empty() && std::mem::take(&mut self.fresh) {
                         self.text = true;
                     }
                 }
+                Step::CtrlCTwice => {
+                    if dialog.is_none() || !own {
+                        return false;
+                    }
+                    keys(p, b"\x03");
+                    keys(p, b"\x03");
+                    self.answered(p, false, now);
+                }
                 Step::Click(hits) => {
                     keys(p, b"\x1b[<0;5;9m");
                     if hits && self.dialogs.first().is_some_and(|d| d.1 != FORM) {
-                        self.answered(p, now);
+                        self.answered(p, true, now);
                     }
                 }
                 Step::Phone => {
-                    let own = self.dialogs.first().is_some_and(|d| d.0.is_empty());
-                    self.answered(p, now);
-                    if own {
-                        self.asking = false;
-                        p.goes_on();
-                    }
+                    self.answered(p, true, now);
                 }
                 Step::Kill => {
                     keys(p, b"\x18");
                     keys(p, b"\x0b");
                     self.dialogs.retain(|d| d.0.is_empty());
                     self.running.retain(|d| d.is_empty());
+                    self.title(p, true);
                 }
             }
             true
@@ -1032,7 +1234,7 @@ mod tests {
                 let p = &prompt;
                 let key = (
                     p.asks.iter().map(|a| (a.of.clone(), a.allow, a.ticks, a.left, a.maybe)).collect::<Vec<_>>(),
-                    p.one_of,
+                    (p.one_of, p.missed),
                     p.asks.iter().zip(p.asks.iter().skip(1)).map(|(a, b)| a.at == b.at).collect::<Vec<_>>(),
                     p.typing,
                     p.amends,
@@ -1056,35 +1258,37 @@ mod tests {
     /// draft, each after another chain of keys and hooks.
     fn answers_go_where_they_were_meant_to(out: &[&[Step]]) -> usize {
         // Decline is Esc, which goes to the first dialog.
-        let declines = |agent: &Agent, p: &Prompt, step| match step {
-            Step::Asks(of) if p.sole() && agent.dialogs[0].0 != of => Some("Decline refuses another request"),
-            _ => None,
+        let declines = |agent: &Agent, p: &Prompt| {
+            let of = p.front().filter(|_| p.refusable()).map(|a| a.of.as_str());
+            let other = agent.dialogs.first().is_some_and(|d| of.is_some_and(|of| of != d.0));
+            other.then_some("Decline refuses another request")
         };
         // Reply is offered when a turn has ended.
         let replies = |agent: &Agent, p: &Prompt, step| {
             // At "Allow …?" a pasted message is sent all the same, and the dialog stays.
             let taken = agent.text || agent.dialogs.first().is_some_and(|d| d.1 != ALLOW);
-            (step == Step::TurnEnds && !p.open() && !p.held() && taken).then_some("Reply does not go as a message")
+            (step == Step::TurnEnds && p.takes_a_message() && !p.held() && taken)
+                .then_some("Reply does not go as a message")
         };
         let steps: Vec<_> = STEPS.iter().copied().filter(|s| !out.iter().any(|o| o.contains(s))).collect();
-        walk(&steps, |a, p, step| declines(a, p, step).or_else(|| replies(a, p, step)))
+        walk(&steps, |a, p, step| declines(a, p).or_else(|| replies(a, p, step)))
     }
 
-    /// The one thing left out of every walk: a request that went with no word of it here (answered
-    /// on a phone, its agent stopped) and then a digit or an arrow. Until the agent tells, they are
-    /// for it.
-    const NO_WORD: &[Step] = &[Step::Phone, Step::Kill];
+    /// The one thing left out of every walk: a request that went with no word of it here (its agent
+    /// was stopped behind another request) and then a digit or an arrow. Until the agent tells, they
+    /// are for it.
+    const NO_WORD: &[Step] = &[Step::Kill];
     const LONE_KEYS: &[Step] = &[Step::Digit, Step::Up];
 
     #[test]
     fn an_answer_goes_where_it_was_meant_to_in_every_state() {
         use Step::*;
         let questions = &[AskTogether, Question(1), Question(FORM), Form][..];
-        let edits = &[Slash, Erase, Amend, CtrlC(true), CtrlC(false), Late(""), Late("s1"), Late("s2"), Report][..];
+        let edits = &[Slash, Erase, Amend, CtrlC, CtrlCTwice, Late(""), Late("s1"), Late("s2"), Report][..];
         let second = &[AskTogether, Asks("s2"), Ended("s2"), Late("s2")][..];
         // All of them at once: `every_state_long`.
         let states: Vec<_> = [
-            &[questions, &[Slash, Reminds, Amend, CtrlC(false), Late(""), Late("s1"), Late("s2")]][..],
+            &[questions, &[Slash, Reminds, Amend, CtrlC, Late(""), Late("s1"), Late("s2")]][..],
             &[edits, second, &[Question(FORM), Click(false)]],
             &[edits, &[Question(1), Form, Asks(""), Paste, Click(false)]],
         ]
@@ -1100,6 +1304,39 @@ mod tests {
         for out in [LONE_KEYS, NO_WORD] {
             answers_go_where_they_were_meant_to(&[out]);
         }
+        the_tab_says_what_waits(false, NO_WORD);
+    }
+
+    /// FR-AG-1: what the tab tells of the request on the screen, `plain`: with nothing done that
+    /// leaves in doubt whether it was answered.
+    fn the_tab_says_what_waits(plain: bool, out: &[Step]) -> usize {
+        let steps: Vec<_> = STEPS.iter().copied().filter(|s| !out.contains(s)).collect();
+        walk(&steps, |a, p, _| {
+            let shows = a.asking || p.front_says().is_some();
+            match (a.dialogs.first(), p.front()) {
+                (None, Some(_)) if a.running.is_empty() => Some("it asks for what is over"),
+                (Some(_), None) if p.none_left() => Some("it forgot what waits"),
+                (Some(d), _) if plain && d.0 != A_FORM && !shows => Some("it does not ask"),
+                (Some(d), Some(f)) if plain && f.of != d.0 => Some("it tells of another"),
+                _ => None,
+            }
+        })
+    }
+
+    #[test]
+    fn a_tab_says_what_waits_in_every_state() {
+        // Its "?" went when the agent ended its turn or began another, though a subagent asked.
+        use Step::*;
+        // Whether a text is in the prompt and has the keys, whether a click hit, which of two that
+        // came together is on the screen: not known.
+        let texts = &[Letter, Slash, Erase, Up, Amend, Esc, CtrlC, CtrlCTwice][..];
+        let doubts = [texts, &[AskTogether, Click(true), Click(false), Phone, Kill]].concat();
+        for out in [&[Form, Question(1), Question(FORM)][..], &[Paste, Form], &[Paste, Digit]] {
+            let states = the_tab_says_what_waits(true, &[&doubts, out].concat());
+            assert!(states > 100, "{states}");
+        }
+        let short = &[Kill, Question(1), Question(FORM), AskTogether, Slash, Amend, Late("s1"), Late("s2")];
+        assert!(the_tab_says_what_waits(false, short) > 1000);
     }
 
     #[test]

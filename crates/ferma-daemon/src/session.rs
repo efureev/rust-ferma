@@ -840,36 +840,98 @@ impl Session {
         changed
     }
 
-    /// FR-AG-14: the agent told its status, which was `before`: what it waits for has a number when
-    /// an answer can only go to it. `parts` and `who` as in `Msg::SetStatus`.
-    pub fn told(&mut self, before: Status, changed: bool, parts: u8, who: &str) {
+    /// The agent told its status (`Msg::SetStatus`). FR-AG-1: a request that nobody answered stands
+    /// in front of all else, and is what the tab says: a subagent that asks does not go on, whether
+    /// the agent itself ended its turn or began another. True when there is something to tell the
+    /// windows. FR-AG-14: what it waits for has a number when an answer can only go to it.
+    pub fn agent_told(&mut self, status: Status, message: &str, parts: u8, who: &str) -> bool {
+        if self.status == Status::Exited {
+            return false;
+        }
         let ended = |s: Status| matches!(s, Status::TurnDone | Status::Waiting);
-        let (named, now) = (!self.status_message.is_empty(), Instant::now());
-        match self.status {
-            Status::Exited => return,
-            Status::Asking => self.prompt.asked(who, parts, named, now),
-            Status::Waiting if parts == ferma_proto::FORM => self.prompt.asked(ferma_proto::A_FORM, parts, true, now),
+        let (reminds, now) = (status == Status::Asking && message.is_empty(), Instant::now());
+        let (before, was, shown) = (self.status, self.waits_for, self.prompt.front_n());
+        match status {
+            Status::Asking => self.prompt.asked(who, message, parts, now),
+            Status::Waiting if parts == ferma_proto::FORM => {
+                self.prompt.asked(ferma_proto::A_FORM, message, parts, now);
+            }
             Status::TurnDone => self.prompt.turn_ended((who != "?").then_some(who)),
             Status::Idle => self.prompt = Default::default(),
-            Status::Working if parts != ferma_proto::ASIDE => self.prompt.taken(now),
+            Status::Waiting | Status::Working if who == "?" => self.prompt.own_over(),
             _ => {}
         }
+        if status == Status::Working && parts != ferma_proto::ASIDE {
+            self.prompt.taken(now);
+        }
+        // FR-AG-12: the turn ended or another began: what the agent did before is no more.
+        let cleared = status != Status::Asking && self.doing.clear();
+        let changed = if !self.show_front() {
+            let said = if reminds { self.prompt.first_says().to_string() } else { message.to_string() };
+            self.set_status(status, Source::Explicit, &said)
+        } else {
+            self.status != before || self.prompt.front_n() != shown
+        };
+        let asks = self.status == Status::Asking;
         let answerable = match self.status {
-            // Esc goes to the first that was asked, not to the one the notification tells of. A
-            // question is answered in the tab, and a reminder does not say what it is of.
-            Status::Asking => named && parts == ferma_proto::ALLOW && self.prompt.sole(),
-            Status::TurnDone => !self.prompt.open(),
-            Status::Waiting => !self.prompt.open() && parts != ferma_proto::ASIDE,
+            // A question is answered in the tab, and a reminder does not say what it is of.
+            Status::Asking => self.prompt.refusable(),
+            Status::TurnDone => self.prompt.takes_a_message(),
+            Status::Waiting => self.prompt.takes_a_message() && parts != ferma_proto::ASIDE,
             _ => false,
         };
-        // A turn that ended stays the same one when the agent reminds that it waits.
-        let same = self.waits_for != 0 && ended(before) && (self.status == Status::Waiting || !changed);
-        if !answerable {
+        let same = if asks {
+            // Once a key was pressed there, no notification so far is about it.
+            before == self.status && self.prompt.front_n() == shown
+        } else {
+            // A turn that ended stays the same one when the agent reminds that it waits.
+            was != 0 && ended(before) && (self.status == Status::Waiting || !changed)
+        };
+        if !answerable || (asks && reminds && !same) {
             self.waits_for = 0;
         } else if !same {
-            self.last_wait += 1;
-            self.waits_for = self.last_wait;
+            self.new_wait();
         }
+        changed || cleared || (self.waits_for != was && self.waits_for != 0)
+    }
+
+    fn new_wait(&mut self) {
+        self.last_wait += 1;
+        self.waits_for = self.last_wait;
+    }
+
+    /// FR-AG-1: the tab says what the request on the screen asks. False when there is none.
+    fn show_front(&mut self) -> bool {
+        let Some((form, what)) = self.prompt.front_says() else { return false };
+        // A form of a server waits for a text.
+        let (status, what) = (if form { Status::Waiting } else { Status::Asking }, what.to_string());
+        self.set_status(status, Source::Explicit, &what);
+        self.idle_armed = false;
+        true
+    }
+
+    /// FR-AG-1: something came that may have answered the request `shown`: the tab goes on to the
+    /// next one. `done`: with none left it says that the agent works. True when there is something
+    /// to tell the windows.
+    pub fn next_request(&mut self, shown: Option<u32>, done: bool, now: Instant) -> bool {
+        if self.prompt.front_n().is_some() {
+            if self.prompt.front_n() == shown || self.status == Status::Exited {
+                return false;
+            }
+            self.show_front();
+            // FR-AG-12: the call that was allowed runs from now.
+            self.doing.restart(now);
+            if self.status == Status::Asking && self.prompt.refusable() {
+                self.new_wait();
+            } else {
+                self.waits_for = 0;
+            }
+            return true;
+        }
+        if done {
+            self.answered(now);
+        }
+        done
     }
 
     /// FR-AG-14: the number of what the agent in front waits for, for the notification of it; 0

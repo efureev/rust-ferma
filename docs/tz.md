@@ -452,17 +452,28 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     `fermactl list --json` (`message`). The notification names the tool alone ("Allow Bash"), a question and a plan as "needs
     your answer": a command may hold a secret, and the Notification Center keeps it. Such tabs come first wherever the waiting ones are listed.
     A key that answers ends it; at choices to tick, where a digit ticks one, only the agent tells that they were sent.
-- **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9,
-  OSC 777, BEL → "waiting for input"); output heuristic (output in progress → "working", silence longer than a configurable
-  threshold → "idle"). The heuristic does not override an explicit status until the next explicit status, until the
-  process exits or until the agent that told it ends (killed, `/exit`; not Ctrl+Z): "working" and "waiting" then become
-  "idle", and the shell's own commands show again. "Needs an answer" is the exception: no hook tells of the answer before the command it allowed has ended, so
-  the keys that answer in this tab take it off (Enter, a digit, Shift+Tab, Esc, Ctrl+C), and the output speaks until the
-  next hook. An answer with the mouse or from another device shows in the title: its sign stands while the agent waits and
-  turns to work with the answer (Claude Code: ✳ → ◐ ◑; the signs are in FR-TAB-18). The click itself is no answer: it may
-  have missed the choices. If the agent sets no title, the status stays after such an answer until the next hook of a
-  status (the end of the turn). A question of N parts waits for N answers and one more for its Submit; Esc and Ctrl+C take it off at once. After
-  text typed or pasted (for "no, and say why") a digit is part of the text, and Enter is the answer.
+    A request holds the status until it is answered: neither the end of a turn, nor a new turn, nor a message sent past it
+    takes its place. A subagent in the background stands and waits also when the agent itself has ended its turn. Of several
+    requests the tab names the one on the screen, which is the first; with that one answered it names the next, and only
+    then comes the notification of it. The tab tells of the end of the turn when no request is left on the screen. When it is
+    not seen whether it was answered (a click may have missed), the status gives way to the agent's next word, and its
+    reminder brings the request back.
+- **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9, OSC 777, BEL →
+  "waiting for input"); output heuristic (output in progress → "working", silence longer than a configurable threshold →
+  "idle"). The heuristic does not override an explicit status until the next explicit status, until the process exits or
+  until the agent that told it ends (killed, `/exit`; not Ctrl+Z): "working" and "waiting" then become "idle", and the
+  shell's own commands show again. "Needs an answer" is the exception: no hook tells of the answer before the command it
+  allowed has ended, so the keys that answer in this tab take it off (Enter, a digit, Shift+Tab, Esc), and the output
+  speaks until the next hook. An answer with the mouse or from another device shows in the title: its sign stands while
+  a request is on the agent's screen, also one of a subagent, and turns to work with the last answer (Claude Code: ✳ → ◐
+  ◑; the signs are in FR-TAB-18). The click itself is no answer: it may have missed the choices. If the agent sets no
+  title, the status stays after such an answer until the hook of the end of the calls it allowed, or of the turn. A
+  question of N parts waits for N answers and one more for its Submit; Esc takes it off at once. Ctrl+C does not take
+  off a request of a known agent (FR-TAB-18): in Claude Code 2.1.355 one press only empties the field, and two at once
+  end the turn, which the hook Interrupt tells; for other programs it does. After text typed or pasted (for "no, and say
+  why") a digit is part of the text, and Enter is the answer. A text pasted past "Allow …?" goes to the agent's prompt,
+  and Enter sends it and answers nothing. `fermactl status` without `--hook` (a script) with any other status also ends
+  what the tab itself asked: a script has no hook for the answer.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
   "needs an answer" (the hook only tells: the user answers as before), Notification →
   "waiting for input", but its reminder of a permission (`permission_prompt`) "needs an answer", leaving the text, and one that only tells of something (a sign-in that completed, a background session that finished) changes nothing, UserPromptSubmit → "working", Stop → "turn finished", SessionEnd → "idle"; PreToolUse, PermissionDenied, PostToolBatch and Interrupt → what the agent is doing (FR-AG-12). Interrupt (Esc, a "no" to a question) and StopFailure (an API error: a rate limit, the account, a model) also end the turn: "working" or "needs an answer" become "turn finished" — no Stop comes after them; after StopFailure with the error as the agent shows it ("API error: rate_limit" when it shows none), in the notification too. The number of the
@@ -609,8 +620,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - **Turn finished or waiting for input:** Reply with a field for the text. The text goes to the agent as a paste and Enter:
     a new line in it sends nothing by itself, a text that begins with `!` runs no command.
   - **Asks for a permission ("Allow …"):** Decline, which is Esc. There is no Allow: the command is not shown in the
-    notification (FR-AG-1). While an earlier request is not answered there is only Open Tab, for a second request and for
-    the end of a turn: the agent shows the requests of its subagents one at a time, and Esc goes to the first. A request
+    notification (FR-AG-1). The agent shows the requests of its subagents one at a time, and Esc goes to the first, so the
+    notifications of the next request and of the end of the turn come once the earlier one is answered (FR-AG-1). A request
     is answered when the agent says that the calls of who asked have ended, or by a key that can only be its answer; after
     a click it may be. A reminder (`permission_prompt`) does not say whose request it is: Open Tab alone.
   - **A question with choices, a plan, a form of an MCP server:** answered in the tab only. Open Tab is always there and does what a click does.

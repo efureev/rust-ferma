@@ -24,7 +24,7 @@ use crate::session::{Kill, KillStage, Session, Source};
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 6;
+const FORMAT: u8 = 7;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -134,6 +134,10 @@ impl Daemon {
             if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT3").is_some() {
                 // What fermad 0.1.23 wrote: nothing is known there of pinned tabs.
                 state[4] = 3;
+            }
+            if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT6").is_some() {
+                // What fermad 0.1.36 wrote: whose the requests are, and not what they ask.
+                state[4] = 6;
             }
             if let Some(ms) = std::env::var("FERMA_TEST_HANDOVER_DELAY").ok().and_then(|v| v.parse().ok()) {
                 std::thread::sleep(Duration::from_millis(ms));
@@ -271,6 +275,14 @@ impl Daemon {
                 o.u8(what);
             }
         }
+        // Format 7 (FR-AG-1): what each of them asks.
+        for s in self.sessions.iter().flatten() {
+            let texts = s.prompt.texts();
+            o.u8(texts.len() as u8);
+            for what in texts {
+                o.str(what);
+            }
+        }
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -314,6 +326,7 @@ impl Daemon {
         let mut taken = Vec::new();
         let mut pins_told = false;
         let mut prompts: Vec<(u32, crate::prompt::Prompt)> = Vec::new();
+        let mut texts: Vec<Vec<String>> = Vec::new();
         if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
@@ -342,6 +355,10 @@ impl Daemon {
                         };
                         prompts.push(of);
                     }
+                    for _ in 0..if format >= 7 { prompts.len() } else { 0 } {
+                        let Some(of) = (|| (0..r.u8()?).map(|_| r.str()).collect::<Option<_>>())() else { break };
+                        texts.push(of);
+                    }
                 }
             }
         } else {
@@ -354,13 +371,18 @@ impl Daemon {
         // FR-AG-14: a fermad older than format 6 told nothing of these: in doubt a reply is given
         // back, until the next message sent in the tab.
         for s in self.sessions.iter_mut().flatten() {
-            match prompts.iter_mut().find(|p| p.0 == s.id) {
-                Some(p) => s.prompt = std::mem::take(&mut p.1),
+            let mut asks = None;
+            match prompts.iter().position(|p| p.0 == s.id) {
+                Some(i) => {
+                    s.prompt = std::mem::take(&mut prompts[i].1);
+                    asks = texts.get_mut(i).map(std::mem::take);
+                }
                 None => {
                     let asks = (s.status == Status::Asking).then(Default::default);
                     s.prompt.take_over(1, asks.into_iter(), Instant::now());
                 }
             }
+            s.prompt.take_over_texts(asks, if s.status == Status::Asking { &s.status_message } else { "" });
         }
         // Every session in some window: the first, or a new one when none was read. A
         // window reconnecting with a number that is gone gets one no client shows yet.

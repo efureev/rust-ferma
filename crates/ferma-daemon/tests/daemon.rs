@@ -6987,6 +6987,216 @@ fn an_older_fermad_told_nothing_of_a_draft() {
     wait_for("the reply", Duration::from_secs(5), || std::fs::read(&got).unwrap() == want);
 }
 
+/// FR-AG-1: a hook of the agent, whatever comes of it.
+fn hook(d: &Daemon, id: u32, status: Status, message: &str, parts: u8, who: &str) {
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::SetStatus { session: id, status, message, parts, who }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+}
+
+/// What the tab says, as in `fermactl list`.
+fn says(d: &Daemon, id: u32) -> (Status, String) {
+    let tab = list(&mut d.conn(ClientKind::Ctl)).into_iter().find(|r| r.id == id).unwrap();
+    (tab.status, tab.message)
+}
+
+fn asks_for(what: &str) -> (Status, String) {
+    (Status::Asking, format!("Allow Bash: {what}"))
+}
+
+/// Keys that went to the agent.
+fn press(w: &mut Conn, id: u32, got: &Path, keys: &[u8]) {
+    let was = std::fs::read(got).unwrap().len();
+    w.send(&Msg::Input { session: id, bytes: keys }).unwrap();
+    wait_for("the keys", Duration::from_secs(5), || std::fs::read(got).unwrap().len() >= was + keys.len());
+}
+
+#[test]
+fn a_tab_asks_until_its_request_is_answered() {
+    // FR-AG-1: a subagent in the background asks, and the agent ends its turn: the "?" was gone,
+    // and the subagent stood still with nobody to know.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    hook(&d, id, Status::TurnDone, "", 1, "s1");
+    assert_eq!(says(&d, id), asks_for("npm publish"), "the turn ended");
+    hook(&d, id, Status::Waiting, "Claude is waiting for your input", 1, "");
+    assert_eq!(says(&d, id), asks_for("npm publish"), "the reminder of a minute later");
+    // Another subagent reports, and the agent has a turn for it.
+    hook(&d, id, Status::Working, "", ASIDE, "");
+    assert_eq!(says(&d, id), asks_for("npm publish"), "a report");
+    hook(&d, id, Status::TurnDone, "", 1, "s1");
+    assert_eq!(says(&d, id), asks_for("npm publish"), "the turn of the report ended");
+    press(&mut w, id, &got, b"1");
+    assert_eq!(says(&d, id).0, Status::Working, "answered");
+}
+
+#[test]
+fn a_message_sent_past_a_request_does_not_answer_it() {
+    // FR-AG-1: a paste goes to the prompt behind "Allow …?", and Enter sends it from there. Also a
+    // paste of another terminal, through `fermactl attach`: it comes as keys.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    for attached in [false, true] {
+        std::fs::write(&got, b"").unwrap();
+        hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+        if attached {
+            press(&mut w, id, &got, b"\x1b[200~do B too\x1b[201~");
+        } else {
+            w.send(&Msg::Paste { session: id, bytes: b"do B too" }).unwrap();
+            wait_for("the paste", Duration::from_secs(5), || std::fs::read(&got).unwrap().ends_with(b"do B too"));
+        }
+        press(&mut w, id, &got, b"\r");
+        assert_eq!(says(&d, id), asks_for("npm publish"), "Enter sent the message: {attached}");
+        hook(&d, id, Status::Working, "", 1, "");
+        assert_eq!(says(&d, id), asks_for("npm publish"), "the agent took the message: {attached}");
+        press(&mut w, id, &got, b"1");
+        assert_eq!(says(&d, id).0, Status::Working, "answered: {attached}");
+    }
+}
+
+#[test]
+fn of_two_requests_the_tab_tells_the_one_on_the_screen() {
+    // FR-AG-1, FR-AG-14: the agent shows the first one first; the tab named the second, and with
+    // the first answered it asked for nothing.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    std::thread::sleep(Duration::from_millis(300));
+    hook(&d, id, Status::Asking, "Allow Bash: git push", ALLOW, "s2");
+    assert_eq!(says(&d, id), asks_for("npm publish"));
+    // The window is told of the next one, for a notification that can refuse it.
+    press(&mut w, id, &got, b"1");
+    assert_eq!(says(&d, id), asks_for("git push"));
+    let next = loop {
+        match w.recv().unwrap() {
+            Msg::SessionEvent { event: Event::Status { message: "Allow Bash: git push", wait, .. }, .. }
+                if wait != 0 =>
+            {
+                break wait;
+            }
+            Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
+            _ => {}
+        }
+    };
+    assert_eq!(answer(&mut w, id, next, None), None);
+    wait_for("Esc", Duration::from_secs(5), || std::fs::read(&got).unwrap() == b"1\x1b");
+    assert_eq!(says(&d, id).0, Status::Working, "both answered");
+}
+
+#[test]
+fn a_tab_does_not_ask_for_what_is_over() {
+    // FR-AG-1: a "?" that stays is as bad as one that goes too soon.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    // Answered on a phone: only the end of the calls of that subagent tells.
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    hook(&d, id, Status::TurnDone, "", 1, "s1");
+    std::thread::sleep(Duration::from_millis(2100));
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Doing { session: id, step: DoingStep::Batch, call: "", text: "s1" }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    assert_ne!(says(&d, id).0, Status::Asking, "answered on a phone");
+    // The subagent was stopped.
+    hook(&d, id, Status::Asking, "Allow Bash: git push", ALLOW, "s2");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    assert_eq!(says(&d, id).0, Status::TurnDone, "no subagent works any more");
+    // Its own request, answered where fermad does not see it.
+    hook(&d, id, Status::Asking, "Allow Bash: ls", ALLOW, "");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    assert_eq!(says(&d, id).0, Status::TurnDone, "its turn has ended");
+    hook(&d, id, Status::Asking, "Allow Bash: rm", ALLOW, "s3");
+    hook(&d, id, Status::Idle, "", 1, "");
+    assert_eq!(says(&d, id).0, Status::Idle, "the agent has left");
+}
+
+#[test]
+fn an_update_keeps_what_a_tab_asks() {
+    // FR-AG-1, FR-SES-10: also of the request that is not shown yet.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    std::thread::sleep(Duration::from_millis(300));
+    hook(&d, id, Status::Asking, "Allow Bash: git push", ALLOW, "s2");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    let (mut w, _) = attach(&d, id);
+    until_agent_listed(&d, id);
+    hook(&d, id, Status::TurnDone, "", 1, "s1 s2");
+    assert_eq!(says(&d, id), asks_for("npm publish"));
+    press(&mut w, id, &got, b"1");
+    assert_eq!(says(&d, id), asks_for("git push"));
+}
+
+#[test]
+fn an_update_from_a_version_that_kept_no_texts_keeps_the_request() {
+    // FR-AG-1, FR-SES-10: 0.1.36 told whose the requests are, and what the tab says.
+    let d = Daemon::start_env(&["--idle-after", "60"], "", &[("FERMA_TEST_HANDOVER_FORMAT6", "1")]);
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    until_agent_listed(&d, id);
+    hook(&d, id, Status::TurnDone, "", 1, "s1");
+    assert_eq!(says(&d, id), asks_for("npm publish"));
+}
+
+#[test]
+fn ctrl_c_answers_no_request_of_an_agent() {
+    // FR-AG-1: seen in Claude Code 2.1.355: one Ctrl+C leaves the dialog as it is, two at once end
+    // the turn, and the hook Interrupt tells. The "?" went with the first.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "");
+    press(&mut w, id, &got, b"\x03");
+    assert_eq!(says(&d, id), asks_for("npm publish"));
+    press(&mut w, id, &got, b"\x03");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Doing { session: id, step: DoingStep::Stop, call: "", text: "" }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    assert_eq!(says(&d, id).0, Status::TurnDone);
+}
+
+#[test]
+fn a_request_makes_one_notification() {
+    // FR-AG-1, FR-AG-5: each word of the status that asks makes a notification: what comes while
+    // the same request waits is no reason for another one, and a click may have missed.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    let events = |w: &mut Conn| {
+        let mut said = Vec::new();
+        w.send(&Msg::List).unwrap();
+        loop {
+            match w.recv().unwrap() {
+                Msg::SessionEvent { session, event: Event::Status { message, .. } } if session == id => {
+                    said.push(message.to_string());
+                }
+                Msg::Sessions(_) => return said,
+                Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
+                _ => {}
+            }
+        }
+    };
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    assert_eq!(events(&mut w), ["Allow Bash: npm publish"]);
+    hook(&d, id, Status::Asking, "Allow Bash: git push", ALLOW, "s2");
+    hook(&d, id, Status::TurnDone, "", 1, "s1 s2");
+    hook(&d, id, Status::Asking, "", 1, "");
+    hook(&d, id, Status::Working, "", ASIDE, "");
+    hook(&d, id, Status::TurnDone, "", 1, "s1 s2");
+    assert_eq!(events(&mut w), [""; 0], "the same request waits");
+    // They came at once: a click on "Yes" answers one of them, and the other is there still.
+    press(&mut w, id, &got, b"\x1b[<0;5;9m");
+    assert_eq!(events(&mut w), ["Allow Bash: git push"]);
+    hook(&d, id, Status::TurnDone, "", 1, "s1 s2");
+    assert_eq!(says(&d, id), asks_for("git push"));
+    assert_eq!(events(&mut w), [""; 0]);
+}
+
 /// Waits until a list names the agent of the session.
 fn until_agent_listed(d: &Daemon, id: u32) {
     let mut c = d.conn(ClientKind::Ctl);

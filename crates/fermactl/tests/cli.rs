@@ -847,6 +847,19 @@ fn a_start_late_after_the_turn_or_the_agent_brings_nothing_back() {
 }
 
 #[test]
+fn a_script_takes_back_what_it_asked() {
+    // FR-AG-1: it has no hook for the answer: the next status it tells is all there is.
+    let ctl = Ctl::new();
+    let id = ctl.ok(&["new", "--", "sleep", "60"]);
+    for (next, shows) in [("working", "working"), ("waiting", "waiting"), ("turn-done", "turn")] {
+        ctl.ok(&["status", "asking", "--message", "Deploy?", "--session", id.trim()]);
+        assert_eq!((field(&ctl, "status"), field(&ctl, "message")), ("asking".into(), "Deploy?".into()));
+        ctl.ok(&["status", next, "--session", id.trim()]);
+        assert!(field(&ctl, "status").starts_with(shows), "{next}: {}", field(&ctl, "status"));
+    }
+}
+
+#[test]
 fn the_hooks_tell_which_agent_asks_and_which_still_works() {
     // FR-AG-14, review: Decline from the notification of a second subagent refused the first one.
     use ferma_proto::{ClientKind, Event, Msg, Status};
