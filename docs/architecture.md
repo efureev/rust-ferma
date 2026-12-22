@@ -240,8 +240,9 @@ A newer `fermad` takes every session over from the running one; the programs nev
    a session is not restarted. After them format 4: Mute Tab and the pin of every session, the pinned tabs asleep and the
    places of windows (FR-TAB-15); then format 5: the conversations with agents (FR-AG-11); then format 6: for each
    session whether its agent may hold a draft, and the requests not answered yet (FR-AG-14); then format 7: what each of
-   them asks (FR-AG-1), and who works on behind the agent of each session (FR-AG-15). Files of older formats are read
-   without it. Saves of a history (FR-HIS-7) stop first and take their temporary files away.
+   them asks (FR-AG-1), who works on behind the agent of each session, and whether a message waits for the end of its
+   turn (FR-AG-15, FR-AG-16). Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take
+   their temporary files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
    its children, the lock is never released and the socket keeps accepting connections.
@@ -552,7 +553,8 @@ status "working" told by a hook, with the line of them in `Doing`, which their c
 take. It waits for the same as after its answer, so the number (`wait`) outlives the turns of the reports and is good
 during them. What the user is to be told is settled in `fermad`: the field `agents` of the status event is there only for an
 answer (how many work on) and for the end of the last one (0), and the window makes its notification of it; while a request
-stands in front, it waits.
+stands in front, it waits. There too the end of a turn in which a message came waits for the title (FR-AG-16): until "✳" or
+another sign the status stays "working"; there is no timer, the time of the next title settles it.
 
 What goes on beyond the window in front (`platform::overview`) is counted when tabs, statuses or windows change, never
 on a timer. A shown window with hidden windows beside it gets a chip at the right end of its tab bar (FR-TAB-13): a

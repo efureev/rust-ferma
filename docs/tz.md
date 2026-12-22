@@ -674,6 +674,16 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     their hooks do not name them: those already known stay. The ones started in the very turn that was interrupted show with the next
     report. With the end of the agent (`/exit`, killed) they are gone. An update of Ferma keeps them.
   - Other agents do not tell of their subagents: the tab shows the end of the turn, as before.
+- **FR-AG-16 (S).** A message sent while Claude Code works. When the agent takes it up after the end of the turn (or right
+  after Esc), the tab says "working" all the while; ✓ and the notification come once, at the end of the last turn. When it
+  took the message into the turn that runs, the end of that turn is the end.
+  - No hook tells of such a next turn, the title does: after a real end "✳" stands 20–40 ms after the hook Stop, and with a
+    next turn the sign of work goes on turning (2.1.355). So the end of a turn in which a message came waits for the title.
+    A "✳" later than half a second and after a sign of work is for a request of the next turn, not the end.
+  - With no sign of work in the title (tmux, titles turned off) the end of the turn shows at once, as before. If the title
+    never stands, the agent's reminder of itself puts the status right ("waiting for input").
+  - While subagents work, the tab says "working" anyway (FR-AG-15), and the sign in the title turns because of them: there is
+    a notification of the end of each of the two turns, within the limit of FR-AG-5.
 
 ### 5.7 fermactl command line
 

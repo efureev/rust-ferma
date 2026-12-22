@@ -178,8 +178,8 @@ pub struct Session {
 /// (FR-SES-10): an agent at work turns its sign, and says it again.
 #[derive(Default)]
 pub struct TitleSign {
-    works: bool,
-    stands: bool,
+    pub works: bool,
+    pub stands: bool,
 }
 
 impl TitleSign {
@@ -300,13 +300,18 @@ impl Doing {
         &call[..end]
     }
 
+    /// The end of that call came already.
+    pub fn is_over(&self, call: &str) -> bool {
+        let call = Self::call(call);
+        !call.is_empty() && self.ended.iter().any(|c| c == call)
+    }
+
     /// A call starts with this line (made plain and short already). True when that changes what
     /// is shown.
     /// `theirs`: a call of a subagent, which does not take the line of those that work on (FR-AG-15).
     pub fn start(&mut self, call: &str, line: &str, theirs: bool, now: Instant) -> bool {
         let call = Self::call(call);
-        let late = !call.is_empty() && self.ended.iter().any(|c| c == call);
-        if self.free || theirs && self.of_agents || late {
+        if self.free || theirs && self.of_agents || self.is_over(call) {
             return false;
         }
         self.of_agents = false;
@@ -908,6 +913,18 @@ impl Session {
         if status == Status::Working && !report {
             self.prompt.taken(now);
         }
+        // FR-AG-16: a message may have waited for this end, and begin another turn. Of a teammate it is
+        // not known what its title does: the end is told as it comes.
+        let teammate = who == "?" && agents.is_some();
+        if status == Status::TurnDone
+            && (self.seen.agent == Some(Agent::Claude) && self.title_sign.works && !teammate)
+            && self.prompt.front_n().is_none()
+            && self.behind.holds(agents, message, now)
+        {
+            self.doing.clear();
+            self.waits_for = 0;
+            return self.set_status(Status::Working, Source::Explicit, "");
+        }
         match status {
             Status::TurnDone => self.behind.turn_ends(agents, !message.is_empty(), now),
             Status::Working => self.behind.turn_begins(report.then_some(who)),
@@ -915,6 +932,7 @@ impl Session {
             Status::Idle => self.behind = Behind::default(),
             // The reminder comes only when no agent works (the documents of Claude Code).
             Status::Waiting if parts == 1 => self.behind = Behind::default(),
+            Status::Asking => self.behind.goes_on(),
             _ => {}
         }
         // FR-AG-12: the turn ended or another began: what the agent did before is no more. FR-AG-15:
@@ -1105,6 +1123,9 @@ impl Session {
     /// the session none is to come: one that comes is late, its hook ran in the background.
     pub fn doing_starts(&mut self, call: &str, line: &str, theirs: bool, now: Instant) -> bool {
         let gone = self.status == Status::Exited || (self.status == Status::Idle && self.source == Source::Explicit);
+        if !theirs && !self.doing.is_over(call) {
+            self.behind.goes_on();
+        }
         !gone && self.doing.start(call, line, theirs, now)
     }
 

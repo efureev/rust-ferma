@@ -2913,12 +2913,15 @@ impl Daemon {
             // event per read, not one per byte.
             let (mut title, mut cwd, mut bell, mut note, mut clip) = (None, None, false, None, None);
             let (mut prompted, mut line_changed, mut cleared, mut marked) = (false, false, false, false);
-            let mut went_on = false;
+            let (mut went_on, mut ended) = (false, None);
             for e in s.term.drain_events() {
                 match e {
                     CoreEvent::Title(t) => {
                         // Each of them: the one that stood may be followed by one at work.
                         went_on |= s.title_sign.starts(&t);
+                        if s.title_sign.works || s.title_sign.stands {
+                            ended = s.behind.title(s.title_sign.works, now).or(ended);
+                        }
                         title = Some(t);
                     }
                     CoreEvent::WorkingDirectory { path, host } => cwd = Some((path, host)),
@@ -3052,7 +3055,9 @@ impl Daemon {
                 s.prompt.goes_on();
                 went_on = s.next_request(shown, s.status == Status::Asking || shown.is_some(), now);
             }
-            let mut status_changed = went_on || !echo && s.set_status(Status::Working, Source::Heuristic, "");
+            // FR-AG-16: the title stands: the turn that a message waited for was the last.
+            let ended = ended.is_some_and(|message| s.agent_told(Status::TurnDone, &message, 1, "?", None));
+            let mut status_changed = went_on || ended || !echo && s.set_status(Status::Working, Source::Heuristic, "");
             let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));
             let s = self.sessions[slot].as_mut().unwrap();
             if !shown && !s.activity && !echo {

@@ -1,8 +1,10 @@
 //! FR-AG-15: the agents (subagents, workflows) that go on when the agent of a tab has answered and
 //! waits at its prompt. The tab works until the last of them is done. Each that ends reports, which
 //! begins a turn of the agent by itself; who is left is told at the end of every turn (the hook Stop).
+//! FR-AG-16: a message that came in the middle of a turn may begin another at the end of that one, of
+//! which no hook tells: the sign in the title does.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Agents kept, as many as `fermactl` sends.
 const AGENTS: usize = 64;
@@ -10,6 +12,20 @@ const AGENTS: usize = 64;
 /// The most of a number and of what an agent does that is kept, in characters.
 const NUMBER: usize = 64;
 const WHAT: usize = 80;
+
+/// The title stands 20–40 ms after the hook of the end (Claude Code 2.1.355), and its sign turns
+/// about once a second: later than this it stands for something of the next turn.
+const STANDS: Duration = Duration::from_millis(500);
+
+/// FR-AG-16: a turn that ended with a message waiting, until the title tells whether it was the last.
+#[derive(Debug)]
+struct Held {
+    /// What the end tells (an error of the API).
+    message: String,
+    at: Instant,
+    /// A sign of work came since.
+    works: bool,
+}
 
 /// The turn of the agent itself.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
@@ -31,9 +47,10 @@ pub struct Behind {
     turn: Turn,
     /// The turn has ended, and they work on.
     free: bool,
-    /// A message of the user came in the middle of a turn: the agent takes it into that turn, or
-    /// begins another with it at once, which no hook tells but by one more end.
-    queued: bool,
+    /// What came in the middle of a turn: the agent takes it into that turn, or begins another with
+    /// it at the end, which no hook tells but by one more end.
+    queued: Turn,
+    held: Option<Held>,
     /// FR-AG-14: the number of what the agent waits for meanwhile; the notification that has it
     /// stands through the turns that reports begin. 0: none.
     pub wait: u64,
@@ -62,20 +79,58 @@ impl Behind {
     /// A turn begins: of a message of the user, or with the reports of these agents (their numbers,
     /// a space between them).
     pub fn turn_begins(&mut self, reports: Option<&str>) {
-        self.free = false;
+        (self.free, self.held) = (false, None);
+        let begins = if reports.is_some() { Turn::Report } else { Turn::Own };
+        // A report that comes in the middle of a turn of the user makes it no other.
+        self.queued = match self.turn {
+            Turn::None => Turn::None,
+            _ if self.queued == Turn::Own => Turn::Own,
+            _ => begins,
+        };
         match reports {
             Some(done) => {
                 self.agents.retain(|a| done.split(' ').all(|id| id != a.0));
-                // One that comes in the middle of a turn of the user makes it no other.
                 if self.turn == Turn::None {
-                    (self.turn, self.queued) = (Turn::Report, false);
+                    self.turn = begins;
                 }
             }
-            None => {
-                self.queued = self.turn != Turn::None;
-                (self.turn, self.wait, self.tell) = (Turn::Own, 0, None);
-            }
+            None => (self.turn, self.wait, self.tell) = (begins, 0, None),
         }
+    }
+
+    /// FR-AG-16: the turn ended (as for `turn_ends`) while the title has a sign of work: true when a
+    /// message waited for that and nobody else is at work. Then the title tells (`title`): it stands
+    /// at once when the message was taken into the turn, and goes on turning with the next one.
+    pub fn holds(&mut self, agents: Option<&str>, message: &str, now: Instant) -> bool {
+        let alone = agents.map_or(self.agents.is_empty(), str::is_empty);
+        if self.queued == Turn::None || !alone {
+            return false;
+        }
+        self.agents.clear();
+        (self.turn, self.free) = (Turn::Own, false);
+        self.held = Some(Held { message: message.to_string(), at: now, works: false });
+        true
+    }
+
+    /// A sign of the title: of work, or that it stands. When the turn that was held was the last:
+    /// what its end tells.
+    pub fn title(&mut self, works: bool, now: Instant) -> Option<String> {
+        if works {
+            self.held.as_mut()?.works = true;
+            return None;
+        }
+        // It stands for a request of the next turn as well: that is after a sign of work.
+        let held = self.held.take()?;
+        let last = !held.works || now.saturating_duration_since(held.at) < STANDS;
+        last.then(|| {
+            self.queued = Turn::None;
+            held.message
+        })
+    }
+
+    /// The agent began a call, or asks: the next turn runs.
+    pub fn goes_on(&mut self) {
+        self.held = None;
     }
 
     /// The turn ended. `agents`: who works on, as `Msg::SetStatus` has it, made plain; None when that
@@ -91,11 +146,13 @@ impl Behind {
         }
         let left = self.agents.len() as u16;
         let turn = std::mem::take(&mut self.turn);
-        // Esc gives a message that waited back to the prompt.
-        self.queued &= agents.is_some();
         // An end that no beginning was seen of is an answer too, but a second one only to a message
-        // that waited.
-        let answers = turn == Turn::Own || turn == Turn::None && (!self.free || std::mem::take(&mut self.queued));
+        // that waited: with others at work the title does not tell.
+        let second = turn == Turn::None && self.free;
+        let answers = turn == Turn::Own || !second && turn == Turn::None || second && self.queued == Turn::Own;
+        if second {
+            self.queued = Turn::None;
+        }
         self.free = left > 0;
         self.tell = if left > 0 {
             self.since.get_or_insert(now);
@@ -109,8 +166,8 @@ impl Behind {
     /// The conversation ended and another begins (`/clear`): that is no answer to anybody, and they
     /// work on; their reports come in the new one.
     pub fn talk_cleared(&mut self) {
-        (self.turn, self.free, self.queued) = (Turn::None, !self.agents.is_empty(), false);
-        (self.wait, self.tell) = (0, None);
+        (self.turn, self.queued, self.held) = (Turn::None, Turn::None, None);
+        (self.free, self.wait, self.tell) = (!self.agents.is_empty(), 0, None);
     }
 
     /// The line under the title, and since when it holds.
@@ -135,11 +192,14 @@ impl Behind {
     }
 
     /// For the hand-over (FR-SES-10): whether the agent is free, whether the turn is of a report,
-    /// whether its answer is to be told; for how many ms they work, and who they are.
+    /// whether its answer is to be told; whether the turn is of the user, whether a message waits
+    /// for its end, and whether that end was held; for how many ms they work, and who they are.
     pub fn hand_over(&self) -> (u8, u64, &[(String, String)]) {
         let ms = self.since.map_or(0, |t| u64::try_from(t.elapsed().as_millis()).unwrap_or(u64::MAX));
         let answered = self.tell.is_some_and(|n| n > 0);
-        let flags = [self.free, self.turn == Turn::Report, answered];
+        let turn = |of: Turn| self.turn == of;
+        let waits = self.queued != Turn::None;
+        let flags = [self.free, turn(Turn::Report), answered, turn(Turn::Own), waits, self.held.is_some()];
         (flags.iter().rev().fold(0, |all, &f| all << 1 | u8::from(f)), ms, &self.agents)
     }
 
@@ -148,7 +208,13 @@ impl Behind {
         let known = !agents.is_empty() || ms > 0;
         Behind {
             free: flags & 1 != 0 && !agents.is_empty(),
-            turn: if flags & 2 != 0 { Turn::Report } else { Turn::None },
+            turn: match flags & 10 {
+                0 => Turn::None,
+                2 => Turn::Report,
+                _ => Turn::Own,
+            },
+            queued: if flags & 16 != 0 { Turn::Own } else { Turn::None },
+            held: (flags & 32 != 0).then(|| Held { message: String::new(), at: now, works: false }),
             tell: (flags & 4 != 0 && !agents.is_empty()).then_some(agents.len() as u16),
             since: known.then(|| now.checked_sub(std::time::Duration::from_millis(ms)).unwrap_or(now)),
             agents,
@@ -252,6 +318,43 @@ mod tests {
     }
 
     #[test]
+    fn the_title_tells_whether_a_turn_with_a_message_in_it_was_the_last() {
+        // FR-AG-16: as Claude Code 2.1.355 did, the times of its journal.
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        let waits = || {
+            let mut b = Behind::default();
+            b.turn_begins(None);
+            assert!(!b.holds(Some(""), "", start), "no message waits");
+            b.turn_begins(None);
+            assert!(b.holds(Some(""), "an error", start));
+            b
+        };
+        let last = Some("an error".to_string());
+        assert_eq!(waits().title(false, start + ms(35)), last);
+        assert_eq!(waits().title(false, start + ms(3000)), last, "a slow Mac, and no sign between");
+        let mut b = waits();
+        assert_eq!(b.title(true, start + ms(20)), None);
+        assert_eq!(b.title(false, start + ms(40)), last, "the sign turned in between");
+        assert_eq!((b.title(false, start + ms(50)), b.holds(None, "", start)), (None, false), "once");
+        // The next turn, and its request a second after the end.
+        let mut b = waits();
+        assert_eq!((b.title(true, start + ms(90)), b.title(false, start + ms(1070))), (None, None));
+        assert!(b.holds(None, "", start), "more than one may wait: each end asks the title");
+        assert_eq!(b.title(true, start + ms(960)), None);
+        assert_eq!(b.title(false, start + ms(970)), None);
+        for next in [Behind::goes_on, |b: &mut Behind| b.turn_begins(None), Behind::talk_cleared] {
+            let mut b = waits();
+            next(&mut b);
+            assert_eq!(b.title(false, start + ms(35)), None);
+        }
+        // Others work: the tab does too, whatever the title says.
+        let mut b = Behind::default();
+        b.turn_begins(None);
+        b.turn_begins(Some("m1"));
+        assert!(!b.holds(BOTH, "", start) && b.holds(Some(""), "", start), "a report may wait as well");
+    }
+
+    #[test]
     fn esc_and_an_error_leave_the_agents_that_are_known() {
         // FR-AG-15: Interrupt and StopFailure do not tell who works on.
         let (mut b, now) = (Behind::default(), Instant::now());
@@ -303,5 +406,13 @@ mod tests {
         next.turn_ends(BOTH, false, now);
         let (flags, ms, agents) = next.hand_over();
         assert_eq!(Behind::take_over(flags, ms, agents.to_vec(), now).take_tell(), Some(2));
+        // FR-AG-16: a message that waits, before the end of the turn and right after it.
+        let mut b = Behind::default();
+        b.turn_begins(None);
+        b.turn_begins(None);
+        let over = |b: &Behind| Behind::take_over(b.hand_over().0, 0, Vec::new(), now);
+        assert!(over(&b).holds(Some(""), "", now));
+        b.holds(Some(""), "", now);
+        assert_eq!(over(&b).title(false, now), Some(String::new()));
     }
 }

@@ -6606,13 +6606,26 @@ static void works(int signal) {
     static const char titles[] = "\033]2;\342\234\263 It works\007\033]2;\342\227\220 It works\007";
     write(1, titles, sizeof titles - 1);
 }
+static int got;
+static void turns(int signal) {
+    static const char title[] = "\033]2;\342\227\220 It works\007";
+    write(1, title, sizeof title - 1);
+    write(got, ".", 1);
+}
+static void stands(int signal) {
+    static const char title[] = "\033]2;\342\234\263 It works\007";
+    write(1, title, sizeof title - 1);
+    write(got, ".", 1);
+}
 int main(int argc, char **argv) {
     signal(SIGUSR1, works);
+    signal(SIGUSR2, turns);
+    signal(SIGINFO, stands);
     struct termios raw;
     tcgetattr(0, &raw);
     cfmakeraw(&raw);
     tcsetattr(0, TCSANOW, &raw);
-    int got = open(argv[1], O_WRONLY | O_CREAT | O_APPEND, 0600);
+    got = open(argv[1], O_WRONLY | O_CREAT | O_APPEND, 0600);
     printf("%s", argv[2]);
     fflush(stdout);
     char b[4096];
@@ -7547,6 +7560,171 @@ fn the_end_of_a_turn_tells_no_request_again() {
     assert_eq!(works_on(&d, id), (Status::Working, "2 agents".into()));
     assert_eq!(told_agents(&mut w, id), []);
     assert_eq!(answer(&mut w, id, wait, Some("hi")), None);
+}
+
+/// The sign in the title of the stand-in: "USR2", it works; "INFO", it stands. Waits until fermad has
+/// read it.
+fn sign(d: &Daemon, id: u32, got: &Path, signal: &str) {
+    let was = std::fs::read(got).unwrap().len();
+    assert!(Command::new("kill").args([&format!("-{signal}"), &pid_of(d, id)]).status().unwrap().success());
+    wait_for("the title", Duration::from_secs(5), || std::fs::read(got).unwrap().len() > was);
+    // It is in the terminal: a pass of the loop reads it before the second answer.
+    let mut c = d.conn(ClientKind::Ctl);
+    list(&mut c);
+    list(&mut c);
+}
+
+/// The statuses that the window was told since the last look.
+fn told_statuses(w: &mut Conn, id: u32) -> Vec<Status> {
+    told_agents(w, id).into_iter().map(|t| t.0).collect()
+}
+
+#[test]
+fn a_message_that_waited_for_the_end_of_a_turn_keeps_the_tab_at_work() {
+    // FR-AG-16: seen in Claude Code 2.1.355: a message sent while the agent works begins a turn of its
+    // own at the end of that one, and no hook tells of it: the tab said that all is done, and of the
+    // real end there was no notification. The sign in the title goes on turning.
+    let d = Daemon::start(&["--idle-after", "1"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    for esc in [false, true] {
+        hook(&d, id, Status::Working, "", 1, "");
+        sign(&d, id, &got, "USR2");
+        hook(&d, id, Status::Working, "", 1, "");
+        told_statuses(&mut w, id);
+        // Esc ends the first turn as well as its own end does, and the message goes at once.
+        if esc {
+            step(&d, id, DoingStep::Stop, "")
+        } else {
+            ends_with(&d, id, "")
+        };
+        assert_eq!(works_on(&d, id), (Status::Working, String::new()), "esc: {esc}");
+        sign(&d, id, &got, "USR2");
+        std::thread::sleep(Duration::from_millis(1200));
+        sign(&d, id, &got, "USR2");
+        step(&d, id, DoingStep::Start, "cargo test");
+        assert_eq!(works_on(&d, id), (Status::Working, "cargo test".into()));
+        assert_eq!(told_statuses(&mut w, id), [], "nothing is done yet");
+        ends_with(&d, id, "");
+        sign(&d, id, &got, "INFO");
+        assert_eq!(works_on(&d, id), (Status::TurnDone, String::new()));
+        assert_eq!(told_statuses(&mut w, id), [Status::TurnDone], "once");
+    }
+}
+
+#[test]
+fn a_message_taken_into_the_turn_leaves_its_end_as_it_was() {
+    // FR-AG-16: between two calls the agent takes the message into the turn that runs: one end, and
+    // the title stands at once. The tab must not go on.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    let turn = |w: &mut Conn| {
+        hook(&d, id, Status::Working, "", 1, "");
+        sign(&d, id, &got, "USR2");
+        hook(&d, id, Status::Working, "", 1, "");
+        told_statuses(w, id);
+    };
+    turn(&mut w);
+    let call = |step: DoingStep| {
+        let mut c = d.conn(ClientKind::Ctl);
+        c.send(&Msg::Doing { session: id, step, call: "t9", text: "cargo test" }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    call(DoingStep::End);
+    ends_with(&d, id, "");
+    // The start of a call that is over comes late, its hook ran in the background; and the sign may
+    // turn once more before the title stands.
+    call(DoingStep::Start);
+    sign(&d, id, &got, "USR2");
+    sign(&d, id, &got, "INFO");
+    assert_eq!(works_on(&d, id).0, Status::TurnDone);
+    let told = told_agents(&mut w, id);
+    assert_eq!(told.iter().map(|t| t.0).collect::<Vec<_>>(), [Status::TurnDone]);
+    assert_eq!(answer(&mut w, id, told[0].1, Some("hi")), None);
+    wait_for("the reply", Duration::from_secs(5), || std::fs::read(&got).unwrap().ends_with(b"hi\x1b[201~\r"));
+    // An error of the API is told as it was.
+    turn(&mut w);
+    step(&d, id, DoingStep::Stop, "API error: overloaded");
+    sign(&d, id, &got, "INFO");
+    assert_eq!(says(&d, id), (Status::TurnDone, "API error: overloaded".into()));
+    // The title never stood (a sign that was lost): the reminder of the agent ends it.
+    turn(&mut w);
+    ends_with(&d, id, "");
+    hook(&d, id, Status::Waiting, "", 1, "");
+    assert_eq!(says(&d, id).0, Status::Waiting);
+    // The next turn has no message in it.
+    hook(&d, id, Status::Working, "", 1, "");
+    sign(&d, id, &got, "USR2");
+    ends_with(&d, id, "");
+    assert_eq!(says(&d, id).0, Status::TurnDone);
+}
+
+#[test]
+fn the_end_of_a_turn_needs_no_title() {
+    // FR-AG-16: in tmux, or with titles turned off, there is no sign to go by.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    hook(&d, id, Status::Working, "", 1, "");
+    ends_with(&d, id, "");
+    assert_eq!(says(&d, id).0, Status::TurnDone);
+}
+
+#[test]
+fn a_request_right_after_a_message_that_waited_is_no_end_of_a_turn() {
+    // FR-AG-16: seen in Claude Code 2.1.355: the title stood a second after the end of the turn, for a
+    // request of the next one, and its hook came after the title.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    sign(&d, id, &got, "USR2");
+    hook(&d, id, Status::Working, "", 1, "");
+    told_statuses(&mut w, id);
+    ends_with(&d, id, "");
+    sign(&d, id, &got, "USR2");
+    std::thread::sleep(Duration::from_millis(700));
+    sign(&d, id, &got, "INFO");
+    assert_eq!(works_on(&d, id).0, Status::Working);
+    hook(&d, id, Status::Asking, "Allow Bash: touch one.txt", ALLOW, "");
+    assert_eq!(told_statuses(&mut w, id), [Status::Asking]);
+    // The hook of the next turn came first, before any sign turned.
+    for asks in [true, false] {
+        let (mut w, id, got) = agent_that_reads(&d, PASTES);
+        hook(&d, id, Status::Working, "", 1, "");
+        sign(&d, id, &got, "USR2");
+        hook(&d, id, Status::Working, "", 1, "");
+        ends_with(&d, id, "");
+        told_statuses(&mut w, id);
+        if asks {
+            hook(&d, id, Status::Asking, "Allow Bash: touch one.txt", ALLOW, "");
+        } else {
+            step(&d, id, DoingStep::Start, "touch one.txt");
+        }
+        sign(&d, id, &got, "INFO");
+        let status = if asks { Status::Asking } else { Status::Working };
+        assert_eq!(works_on(&d, id).0, status);
+        assert!(told_statuses(&mut w, id).iter().all(|&s| s == status));
+    }
+}
+
+#[test]
+fn the_last_agent_is_done_when_the_message_that_waited_is() {
+    // FR-AG-16, FR-AG-15: the report of the last one, a message meanwhile.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    sign(&d, id, &got, "USR2");
+    ends_with(&d, id, "s1 A");
+    hook(&d, id, Status::Working, "", ASIDE, "s1");
+    hook(&d, id, Status::Working, "", 1, "");
+    told_agents(&mut w, id);
+    ends_with(&d, id, "");
+    assert_eq!(told_agents(&mut w, id), []);
+    std::thread::sleep(Duration::from_millis(700));
+    sign(&d, id, &got, "USR2");
+    ends_with(&d, id, "");
+    sign(&d, id, &got, "INFO");
+    let told = told_agents(&mut w, id);
+    assert_eq!(told.iter().map(|t| (t.0, t.2)).collect::<Vec<_>>(), [(Status::TurnDone, Some(0))]);
 }
 
 #[test]

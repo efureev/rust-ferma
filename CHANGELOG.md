@@ -29,6 +29,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   click beside the choices no longer takes it away (FR-AG-1).
 - Once the form of an MCP server is sent, the tab says "working" at once, not "waiting for input" (FR-AG-1).
 - Ctrl+C no longer takes the "?" away: one press does not close a request of Claude Code (FR-AG-2).
+- When you wrote to the agent while it worked, the tab showed ✓ after the first answer though it was already on the second,
+  and did not tell of the end of that one. Now ✓ and the notification come when all is done; after Esc too, when a message
+  was waiting (FR-AG-16).
 - On a busy Mac the notification of the end of a turn could get lost (FR-AG-5).
 - After it lost the connection to `fermad`, a hidden window could take the tab of `fermactl new` though another window is on
   the screen (FR-TAB-13).
