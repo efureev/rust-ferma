@@ -9,11 +9,13 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.35] — 2026-12-22
+
 ### Fixed
 
 - **"Needs an answer" goes when you answer with the mouse** (FR-AG-2): after a click on "Yes" or on a choice the question
-  mark stayed on the tab until the end of the turn, though the agent was at work. It now goes with the answer: Ferma sees in the
-  title of Claude Code that it went on.
+  mark stayed on the tab until the end of the turn, though the agent was at work. It now goes with the answer: Ferma sees
+  in the title of Claude Code that it went on.
 - After a flood of output the disk could not keep up with, the older history of the tab is back as soon as the disk caught
   up, not with the next output (NFR-REL-5); until then the tab also held up to twice its share of memory.
 
@@ -615,7 +617,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.34...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.35...HEAD
+[0.1.35]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.35
 [0.1.34]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.34
 [0.1.33]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.33
 [0.1.32]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.32
