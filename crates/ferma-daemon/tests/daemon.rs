@@ -5658,8 +5658,9 @@ fn a_flood_of_progress_is_told_ten_times_a_second_with_the_last_word() {
 fn a_flood_of_calls_is_told_ten_times_a_second_with_the_last_word() {
     // FR-AG-12, NFR-IDLE: an agent's calls a millisecond apart do not wake the window as often;
     // what it does last always comes, also when nothing else happens after it; no tab list goes
-    // with it; a hook that changes nothing tells nothing.
-    let d = Daemon::start(&[]);
+    // with it; a hook that changes nothing tells nothing. A slow Mac needs more than the 5 s of
+    // silence after which a tab is idle, and that is a tab list of its own.
+    let d = Daemon::start(&["--idle-after", "60"]);
     let mut c = d.conn(ClientKind::Ctl);
     let mut w = d.conn(ClientKind::Window);
     w.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
