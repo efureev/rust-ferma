@@ -126,7 +126,8 @@ Ferma should look as tidy as it works: no tricks that cost frames.
 | Padding, line height, cursor shape (block, bar, underline) in the settings | Values in `config.toml` and the settings window; zero frames when idle |
 | A tab bar in the macOS 26 style: ~~status icons, command progress from OSC 9;4~~ — done (ADR-0020, FR-TAB-17); blur is left, only where the system has it on | The bar is a Core Animation layer and does not redraw the text |
 | Smooth pixel scrolling with a trackpad: the frame moves by pixels in the vertex shader, with a spare row above and below; momentum and the bounce at the ends come from the phases of the system's events, no physics of our own | Frames only while the finger moves or momentum runs; 120 Hz on ProMotion; a frame within 2 ms of CPU (NFR-PERF-7); a mouse wheel still steps by lines |
-| A quick terminal: a window from the top of the screen on a global shortcut | Shows in under 100 ms; zero frames while hidden |
+| A quick terminal: a window at an edge of the screen on a global shortcut, over any program, with tabs of its own. The specification waits for approval: [design/quick-terminal.md](design/quick-terminal.md) | Shows in 100 ms at most; zero frames while hidden |
+| Starting Ferma at login, without a window: so that the key of the quick terminal works right after a restart of the Mac | Turned on in the settings; no window appears, zero frames until the first call |
 
 ### Metal and Core Animation
 
