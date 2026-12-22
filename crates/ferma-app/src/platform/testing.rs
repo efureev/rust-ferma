@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
     NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSApplication, NSEvent, NSEventModifierFlags, NSEventType,
-    NSMenu, NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting,
+    NSMenu, NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting, NSWindow,
 };
 use objc2_core_graphics::{CGEvent, CGScrollEventUnit};
 use objc2_foundation::{NSArray, NSData, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
@@ -285,7 +285,10 @@ pub fn type_text(text: &str) {
 /// The title of the app's window in front of its others (not whether the app itself is).
 pub fn front_title() -> Option<String> {
     let ns = NSApplication::sharedApplication(MainThreadMarker::new()?);
-    ns.orderedWindows().iter().find(|w| w.isVisible()).map(|w| w.title().to_string())
+    // The list of AutoFill that macOS keeps for the field with the keyboard, in any program, and
+    // now and then shows for a moment: not a window of Ferma.
+    let own = |w: &NSWindow| !w.class().name().to_string_lossy().contains("SPRoundedWindow");
+    ns.orderedWindows().iter().find(|w| w.isVisible() && own(w)).map(|w| w.title().to_string())
 }
 
 /// The items of the menu `title` of the menu bar, separators as "-".
