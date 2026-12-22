@@ -112,6 +112,8 @@ struct Row {
     status: Status,
     exit_code: i32,
     pid: i32,
+    title: String,
+    message: String,
 }
 
 fn list(c: &mut Conn) -> Vec<Row> {
@@ -122,7 +124,14 @@ fn list(c: &mut Conn) -> Vec<Row> {
                 .sessions()
                 .map(|s| {
                     let s = s.unwrap();
-                    Row { id: s.id, status: s.status, exit_code: s.exit_code, pid: s.pid }
+                    Row {
+                        id: s.id,
+                        status: s.status,
+                        exit_code: s.exit_code,
+                        pid: s.pid,
+                        title: s.title.to_string(),
+                        message: s.status_message.to_string(),
+                    }
                 })
                 .collect();
         }
@@ -6389,6 +6398,93 @@ fn a_copy_from_the_deep_history_is_the_copy_from_the_screen() {
     let deep = copies("deep");
     let other: Vec<_> = hot.iter().zip(&deep).filter(|(h, d)| h != d).collect();
     assert!(other.is_empty(), "{} of {}: {other:#?}", other.len(), hot.len());
+}
+
+#[test]
+fn an_agent_that_goes_on_was_answered_by_whatever_means() {
+    // FR-AG-2: "Yes" clicked with the mouse left "needs an answer" on the tab until the end of the
+    // turn: no hook tells of it, and where the click went is the agent's to know. Its title tells
+    // (Claude Code 2.1.355, recorded): it stands (\u{2733}) with the question and turns (\u{25d0} \u{25d1})
+    // from the answer on.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let pipe = d.dir.join("titles");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let script = format!("stty raw -echo; exec 3<>'{}'; exec cat <&3", pipe.display());
+    let id = new_session(&mut c, &["sh", "-c", &script]);
+    let mut out = std::fs::OpenOptions::new().read(true).write(true).open(&pipe).unwrap();
+    let mut pipe_end = out.try_clone().unwrap();
+    let ask = "Allow Bash: rm -rf old";
+    let seen = |c: &mut Conn| {
+        let r = list(c).into_iter().find(|r| r.id == id).unwrap();
+        (r.status, r.title)
+    };
+    let hook = |c: &mut Conn, status, message, parts| {
+        c.send(&Msg::SetStatus { session: id, status, message, parts }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    let mut n = 0;
+    // A title of its own each time: once it is told, so is the sign in front of it.
+    let mut title = |c: &mut Conn, sign: &str| {
+        n += 1;
+        std::io::Write::write_all(&mut out, format!("\x1b]2;{sign}Fix {n}.\x07").as_bytes()).unwrap();
+        wait_for("the title", Duration::from_secs(5), || seen(c).1.ends_with(&format!("Fix {n}.")));
+        seen(c).0
+    };
+    let (stands, turns) = ("\u{2733} ", ["\u{25d0} ", "\u{25d1} "]);
+    hook(&mut c, Status::Working, "", 1);
+    title(&mut c, turns[0]);
+    // The hook may come before the title stands: the sign that still turns is no answer.
+    hook(&mut c, Status::Asking, ask, 1);
+    assert_eq!(title(&mut c, turns[1]), Status::Asking, "it has not stood yet");
+    assert_eq!(title(&mut c, stands), Status::Asking);
+    // A click may go past the choices; a new name of the conversation is no answer either.
+    for click in [&b"\x1b[<0;3;4M"[..], b"\x1b[<0;3;4m"] {
+        c.send(&Msg::Input { session: id, bytes: click }).unwrap();
+    }
+    assert_eq!(title(&mut c, stands), Status::Asking, "a click alone");
+    for none in ["", "\u{279c} ", "\u{25d0}"] {
+        assert_eq!(title(&mut c, none), Status::Asking, "{none:?} is no sign of its work");
+    }
+    assert_eq!(title(&mut c, turns[0]), Status::Working, "it goes on");
+    assert!(list(&mut c).iter().any(|r| r.id == id && r.message.is_empty()), "and asks nothing");
+    // The title stood before the hook came, as it mostly does. A question in parts, all answered.
+    title(&mut c, stands);
+    hook(&mut c, Status::Asking, "A? (and 1 more)", 2);
+    assert_eq!(title(&mut c, turns[1]), Status::Working);
+    // Only a question is answered: the end of a turn stays what it is.
+    title(&mut c, stands);
+    hook(&mut c, Status::TurnDone, "", 1);
+    assert_eq!(title(&mut c, turns[0]), Status::TurnDone);
+    // Gemini CLI, and an agent that turns the dots of Braille.
+    for (rests, works) in [("\u{25c7} ", "\u{2726} "), ("", "\u{2802} ")] {
+        title(&mut c, rests);
+        hook(&mut c, Status::Asking, ask, 1);
+        assert_eq!(title(&mut c, works), Status::Working, "{works:?}");
+        title(&mut c, stands);
+    }
+    // Both titles in one read of a busy fermad: that it stood is not lost.
+    title(&mut c, turns[0]);
+    hook(&mut c, Status::Asking, ask, 1);
+    assert_eq!(title(&mut c, "\u{2733} Asks\x07\x1b]2;\u{25d0} "), Status::Working);
+    // The window is told, without asking: the sign on the tab is drawn from it.
+    title(&mut c, stands);
+    let (mut w, _) = attach(&d, id);
+    w.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let mut told = |want| loop {
+        match w.recv().unwrap_or_else(|e| panic!("{want:?} was not told: {e}")) {
+            // Not the list of tabs: a new title sends one too, and an agent turns the sign alone.
+            Msg::SessionEvent { session, event: Event::Status { status, .. } } if session == id && status == want => {
+                return;
+            }
+            Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
+            _ => {}
+        }
+    };
+    hook(&mut c, Status::Asking, ask, 1);
+    told(Status::Asking);
+    std::io::Write::write_all(&mut pipe_end, "\x1b]2;\u{25d0} Goes on\x07".as_bytes()).unwrap();
+    told(Status::Working);
 }
 
 #[test]

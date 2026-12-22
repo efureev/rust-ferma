@@ -9,6 +9,12 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- **"Needs an answer" goes when you answer with the mouse** (FR-AG-2): after a click on "Yes" or on a choice the question
+  mark stayed on the tab until the end of the turn, though the agent was at work. It now goes with the answer: Ferma sees in the
+  title of Claude Code that it went on.
+
 ## [0.1.34] — 2026-12-22
 
 ### Changed

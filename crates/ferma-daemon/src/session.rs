@@ -165,6 +165,32 @@ pub struct Session {
     pub answers_left: u8,
     /// Characters typed into the question and not erased (a digit after them answers nothing).
     pub typing: u16,
+    pub title_sign: TitleSign,
+}
+
+/// FR-AG-2: what the sign in front of the latest title says of the agent. Not handed over
+/// (FR-SES-10): an agent at work turns its sign, and says it again.
+#[derive(Default)]
+pub struct TitleSign {
+    works: bool,
+}
+
+impl TitleSign {
+    /// The signs of work, of those `Agent::bare_title` takes off: Claude Code turns ◐ ◑,
+    /// Gemini CLI has ✦, others turn the dots of Braille.
+    fn of_work(title: &str) -> bool {
+        let mut rest = title.chars();
+        let sign = matches!(rest.next(), Some('\u{25d0}'..='\u{25d3}' | '\u{2726}' | '\u{2800}'..='\u{28ff}'));
+        sign && rest.as_str().trim_start_matches('\u{fe0f}').starts_with(' ')
+    }
+
+    /// A title came, as the program told it. True when the agent stood and works now: a question
+    /// it asked was answered, by whatever means (a click on "Yes", a phone). A sign that only goes
+    /// on turning tells nothing: the hook of a question may come before the title stands.
+    pub fn starts(&mut self, title: &str) -> bool {
+        let works = Self::of_work(title);
+        !std::mem::replace(&mut self.works, works) && works
+    }
 }
 
 /// Whether keys answer a question of an agent (Claude Code's dialogs): Enter, the number of a
@@ -546,6 +572,7 @@ impl Session {
             seen: crate::agent::Seen::default(),
             answers_left: 1,
             typing: 0,
+            title_sign: TitleSign::default(),
         }
     }
 
@@ -876,8 +903,9 @@ impl Session {
         self.answers_left == 0
     }
 
-    /// FR-AG-2: keys that answer an agent came to a tab whose agent asks. No hook says so before
-    /// the command it allowed has ended: from here on the output tells, until the next hook.
+    /// FR-AG-2: an agent that asks was answered, by keys (`answer`) or as its title tells
+    /// (`TitleSign`). No hook says so before the command it allowed has ended: from here on the
+    /// output tells, until the next hook.
     pub fn answered(&mut self, now: Instant) {
         self.status = Status::Working;
         self.source = Source::Heuristic;

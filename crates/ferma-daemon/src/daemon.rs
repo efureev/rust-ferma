@@ -2831,9 +2831,14 @@ impl Daemon {
             // event per read, not one per byte.
             let (mut title, mut cwd, mut bell, mut note, mut clip) = (None, None, false, None, None);
             let (mut prompted, mut line_changed, mut cleared, mut marked) = (false, false, false, false);
+            let mut went_on = false;
             for e in s.term.drain_events() {
                 match e {
-                    CoreEvent::Title(t) => title = Some(t),
+                    CoreEvent::Title(t) => {
+                        // Each of them: the one that stood may be followed by one at work.
+                        went_on |= s.title_sign.starts(&t);
+                        title = Some(t);
+                    }
                     CoreEvent::WorkingDirectory { path, host } => cwd = Some((path, host)),
                     CoreEvent::Bell => bell = true,
                     CoreEvent::Notification { title, body } => note = Some((title, body)),
@@ -2960,7 +2965,11 @@ impl Daemon {
             s.trim_armed = s.history.spare_bytes() > 0 || s.history.pending_writes() > 0;
             s.progress.look = s.progress.now != Progress::None && s.default_shell && !s.marks;
             let tell = s.progress.now != s.progress.told;
-            let mut status_changed = !echo && s.set_status(Status::Working, Source::Heuristic, "");
+            let went_on = went_on && s.status == Status::Asking;
+            if went_on {
+                s.answered(now);
+            }
+            let mut status_changed = went_on || !echo && s.set_status(Status::Working, Source::Heuristic, "");
             let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));
             let s = self.sessions[slot].as_mut().unwrap();
             if !shown && !s.activity && !echo {

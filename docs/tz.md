@@ -457,7 +457,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   process exits or until the agent that told it ends (killed, `/exit`; not Ctrl+Z): "working" and "waiting" then become
   "idle", and the shell's own commands show again. "Needs an answer" is the exception: no hook tells of the answer before the command it allowed has ended, so
   the keys that answer in this tab take it off (Enter, a digit, Shift+Tab, Esc, Ctrl+C), and the output speaks until the
-  next hook. A question of N parts waits for N answers and one more for its Submit; Esc and Ctrl+C take it off at once. After
+  next hook. An answer with the mouse or from another device shows in the title: its sign stands while the agent waits and
+  turns to work with the answer (Claude Code: ✳ → ◐ ◑; the signs are in FR-TAB-18). The click itself is no answer: it may
+  have missed the choices. If the agent sets no title, the status stays after such an answer until the next hook of a
+  status (the end of the turn). A question of N parts waits for N answers and one more for its Submit; Esc and Ctrl+C take it off at once. After
   text typed or pasted (for "no, and say why") a digit is part of the text, and Enter is the answer.
 - **FR-AG-3 (M).** `fermactl hooks print` prints a Claude Code hook settings fragment: PermissionRequest →
   "needs an answer" (the hook only tells: the user answers as before), Notification →
