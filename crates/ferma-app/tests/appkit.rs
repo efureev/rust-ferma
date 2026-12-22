@@ -1068,7 +1068,7 @@ fn a_pinned_tab_near_its_limit_says_so() -> Vec<Step> {
         until("it is", || pinned().len() == 1),
         act("more than its megabyte", || type_text("head -c 1500000 /dev/urandom | base64; echo all-$((1+1))\n")),
         until("the card", || front().banner.is_some_and(|b| b.contains("History of “") && b.contains("full"))),
-        check("its buttons", || buttons() == ["History Settings…", "Save to File…"]),
+        until("its buttons", || buttons() == ["History Settings…", "Save to File…"]),
         until("all printed", || row_of("all-2").is_some()),
         act("History Settings…", || {
             let (_, x, y) = front().banner_buttons[0].clone();
@@ -1915,7 +1915,7 @@ fn a_new_release_is_offered_and_can_be_skipped() -> Vec<Step> {
             update::check();
         }),
         until("the offer", || banner().is_some_and(|b| b.contains("Ferma 9.9.9 is out"))),
-        check("with Update, What's New and Skip This Version", || {
+        until("with Update, What's New and Skip This Version", || {
             buttons() == ["Skip This Version", "Update", "What's New"]
         }),
         act("Skip This Version", update::skip),
@@ -1967,6 +1967,7 @@ fn check_for_updates_in_the_menu_tells_every_outcome() -> Vec<Step> {
         }),
         until("it says it checks", said("Checking for updates…")),
         until("the latest version", said(concat!("Ferma ", env!("CARGO_PKG_VERSION"), " is the latest version"))),
+        until("its card", || banner_button("×").is_some()),
         check("nothing to press", || buttons().is_empty()),
         act("no longer slow", || std::fs::remove_file(home_file("updater-slow")).unwrap()),
         until("it goes by itself", || banner().is_none()),
@@ -1979,7 +1980,7 @@ fn check_for_updates_in_the_menu_tells_every_outcome() -> Vec<Step> {
             ask();
         }),
         until("why it failed", said("Could not check for updates: could not resolve the host")),
-        check("with the release page", || buttons() == ["Release Page"]),
+        until("with the release page", || buttons() == ["Release Page"]),
         // It stays until a later check, Ferma's own too, knows better.
         act("the network is back, Ferma's own check", || {
             updater_mode("current");
@@ -2000,7 +2001,7 @@ fn check_for_updates_in_the_menu_tells_every_outcome() -> Vec<Step> {
         until("the offer goes", || banner().is_none()),
         act("asked again", ask),
         until("the skipped version is offered", said("Ferma 9.9.9 is out")),
-        check("with Update, What's New and Skip This Version", || {
+        until("with Update, What's New and Skip This Version", || {
             buttons() == ["Skip This Version", "Update", "What's New"]
         }),
         act("a build of one's own", move || {
@@ -2008,7 +2009,7 @@ fn check_for_updates_in_the_menu_tells_every_outcome() -> Vec<Step> {
             ask();
         }),
         until("it says so", said("the releases do not update it")),
-        check("with the release page again", || buttons() == ["Release Page"]),
+        until("with the release page again", || buttons() == ["Release Page"]),
     ]
 }
 
@@ -2302,7 +2303,7 @@ fn a_failed_update_says_why_and_gives_the_release_page() -> Vec<Step> {
         until("why it failed", || {
             banner().is_some_and(|b| b.contains("could not be installed") && b.contains("checksum"))
         }),
-        check("the release page offered", || buttons() == ["Release Page"]),
+        until("the release page offered", || buttons() == ["Release Page"]),
         check("Ferma stays", || !app::quitting()),
     ]
 }
@@ -2775,7 +2776,7 @@ fn a_failed_swap_is_told_at_the_next_start() -> Vec<Step> {
             update::launched();
         }),
         until("told", || banner().is_some_and(|b| b.contains("Ferma 9.9.9 could not be put in place: cannot put"))),
-        check("with the release page", || buttons() == ["Release Page"]),
+        until("with the release page", || buttons() == ["Release Page"]),
         check("told once", || !home_file("Library/Application Support/Ferma/update-failed").exists()),
         act("a newer release, a check", || {
             std::fs::write(home_file("updater-mode"), "newer").unwrap();
@@ -5759,6 +5760,7 @@ fn a_fermad_of_another_version_is_named() -> Vec<Step> {
             Box::new(|| banner().is_some_and(|b| b.contains("another version") && b.contains("version 99"))),
             Duration::from_secs(20),
         ),
+        until("its card", || front().notice_rects[0].is_some()),
         check("no Start fermad: one runs already", || banner_button("Start fermad").is_none()),
     ]
 }
@@ -6143,7 +6145,7 @@ fn the_first_start_says_where_things_are() -> Vec<Step> {
             banner()
                 .is_some_and(|b| b.contains("⌘T new tab") && b.contains("⌘/ all commands") && b.contains("⌘, settings"))
         }),
-        check("its buttons, and its ×", move || buttons() == ["Commands…", "Install Agent Hooks…", "×"]),
+        until("its buttons, and its ×", move || buttons() == ["Commands…", "Install Agent Hooks…", "×"]),
         pause(1500),
         check("it stays", || banner().is_some_and(|b| b.contains("Welcome to Ferma"))),
         // Review: a message read once goes in front of it, and it comes back after.
