@@ -148,6 +148,11 @@ const SCENARIOS: &[Scenario] = &[
         steps: settings_window_writes_only_the_changed_line,
     },
     Scenario {
+        name: "esc_closes_the_settings",
+        config: "# my own note\nfont_size = 13\n",
+        steps: esc_closes_the_settings,
+    },
+    Scenario {
         name: "system_theme_follows_the_appearance",
         config: "theme = \"system\"\n",
         steps: system_theme_follows_the_appearance,
@@ -1385,6 +1390,60 @@ fn settings_window_writes_only_the_changed_line() -> Vec<Step> {
         pause(600),
         check("a wrong value leaves the file", || !config_text().contains("hot_rows")),
     ]
+}
+
+fn esc_closes_the_settings() -> Vec<Step> {
+    // FR-CFG-6: from any place in the window; what Esc already means in the window comes first.
+    let none = objc2_app_kit::NSEventModifierFlags::empty();
+    let esc = move || ferma_app::platform::testing::press_in_settings(53, "\u{1b}", none);
+    let open = |pane: usize| {
+        [
+            act("open Settings", move || app::later_settings(move |a| a.show_settings(Some(pane)))),
+            until("the settings window", || shown().first().is_some_and(|w| w.settings_open)),
+            pause(200),
+        ]
+    };
+    let before = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let file = before.clone();
+    let closed = || {
+        let before = before.clone();
+        [
+            until("closed, the terminal has the keyboard", || {
+                shown().first().is_some_and(|w| w.shown && !w.settings_open && w.keys)
+            }),
+            check("its tab and the file are as they were", move || {
+                tabs().len() == 1 && config_text() == *before.borrow()
+            }),
+        ]
+    };
+    let mut steps = vec![until("the first tab", prompt), act("the file", move || *file.borrow_mut() = config_text())];
+    // Appearance: the keyboard at the controls; Keyboard: in a text field.
+    for pane in [0, 2] {
+        steps.extend(open(pane));
+        steps.push(act("Esc", esc));
+        steps.extend(closed());
+    }
+    steps.extend(open(2));
+    steps.extend([
+        act("9 typed in a field, not entered", move || {
+            ferma_app::platform::testing::press_in_settings(25, "9", none);
+        }),
+        act("Esc", esc),
+    ]);
+    steps.extend(closed());
+    steps.extend(open(2));
+    steps.extend([
+        act("the shortcut field waits for keys", || {
+            app::later_settings(|a| a.settings_debug_set("quick_shortcut", ""))
+        }),
+        pause(200),
+        act("Esc", esc),
+        pause(300),
+        check("only the field gives up", || shown()[0].settings_open),
+        act("Esc again", esc),
+    ]);
+    steps.extend(closed());
+    steps
 }
 
 fn a_folder_for_new_tabs_that_is_gone_is_told_once_with_its_setting() -> Vec<Step> {

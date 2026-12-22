@@ -28,6 +28,7 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+Ctrl+F | Full screen and back | — |
 | — | Ferma → Check for Updates… | — |
 | Cmd+, | Settings | `settings` |
+| Esc, in the Settings window | Closes it, as Cmd+W does; a list, a question and the field that waits for a shortcut close first | — |
 | Cmd+H | Hide Ferma; while the quick terminal has the keyboard, only that | — |
 | Cmd+Q | Quit; asks first when something runs in the sessions | — |
 

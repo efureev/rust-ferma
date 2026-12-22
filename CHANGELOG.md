@@ -17,6 +17,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   unless you set another. The edge, the size and the screen are there too. The Keep Open pin leaves the window on the screen
   while you are in another one. Move Tab to Quick Terminal in the menu of a tab takes it there without interrupting its
   program. While the quick terminal is on, Ferma stays in the Dock without windows; Cmd+Q quits it.
+- **Esc closes the Settings window** (FR-CFG-6), as Cmd+W does. An open list, a question or the field that waits for a new
+  shortcut takes Esc first.
 
 ### Fixed
 

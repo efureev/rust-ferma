@@ -10,8 +10,8 @@ use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSBitmapImageFileType, NSBox, NSBoxType, NSButton, NSColor, NSColorSpace,
     NSColorWell, NSControl, NSControlStateValueOff, NSControlStateValueOn, NSFont, NSMenuItem, NSPopUpButton,
-    NSSegmentSwitchTracking, NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType, NSTextAlignment,
-    NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
+    NSResponder, NSSegmentSwitchTracking, NSSegmentedControl, NSStepper, NSTabView, NSTabViewItem, NSTabViewType,
+    NSTextAlignment, NSTextField, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
 };
 use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString};
 
@@ -56,6 +56,22 @@ impl Pane {
         unsafe { msg_send![super(this), initWithFrame: frame] }
     }
 }
+
+define_class!(
+    // SAFETY: NSWindow has no subclassing requirements; Window does not implement Drop.
+    #[unsafe(super(NSWindow, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "FermaSettingsWindow"]
+    struct Window;
+
+    impl Window {
+        /// FR-CFG-6: Esc that nothing in the window took: not a list, a sheet or the shortcut field.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, sender: Option<&AnyObject>) {
+            self.performClose(sender);
+        }
+    }
+);
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements.
@@ -496,15 +512,15 @@ impl SettingsWindow {
         // SAFETY: standard initializer; the window is kept alive by SettingsWindow
         // and not released on close.
         let window = unsafe {
-            let w = NSWindow::initWithContentRect_styleMask_backing_defer(
-                NSWindow::alloc(mtm),
-                rect,
-                style,
-                NSBackingStoreType::Buffered,
-                false,
-            );
+            let w: Retained<Window> = msg_send![
+                super(Window::alloc(mtm).set_ivars(())),
+                initWithContentRect: rect,
+                styleMask: style,
+                backing: NSBackingStoreType::Buffered,
+                defer: false,
+            ];
             w.setReleasedWhenClosed(false);
-            w
+            Retained::into_super(w)
         };
         window.setTitle(&NSString::from_str("Settings"));
         let target = Target::new(mtm);

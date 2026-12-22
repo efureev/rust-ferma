@@ -725,7 +725,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-CFG-5 (C).** Custom key bindings.
 - **FR-CFG-6 (S).** Settings window: Ferma → Settings… (Cmd+,). Every setting of FR-CFG-2, grouped in panes;
   a change is written to the settings file in place (comments, order and unknown keys stay) and applies
-  without a restart (FR-CFG-3).
+  without a restart (FR-CFG-3). Esc closes the window, as Cmd+W does, unless something in it waits for Esc: a list,
+  a sheet or the shortcut field.
 
 ### 5.9 Updates
 
