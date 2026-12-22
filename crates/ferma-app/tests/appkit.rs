@@ -2164,6 +2164,7 @@ fn check_for_updates_joins_a_check_or_an_install_that_runs() -> Vec<Step> {
         until("the offer", || buttons().contains(&"Update".to_string())),
         act("Update", update::install),
         until("downloading", said("Downloading")),
+        until("its button", || banner_button("×").is_some()),
         act("×", || {
             let (x, y) = banner_button("×").unwrap();
             click(wid(), x, y, 1);
@@ -2436,6 +2437,7 @@ fn a_check_during_an_install_does_not_stop_later_ones() -> Vec<Step> {
             update::check();
         }),
         until("why it failed", || banner().is_some_and(|b| b.contains("could not be installed"))),
+        until("its button", || banner_button("×").is_some()),
         act("×", || {
             let (x, y) = banner_button("×").unwrap();
             click(wid(), x, y, 1);
@@ -2472,6 +2474,7 @@ fn an_install_killed_midway_says_so() -> Vec<Step> {
         check("no notification for it", || posts() == POSTS_AT.get()),
         act("Update", update::install),
         until("said", || banner().is_some_and(|b| b.contains("ended without an outcome"))),
+        until("its button", || banner_button("×").is_some()),
         act("×, a check", || {
             let (x, y) = banner_button("×").unwrap();
             click(wid(), x, y, 1);
@@ -2497,6 +2500,7 @@ fn closed_during_an_install_stays_closed_until_its_outcome() -> Vec<Step> {
         until("the offer", || buttons().contains(&"Update".to_string())),
         act("Update", update::install),
         until("downloading", || banner().is_some_and(|b| b.contains("Downloading"))),
+        until("its button", || banner_button("×").is_some()),
         act("×", || {
             let (x, y) = banner_button("×").unwrap();
             click(wid(), x, y, 1);
@@ -2526,6 +2530,7 @@ fn a_new_window_shows_the_offer() -> Vec<Step> {
             let s = shown();
             s.len() == 2 && s.iter().all(|w| w.banner.as_deref().is_some_and(|b| b.contains("Ferma 9.9.9 is out")))
         }),
+        until("its button", || banner_button("×").is_some()),
         act("× in one window", || {
             let (x, y) = banner_button("×").unwrap();
             click(wid(), x, y, 1);
@@ -4309,6 +4314,7 @@ fn reply_given_back(text: &'static str) -> Vec<Step> {
     vec![
         until("its tab opens", || active() == tabs()[1]),
         until("the window says so", || banner().is_some_and(|b| b.contains("Your reply was not sent"))),
+        until("its button", || banner_button("Copy Reply").is_some()),
         act("Copy Reply", || {
             let (x, y) = banner_button("Copy Reply").unwrap();
             click(wid(), x, y, 1);
@@ -4394,6 +4400,7 @@ fn replies_that_did_not_go_are_all_kept() -> Vec<Step> {
             ferma_app::platform::notify::press(&id, "Reply", "two");
         }),
         until("and why", || banner().is_some_and(|b| b.contains("not open any more"))),
+        until("its button", || banner_button("Copy Reply").is_some()),
         act("Copy Reply", || {
             let (x, y) = banner_button("Copy Reply").unwrap();
             click(wid(), x, y, 1);
@@ -5329,6 +5336,8 @@ fn banner() -> Option<String> {
     shown().first().and_then(|w| w.banner.clone())
 }
 
+/// Where the button of the message in front is; None until its card is drawn, on a thread of its
+/// own, which is later than [`banner`] tells its text: a click waits for it.
 fn banner_button(label: &str) -> Option<(f32, f32)> {
     shown().first()?.banner_buttons.iter().find(|(l, ..)| l == label).map(|&(_, x, y)| (x, y))
 }
@@ -5548,6 +5557,7 @@ fn a_right_click_on_the_message_stays_with_it() -> Vec<Step> {
         }),
         pause(500),
         // ADR-0019: the message is a card over the terminal (its button is on it).
+        until("its button", || banner_button("Open the file").is_some()),
         act("a right click on the message", || {
             let (x, y) = banner_button("Open the file").unwrap();
             right_click(x, y);

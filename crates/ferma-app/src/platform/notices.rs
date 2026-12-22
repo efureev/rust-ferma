@@ -578,10 +578,10 @@ impl Notices {
     }
 
     /// For the tests: the buttons of the front card, label and centre in points from the top
-    /// left ("×" for the close button).
+    /// left ("×" for the close button); none until it is drawn, whatever is seen behind it: only
+    /// the front card takes a click ([`Self::hit`]).
     pub fn buttons(&self) -> Vec<(String, f64, f64)> {
-        let Some(c) = self.cards.iter().find(|c| !c.leaving && c.geo.is_some()) else { return Vec::new() };
-        let g = c.geo.as_ref().unwrap();
+        let Some((c, g)) = self.front().and_then(|c| Some((c, c.geo.as_ref()?))) else { return Vec::new() };
         let mid = |r: CGRect| {
             (c.frame.origin.x + r.origin.x + r.size.width / 2.0, c.frame.origin.y + r.origin.y + r.size.height / 2.0)
         };
