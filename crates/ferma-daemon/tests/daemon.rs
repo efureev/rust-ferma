@@ -6607,18 +6607,27 @@ fn told_wait(d: &Daemon, w: &mut Conn, id: u32, want: Status, message: &str) -> 
     told_of(d, w, id, want, message, parts, "")
 }
 
-/// The same with the parts and the subagents (`Msg::SetStatus`).
+/// The same with the parts and the subagents (`Msg::SetStatus`). 0 also when the window is told
+/// nothing: a request stands in front of what came.
 fn told_of(d: &Daemon, w: &mut Conn, id: u32, want: Status, message: &str, parts: u8, who: &str) -> u64 {
+    last_wait(w, id);
     let mut c = d.conn(ClientKind::Ctl);
     c.send(&Msg::SetStatus { session: id, status: want, message, parts, who }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
+    let wait = last_wait(w, id);
+    let shows = list(&mut c).into_iter().find(|r| r.id == id).unwrap().status;
+    assert!(shows == want || matches!(shows, Status::Asking | Status::Waiting), "{shows:?} for {want:?}");
+    wait
+}
+
+/// The number in the last word of the tab's status that came to the window, 0 when none did.
+fn last_wait(w: &mut Conn, id: u32) -> u64 {
+    let mut last = 0;
+    w.send(&Msg::List).unwrap();
     loop {
         match w.recv().unwrap() {
-            Msg::SessionEvent { session, event: Event::Status { status, wait, .. } } if session == id => {
-                if status == want {
-                    return wait;
-                }
-            }
+            Msg::SessionEvent { session, event: Event::Status { wait, .. } } if session == id => last = wait,
+            Msg::Sessions(_) => return last,
             Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
             _ => {}
         }
@@ -6808,6 +6817,9 @@ fn what_is_not_in_front_is_not_answered() {
     let ask = asks(&mut w, "s4");
     calls_ended("s4");
     assert_eq!(answer(&mut w, id, ask, None), Some(Refused::Old));
+    // Not that soon after the request, it is the end of the calls it was for.
+    std::thread::sleep(Duration::from_secs(2));
+    calls_ended("s4");
     // Its subagent was stopped, which nothing tells but the list of those at work.
     asks(&mut w, "s5");
     assert_eq!(turn_done(&mut w, "?"), 0);

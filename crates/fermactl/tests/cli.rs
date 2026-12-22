@@ -858,16 +858,24 @@ fn the_hooks_tell_which_agent_asks_and_which_still_works() {
     w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
     w.hello(ClientKind::Window).unwrap();
     w.send(&Msg::WindowAttach { window: 0, adopt: id, cols: 40, rows: 10 }).unwrap();
-    // What the window is told for the notification: 0 when it can only open the tab.
+    // What the window is told for the notification: 0 when it can only open the tab, or when it is
+    // told nothing, as a request stands in front of what came.
     let mut told = |event: &str, more: &str, want: Status| {
         a.run(&a.by(&a.hook_of(&command_of(&hooks, event), event, more)));
+        let (mut last, mut shows) = (0, None);
+        w.send(&Msg::List).unwrap();
         loop {
-            if let Msg::SessionEvent { event: Event::Status { status, wait, .. }, .. } = w.recv().unwrap()
-                && status == want
-            {
-                return wait;
+            match w.recv().unwrap() {
+                Msg::SessionEvent { event: Event::Status { status, wait, .. }, .. } => {
+                    (last, shows) = (wait, Some(status))
+                }
+                Msg::Sessions(_) => break,
+                Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
+                _ => {}
             }
         }
+        assert!(shows.is_none_or(|s| s == want), "{shows:?} for {want:?}");
+        last
     };
     let asks = |of: &str| {
         format!(r#","tool_name":"Bash","tool_input":{{"command":"make {of}"}},"agent_id":"{of}","agent_type":"x""#)
