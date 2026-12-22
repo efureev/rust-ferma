@@ -628,7 +628,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - A reply that was not sent is not lost: the tab opens, with "Your reply was not sent" at the bottom of the window, the
     reason and a Copy Reply button.
   - An answer counts as a look at the tab: what comes of it is notified at once, without the 30 seconds of FR-AG-5.
-  - On a locked Mac Reply and Decline need the password or Touch ID.
+  - An agent is not answered from a locked Mac. macOS 27 shows no buttons on the lock screen: log in first, then answer
+    (checked by hand with 0.1.36). Reply and Decline are marked as needing the password or Touch ID all the same, for a
+    macOS that shows them there.
 ### 5.7 fermactl command line
 
 - **FR-CLI-1 (M).** `fermactl list`: id, name, folder, status, command; as a table or `--json`. Without `fermad` the list is
