@@ -16,6 +16,9 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   and nothing told of it. Now the sign stays until the answer, and the end of the turn is told after it.
 - When several subagents wait for a permission at once, the tab names the request on the screen, and with that one answered
   the next; the notification of it comes then, with a Decline of its own (FR-AG-1, FR-AG-14).
+- When the agent asks for two things at once (to read two files, say), the "?" stays until you have answered both. And a
+  click beside the choices no longer takes it away (FR-AG-1).
+- Once the form of an MCP server is sent, the tab says "working" at once, not "waiting for input" (FR-AG-1).
 - Ctrl+C no longer takes the "?" away: one press does not close a request of Claude Code (FR-AG-2).
 - On a busy Mac the notification of the end of a turn could get lost (FR-AG-5).
 

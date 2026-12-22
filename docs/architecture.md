@@ -523,16 +523,18 @@ earlier one again though the run stays the same.
 
 What stands in front of the user there is kept by `prompt.rs`, with no input or output of its own: the requests not
 answered yet, in the order the agent shows them, and whether its prompt may hold a text. The hooks settle both: a
-request is over when its agent asks again, ends a batch of calls (`Doing` with `Batch`; one within 2 seconds after the
+request is over when its agent asks again (but for a second "Allow …" in a row: calls begun at once), ends a batch of calls (`Doing` with `Batch`; one within 2 seconds after the
 request is of the calls before, as this hook runs in the background: the request stays, its number does not), or is not
 among the subagents at work that Stop names (`who` of `SetStatus`); the form of a server is over by its own notice
 (`Batch` with `A_FORM`); a text is sent when UserPromptSubmit comes within 5 seconds after an Enter and is not the
 report of a subagent (`parts` = `ASIDE`). What a request is and its text come with it and stay with it (`parts`:
-`ALLOW`, `FORM` or the parts of a question; up to 32 requests of 512 bytes a session); a reminder has no text. The sign
+`ALLOW`, `FORM` or the parts of a question; up to 32 requests of 512 characters a session); a reminder has no text. The sign
 of work in the title means that no request is on the screen: those of others are then "perhaps answered", its own are
 over. Requests that came within 200 ms may have come in the other order: which of them a key answered only their agents
 tell. A key settles a request only when it can be nothing else; a click, or a key after letters that the dialog may have
-dropped, leaves it "perhaps answered": Reply is offered then, Decline is not. The rules are checked against a model of
+dropped, leaves it "perhaps answered": Reply is offered then, Decline is not. But while the sign in the title of Claude
+Code stands, the last open one is not marked so: it is on the screen still. A "waiting for input" that comes behind an
+open request is not kept: after the answer the tab says "working" until the agent's next word. The rules are checked against a model of
 the agent over every state it can reach (`an_answer_goes_where_it_was_meant_to_in_every_state`,
 `a_tab_says_what_waits_in_every_state`, all of it at once in `every_state_long`): a new observation of the agent goes
 into the model first.

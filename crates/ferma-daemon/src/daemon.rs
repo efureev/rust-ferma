@@ -1109,9 +1109,13 @@ impl Daemon {
                         // later (review). FR-AG-3.
                         DoingStep::Stop => {
                             let cleared = s.doing.clear();
-                            if matches!(s.status, Status::Working | Status::Asking) {
+                            // A form of a server ends with the turn too, and shows as "waiting".
+                            if matches!(s.status, Status::Working | Status::Asking) || s.prompt.front_n().is_some() {
                                 s.idle_armed = false;
                                 turn_ended = s.agent_told(Status::TurnDone, &plain(text, 512), 1, "?");
+                                // Whether the request of a subagent is there still is not told: a
+                                // notification of it opens the tab.
+                                s.waits_for *= u64::from(s.status == Status::TurnDone);
                             }
                             cleared
                         }
@@ -1960,8 +1964,8 @@ impl Daemon {
             // The user answered: the terminal signal no longer holds.
             s.source = Source::Heuristic;
         }
-        let (agent, asks, shown) = (s.seen.agent.is_some(), s.status == Status::Asking, s.prompt.front_n());
-        let answered = !told && s.prompt.keys(bytes, paste.is_some(), agent, asks, s.last_input);
+        let (front, asks, shown) = (s.front(), s.status == Status::Asking, s.prompt.front_n());
+        let answered = !told && s.prompt.keys(bytes, paste.is_some(), front, asks, s.last_input);
         if !told && !prompt::looks_only(bytes) {
             // FR-AG-14: somebody answered, or typed: no notification so far is about what comes now.
             s.waits_for = 0;
@@ -3033,7 +3037,7 @@ impl Daemon {
             if went_on {
                 let shown = s.prompt.front_n();
                 s.prompt.goes_on();
-                went_on = s.next_request(shown, s.status == Status::Asking, now);
+                went_on = s.next_request(shown, s.status == Status::Asking || shown.is_some(), now);
             }
             let mut status_changed = went_on || !echo && s.set_status(Status::Working, Source::Heuristic, "");
             let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));

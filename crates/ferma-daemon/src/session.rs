@@ -7,9 +7,10 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ferma_core::{Config, Terminal};
 use ferma_history::{Budgets, History, Worker};
-use ferma_proto::{SessionInfo, Status};
+use ferma_proto::{Agent, SessionInfo, Status};
 use ferma_pty::{Pty, Signal, SpawnSpec};
 
+use crate::prompt::Front;
 use crate::talk::{Offer, Talk};
 
 /// Steps of FR-SES-4: hang up, then SIGTERM, then SIGKILL.
@@ -175,6 +176,7 @@ pub struct Session {
 #[derive(Default)]
 pub struct TitleSign {
     works: bool,
+    stands: bool,
 }
 
 impl TitleSign {
@@ -191,6 +193,7 @@ impl TitleSign {
     /// on turning tells nothing: the hook of a question may come before the title stands.
     pub fn starts(&mut self, title: &str) -> bool {
         let works = Self::of_work(title);
+        self.stands = title.starts_with("\u{2733} ");
         !std::mem::replace(&mut self.works, works) && works
     }
 }
@@ -848,6 +851,12 @@ impl Session {
         if self.status == Status::Exited {
             return false;
         }
+        // A script that asks the same again reminds: not a notification each time. What was typed
+        // before belongs to the question before, as with any new one.
+        let again = status == Status::Asking
+            && self.status == status
+            && self.seen.agent.is_none()
+            && self.prompt.asks_this(who, message);
         let ended = |s: Status| matches!(s, Status::TurnDone | Status::Waiting);
         let (reminds, now) = (status == Status::Asking && message.is_empty(), Instant::now());
         let (before, was, shown) = (self.status, self.waits_for, self.prompt.front_n());
@@ -858,7 +867,11 @@ impl Session {
             }
             Status::TurnDone => self.prompt.turn_ended((who != "?").then_some(who)),
             Status::Idle => self.prompt = Default::default(),
-            Status::Waiting | Status::Working if who == "?" => self.prompt.own_over(),
+            // Another agent than Claude Code goes on only when what it asked is answered, as far
+            // as is known.
+            Status::Waiting | Status::Working if who == "?" || self.seen.agent.is_some_and(|a| a != Agent::Claude) => {
+                self.prompt.own_over();
+            }
             _ => {}
         }
         if status == Status::Working && parts != ferma_proto::ASIDE {
@@ -892,7 +905,16 @@ impl Session {
         } else if !same {
             self.new_wait();
         }
-        changed || cleared || (self.waits_for != was && self.waits_for != 0)
+        changed && !again || cleared || (self.waits_for != was && self.waits_for != 0)
+    }
+
+    /// What takes the keys, for `Prompt::keys`.
+    pub fn front(&self) -> Front {
+        match self.seen.agent {
+            None => Front::None,
+            Some(Agent::Claude) => Front::Claude { stands: self.title_sign.stands },
+            Some(_) => Front::Other,
+        }
     }
 
     fn new_wait(&mut self) {
@@ -914,8 +936,11 @@ impl Session {
     /// next one. `done`: with none left it says that the agent works. True when there is something
     /// to tell the windows.
     pub fn next_request(&mut self, shown: Option<u32>, done: bool, now: Instant) -> bool {
+        if self.status == Status::Exited {
+            return false;
+        }
         if self.prompt.front_n().is_some() {
-            if self.prompt.front_n() == shown || self.status == Status::Exited {
+            if self.prompt.front_n() == shown {
                 return false;
             }
             self.show_front();
@@ -957,7 +982,7 @@ impl Session {
     /// FR-AG-2: an agent that asks was answered, by keys (`answer`) or as its title tells
     /// (`TitleSign`). No hook says so before the command it allowed has ended: from here on the
     /// output tells, until the next hook.
-    pub fn answered(&mut self, now: Instant) {
+    fn answered(&mut self, now: Instant) {
         self.status = Status::Working;
         self.source = Source::Heuristic;
         self.status_message.clear();

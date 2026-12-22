@@ -7164,26 +7164,179 @@ fn ctrl_c_answers_no_request_of_an_agent() {
     assert_eq!(says(&d, id).0, Status::TurnDone);
 }
 
+/// The texts of the status that the window was told since the last look.
+fn told_texts(w: &mut Conn, id: u32) -> Vec<String> {
+    let mut said = Vec::new();
+    w.send(&Msg::List).unwrap();
+    loop {
+        match w.recv().unwrap() {
+            Msg::SessionEvent { session, event: Event::Status { message, .. } } if session == id => {
+                said.push(message.to_string());
+            }
+            Msg::Sessions(_) => return said,
+            Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
+            _ => {}
+        }
+    }
+}
+
+/// The hook of a call of the agent.
+fn step(d: &Daemon, id: u32, step: DoingStep, text: &str) {
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Doing { session: id, step, call: "", text }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+}
+
+fn pid_of(d: &Daemon, id: u32) -> String {
+    list(&mut d.conn(ClientKind::Ctl)).into_iter().find(|r| r.id == id).unwrap().pid.to_string()
+}
+
+/// The title of `agent_that_reads` stands, and then tells of work.
+fn title_works(d: &Daemon, id: u32) {
+    assert!(Command::new("kill").args(["-USR1", &pid_of(d, id)]).status().unwrap().success());
+    let mut c = d.conn(ClientKind::Ctl);
+    wait_for("the title", Duration::from_secs(5), || {
+        list(&mut c).into_iter().any(|r| r.id == id && r.title.ends_with("It works"))
+    });
+}
+
+/// `agent_that_reads` with a title that has the sign of rest.
+const STANDS: &str = "\x1b[?2004h\x1b]2;\u{2733} Fix the build\x07";
+
+#[test]
+fn an_agent_asks_twice_at_once() {
+    // FR-AG-1, review: two files to read at once are two dialogs of one agent, one after the other
+    // (Claude Code 2.1.355). The second took the place of the first, and the first answer took the
+    // "?" away.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, STANDS);
+    for of in ["", "s1"] {
+        hook(&d, id, Status::Asking, "Allow Read: hosts", ALLOW, of);
+        std::thread::sleep(Duration::from_millis(300));
+        hook(&d, id, Status::Asking, "Allow Read: shells", ALLOW, of);
+        assert_eq!(says(&d, id).1, "Allow Read: hosts");
+        press(&mut w, id, &got, b"1");
+        assert_eq!(says(&d, id), (Status::Asking, "Allow Read: shells".into()));
+        press(&mut w, id, &got, b"1");
+        assert_eq!(says(&d, id).0, Status::Working);
+    }
+}
+
+#[test]
+fn a_click_beside_the_choices_answers_nothing() {
+    // FR-AG-1, review: the reminder of the request had come already, and nothing brought the "?"
+    // back. The title tells when the last request is answered: until then it is there.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, STANDS);
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    hook(&d, id, Status::Asking, "", 1, "");
+    for keys in [b"\x1b[<0;5;3M", b"\x1b[<0;5;3m"] {
+        press(&mut w, id, &got, keys);
+    }
+    hook(&d, id, Status::Working, "", ASIDE, "");
+    hook(&d, id, Status::TurnDone, "", 1, "s1");
+    assert_eq!(says(&d, id), asks_for("npm publish"));
+    press(&mut w, id, &got, b"\x1b[<0;5;9m");
+    title_works(&d, id);
+    assert_eq!(says(&d, id).0, Status::Working, "this one hit");
+}
+
+#[test]
+fn a_form_is_gone_with_the_title_or_with_the_turn() {
+    // FR-AG-3, FR-AG-14, review: the title may come before the hook of the form. The tab went on
+    // waiting for it, and what was typed there held back the next reply.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, STANDS);
+    let form = || hook(&d, id, Status::Waiting, "A server asks for a name", FORM, "");
+    hook(&d, id, Status::Working, "", 1, "");
+    form();
+    press(&mut w, id, &got, b"Ann");
+    press(&mut w, id, &got, b"\r");
+    assert_eq!(says(&d, id).0, Status::Waiting);
+    title_works(&d, id);
+    assert_eq!(says(&d, id).0, Status::Working);
+    step(&d, id, DoingStep::Batch, A_FORM);
+    let turn = told_wait(&d, &mut w, id, Status::TurnDone, "");
+    assert_eq!(answer(&mut w, id, turn, Some("go on")), None);
+    // The turn was interrupted, and nothing else tells of the form.
+    form();
+    step(&d, id, DoingStep::Stop, "");
+    assert_eq!(says(&d, id).0, Status::TurnDone);
+    hook(&d, id, Status::Working, "", 1, "");
+    assert_eq!(says(&d, id).0, Status::Working);
+}
+
+#[test]
+fn a_notification_answers_nothing_after_an_interrupt() {
+    // FR-AG-14, review: whether the request of the subagent is there still is not told, and Esc
+    // would go to the agent itself.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, STANDS);
+    hook(&d, id, Status::Working, "", 1, "");
+    let ask = told_of(&d, &mut w, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    assert_ne!(ask, 0);
+    step(&d, id, DoingStep::Stop, "");
+    assert_eq!(answer(&mut w, id, ask, None), Some(Refused::Old));
+    assert_eq!(std::fs::read(&got).unwrap(), b"");
+}
+
+#[test]
+fn a_script_that_asks_again_makes_no_notification() {
+    // FR-AG-1, FR-AG-5, review: a script in a loop asks with the same words, and a question is told
+    // however soon after the one before.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let id = new_session(&mut d.conn(ClientKind::Ctl), &["cat"]);
+    let (mut w, _) = attach(&d, id);
+    for told in [&["Deploy?"][..], &[], &[]] {
+        hook(&d, id, Status::Asking, "Deploy?", 1, "");
+        assert_eq!(told_texts(&mut w, id), told);
+    }
+    w.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
+    wait_for("the answer", Duration::from_secs(5), || says(&d, id).0 != Status::Asking);
+    hook(&d, id, Status::Asking, "Deploy?", 1, "");
+    assert_eq!(told_texts(&mut w, id).last().map(String::as_str), Some("Deploy?"), "asked anew");
+}
+
+#[test]
+fn another_agent_has_its_own_ctrl_c() {
+    // FR-AG-2, review: that Ctrl+C leaves the request there was seen in Claude Code alone.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    drop(agent_that_reads(&d, PASTES));
+    let (program, got) = (d.dir.join("codex"), d.dir.join("got-codex"));
+    std::fs::copy(d.dir.join("claude"), &program).unwrap();
+    let (mut w, _) = attach(&d, 0);
+    let argv = [program.to_str().unwrap(), got.to_str().unwrap(), ""];
+    let id = new_session(&mut d.conn(ClientKind::Ctl), &argv);
+    until_agent(&mut w, id, Some(Agent::Codex), "codex");
+    wait_for("it reads", Duration::from_secs(5), || got.exists());
+    hook(&d, id, Status::Asking, "Allow shell: npm publish", 1, "");
+    press(&mut w, id, &got, b"\x03");
+    assert_eq!(says(&d, id).0, Status::Working, "Ctrl+C");
+    hook(&d, id, Status::Asking, "Allow shell: npm publish", 1, "");
+    hook(&d, id, Status::Working, "", 1, "");
+    assert_eq!(says(&d, id).0, Status::Working, "its hook");
+}
+
+#[test]
+fn a_late_hook_brings_no_tab_back() {
+    // FR-AG-1, review: the program was killed, and the end of its calls made it "working".
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let id = new_session(&mut d.conn(ClientKind::Ctl), &["cat"]);
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    std::thread::sleep(Duration::from_millis(2100));
+    assert!(Command::new("kill").args(["-9", &pid_of(&d, id)]).status().unwrap().success());
+    wait_for("its end", Duration::from_secs(5), || says(&d, id).0 == Status::Exited);
+    step(&d, id, DoingStep::Batch, "s1");
+    assert_eq!(says(&d, id).0, Status::Exited);
+}
+
 #[test]
 fn a_request_makes_one_notification() {
     // FR-AG-1, FR-AG-5: each word of the status that asks makes a notification: what comes while
     // the same request waits is no reason for another one, and a click may have missed.
     let d = Daemon::start(&["--idle-after", "60"]);
     let (mut w, id, got) = agent_that_reads(&d, PASTES);
-    let events = |w: &mut Conn| {
-        let mut said = Vec::new();
-        w.send(&Msg::List).unwrap();
-        loop {
-            match w.recv().unwrap() {
-                Msg::SessionEvent { session, event: Event::Status { message, .. } } if session == id => {
-                    said.push(message.to_string());
-                }
-                Msg::Sessions(_) => return said,
-                Msg::Screen(_) => w.send(&Msg::FrameReady).unwrap(),
-                _ => {}
-            }
-        }
-    };
+    let events = |w: &mut Conn| told_texts(w, id);
     hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
     assert_eq!(events(&mut w), ["Allow Bash: npm publish"]);
     hook(&d, id, Status::Asking, "Allow Bash: git push", ALLOW, "s2");

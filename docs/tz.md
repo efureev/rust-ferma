@@ -455,9 +455,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     A request holds the status until it is answered: neither the end of a turn, nor a new turn, nor a message sent past it
     takes its place. A subagent in the background stands and waits also when the agent itself has ended its turn. Of several
     requests the tab names the one on the screen, which is the first; with that one answered it names the next, and only
-    then comes the notification of it. The tab tells of the end of the turn when no request is left on the screen. When it is
-    not seen whether it was answered (a click may have missed), the status gives way to the agent's next word, and its
-    reminder brings the request back.
+    then comes the notification of it. The tab tells of the end of the turn when no request is left on the screen. Two calls
+    begun at once are two requests of one agent, one after the other. When it is not seen whether one was answered (a click
+    may have missed), the agent's title settles it: while the sign in it stands, the last request waits. With no title the
+    status gives way to the agent's next word, and its reminder brings the request back. A script that asks with the same
+    words while its question stands reminds: there is no second notification.
 - **FR-AG-2 (M).** Status sources by precedence: explicit (`fermactl status`); terminal signals (OSC 9, OSC 777, BEL →
   "waiting for input"); output heuristic (output in progress → "working", silence longer than a configurable threshold →
   "idle"). The heuristic does not override an explicit status until the next explicit status, until the process exits or
@@ -469,8 +471,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   ◑; the signs are in FR-TAB-18). The click itself is no answer: it may have missed the choices. If the agent sets no
   title, the status stays after such an answer until the hook of the end of the calls it allowed, or of the turn. A
   question of N parts waits for N answers and one more for its Submit; Esc takes it off at once. Ctrl+C does not take
-  off a request of a known agent (FR-TAB-18): in Claude Code 2.1.355 one press only empties the field, and two at once
-  end the turn, which the hook Interrupt tells; for other programs it does. After text typed or pasted (for "no, and say
+  off a request of Claude Code: in 2.1.355 one press only empties the field, and two at once end the turn, which the hook
+  Interrupt tells; for other agents and programs it does. The own request of another agent is also over with its next
+  "working" or "waiting for input": no hook of the end of its calls is expected. After text typed or pasted (for "no, and say
   why") a digit is part of the text, and Enter is the answer. A text pasted past "Allow …?" goes to the agent's prompt,
   and Enter sends it and answers nothing. `fermactl status` without `--hook` (a script) with any other status also ends
   what the tab itself asked: a script has no hook for the answer.
