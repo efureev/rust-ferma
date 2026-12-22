@@ -37,8 +37,10 @@ p99 22.1 ms for Ferma; 11.1 and 22.1 ms for Alacritty; 11.8 and 23.9 ms for iTer
 
 ## What it looks like
 
-| ![Session Overview: every session with its status, how long it runs, CPU and memory](docs/img/readme-agents.png) | ![A pinned tab after a restart: its history and the command that continues the conversation](docs/img/readme-resume.png) |
+| ![Tabs with four agents: one runs cargo test, one asks to allow a command, one waits for two agents of its own; the model, context and limits in the session line](docs/img/readme-doing.png) | ![The quick terminal at the top edge of the screen, over another program](docs/img/readme-quick.png) |
 |---|---|
+| The tab of an agent tells what it does, what it asks and how full its context is; the right end of the bar, how much of the account's limit is used ([Agents](#agents)) | The quick terminal comes on a shortcut over any program, a full-screen one too, and hides on the same one. Its tabs go on while it is hidden ([quick terminal](docs/settings.md#quick-terminal)) |
+| ![Session Overview: every session with what its agent does or asks, the model, context, CPU and memory](docs/img/readme-agents.png) | ![A pinned tab after a restart: its history and the command that continues the conversation](docs/img/readme-resume.png) |
 | Who works, who waits for an answer, how much memory each takes: Session Overview in the palette. Cmd+J goes to the next one waiting ([Agents](#agents)) | A pinned tab (Ctrl+Cmd+P) comes back with its history. Where Claude Code was cut short, the command that goes on is already on the line ([Agents](#agents)) |
 | ![The find bar over a log of 400,000 lines: match 5 of 702](docs/img/readme-search.png) | ![Green and red marks beside the commands, the result of the last one in the session line](docs/img/readme-marks.png) |
 | Cmd+F searches as you type, up to 1 GB of history per tab on disk included ([find bar](docs/hotkeys.md#find-bar)) | Point at a mark for the exit code and the time of the command; Cmd+↑ and Cmd+↓ go from one to the next ([command marks](docs/settings.md#shell-integration)) |
@@ -93,11 +95,26 @@ shell waiting for input is not work.
 - The close button, with other windows open, closes only its window with its tabs.
 - A pinned tab (right click → Pin Tab, or ⌃⌘P) comes back at the next start after any of these, with its whole history.
   After `exit` it stays and waits for Enter. Cmd+W on it asks first: its history is deleted with it.
+- While the quick terminal is on, Ferma stays in the Dock after its last window closes, or the shortcut would stop working;
+  Cmd+Q quits it.
 - A logout, restart or shut down asks nothing.
 - If Ferma crashes, the sessions go on in `fermad` and come back at the next start.
 - What runs in the background: `fermactl list`; to view a session from another terminal: `fermactl attach N`.
 
 ## Agents
+
+What Ferma tells about an agent in a tab:
+
+- **Which one it is:** the logo before the title. Claude Code, Codex, OpenCode, GitHub Copilot, Gemini CLI, Antigravity,
+  Cursor, Qwen Code, Kimi Code and Grok.
+- **What it does,** on the second line of the tab: the command it runs, the file it reads or edits. The tab works while the
+  subagents do ("2 agents"), and says ✓ when all is done.
+- **What it asks:** an orange question mark and "Allow Bash: make" until you answer. Cmd+J goes to such tabs first.
+- **What it has left:** the model, the effort, the context and the limits of the account in the session line; from 70% the
+  context shows on the tab, from 50% the limit at the right end of the tab bar.
+- **A notification** when it asks or has finished. Reply sends your answer and Decline refuses, without opening Ferma.
+
+The logo needs no setup; the rest comes from the hooks of Claude Code, below.
 
 Sessions that work or wait for input are listed in the Dock menu (a right click on the icon; also in the menu bar
 with `menu_bar_icon = true`); a window kept in the background is told at the right end of the tab bar of the window

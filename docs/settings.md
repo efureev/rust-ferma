@@ -276,6 +276,8 @@ A window at an edge of the screen that a shortcut calls from any program, a full
 FR-TAB-19). Off until you turn it on in Settings → Keyboard: the shortcut works in every program. By default it is ⌥ and the
 key under Esc: ⌥§ on European keyboards, ⌥` on American ones.
 
+![Settings → Keyboard: Quick Terminal on, its shortcut ⌥§, the edge, the size, the screen and Keep open](img/settings-quick.png)
+
 - **One per Mac, with tabs of its own.** They go on while it is hidden. Move Tab to Quick Terminal and Move Tab to New Window
   take a tab there and back without interrupting its program.
 - **It hides** when you press the shortcut again, and when the keyboard goes to another window. The Keep Open pin in its bar

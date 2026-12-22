@@ -276,6 +276,8 @@ editor = "\"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code
 FR-TAB-19). Выключен, пока вы не включите его в Settings → Keyboard: сочетание действует во всех программах. По умолчанию это
 ⌥ и клавиша под Esc: ⌥§ на европейских клавиатурах, ⌥` на американских.
 
+![Settings → Keyboard: Quick Terminal включён, его сочетание ⌥§, край, размер, экран и Keep open](img/settings-quick.png)
+
 - **Одно на Mac, со своими вкладками.** Пока окно спрятано, они работают. Move Tab to Quick Terminal и Move Tab to New Window
   переносят вкладку туда и обратно, не прерывая программу.
 - **Прячется** по тому же сочетанию и когда клавиатура ушла к другому окну. Второе отключает булавка Keep Open в его полосе.
