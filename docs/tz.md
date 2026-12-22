@@ -58,7 +58,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   button ends its tabs, Cmd+Q every session. Work (FR-TAB-3) in them asks first: end it, keep it in the background (the
   windows hide, the work goes on in `fermad`, tabs with nothing running close, the application stays in the Dock with
   notifications and the icon badge), or cancel. When the last session is closed (a tab, a window, `exit`, Cmd+Q) the
-  application quits and `fermad` follows (FR-SES-7). A logout, restart or shut down asks nothing.
+  application quits and `fermad` follows (FR-SES-7); with the quick terminal on (FR-WIN-11) closing the last session does
+  not quit it, only Cmd+Q does. A logout, restart or shut down asks nothing.
 - **FR-WIN-4 (S).** Multiple windows, moving a tab between windows.
 - **FR-WIN-5 (S).** Ferma → About Ferma: the standard macOS panel with the version, the build and a link to the site.
 - **FR-WIN-6 (S).** The session line under the terminal (`status_line`, on by default): the folder of the tab in front
@@ -140,6 +141,12 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   and a link. Whoever opens it gives what it shows as lines in stdin, and may replace it while it is open; its theme
   is that of Ferma's window and changes with it; the window tells the button pressed and that it was closed. It uses
   no network and reads no files; stdin closed, it exits. It takes neither memory nor frames of the window of Ferma.
+- **FR-WIN-11 (S).** The quick terminal (docs/design/quick-terminal.md, sections 4, 5.1–5.3, 5.8–5.11): one window of Ferma
+  per Mac, which a global key shows at an edge of the screen over any program, a full-screen one too, without bringing
+  Ferma to the front, and hides, giving the keyboard back to where it was. ⌥ and the key under Esc by default; the edge,
+  the size, the screen and the keys are in `[quick_terminal]` and Settings → Keyboard. It hides when the keyboard goes to
+  another window, unless its Keep Open pin is pressed. It asks for no permissions and sees no other keys. Off until the
+  user turns it on.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
   the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from
@@ -262,6 +269,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - Where the title would have less than 24 pt and needs more, there is no sign; nor while the tab is renamed. A sign of one colour
     reads at 3:1 on the tab in every theme, of several at least one of them does; a black and white mark takes the colour of the
     text. `fermactl list --json` has the agent as `agent`.
+- **FR-TAB-19 (S).** The tabs of the quick terminal (docs/design/quick-terminal.md, sections 5.4–5.7): a group of their own, one
+  per `fermad`, with all that ordinary tabs can do. Move Tab to New Window and Move Tab to Quick Terminal take a tab there and
+  back without interrupting its program, the only tab too. A pinned one comes back to the quick terminal after a quit and a
+  restart. The lists of sessions mark its tabs “in quick terminal” and show them where they are; a hidden quick terminal is not
+  the background (FR-TAB-13). Turned off, all its tabs go to an ordinary window at once.
 
 ### 5.2 Sessions and processes
 
@@ -761,6 +773,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-MEM-8 | 24 hours of continuous output | footprint growth after reaching a plateau ≤ 1 MB |
 | NFR-MEM-9 | Memory pressure in the system | the warm tier is flushed to disk, footprint drops |
 | NFR-MEM-10 | A pinned tab asleep (FR-SES-12) | 0 processes, ≤ 2 KiB in `fermad`, ≤ 16 KiB in the window |
+| NFR-MEM-11 | The quick terminal in `ferma` (FR-WIN-11) | on, not called and without tabs: no difference from off; hidden: no more than a second ordinary window at rest, side by side in the same measurement |
 
 ### 6.2 Speed
 
@@ -782,6 +795,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-PERF-14 | Saving a pinned tab | the loop of `fermad` busy ≤ 4 ms; the disk only on the history thread |
 | NFR-PERF-15 | 1 GB of output in a pinned tab | speed within 5% of an ordinary one, not one row lost beyond the budget |
 | NFR-PERF-16 | Cmd+Q with 20 pinned tabs | everything on disk ≤ 0.5 s |
+| NFR-PERF-17 | From the press to the quick terminal on the screen with a fresh frame, the first time too (FR-WIN-11) | ≤ 100 ms with `fermad` running; the window has the keyboard in ≤ 20 ms, and so does the program before when it hides |
 
 ### 6.3 Idle and energy
 
@@ -792,6 +806,7 @@ machine. Measurement methods — docs/testing.md. Reference machine — Apple Si
 | NFR-IDLE-3 | Window minimized, occluded or closed; output that changes nothing on the screen | zero frames |
 | NFR-IDLE-4 | Background tabs | not drawn; changes to their screens are not sent to the client |
 | NFR-IDLE-5 | Pinned tabs at rest | 0 wakeups and 0 writes to disk |
+| NFR-IDLE-6 | The quick terminal is hidden with 5 tabs that print (FR-WIN-11) | 0 frames; without output 0 wakeups/s for `ferma` and `fermad` |
 
 ### 6.4 Reliability
 
@@ -877,6 +892,8 @@ measurement output.
   ~/lib` as a command of its own; a `claude` left with `/exit`. The first two have had a turn at least. After a restart of the
   Mac the command is on the line in the first and Enter goes on with the same conversation; in the second Enter goes on with
   it, with `--add-dir` and without the first prompt again; the third opens an ordinary shell.
+- **AT-13. The quick terminal.** The tests and the checks by hand of section 12 of docs/design/quick-terminal.md; NFR-PERF-17,
+  NFR-IDLE-6 and NFR-MEM-11 are met.
 
 ## 8. Stages
 
@@ -888,7 +905,7 @@ measurement output.
 | 3. Window | `ferma-render` (Metal, CoreText), `ferma`: one tab, input, IME, selection, clipboard; `verify` skill | AT-5, NFR-MEM-5, NFR-PERF-3 |
 | 4. Tabs and agents | Tab bar, statuses, hooks, notifications, Dock, Cmd+J | AT-1, AT-4, AT-9 |
 | 5. History | Warm and cold tiers, budgets, memory pressure | AT-3, AT-6 |
-| 6. Compatibility and release | kitty protocol, synchronized output, OSC, vttest, esctest, Ferma.app, signing | AT-2, AT-10; all of AT-1…AT-12 |
+| 6. Compatibility and release | kitty protocol, synchronized output, OSC, vttest, esctest, Ferma.app, signing | AT-2, AT-10; all of AT-1…AT-13 |
 
 ## 9. Constraints and assumptions
 

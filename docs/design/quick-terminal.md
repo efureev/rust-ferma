@@ -2,8 +2,8 @@
 
 **English** · [Русский](quick-terminal.ru.md)
 
-Status: waits for approval, 2026-12-22. The requirements are in section 11: they go to docs/tz.md when the owner approves the
-decisions of section 14. Code comes after the acceptance tests of section 12.
+Status: approved by the owner on 2026-12-22, with all the decisions of section 14. The requirements are in docs/tz.md (section 11
+says which). Code comes after the acceptance tests of section 12.
 
 ## 1. What the user gets
 
