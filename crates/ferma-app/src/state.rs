@@ -877,7 +877,7 @@ mod tests {
         let want = [
             "Bell(1)",
             "Notification { session: 1, title: \"t\", body: \"b\" }",
-            "StatusChanged { session: 2, status: TurnDone, message: \"ok\" }",
+            "StatusChanged { session: 2, status: TurnDone, message: \"ok\", wait: 7 }",
             "Exited { session: 2, code: 3 }",
             "Clipboard { session: 2, data: [99, 112] }",
             "Focus(4)",
