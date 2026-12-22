@@ -128,12 +128,17 @@ pub const COLUMNS_H: f64 = 22.0;
 /// The right ends of the columns, from the right end of the card, and where the name starts.
 const MEMORY: f64 = INSET;
 const CPU: f64 = 86.0;
-const CONTEXT: f64 = 128.0;
-const MODEL: f64 = 190.0;
+const CONTEXT: f64 = 132.0;
+const MODEL: f64 = 194.0;
 const TAB_NAME: f64 = 60.0;
 /// The least a name is cut to for the place of its tab, and what goes on for its time.
 const NAME_MIN: f64 = 60.0;
 const NOW_MIN: f64 = 40.0;
+/// The same once the folder has gone.
+const NOW_LEAST: f64 = 20.0;
+/// With less room than this at the right of the second line the branch goes, then the folder too.
+const BRANCH_MIN: f64 = 90.0;
+const FOLDER_MIN: f64 = 24.0;
 /// A card narrower than this has no room for the models.
 const MODEL_MIN_WIDTH: f64 = 560.0;
 const HEADER_H: f64 = 26.0;
@@ -257,7 +262,7 @@ fn draw_tab(c: &CGContext, f: &Fonts, spec: &PaletteSpec, r: &PaletteRow, t: &Ta
     }
     // The columns, then the name in what is left.
     right_text(c, &t.memory, &f.small, (right - MEMORY, first_base), 62.0, quiet);
-    let mut end = right_text(c, &t.cpu, &f.small, (right - CPU, first_base), 40.0, quiet);
+    let mut end = right_text(c, &t.cpu, &f.small, (right - CPU, first_base), 44.0, quiet);
     let nx = x0 + TAB_NAME;
     if !t.context.0.is_empty() {
         end = right_text(c, &t.context.0, &f.small, (right - CONTEXT, first_base), 40.0, t.context.1.unwrap_or(quiet));
@@ -285,7 +290,6 @@ fn draw_tab(c: &CGContext, f: &Fonts, spec: &PaletteSpec, r: &PaletteRow, t: &Ta
     if let Some(l) = place {
         tabbar::draw_at(c, &l, x + 8.0, first_base, quiet);
     }
-    // The second line: what goes on has half of it at least, and all that the folder leaves.
     let whole = right - INSET - nx;
     // Each part with the dot before it. The first is cut where there is no room for all: an exit
     // code and a time are short and say much.
@@ -300,34 +304,48 @@ fn draw_tab(c: &CGContext, f: &Fonts, spec: &PaletteSpec, r: &PaletteRow, t: &Ta
     let width = |parts: &[(CFRetained<CTLine>, Rgba)]| -> f64 {
         parts.iter().map(|(l, _)| width_of(l)).sum::<f64>() + dot_w * parts.len().saturating_sub(1) as f64
     };
+    // The place of the tab stays whole: what is cut comes after it.
+    let mut cut = usize::from(below.is_some() && parts.len() > 1);
     let now_w = width(&parts);
+    // What goes on has half of the line at least, all that the folder leaves, and what its code and
+    // time need with a little of the command: the folder gives way to them.
+    let least = now_w + 1.0 - parts.get(cut).map_or(0.0, |(l, _)| (width_of(l) - NOW_MIN).max(0.0));
     let gap = if now_w > 0.0 { 14.0 } else { 0.0 };
-    let branch = if t.branch.is_empty() { String::new() } else { format!("⎇ {}", t.branch) };
-    let where_room = (whole / 2.0 - gap).max(whole - now_w - gap);
+    let where_room = (whole / 2.0 - gap).min(whole - least - gap).max(whole - now_w - gap);
+    let folder = if where_room < FOLDER_MIN { "" } else { &t.folder };
+    let branch = if t.branch.is_empty() || where_room < if folder.is_empty() { FOLDER_MIN } else { BRANCH_MIN } {
+        String::new()
+    } else {
+        format!("⎇ {}", t.branch)
+    };
     let mut left = right - INSET;
     if !branch.is_empty() {
         // A long branch leaves the folder's name some room.
-        let room = if t.folder.is_empty() { where_room } else { where_room * 0.6 };
-        left = right_text(c, &branch, &f.small, (left, second_base), room, quiet) - 8.0;
+        let room = if folder.is_empty() { where_room } else { where_room * 0.6 };
+        left = right_text(c, &branch, &f.small, (left, second_base), room, quiet);
+        left -= if folder.is_empty() { 0.0 } else { 8.0 };
     }
-    if let Some(l) = tabbar::line(&t.folder, &f.small).filter(|_| !t.folder.is_empty()) {
+    if let Some(l) = tabbar::line(folder, &f.small).filter(|_| !folder.is_empty()) {
         // Cut at its start: the end of a path tells it.
         let l = tabbar::fit(l, where_room - (right - INSET - left), &f.small, true);
         left -= width_of(&l);
         tabbar::draw_at(c, &l, left, second_base, quiet);
     }
-    let room = left - gap - nx;
-    // The place of the tab stays whole: what is cut comes after it. There is room for some of it: the
-    // folder takes half of the line at most.
-    let cut = usize::from(below.is_some() && parts.len() > 1);
-    let of_cut = |parts: &[(CFRetained<CTLine>, Rgba)]| room - (width(parts) - width_of(&parts[cut].0));
-    while parts.len() > cut + 1 && width(&parts) > room && of_cut(&parts) < NOW_MIN {
-        parts.pop();
+    let room = if left < right - INSET { left - gap } else { left } - nx;
+    let of_cut = |parts: &[(CFRetained<CTLine>, Rgba)], cut: usize| room - (width(parts) - width_of(&parts[cut].0));
+    while parts.len() > cut + 1 && width(&parts) > room && of_cut(&parts, cut) < NOW_LEAST {
+        // The code and the time say more than the place of the tab.
+        if cut > 0 {
+            parts.remove(0);
+            cut = 0;
+        } else {
+            parts.pop();
+        }
     }
     if parts.is_empty() {
         return;
     }
-    let cut_to = of_cut(&parts).max(0.0);
+    let cut_to = of_cut(&parts, cut).max(0.0);
     let mut x = nx;
     for (i, (l, color)) in parts.into_iter().enumerate() {
         if let Some(dot) = dot.as_ref().filter(|_| i > 0) {
@@ -718,36 +736,109 @@ mod tests {
         }
     }
 
+    /// The second line of a row `width` wide: `now` with its first part green, its last in WARN and
+    /// a part between them red; the folder, the branch and the rest of the quiet text blue.
+    fn second_line(now: &[&str], (folder, branch): (&str, &str), place: &'static str, width: f64) -> PalettePicture {
+        let mut r = tab(LONG, "", folder);
+        let t = r.tab.as_mut().unwrap();
+        let inks = [Rgba::rgb(0, 255, 0), Rgba::rgb(255, 0, 0), WARN];
+        let ink = |i: usize| inks[if i + 1 == now.len() && i > 0 { 2 } else { i }];
+        t.now = now.iter().enumerate().map(|(i, s)| (s.to_string(), Some(ink(i)))).collect();
+        (t.place, t.context, t.branch) = (place, ("7%".into(), None), branch.into());
+        palette_picture(&PaletteSpec { dim: Rgba::rgb(0, 0, 255), ..list(vec![r], width) }).expect("a picture")
+    }
+
     #[test]
-    fn what_goes_on_is_cut_before_its_time_and_never_covers_the_folder() {
-        // Review: a long command took the room of its time, and a time that had a few points left
-        // was drawn whole, over the folder.
+    fn what_goes_on_is_cut_before_its_code_and_time_and_never_covers_the_folder() {
+        // Review: a long command took the room of its time, and a time that had a few points left was
+        // drawn whole, over the folder; in a narrow card the folder kept its half, and the code and
+        // the time went.
         let green = |c: [u8; 3]| c[1] > 180 && c[0] < 90 && c[2] < 90;
+        let red = |c: [u8; 3]| c[0] > 180 && c[1] < 90 && c[2] < 90;
         let blue = |c: [u8; 3]| c[2] > 180 && c[0] < 90 && c[1] < 90;
-        let second_line = |now: Vec<(String, Option<Rgba>)>, place: &'static str, width: f64| {
-            let mut r = tab("api", "", "~/api");
-            let t = r.tab.as_mut().unwrap();
-            (t.now, t.place, t.context) = (now, place, ("7%".into(), None));
-            palette_picture(&PaletteSpec { dim: Rgba::rgb(0, 0, 255), ..list(vec![r], width) }).expect("a picture")
-        };
-        for width in [640.0, 420.0, 320.0] {
-            let (folder, _) = inked(&second_line(Vec::new(), "", width), 0, 23..46, blue).expect("the folder");
-            for place in ["", "in quick terminal"] {
-                for n in (4..LONG.len()).step_by(3) {
-                    let now =
-                        vec![(LONG[..n].to_string(), Some(Rgba::rgb(0, 255, 0))), ("12 min".to_string(), Some(WARN))];
-                    let p = second_line(now, place, width);
-                    let command = inked(&p, 0, 23..46, green).expect("the command");
-                    let Some(time) = inked(&p, 0, 23..46, magenta) else {
-                        // Only the narrowest card, with the place of the tab before the command.
-                        assert!(width < 400.0 && !place.is_empty(), "{width}, {n}: its time is lost");
-                        assert!(command.1 < folder - 8.0, "{width}, {n}: {command:?} before the folder at {folder}");
-                        continue;
-                    };
-                    assert!(command.1 < time.0, "{width}, {n}: {command:?} before its time {time:?}");
-                    assert!(time.1 < folder - 8.0, "{width}, {n}: {time:?} before the folder at {folder}");
+        let size = |(a, b): (f64, f64)| b - a;
+        let wheres =
+            [("~/api", "main"), ("~/projects/service/api/internal", "main"), (LONG, LONG), ("", LONG), (LONG, "")];
+        for now in [
+            &[&LONG[..9], "12 min"][..],
+            &[LONG, "12 min"],
+            &[&LONG[..24], "exit 101", "12 min"],
+            &[LONG, "failed at 64%", "12 min"],
+        ] {
+            let wide = second_line(now, ("", ""), "", 640.0);
+            let time_w = size(inked(&wide, 0, 23..46, magenta).expect("its time"));
+            let code_w = inked(&wide, 0, 23..46, red).map(size);
+            for width in [640.0, 480.0, 400.0, 360.0, 320.0] {
+                for at in wheres {
+                    for place in ["", "in background", "in quick terminal"] {
+                        let p = second_line(now, at, place, width);
+                        let why = format!("{now:?} at {at:?} {place} in {width}");
+                        let command = inked(&p, 0, 23..46, green).unwrap_or_else(|| panic!("no command: {why}"));
+                        let time = inked(&p, 0, 23..46, magenta).unwrap_or_else(|| panic!("no time: {why}"));
+                        assert!((size(time) - time_w).abs() < 1.5, "the time is cut: {why}");
+                        assert!(command.1 < time.0, "over its time: {why}");
+                        if let Some(code_w) = code_w {
+                            let code = inked(&p, 0, 23..46, red).unwrap_or_else(|| panic!("no code: {why}"));
+                            assert!((size(code) - code_w).abs() < 1.5, "the code is cut: {why}");
+                            assert!(command.1 < code.0 && code.1 < time.0, "over its code: {why}");
+                        }
+                        // The folder and the branch: the first quiet ink after the time.
+                        let mut after = f64::MAX;
+                        pixels(&p, |x, y, c| {
+                            let (x, y) = (x as f64 / 2.0 - p.card.origin.x, y as f64 / 2.0 - p.rows[0].origin.y);
+                            if (23.0..46.0).contains(&y) && x > time.0 && blue(c) {
+                                after = after.min(x);
+                            }
+                        });
+                        assert!(after > time.1 + 8.0, "{after} over the time {time:?}: {why}");
+                    }
                 }
             }
         }
+    }
+
+    #[test]
+    fn where_the_tab_is_moves_to_the_second_line_of_a_narrow_card() {
+        // FR-TAB-12: a name has room there, and the place of the tab is still told.
+        let lines = |place, width| {
+            let p = second_line(&["make", "exit 2", "48 s"], ("~/api", ""), place, width);
+            let mut two = [Vec::new(), Vec::new()];
+            pixels(&p, |_, y, c| {
+                let y = y as f64 / 2.0 - p.rows[0].origin.y;
+                if (0.0..46.0).contains(&y) {
+                    two[usize::from(y >= 23.0)].push(c);
+                }
+            });
+            two
+        };
+        for (width, at) in [(640.0, 0), (320.0, 1)] {
+            let (quick, back) = (lines("in quick terminal", width), lines("in background", width));
+            assert!(quick[at] != back[at], "{width}: told on line {at}");
+            assert!(quick[1 - at] == back[1 - at] || at == 0, "{width}: and only there");
+        }
+        let [name, _] = lines("in quick terminal", 320.0);
+        assert!(name == lines("", 320.0)[0], "the name has the room it has with no place to tell");
+    }
+
+    #[test]
+    fn the_share_of_many_cores_is_whole() {
+        // Review: over 2000% the sign of the percent was cut off.
+        let end = |cpu: &str| {
+            let mut r = tab("api", "", "");
+            let t = r.tab.as_mut().unwrap();
+            (t.cpu, t.context, t.model) = (cpu.into(), Default::default(), String::new());
+            let p =
+                palette_picture(&PaletteSpec { dim: Rgba::rgb(0, 0, 255), ..list(vec![r], 640.0) }).expect("a picture");
+            let mut ink = Vec::new();
+            pixels(&p, |x, y, c| {
+                let (x, y) = (x as f64 / 2.0 - p.card.origin.x, y as f64 / 2.0 - p.rows[0].origin.y);
+                // The sign of the percent alone, at the end of the column.
+                if (0.0..23.0).contains(&y) && (640.0 - CPU - 9.0..640.0 - CPU + 1.0).contains(&x) {
+                    ink.push(c);
+                }
+            });
+            ink
+        };
+        assert!(end("8888%") == end("8%"), "the same sign at the end");
     }
 }

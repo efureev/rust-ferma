@@ -8545,29 +8545,31 @@ mod overview_tests {
     #[test]
     fn a_row_of_a_tab_takes_colours_that_read_on_its_own_ground() {
         // FR-TAB-12: what an agent asks, an exit code, a full context, the mark: on the card and on
-        // the chosen row, in a dark theme and a light one.
+        // the chosen row, in every theme, or as well as the theme's own text there.
         use crate::tabbar::{Level, Now};
         let what = vec![("Allow Bash: make".to_string(), Level::Warn), ("exit 2".to_string(), Level::Bad)];
-        for (id, dark) in [("dark", true), ("light", false)] {
-            let c = Config { theme: ferma_config::ThemeName::parse_id(id).unwrap(), ..Default::default() };
+        for e in ferma_config::themes::list() {
+            let c = Config { theme: ferma_config::ThemeName::parse_id(&e.id).unwrap(), ..Default::default() };
             let t = Theme::from_config(&c);
-            assert_eq!(t.dark, dark, "{id}");
-            let item = crate::palette::TabItem {
-                now: Now { what: what.clone(), ..Default::default() },
-                mark: ("▲", t.notice_kinds[Kind::Error as usize]),
-                context: Some(93),
-                ..Default::default()
-            };
             for (selected, ground) in [(false, t.notice_card), (true, t.selection)] {
-                let row = tab_row(&item, selected, &t);
                 let on = |c: ferma_render::Rgba| {
                     crate::theme::contrast([c.0[0], c.0[1], c.0[2]], [ground.0[0], ground.0[1], ground.0[2]])
                 };
-                for (text, ink) in row.now.iter().chain([&row.context]) {
-                    let k = on(ink.expect("a colour of its own"));
-                    assert!(k >= 4.5, "{id}, selected {selected}: {text}: {k:.2}");
+                let own = on(t.notice_title);
+                for hue in t.notice_kinds {
+                    let item = crate::palette::TabItem {
+                        now: Now { what: what.clone(), ..Default::default() },
+                        mark: ("▲", hue),
+                        context: Some(93),
+                        ..Default::default()
+                    };
+                    let row = tab_row(&item, selected, &t);
+                    for (text, ink) in row.now.iter().chain([&row.context]) {
+                        let k = on(ink.expect("a colour of its own"));
+                        assert!(k >= own.min(4.5), "{}, selected {selected}: {text}: {k:.2}", e.id);
+                    }
+                    assert!(on(row.mark.1) >= own.min(3.0), "{}, selected {selected}: the mark", e.id);
                 }
-                assert!(on(row.mark.1) >= 3.0, "{id}, selected {selected}: the mark");
             }
         }
     }

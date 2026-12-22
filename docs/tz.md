@@ -205,7 +205,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     found stays in the list until the query changes, though its tab does something else by then. Enter goes there, Esc and
     Cmd+P again close; ⌫ in an empty field goes back to the commands when the list was opened from them.
   - In a narrow window the model and the limits of the footer go; "in background" and "in quick terminal" move to the
-    second line.
+    second line. With no room there either, the branch gives way, then the folder, the command and that mark itself; the
+    code and the time stay.
   - CPU is the share of one core over the last interval (100% is a whole core); before the second sample, "…".
     Memory is the physical footprint, as Activity Monitor shows it, of the shell and all its descendants (FR-SES-8).
   - The list shows at once, CPU and memory come after. All of the rows updates every 2 s, only while the list is open

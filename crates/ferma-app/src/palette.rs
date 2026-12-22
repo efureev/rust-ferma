@@ -396,7 +396,8 @@ impl TabItem {
     fn words(&self) -> String {
         let now: Vec<&str> = self.now.what.iter().map(|(s, _)| s.as_str()).collect();
         let now = now.join(" · ");
-        let status = if now.eq_ignore_ascii_case(&self.status) { "" } else { self.status.as_str() };
+        let said = self.now.what.iter().any(|(s, _)| s.eq_ignore_ascii_case(&self.status));
+        let status = if said { "" } else { self.status.as_str() };
         let agent = self.agent.map(|a| format!("{a:?}")).unwrap_or_default();
         let pinned = if self.pinned { "pinned" } else { "" };
         [&now, status, &self.folder, &self.branch, &agent, &self.model, pinned, self.place()]
@@ -1426,6 +1427,9 @@ mod tests {
         let now = Now { what: vec![("Needs your answer".into(), Level::Warn)], ..Default::default() };
         let asks = TabItem { now, status: "needs your answer".into(), ..t };
         assert!(!asks.words().contains("needs your answer"), "{}", asks.words());
+        let what = vec![("Ended".into(), Level::Calm), ("exit 9".into(), Level::Bad)];
+        let ended = TabItem { now: Now { what, ..Default::default() }, status: "ended".into(), ..asks };
+        assert!(ended.words().starts_with("Ended · exit 9 · ~/work"), "{}", ended.words());
     }
 
     fn names(cs: &[Command], rows: &[Row]) -> Vec<String> {

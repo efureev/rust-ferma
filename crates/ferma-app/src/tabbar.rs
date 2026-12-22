@@ -369,8 +369,11 @@ pub fn going_on(t: &crate::draw::Tab, now: std::time::Instant) -> Now {
             let what = (!name.is_empty()).then(|| calm(name)).into_iter().chain(exit(*code)).collect();
             Now { what, progress: None, time: crate::status::took(*ms) }
         }
+        Some(_) => Now::default(),
+        // A shell that does not tell its commands: what the tab itself shows.
+        None if !t.topic.is_empty() => only(calm(&t.topic)),
         None if t.status == Status::Working => Now { progress, ..only(calm("Working")) },
-        _ => Now::default(),
+        None => Now { progress, ..Default::default() },
     }
 }
 
@@ -573,6 +576,10 @@ mod tests {
             "it printed its prompt"
         );
         assert_eq!(told(&Tab { status: Status::Working, ..tab(1, None) }), "Working", "a shell without marks");
+        let bare = |status| Tab { status, progress: Progress::Share(64), ..tab(1, None) };
+        assert_eq!(told(&bare(Status::Working)), "Working · 64%");
+        assert_eq!(told(&bare(Status::Idle)), "64%", "as the line of progress on the tab");
+        assert_eq!(told(&Tab { topic: "Fix the limit".into(), ..bare(Status::Idle) }), "Fix the limit");
         // Of an agent: what it asks or does comes before the program itself.
         let doing = |status| Tab { doing: "cargo test".into(), doing_since: Some(ago(130)), ..at(status) };
         assert_eq!(told(&doing(Status::Working)), "cargo test · 2 min");
