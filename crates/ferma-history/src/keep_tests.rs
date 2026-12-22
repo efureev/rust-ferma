@@ -6,12 +6,7 @@ use std::time::{Duration, Instant};
 use ferma_core::{Config, Terminal};
 
 use super::*;
-
-fn temp_dir(name: &str) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ferma-keep-{}-{name}-{n}", std::process::id()))
-}
+use crate::test_dirs::temp_dir;
 
 /// A session: a terminal with ten rows of hot history over a history.
 struct Tab {

@@ -32,11 +32,27 @@ fn serve(files: Vec<(String, Vec<u8>)>) -> String {
     format!("http://127.0.0.1:{port}")
 }
 
-fn tmp(name: &str) -> PathBuf {
+/// A folder that goes with its test, one that failed included.
+struct Tmp(PathBuf);
+
+impl std::ops::Deref for Tmp {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Tmp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tmp(name: &str) -> Tmp {
     let d = std::env::temp_dir().join(format!("ferma-update-test-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    Tmp(d)
 }
 
 /// A bundle with an Info.plist of `version`, signed ad hoc.

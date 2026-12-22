@@ -16,7 +16,7 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("ferma-search-bench-{}", std::process::id()));
     let worker = Worker::start(Box::new(|| {}));
     let budgets = Budgets { warm: 8 << 20, cold: 4 << 30, disk: true };
-    let mut h = History::new(1, dir.clone(), budgets, Some(worker));
+    let mut h = History::new(1, dir, budgets, Some(worker.clone()));
     let mut t = Terminal::new(120, 40, Config { max_history: 2000, ..Config::default() });
     let words = ["compile", "finished", "warning", "linking", "running", "request", "загрузка", "готово"];
     let mut out = Vec::with_capacity(1 << 20);
@@ -81,6 +81,9 @@ fn main() {
             eprintln!("{q:24} run {run}: {hits:10} hits in {:.3} s (lost blocks {})", dt, done.lost);
         }
     }
+    // The worker deletes the files; ended before it, they stay under another name.
     drop(h);
-    let _ = std::fs::remove_dir_all(&dir);
+    while !worker.idle() && w0.elapsed().as_secs() < 600 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }

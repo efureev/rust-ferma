@@ -62,11 +62,27 @@ pub fn environment(shell_name: &str, dir: &Path, zdotdir: Option<&OsStr>) -> Vec
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
+    /// A folder that goes with its test, one that failed included.
+    struct Temp(PathBuf);
+
+    impl std::ops::Deref for Temp {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp(name: &str) -> Temp {
         let d = std::env::temp_dir().join(format!("ferma-shell-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
-        d
+        Temp(d)
     }
 
     fn uid() -> u32 {
@@ -87,8 +103,8 @@ mod tests {
     #[test]
     fn zsh_reads_the_users_own_files_and_gets_the_marks() {
         // FR-HIS-8: the integration hands over at once; nothing of the user's start changes.
-        let home = temp("home");
-        let integration = write_all(&temp("dir").join("x"), uid()).unwrap();
+        let (home, dir) = (temp("home"), temp("dir"));
+        let integration = write_all(&dir.join("x"), uid()).unwrap();
         std::fs::write(home.join(".zshenv"), "echo env-ran\n").unwrap();
         std::fs::write(home.join(".zshrc"), "echo rc-ran\n").unwrap();
         let out =
@@ -101,8 +117,8 @@ mod tests {
     #[test]
     fn a_zdotdir_of_the_user_is_kept() {
         // Set in ~/.zshenv, as most people do, or given to the shell: .zshrc comes from there.
-        let home = temp("home2");
-        let integration = write_all(&temp("dir2").join("x"), uid()).unwrap();
+        let (home, dir) = (temp("home2"), temp("dir2"));
+        let integration = write_all(&dir.join("x"), uid()).unwrap();
         let cfg = home.join("cfg");
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(home.join(".zshenv"), "ZDOTDIR=$HOME/cfg\n").unwrap();
@@ -122,8 +138,8 @@ mod tests {
     fn loading_the_marks_twice_ends_no_startup_file() {
         // Review: a `return` in the script, run by an eval in ~/.zshrc while Ferma had loaded the
         // marks already, ended the user's .zshrc there. The same for bash.
-        let home = temp("home3");
-        let integration = write_all(&temp("dir3").join("x"), uid()).unwrap();
+        let (home, dir) = (temp("home3"), temp("dir3"));
+        let integration = write_all(&dir.join("x"), uid()).unwrap();
         std::fs::write(
             home.join(".zshrc"),
             format!("eval \"$(cat {}/ferma.zsh)\"\necho rc-went-on\n", integration.display()),
@@ -140,7 +156,7 @@ mod tests {
         std::fs::write(&rc, format!("{line}{line}echo bashrc-went-on\n")).unwrap();
         let out = std::process::Command::new("/bin/bash")
             .env_clear()
-            .env("HOME", &home)
+            .env("HOME", &*home)
             .env("PATH", "/usr/bin:/bin")
             .args(["--rcfile".as_ref(), rc.as_os_str(), "-i".as_ref(), "-c".as_ref(), "echo $PROMPT_COMMAND".as_ref()])
             .output()

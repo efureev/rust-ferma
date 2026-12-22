@@ -3,16 +3,11 @@ use std::time::{Duration, Instant};
 use ferma_core::{Config, Terminal};
 
 use super::*;
-
-fn temp_dir(name: &str) -> PathBuf {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    std::env::temp_dir().join(format!("ferma-history-{}-{name}-{n}", std::process::id()))
-}
+use crate::test_dirs::temp_dir;
 
 /// A terminal with one row of hot history, so almost every line ends up in `h`
 /// (with no hot history at all the core keeps nothing, as for the alternate screen).
-fn feed(h: &mut History, lines: std::ops::Range<usize>) {
+pub(super) fn feed(h: &mut History, lines: std::ops::Range<usize>) {
     let mut t = Terminal::new(40, 2, Config { max_history: 1, ..Config::default() });
     for i in lines {
         let line = format!("\x1b[3{}mline {i:06}\x1b[0m tail\r\n", i % 8);
@@ -306,6 +301,8 @@ fn drain(worker: &Worker) {
         assert!(Instant::now() < end, "the worker is stuck");
         std::thread::sleep(Duration::from_millis(5));
     }
+    // Counted as `Worker::remove` counts it: the worker takes one off for every job.
+    worker.pending.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
     while mark.exists() {
         assert!(Instant::now() < end, "the worker is stuck");
         std::thread::sleep(Duration::from_millis(5));
@@ -515,6 +512,7 @@ fn a_new_fermad_takes_the_history_over() {
     // As after exec: the old history is never dropped and its thread never finishes.
     std::mem::forget(h);
     std::mem::forget(guard);
+    crate::test_dirs::stopped(&held);
     std::mem::forget(held);
 
     let mut n = History::take_over(7, dir.clone(), budgets, Some(Worker::start(Box::new(|| {}))), &state).unwrap();

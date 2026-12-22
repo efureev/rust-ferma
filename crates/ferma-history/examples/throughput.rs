@@ -43,7 +43,7 @@ fn main() {
             let woken = Arc::new(AtomicBool::new(false));
             let flag = Arc::clone(&woken);
             let worker = Worker::start(Box::new(move || flag.store(true, Ordering::Release)));
-            let mut h = History::new(1, dir.clone(), Budgets::default(), Some(worker));
+            let mut h = History::new(1, dir, Budgets::default(), Some(worker.clone()));
             let start = Instant::now();
             let len = run(&mut input, &mut chunk, &mut t, &mut h, |h| {
                 if woken.swap(false, Ordering::AcqRel) {
@@ -66,8 +66,11 @@ fn main() {
                 h.cold_bytes() / (1024 * 1024),
                 h.warning
             );
+            // The worker deletes the files; ended before it, they stay under another name.
             drop(h);
-            let _ = std::fs::remove_dir_all(dir);
+            while !worker.idle() && settle.elapsed().as_secs() < 60 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         _ => {
             let start = Instant::now();

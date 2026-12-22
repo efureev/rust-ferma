@@ -194,6 +194,8 @@ impl Worker {
         let out = Arc::clone(&shared);
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let done = Arc::clone(&pending);
+        #[cfg(test)]
+        test_dirs::started(&pending);
         std::thread::Builder::new()
             .name("ferma-history".into())
             .spawn(move || run_worker(rx, out, wake, done))
@@ -1507,5 +1509,7 @@ pub fn remove_stale(root: &Path) {
 
 #[cfg(test)]
 mod keep_tests;
+#[cfg(test)]
+mod test_dirs;
 #[cfg(test)]
 mod tests;
