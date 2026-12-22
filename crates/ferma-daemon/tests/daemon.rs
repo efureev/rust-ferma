@@ -6636,6 +6636,12 @@ int main(int argc, char **argv) {
     let id = new_session(&mut c, &[program.to_str().unwrap(), got.to_str().unwrap(), start]);
     until_agent(&mut w, id, Some(Agent::Claude), "the agent");
     wait_for("it reads", Duration::from_secs(5), || got.exists());
+    // What it prints first makes the tab "working", which the window is told too: on a busy Mac that
+    // came after the test had begun to count.
+    if !start.is_empty() {
+        wait_for("its first output", Duration::from_secs(5), || says(d, id).0 != Status::Unknown);
+        told_texts(&mut w, id);
+    }
     (w, id, got)
 }
 
@@ -7407,9 +7413,6 @@ fn a_request_makes_one_notification() {
     let d = Daemon::start(&["--idle-after", "60"]);
     let (mut w, id, got) = agent_that_reads(&d, PASTES);
     let events = |w: &mut Conn| told_texts(w, id);
-    // What it prints first makes the tab "working", which the window is told too.
-    wait_for("its first output", Duration::from_secs(5), || says(&d, id).0 == Status::Working);
-    events(&mut w);
     hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
     assert_eq!(events(&mut w), ["Allow Bash: npm publish"]);
     hook(&d, id, Status::Asking, "Allow Bash: git push", ALLOW, "s2");
