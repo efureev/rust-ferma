@@ -1224,18 +1224,7 @@ impl Daemon {
                     c.view = None;
                     c.hidden = true;
                 }
-                // A window that hides is no place for new sessions (`fermactl new`, Focus):
-                // they go to a window that shows something (FR-TAB-13).
-                if let Some(w) = self.client_window(slot)
-                    && self.windows[w].id == self.last_window
-                    && let Some(shown) = self.windows.iter().find(|x| {
-                        x.client.is_some_and(|c| {
-                            c != slot && self.clients.get(c).and_then(Option::as_ref).is_some_and(|c| c.view.is_some())
-                        })
-                    })
-                {
-                    self.last_window = shown.id;
-                }
+                self.window_hides(slot);
             }
             Msg::Input { session, bytes } | Msg::Paste { session, bytes } => {
                 let paste = matches!(m, Msg::Paste { .. });
@@ -1502,6 +1491,8 @@ impl Daemon {
                     if let Some(c) = self.client(slot) {
                         c.hidden = true;
                     }
+                    // The Detach of the connection before may not have been read: it broke first.
+                    self.window_hides(slot);
                     self.window_state_dirty = true;
                 } else {
                     // Its group is gone (this fermad started afresh, the sessions were lost;
@@ -2069,6 +2060,21 @@ impl Daemon {
     }
 
     // ---- windows (FR-WIN-4) ----
+
+    /// A window that hides is no place for new sessions (`fermactl new`, Focus): they go to a window
+    /// that shows something (FR-TAB-13).
+    fn window_hides(&mut self, slot: usize) {
+        if let Some(w) = self.client_window(slot)
+            && self.windows[w].id == self.last_window
+            && let Some(shown) = self.windows.iter().find(|x| {
+                x.client.is_some_and(|c| {
+                    c != slot && self.clients.get(c).and_then(Option::as_ref).is_some_and(|c| c.view.is_some())
+                })
+            })
+        {
+            self.last_window = shown.id;
+        }
+    }
 
     fn win(&self, id: u32) -> Option<usize> {
         self.windows.iter().position(|w| w.id == id)

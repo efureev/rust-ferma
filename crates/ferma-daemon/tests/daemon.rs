@@ -449,6 +449,37 @@ fn a_window_bound_again_hears_its_tabs_and_shows_nothing() {
 }
 
 #[test]
+fn a_hidden_window_that_lost_its_connection_is_no_place_for_new_sessions() {
+    // FR-TAB-13: fermad may find a connection broken before it has read the Detach in it; the window
+    // binds its group again as a hidden one, and was the last used.
+    let d = Daemon::start(&[]);
+    let mut a = d.conn(ClientKind::Window);
+    a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wa, _) = window_state(&mut a);
+    let mut b = d.conn(ClientKind::Window);
+    b.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
+    let (wb, _) = window_state(&mut b);
+    drop(b);
+    let mut ctl = d.conn(ClientKind::Ctl);
+    wait_for("the connection to go", Duration::from_secs(5), || counter(&mut ctl, "daemon.clients") == 2);
+    let mut b2 = d.conn(ClientKind::Window);
+    b2.send(&Msg::WindowBind { window: wb }).unwrap();
+    window_state(&mut b2);
+    let s = new_session(&mut ctl, &["/bin/sh"]);
+    a.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut had = false;
+    while let Ok(m) = a.recv() {
+        if let Msg::WindowState { tabs, .. } = m {
+            had |= tabs.sessions().any(|t| t.unwrap().id == s);
+        }
+        if had {
+            break;
+        }
+    }
+    assert!(had, "window {wa} shows something: the new session is there");
+}
+
+#[test]
 fn a_window_bound_to_a_group_that_is_gone_hears_it_has_no_tabs() {
     // FR-TAB-13: after fermad started afresh a hidden window binds a group it no longer
     // has, or one whose number another window took: no tabs, so the window goes.
