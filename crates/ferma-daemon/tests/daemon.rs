@@ -7212,7 +7212,6 @@ fn an_agent_asks_twice_at_once() {
     let (mut w, id, got) = agent_that_reads(&d, STANDS);
     for of in ["", "s1"] {
         hook(&d, id, Status::Asking, "Allow Read: hosts", ALLOW, of);
-        std::thread::sleep(Duration::from_millis(300));
         hook(&d, id, Status::Asking, "Allow Read: shells", ALLOW, of);
         assert_eq!(says(&d, id).1, "Allow Read: hosts");
         press(&mut w, id, &got, b"1");
@@ -7220,6 +7219,42 @@ fn an_agent_asks_twice_at_once() {
         press(&mut w, id, &got, b"1");
         assert_eq!(says(&d, id).0, Status::Working);
     }
+}
+
+#[test]
+fn a_request_answered_unseen_gives_way_to_the_next() {
+    // FR-AG-1, FR-AG-5, FR-AG-14, review: the title is off, and the first of two commands was
+    // allowed on a phone. The second made no notification; once it was answered the tab still asked,
+    // and a Decline went as Esc to the command that ran.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: one", ALLOW, "");
+    assert_eq!(told_texts(&mut w, id), ["Allow Bash: one"]);
+    std::thread::sleep(Duration::from_millis(1100));
+    let ask = told_of(&d, &mut w, id, Status::Asking, "Allow Bash: two", ALLOW, "");
+    assert_ne!(ask, 0, "a notification of its own");
+    assert_eq!(says(&d, id).1, "Allow Bash: two");
+    press(&mut w, id, &got, b"1");
+    assert_eq!(says(&d, id).0, Status::Working);
+    assert_eq!(answer(&mut w, id, ask, None), Some(Refused::Old));
+    assert_eq!(std::fs::read(&got).unwrap(), b"1");
+}
+
+#[test]
+fn the_tab_keeps_up_with_a_queue_answered_unseen() {
+    // FR-AG-1, review: the title stands while a subagent waits behind the one allowed on a phone.
+    // The tab told of a request behind the one on the screen.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, got) = agent_that_reads(&d, STANDS);
+    hook(&d, id, Status::Asking, "Allow Bash: one", ALLOW, "s1");
+    hook(&d, id, Status::Asking, "Allow Bash: other", ALLOW, "s2");
+    std::thread::sleep(Duration::from_millis(1100));
+    hook(&d, id, Status::Asking, "Allow Bash: two", ALLOW, "s1");
+    for asks in ["Allow Bash: other", "Allow Bash: two"] {
+        assert_eq!(says(&d, id), (Status::Asking, asks.into()));
+        press(&mut w, id, &got, b"1");
+    }
+    assert_eq!(says(&d, id).0, Status::Working);
 }
 
 #[test]

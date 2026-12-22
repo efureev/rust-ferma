@@ -25,6 +25,10 @@ const LATE: Duration = Duration::from_secs(2);
 /// of its own.
 const TOGETHER: Duration = Duration::from_millis(200);
 
+/// Calls that an agent made at once ask this soon after each other (70 to 150 ms in Claude Code
+/// 2.1.355). Later than that the one before was answered, even when nothing told of it here.
+const AT_ONCE: Duration = Duration::from_secs(1);
+
 /// Requests kept: there are not more subagents. With so many no answer goes to any.
 const ASKS: usize = 32;
 
@@ -64,7 +68,7 @@ struct Ask {
     /// Something came that may have answered it: a click, which may have missed.
     maybe: bool,
     /// The title told since that nothing waits: the next request of this agent is not one of calls
-    /// made at once with it. Not handed over: then the end of the calls tells.
+    /// made at once with it, however soon it comes. Not handed over.
     past: bool,
     at: Instant,
 }
@@ -176,9 +180,10 @@ impl Prompt {
         let of: String = of.chars().take(NUMBER).collect();
         self.fresh = self.fresh.filter(|_| !of.is_empty());
         let (allow, ticks) = (parts == ALLOW, parts == FORM);
-        // It asks again once the one before is answered, but for calls it made at once: which of
-        // the two it is, the end of the calls tells.
-        self.over(|a| a.of == of && !(allow && a.allow && !a.past));
+        // It asks again once the one before is answered, but for calls it made at once.
+        let last = self.asks.iter().rev().find(|a| a.of == of);
+        let at_once = allow && last.is_some_and(|a| now.duration_since(a.at) < AT_ONCE);
+        self.over(|a| a.of == of && !(at_once && a.allow && !a.past));
         if self.asks.len() < ASKS {
             self.last += 1;
             self.asks.push_back(Ask {
@@ -791,6 +796,32 @@ mod tests {
     }
 
     #[test]
+    fn the_next_request_of_an_agent_takes_the_place_of_one_answered_unseen() {
+        // FR-AG-1, FR-AG-14, review: with no title nothing told of an answer on a phone. The tab
+        // went on with that request, the next one made no notification, and with the next one
+        // answered a Decline of it went to the call that was allowed.
+        let now = Instant::now();
+        for front in [Front::None, Front::Other, CLAUDE] {
+            let mut p = Prompt::default();
+            p.asked("s1", "Allow one", ALLOW, now);
+            p.asked("s1", "Allow two", ALLOW, now + AT_ONCE);
+            assert_eq!(p.front_says(), Some((false, "Allow two")));
+            assert!(p.keys(b"1", false, front, true, now + AT_ONCE));
+            assert!(p.front().is_none() && !p.refusable(), "{front:?}");
+        }
+        // Three at once stay, each asked soon after the one before.
+        let mut p = Prompt::default();
+        for i in 0..3 {
+            p.asked("", "Allow", ALLOW, now + AT_ONCE * 2 / 3 * i);
+        }
+        assert_eq!(p.asks().len(), 3);
+        // The title worked between them: they are not of one moment.
+        p.goes_on();
+        p.asked("", "Allow", ALLOW, now + AT_ONCE * 3 / 2);
+        assert_eq!(p.asks().len(), 1);
+    }
+
+    #[test]
     fn a_question_is_answered_when_all_of_it_is() {
         // FR-AG-1, FR-AG-14: `1` ticks a choice of a question that takes several (Claude Code
         // 2.1.355): the "?" of the tab went with the first one. Enter there ticks one too, or sends.
@@ -876,13 +907,14 @@ mod tests {
         p.taken(now);
         p.asked("", "", 1, now);
         assert!(p.open() && key(&mut p, "1") && !p.open());
-        // The agent asked twice, the first long ago: the hook that comes now is of the calls before
-        // the second.
+        // The agent asked twice at once: the hook that comes now may be of the calls before the
+        // second.
         let mut p = Prompt::default();
+        let second = now + AT_ONCE / 2;
         p.asked("s1", "Allow", ALLOW, now);
-        p.asked("s1", "Allow", ALLOW, now + LATE);
+        p.asked("s1", "Allow", ALLOW, second);
         assert!(p.calls_ended("s1", now + LATE) && p.open());
-        assert!(p.calls_ended("s1", now + LATE + LATE) && !p.open());
+        assert!(p.calls_ended("s1", second + LATE) && !p.open());
         // One beside the choices of "Allow …?" leaves a doubt, and the reminder ends it.
         let mut p = Prompt::default();
         p.asked("s1", "Allow", ALLOW, now);
@@ -1125,7 +1157,11 @@ mod tests {
                     self.shows(p, of, ALLOW, at);
                 }
                 Step::AsksMore(of) => {
-                    if !self.dialogs.contains(&(of, ALLOW)) || p.asks.iter().filter(|a| a.of == of).count() > 1 {
+                    let last = p.asks.iter().map(|a| a.at).max();
+                    let at = last.map_or(now, |last| last + AT_ONCE / 2);
+                    let mut own = p.asks.iter().filter(|a| a.of == of).map(|a| a.at);
+                    // Later than `AT_ONCE` it would take the place of the one before.
+                    if !self.dialogs.contains(&(of, ALLOW)) || own.clone().count() > 1 || own.any(|a| Some(a) != last) {
                         return false;
                     }
                     self.shows(p, of, ALLOW, at);
@@ -1335,7 +1371,9 @@ mod tests {
         let mut todo: VecDeque<_> = agents().into_iter().map(|a| (a, Prompt::default(), 0)).collect();
         while let Some((agent, prompt, here)) = todo.pop_front() {
             for &step in steps {
-                // With no title nothing tells of these before the next hook of the agent.
+                // With no title nothing tells of these before the next hook of the agent. Left out
+                // with them: until then the tab asks, and a Reply may join the message that an arrow
+                // brought back, for the arrow is taken for one in the dialog.
                 if matches!(step, Step::Phone | Step::Kill) && !agent.titled {
                     continue;
                 }
@@ -1455,6 +1493,8 @@ mod tests {
     /// FR-AG-1: what the tab tells of the request on the screen. `plain`: with nothing done that
     /// leaves in doubt whether it was answered. `out`: the steps that do not come.
     fn tells_what_waits(plain: bool, out: &[Step], a: &Agent, p: &Prompt) -> Option<&'static str> {
+        // An agent stopped behind the dialog of another: no hook tells, and its request is taken for
+        // open until the title works or the next Stop names the agents at work.
         if !out.contains(&Step::Kill) {
             return None;
         }
