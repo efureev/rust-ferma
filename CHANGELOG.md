@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.34] — 2026-12-22
+
 ### Changed
 
 - **Each hook of an agent takes a quarter less CPU** (FR-AG-12): `fermactl` and `fermad` no longer load Foundation and
@@ -605,7 +607,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.33...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.34...HEAD
+[0.1.34]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.34
 [0.1.33]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.33
 [0.1.32]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.32
 [0.1.31]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.31
