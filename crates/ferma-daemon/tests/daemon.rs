@@ -480,19 +480,22 @@ fn a_hidden_window_that_lost_its_connection_is_no_place_for_new_sessions() {
 }
 
 #[test]
-fn a_window_bound_to_a_group_that_is_gone_hears_it_has_no_tabs() {
-    // FR-TAB-13: after fermad started afresh a hidden window binds a group it no longer
-    // has, or one whose number another window took: no tabs, so the window goes.
+fn a_window_bound_to_a_group_that_is_gone_gets_an_empty_one_of_its_own() {
+    // FR-TAB-13, FR-TAB-19: after fermad started afresh a hidden window binds a group it no
+    // longer has, or one whose number another window took: a new group with no tabs. A session
+    // that comes to it (`fermactl new`) has a window that tells of it.
     let d = Daemon::start(&[]);
     let mut b = d.conn(ClientKind::Window);
     b.send(&Msg::WindowBind { window: 42 }).unwrap();
-    assert_eq!(window_state(&mut b), (42, vec![]), "a group fermad does not have");
+    let (wb, tabs_b) = window_state(&mut b);
+    assert!(wb != 0 && wb != 42 && tabs_b.is_empty(), "a group fermad does not have: {wb} {tabs_b:?}");
     let mut a = d.conn(ClientKind::Window);
     a.send(&Msg::WindowAttach { window: 0, adopt: 0, cols: 40, rows: 10 }).unwrap();
     let (wa, tabs_a) = window_state(&mut a);
     let mut c = d.conn(ClientKind::Window);
     c.send(&Msg::WindowBind { window: wa }).unwrap();
-    assert_eq!(window_state(&mut c), (wa, vec![]), "a group another window shows");
+    let (wc, tabs_c) = window_state(&mut c);
+    assert!(![0, wa, wb].contains(&wc) && tabs_c.is_empty(), "a group another window shows: {wc} {tabs_c:?}");
     assert_eq!(window_state(&mut a).1, tabs_a, "that window keeps its tabs");
 }
 
