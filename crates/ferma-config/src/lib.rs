@@ -488,6 +488,8 @@ pub struct Config {
     /// seconds; empty: none.
     pub notify_command: Vec<String>,
     pub notify_command_after: f64,
+    /// The same for an agent that stands until it is answered; 0: `notify_command_after`.
+    pub notify_question_after: f64,
     /// FR-AG-17: which Ferma calls, before the name of the tab in what the command tells: one of several
     /// Macs. Empty: none.
     pub notify_prefix: String,
@@ -584,6 +586,7 @@ impl Default for Config {
             notify_interval: 30.0,
             notify_command: Vec::new(),
             notify_command_after: 60.0,
+            notify_question_after: 0.0,
             notify_prefix: String::new(),
             quick: QuickTerminal::default(),
             keys: Vec::new(),
@@ -846,6 +849,9 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("notifications.command", Array(a)) => c.notify_command = a,
         ("notifications.command", Str(s)) => c.notify_command = Some(s).filter(|s| !s.is_empty()).into_iter().collect(),
         ("notifications.command_after", Num(n)) if (0.1..=86400.0).contains(&n) => c.notify_command_after = n,
+        ("notifications.command_after_question", Num(n)) if n == 0.0 || (0.1..=86400.0).contains(&n) => {
+            c.notify_question_after = n
+        }
         ("notifications.prefix", Str(s)) => {
             let s = s.trim();
             if s.chars().count() > PREFIX || s.contains(char::is_control) {
@@ -967,6 +973,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ("notifications.min_interval".into(), n(c.notify_interval)),
         ("notifications.command".into(), list(&c.notify_command)),
         ("notifications.command_after".into(), n(c.notify_command_after)),
+        ("notifications.command_after_question".into(), n(c.notify_question_after)),
         ("notifications.prefix".into(), s(&c.notify_prefix)),
         ("quick_terminal.enabled".into(), b(c.quick.enabled)),
         ("quick_terminal.shortcut".into(), s(&c.quick.shortcut.id())),
@@ -1398,6 +1405,10 @@ mod tests {
         assert_eq!(command("\"~/bin/tell me\""), ["~/bin/tell me"]);
         assert_eq!((command("[]").len(), command("\"\"").len()), (0, 0));
         assert_eq!(parse("notifications.command_after = 0\n").1.len(), 1, "it would call at once");
+        // Of a question sooner, or 0: at the same time.
+        let question = |v: &str| parse(&format!("notifications.command_after_question = {v}\n"));
+        assert_eq!((question("20").1.len(), question("0").1.len()), (0, 0));
+        assert_eq!((question("0.05").1.len(), question("-1").1.len(), question("90000").1.len()), (1, 1, 1));
     }
 
     #[test]
@@ -1444,6 +1455,7 @@ mod tests {
             notify_interval: 0.0,
             notify_command: vec!["~/bin/tell me".into(), "--quiet".into()],
             notify_command_after: 300.0,
+            notify_question_after: 20.0,
             notify_prefix: "Дом \"1\"".into(),
             update_check: false,
             menu_bar_icon: true,

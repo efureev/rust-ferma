@@ -7966,6 +7966,57 @@ fn a_command_is_told_of_an_agent_nobody_answered() {
     assert_eq!(calls(&d).len(), 1);
 }
 
+/// The same, with a time of its own for a question.
+fn calls_after_question(seconds: f64, question: f64) -> String {
+    calls_after(seconds) + &format!("notifications.command_after_question = {question}\n")
+}
+
+#[test]
+fn a_question_is_told_sooner_than_the_end_of_a_turn() {
+    // FR-AG-17, the owner: Claude Code itself denies a request nobody answered in two minutes, and the
+    // message came after one of them.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after_question(4.0, 0.5));
+    let tabs = [0; 4].map(|_| agent_that_reads(&d, PASTES));
+    let [ended, asks, form, script] = [0, 1, 2, 3].map(|i: usize| tabs[i].1);
+    let start = Instant::now();
+    hook(&d, ended, Status::TurnDone, "", 1, "");
+    hook(&d, asks, Status::Asking, "Allow Bash: ls", 1, "");
+    hook(&d, form, Status::Waiting, "", ferma_proto::FORM, "");
+    hook(&d, script, Status::Waiting, "", 1, "");
+    let first = until_calls(&d, 3, "the questions");
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    let mut of: Vec<String> = first.iter().map(|l| in_call(l, "session")).collect();
+    of.sort();
+    assert_eq!(of, [asks, form, script].map(|id| id.to_string()), "{first:#?}");
+    let all = until_calls(&d, 4, "the end of the turn");
+    assert!(start.elapsed() >= Duration::from_secs(4), "{:?}", start.elapsed());
+    assert_eq!(in_call(&all[3], "session"), ended.to_string());
+}
+
+#[test]
+fn typing_begins_the_time_of_a_question_anew() {
+    // FR-AG-17: its own time, not that of the end of a turn.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after_question(20.0, 1.5));
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: ls", 1, "");
+    std::thread::sleep(Duration::from_millis(1000));
+    w.send(&Msg::Input { session: id, bytes: b"\x1b[B" }).unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert_eq!(calls(&d).len(), 0, "the user was there a second ago");
+    until_calls(&d, 1, "the question");
+}
+
+#[test]
+fn without_a_time_of_its_own_a_question_waits_as_long_as_all_else() {
+    // FR-AG-17: 0, the default.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after_question(2.0, 0.0));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    let start = Instant::now();
+    hook(&d, id, Status::Asking, "Allow Bash: ls", 1, "");
+    until_calls(&d, 1, "the question");
+    assert!(start.elapsed() >= Duration::from_secs(2), "{:?}", start.elapsed());
+}
+
 #[test]
 fn a_command_is_told_which_ferma_calls() {
     // FR-AG-17: the prefix of the settings, as it is when the command runs.

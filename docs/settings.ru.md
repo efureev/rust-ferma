@@ -31,6 +31,7 @@ notifications.min_interval = 30   # секунд между уведомлени
 notifications.command = []        # программа, когда агент вас ждёт, например ["~/.cargo/bin/ferma-telegram"]
                                   # (см. «Сообщение вдали от Mac»)
 notifications.command_after = 60  # через сколько секунд без ответа, 0.1–86400
+notifications.command_after_question = 0  # то же, когда агент стоит, пока вы не ответите, например 20; 0 — как command_after
 notifications.prefix = ""         # какой Mac зовёт: стоит перед именем вкладки, например "Дом"; до 24 знаков
 updates.check = true        # раз в час искать новую Ferma и предлагать её; без Update ничего не ставится.
                             # Только в этом файле (в Settings флажка нет): false — только по Check for Updates… в меню
@@ -102,14 +103,14 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Notifications | Menu bar | `menu_bar_icon` | `true`, `false` |
 | — | только в файле | `dark_theme`, `light_theme` | темы, которые берёт Match System |
 | — | только в файле | `updates.check` | `true`, `false` |
-| — | только в файле | `notifications.command`, `notifications.command_after`, `notifications.prefix` | программа с аргументами; секунды; до 24 знаков (см. «Сообщение вдали от Mac») |
+| — | только в файле | `notifications.command`, `notifications.command_after`, `notifications.command_after_question`, `notifications.prefix` | программа с аргументами; секунды; секунды, 0 — столько же; до 24 знаков (см. «Сообщение вдали от Mac») |
 | — | только в файле | раздел `[keys]` | свои сочетания (см. «Сочетания клавиш») |
 
 ## Сообщение вдали от Mac
 
 Когда вас нет у Mac, Ferma запускает программу из `notifications.command`, а та пишет вам на телефон: агент ждёт вас, все агенты
 остановились, лимит аккаунта почти исчерпан или сбросился. `notifications.command_after` — сколько Ferma сначала ждёт вас сама,
-`notifications.prefix` — какой из ваших Mac зовёт (FR-AG-17, FR-AG-19).
+`notifications.command_after_question` — то же для вопроса, `notifications.prefix` — какой из ваших Mac зовёт (FR-AG-17, FR-AG-19).
 
 Для Telegram есть готовая программа. Как её подключить, что значит каждое сообщение и что получает своя программа —
 [Сообщения на телефон](telegram.ru.md).

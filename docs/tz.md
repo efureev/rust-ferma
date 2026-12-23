@@ -712,7 +712,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     a notification of the end of each of the two turns, within the limit of FR-AG-5.
 - **FR-AG-17 (S).** A command of your own when an agent waits and you do not answer: how one hears of it away from the Mac (a
   message to the phone). `notifications.command` in the settings file is a program with its arguments, empty for nothing;
-  `notifications.command_after` is how many seconds later, 60 (ADR-0024).
+  `notifications.command_after` is how many seconds later, 60 (ADR-0024). `notifications.command_after_question` is the same for "needs
+  an answer" and "waiting for input", where the agent stands until it is answered; 0, the default: as `command_after`. Claude Code
+  in auto mode denies some requests by itself after about two minutes.
   - **When.** The tab has stood at "needs an answer", "waiting for input" or "turn done" for that long without a break, and you
     have not seen it. Seen is a tab you switched to, or whose window came to the front with it, for a second at least (a click on a
     macOS notification does it), and one you looked through: scrolling (also to a command or a match), a search, copying, Cmd+K. Of

@@ -31,6 +31,7 @@ notifications.min_interval = 30   # seconds between notifications of one tab
 notifications.command = []        # a program run when an agent has waited for you, e.g. ["~/.cargo/bin/ferma-telegram"]
                                   # (see "A message away from the Mac")
 notifications.command_after = 60  # after so many seconds without an answer, 0.1–86400
+notifications.command_after_question = 0  # the same when the agent stands until you answer, e.g. 20; 0: as command_after
 notifications.prefix = ""         # which Mac calls, before the name of the tab, e.g. "Home"; 24 characters at most
 updates.check = true        # look for a new Ferma once an hour and offer it; nothing is installed without Update.
                             # In this file only (no box in Settings): false leaves only Check for Updates… in the menu
@@ -102,14 +103,14 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Notifications | Menu bar | `menu_bar_icon` | `true`, `false` |
 | — | file only | `dark_theme`, `light_theme` | the themes Match System takes |
 | — | file only | `updates.check` | `true`, `false` |
-| — | file only | `notifications.command`, `notifications.command_after`, `notifications.prefix` | a program with its arguments; seconds; up to 24 characters (see A message away from the Mac) |
+| — | file only | `notifications.command`, `notifications.command_after`, `notifications.command_after_question`, `notifications.prefix` | a program with its arguments; seconds; seconds, 0 for the same; up to 24 characters (see A message away from the Mac) |
 | — | file only | the `[keys]` section | your own shortcuts (see Shortcuts) |
 
 ## A message away from the Mac
 
 When you are away from the Mac, Ferma runs the program named in `notifications.command`, and it writes to your phone: an agent
 waits for you, all agents have stopped, a limit of the account is nearly used up or has reset. `notifications.command_after` is
-how long Ferma waits for you first, `notifications.prefix` tells which of your Macs calls (FR-AG-17, FR-AG-19).
+how long Ferma waits for you first, `notifications.command_after_question` the same for a question, `notifications.prefix` tells which of your Macs calls (FR-AG-17, FR-AG-19).
 
 For Telegram there is a program ready. How to connect it, what each message means and what a program of your own gets:
 [Messages on the phone](telegram.md).

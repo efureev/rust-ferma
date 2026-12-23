@@ -32,13 +32,17 @@ An update of Ferma does not touch the program: do step 2 again after it, to have
 
 ## Settings
 
-All three are in the same file, above the first `[section]`; the Settings window does not have them.
+All four are in the same file, above the first `[section]`; the Settings window does not have them.
 
 | Key | By default | What it is |
 |---|---|---|
 | `notifications.command` | `[]` | The program and its arguments; empty: nothing is sent |
 | `notifications.command_after` | `60` | After how many seconds without you a message comes, 0.1–86400 |
+| `notifications.command_after_question` | `0` | The same for ❓ and 💬, when the agent stands until you answer. 0: as `command_after` |
 | `notifications.prefix` | `""` | Which Mac calls, "Home" say: it stands at the start of every message. Up to 24 characters, emoji too (see [Several Macs](#several-macs)) |
+
+20 is a good time for a question: Claude Code in auto mode denies some requests by itself when nobody has answered for about two
+minutes. But then a question that you read at the Mac for longer than that, and touch nothing, comes to the phone too.
 
 `notifications.enabled` is about the notifications of macOS and changes nothing here.
 
@@ -72,7 +76,8 @@ Context 91% · week 74%, resets 27 Dec 15:00
 site · claude
 ```
 
-**Why it came.** The agent has waited for you for `notifications.command_after` seconds, and you have not seen it. If you open the
+**Why it came.** The agent has waited for you for `notifications.command_after` seconds, with a question for
+`notifications.command_after_question`, and you have not seen it. If you open the
 tab in that time, from a macOS notification or by yourself, or go back to the window that shows it, the message is called off,
 however long you read. Scrolling, a search and copying in the tab call it off too. Typing begins the count anew: you may leave a
 draft and go. If the tab was in front all along and you touch nothing, the message comes: Ferma cannot tell if you are at the

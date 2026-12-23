@@ -92,6 +92,7 @@ pub(super) fn fermad(dir: &Path) -> Daemon {
     let mut settings = Settings { socket, history_root: None, pinned_root: None, ..Settings::default() };
     settings.config.notify_command = vec!["/usr/bin/true".into()];
     settings.config.notify_command_after = AFTER.as_secs_f64();
+    settings.config.notify_question_after = 20.0;
     let mut d = Daemon::new(listener, settings).unwrap();
     let (ours, _) = std::os::unix::net::UnixStream::pair().unwrap();
     d.clients.push(Some(Client { kind: Some(ClientKind::Ctl), ..Client::new(UnixStream::from_std(ours)) }));

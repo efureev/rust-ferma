@@ -21,6 +21,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - Away from the Mac you also hear, once each, that all agents have stopped, that a limit of the account is at 90%, and that the limit
   that stopped an agent has reset. In Telegram only questions come with a sound (FR-AG-18, FR-AG-19).
 - Once you have opened the tab, from a macOS notification say, or looked through it, no message about it comes to the phone (FR-AG-17).
+- `notifications.command_after_question`: a question of an agent may come to the phone sooner than the end of a turn, after 20 seconds
+  say (FR-AG-17).
 - `notifications.prefix`: a word of yours before the name of the tab in these messages, to tell one Mac from another (FR-AG-17).
 
 ### Fixed

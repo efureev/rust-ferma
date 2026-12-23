@@ -257,6 +257,11 @@ impl Session {
         }
     }
 
+    /// It stands until it is answered: the message of it comes with a sound (`ferma-telegram`).
+    fn asks(&self) -> bool {
+        matches!(self.status, Status::Asking | Status::Waiting)
+    }
+
     /// The line the command gets: what a macOS notification says, and which wait it is of.
     fn told_away(&mut self, run: &str, around: &Around) -> String {
         let (fg, _) = self.look_in_front();
@@ -306,11 +311,17 @@ impl Daemon {
         (!c.notify_command.is_empty()).then(|| Duration::from_secs_f64(c.notify_command_after))
     }
 
+    /// The same for a question: it may have a time of its own.
+    fn question_after(&self) -> Option<Duration> {
+        let own = self.settings.config.notify_question_after;
+        self.away_after().map(|after| if own > 0.0 { Duration::from_secs_f64(own) } else { after })
+    }
+
     /// The status of the tab in `slot` was told.
     pub(super) fn away_waits(&mut self, slot: usize) {
-        let after = self.away_after();
+        let (after, question) = (self.away_after(), self.question_after());
         let Some(s) = self.sessions[slot].as_mut() else { return };
-        s.away.waits(s.waits_on(), after, Instant::now());
+        s.away.waits(s.waits_on(), if s.asks() { question } else { after }, Instant::now());
     }
 
     /// The agent in the tab told its status, which is no news.
@@ -323,8 +334,9 @@ impl Daemon {
     /// The user did something in the tab: it is no time to call them there.
     pub(super) fn at_the_tab(&mut self, session: u32) {
         let (after, now) = (self.away_after().unwrap_or_default(), Instant::now());
+        let question = self.question_after().unwrap_or_default();
         if let Some(s) = self.session(session) {
-            s.away.touched(after, now);
+            s.away.touched(if s.asks() { question } else { after }, now);
         }
         self.mac.touched(after, now);
     }
