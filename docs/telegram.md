@@ -23,6 +23,18 @@ named ([ADR-0024](adr/0024-command-for-an-agent-that-waits.md)).
 
 `ferma-telegram test` sends a message to try it.
 
+## What it looks like
+
+```
+✅ Home · Fix the build
+Finished its turn
+⏳ 1 background task still running
+site · claude
+```
+
+The sign tells the kind: ❓ asks, 💬 waits for input, ✅ has finished, ⚠️ an error broke the turn off. ⏳ is there when the agent left
+something running in the background: it will go on by itself when that ends. Claude Code alone tells of it.
+
 ## Several Macs
 
 One bot can write to one chat from all of them: run `ferma-telegram setup` on each with the same token, one after another. So that a
@@ -47,7 +59,8 @@ A chat with a bot is not end-to-end encrypted, and Telegram keeps it. A message 
 - "Allow Bash", "needs your answer", "waiting for input" or "finished its turn". A text the agent told with its status goes in their
   place, 200 characters at most: Claude Code tells of an error that ended the turn and of an agent behind that needs input, a script of
   yours whatever it gave `fermactl status waiting --message`;
-- the name of the folder.
+- how many tasks run in the background, without what they are;
+- the name of the folder and of the agent.
 
 The command an agent asks for, its question and its answer stay in Ferma.
 

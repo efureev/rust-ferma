@@ -115,7 +115,7 @@ once. A tab with Mute Tab tells nothing, and `notifications.enabled` changes not
 For Telegram there is a program ready: [telegram.md](telegram.md). A program of your own gets a line of JSON on its stdin:
 
 ```json
-{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7,"prefix":"Home"}
+{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7,"background":1,"prefix":"Home"}
 ```
 
 - `status`: `asking` (it needs an answer), `waiting` (waits for input), `turn-done`.
@@ -124,6 +124,9 @@ For Telegram there is a program ready: [telegram.md](telegram.md). A program of 
 - `title`: your name for the tab, or the title the agent set; without them the folder and the agent (`site — codex`). A title of
   the shell is not used: it may have your user name or the line you typed.
 - `agent`: `null` for a script that tells its status itself (`fermactl status`).
+- `background`: how many tasks the agent left running when its turn ended ("1 shell" at the prompt of Claude Code), 0 when there are none
+  or the agent does not tell. It goes on by itself when one of them ends. Subagents are not counted: while they work the tab does not
+  wait for you.
 - `prefix`: `notifications.prefix`, empty when it is not set. With Ferma on several Macs give each its own, and the messages tell
   which of them calls. Ferma never takes the name of the computer itself: it often has yours in it. A settings file that is the same
   on all your Macs gives them one prefix.

@@ -125,7 +125,7 @@ impl Session {
         };
         format!(
             "{{\"status\":{},\"text\":{},\"title\":{},\"cwd\":{},\"agent\":{},\"session\":{},\"run\":{},\"wait\":{},\
-             \"prefix\":{}}}\n",
+             \"background\":{},\"prefix\":{}}}\n",
             quote(self.status.name()),
             quote(&text),
             quote(&title),
@@ -134,6 +134,8 @@ impl Session {
             self.id,
             quote(run),
             self.wait(),
+            // In the middle of a turn it is not known.
+            if matches!(self.waits_on(), Some(On::Turn(_))) { self.background } else { 0 },
             quote(prefix),
         )
     }

@@ -851,10 +851,10 @@ pub enum Msg<'a> {
         /// `FORM`; 1 otherwise, or `ASIDE`, `FORM`.
         parts: u8,
         /// FR-AG-14: with Asking, the number of the subagent that asks, empty for the agent itself;
-        /// with TurnDone, the subagents that still work, a space between them, or `?` when that is
-        /// not known; with Working and `ASIDE`, those whose reports began the turn; with Working and
-        /// Waiting, `?` when no hook of an agent tells it (a script): what it asked before is over;
-        /// empty otherwise.
+        /// with TurnDone, all that still runs behind it (subagents, commands), a space between them,
+        /// or `?` when that is not known; with Working and `ASIDE`, those whose reports began the
+        /// turn; with Working and Waiting, `?` when no hook of an agent tells it (a script): what it
+        /// asked before is over; empty otherwise.
         who: &'a str,
         /// FR-AG-15: with TurnDone, the agents that still work, one a line: its number, a space and
         /// what it does; `?` when that is not known. Not in it: commands, servers, teammates. With

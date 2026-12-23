@@ -193,6 +193,55 @@ fn the_mac_a_message_came_from_is_its_first_word() {
     assert!(said(&object(&t.next().body), "text").starts_with("Дом · Ferma\n"));
 }
 
+/// The parts of the text that Telegram marks, each with how.
+fn marked(body: &[(String, Value)]) -> Vec<(String, String)> {
+    let text: Vec<u16> = said(body, "text").encode_utf16().collect();
+    let Some(Value::Array(marks)) = field(body, "entities") else { panic!("nothing is marked") };
+    let part = |m: &Value| {
+        let Value::Object(m) = m else { panic!("no object") };
+        let at = |key: &str| said(m, key).parse::<usize>().unwrap();
+        let part = &text[at("offset")..at("offset") + at("length")];
+        (said(m, "type"), String::from_utf16(part).unwrap())
+    };
+    marks.iter().map(part).collect()
+}
+
+#[test]
+fn a_message_tells_at_a_glance_what_it_is_of() {
+    // FR-AG-18, the owner: a sign for each kind, the name in bold, what is less needed below in italics.
+    let t = telegram(|_, _| Some(OK.into()));
+    t.is_set_up();
+    let send = |status: &str, text: &str, title: &str, agent: &str, more: &str| {
+        let line = format!(
+            "{{\"status\":\"{status}\",\"text\":\"{text}\",\"title\":\"{title}\",\"cwd\":\"/w/site\",\"agent\":{agent},\"session\":3,\"run\":\"r\",\"wait\":7{more}}}\n"
+        );
+        let out = t.run(&[], &line);
+        assert!(out.status.success(), "{}", err(&out));
+        let body = object(&t.next().body);
+        (said(&body, "text"), marked(&body))
+    };
+    let claude = "\"claude\"";
+    let (text, marks) =
+        send("turn-done", "finished its turn", "Fix 🚜", claude, ",\"background\":1,\"prefix\":\"Дом\"");
+    assert_eq!(text, "✅ Дом · Fix 🚜\nFinished its turn\n⏳ 1 background task still running\nsite · claude");
+    let mark = |kind: &str, part: &str| (kind.to_string(), part.to_string());
+    assert_eq!(marks, [mark("bold", "✅ Дом · Fix 🚜"), mark("italic", "site · claude")]);
+    let text =
+        |status: &str, text: &str, title: &str, agent: &str, more: &str| send(status, text, title, agent, more).0;
+    assert_eq!(text("asking", "Allow Bash", "Fix", claude, ""), "❓ Fix\nAllow Bash\nsite · claude");
+    assert_eq!(text("waiting", "waiting for input", "Fix", claude, ""), "💬 Fix\nWaiting for input\nsite · claude");
+    let two = text("turn-done", "finished its turn", "Fix", claude, ",\"background\":2");
+    assert_eq!(two, "✅ Fix\nFinished its turn\n⏳ 2 background tasks still running\nsite · claude");
+    // An agent has words of its own for the end of a turn only when an error broke it off.
+    let error = text("turn-done", "API error: rate_limit", "Fix", claude, ",\"background\":0");
+    assert_eq!(error, "⚠️ Fix\nAPI error: rate_limit\nsite · claude");
+    // The words of a script are its own, and it is no agent.
+    assert_eq!(text("turn-done", "npm is done", "Fix", "null", ""), "✅ Fix\nnpm is done\nsite");
+    // Nothing is said twice.
+    let (text, marks) = send("turn-done", "finished its turn", "site — codex", "\"codex\"", "");
+    assert_eq!((text.as_str(), marks.len()), ("✅ site — codex\nFinished its turn", 1));
+}
+
 #[test]
 fn a_folder_that_tells_nothing_new_is_left_out() {
     // FR-AG-18: the home folder has the name of the user.

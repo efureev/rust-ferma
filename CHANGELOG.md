@@ -16,6 +16,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   the folder (FR-AG-17).
 - `ferma-telegram`, a program for that setting: a message in Telegram through a bot of your own. It is built from the sources and is
   not a part of Ferma.app ([docs/telegram.md](docs/telegram.md), FR-AG-18).
+- That line of JSON and the message in Telegram tell how many tasks Claude Code left running in the background (FR-AG-17, FR-AG-18).
 - `notifications.prefix`: a word of yours before the name of the tab in these messages, to tell one Mac from another (FR-AG-17).
 
 ### Fixed

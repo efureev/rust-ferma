@@ -176,6 +176,9 @@ pub struct Session {
     pub away: crate::daemon::Away,
     /// Waits for a message told so far; the reminder of one is not another.
     pub turns: u32,
+    /// FR-AG-17: what the agent left running in the background when its turn ended, beside its agents
+    /// (FR-AG-15): commands, mostly. 0 when that was not told.
+    pub background: usize,
 }
 
 /// FR-AG-2: what the sign in front of the latest title says of the agent. Not handed over
@@ -597,6 +600,7 @@ impl Session {
             waits_for: 0,
             away: Default::default(),
             turns: 0,
+            background: 0,
             last_wait: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64),
             prompt: Default::default(),
         }
@@ -784,6 +788,7 @@ impl Session {
         if had && self.seen.agent.is_none() && ferma_pty::process_started(pid).is_none() {
             self.prompt.ended();
             self.behind = Behind::default();
+            self.background = 0;
             changed |= self.agent_ended();
         }
         if changed && (self.seen.titled.is_none() || self.seen.titled == self.seen.group) {
@@ -891,6 +896,11 @@ impl Session {
     pub fn agent_told(&mut self, status: Status, message: &str, parts: u8, who: &str, agents: Option<&str>) -> bool {
         if self.status == Status::Exited {
             return false;
+        }
+        match status {
+            Status::TurnDone => self.background = in_background(who, agents),
+            Status::Working | Status::Idle => self.background = 0,
+            _ => {}
         }
         // A script that asks the same again reminds: not a notification each time. What was typed
         // before belongs to the question before, as with any new one.
@@ -1317,6 +1327,14 @@ impl Session {
         k.stage = next;
         k.deadline = now + grace;
     }
+}
+
+/// FR-AG-17: how many of the numbers in `who` (all that runs when a turn ends, as `Msg::SetStatus` has
+/// it) are not of `agents`, those the tab works for.
+fn in_background(who: &str, agents: Option<&str>) -> usize {
+    let Some(agents) = agents.filter(|_| who != "?") else { return 0 };
+    let known = |id: &str| agents.lines().any(|l| l.split(' ').next() == Some(id));
+    who.split(' ').filter(|id| !id.is_empty() && !known(id)).count()
 }
 
 #[cfg(test)]

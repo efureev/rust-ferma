@@ -7980,6 +7980,66 @@ fn a_command_is_told_which_ferma_calls() {
 }
 
 #[test]
+fn a_command_is_told_what_runs_in_the_background() {
+    // FR-AG-17, the owner: Claude Code says "1 shell" at its prompt, and will go on when that ends.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    let mut c = d.conn(ClientKind::Ctl);
+    // `who` has the number of all that runs, `agents` those of them the tab works for (FR-AG-15).
+    let mut turn = |who: &str, agents: &str| {
+        c.send(&Msg::SetStatus { session: id, status: Status::Working, message: "", parts: 1, who: "", agents: "?" })
+            .unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+        c.send(&Msg::SetStatus { session: id, status: Status::TurnDone, message: "", parts: 1, who, agents }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    let told = |n: usize| in_call(&until_calls(&d, n, "the turn")[n - 1], "background");
+    turn("b1 b2", "");
+    assert_eq!(told(1), "2");
+    turn("", "");
+    assert_eq!(told(2), "0");
+    // With an agent at work the tab does not wait; the last one done, the command goes on.
+    turn("a1 b1", "a1 Fix the tests");
+    past_the_time();
+    assert_eq!(calls(&d).len(), 2, "an agent works");
+    turn("b1", "");
+    assert_eq!(told(3), "1");
+    // Not told (a teammate, an older Claude Code, Esc): nothing is said of it.
+    turn("?", "?");
+    assert_eq!(told(4), "0");
+    // A request in the middle of a turn is no end of it.
+    turn("b1", "");
+    hook(&d, id, Status::Asking, "Allow Bash: ls", ALLOW, "");
+    assert_eq!(told(5), "0");
+}
+
+#[test]
+fn what_a_killed_agent_left_is_not_of_the_next_one() {
+    // FR-AG-17: Claude Code with a command in the background is killed, and Codex starts in its tab.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(1.5));
+    drop(agent_that_reads(&d, PASTES));
+    let (claude, codex) = (d.dir.join("claude"), d.dir.join("codex"));
+    std::fs::copy(&claude, &codex).unwrap();
+    let (first, second) = (claude.display(), codex.display());
+    let (got, next) = (d.dir.join("got-first"), d.dir.join("got-next"));
+    let script = format!(
+        "set -m; {first} {} \"$(printf '\\033[?2004h')\"; {second} {} \"$(printf '\\033]9;done\\007')\"; :",
+        got.display(),
+        next.display()
+    );
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["/bin/sh", "-c", &script]);
+    wait_for("the first agent", Duration::from_secs(5), || got.exists());
+    c.send(&Msg::SetStatus { session: id, status: Status::TurnDone, message: "", parts: 1, who: "b1", agents: "" })
+        .unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    let of = format!("^{first} {}", got.display());
+    assert!(std::process::Command::new("pkill").args(["-9", "-f", &of]).status().unwrap().success());
+    let line = until_calls(&d, 1, "the next agent").remove(0);
+    assert_eq!((in_call(&line, "agent"), in_call(&line, "background")), ("codex".into(), "0".into()));
+}
+
+#[test]
 fn a_command_is_not_told_of_what_was_answered_in_time() {
     // FR-AG-17: nor of a tab the user muted (FR-AG-10), nor while its subagents work (FR-AG-15).
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));

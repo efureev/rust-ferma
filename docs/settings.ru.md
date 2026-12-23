@@ -115,7 +115,7 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 Для Telegram есть готовая программа: [telegram.ru.md](telegram.ru.md). Своя получает на stdin строку JSON:
 
 ```json
-{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7,"prefix":"Дом"}
+{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7,"background":1,"prefix":"Дом"}
 ```
 
 - `status`: `asking` (нужен ответ), `waiting` (ждёт ввода), `turn-done` (ход завершён).
@@ -124,6 +124,8 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 - `title`: ваше имя вкладки или заголовок, который поставил агент; без них — папка и агент (`site — codex`). Заголовок оболочки не
   берётся: в нём бывают имя пользователя и набранная строка.
 - `agent`: `null` у скрипта, который сам сообщает свой статус (`fermactl status`).
+- `background`: сколько задач агент оставил в фоне, закончив ход («1 shell» у строки Claude Code); 0 — их нет или агент о них не
+  говорит. Когда такая задача кончится, он продолжит сам. Субагенты не считаются: пока они работают, вкладка вас не ждёт.
 - `prefix`: `notifications.prefix`, пусто, если не задан. Ferma на нескольких Mac — дайте каждой свой, и по сообщению видно, какая из них
   зовёт. Имя компьютера Ferma сама не берёт: в нём часто стоит ваше. Файл настроек, общий для всех Mac, даёт им один префикс.
 
