@@ -8102,6 +8102,24 @@ fn an_update_repeats_no_command_told_of_a_click_beside() {
 }
 
 #[test]
+fn an_update_keeps_the_name_an_agent_gave_its_tab() {
+    // FR-AG-17, FR-SES-10: after an update of Ferma the message said "ferma - claude", which two tabs were:
+    // Claude Code writes the same title with another sign, and that was no news of whose title it is.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (w, id, _) = agent_that_reads(&d, "\x1b[?2004h\x1b]2;\u{2733} It works\x07");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    wait_for("the next fermad", Duration::from_secs(5), || Conn::connect(&d.socket).is_ok());
+    hook(&d, id, Status::Working, "", 1, "");
+    title_works(&d, id);
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    let line = until_calls(&d, 1, "the turn").remove(0);
+    assert_eq!(in_call(&line, "title"), "It works");
+}
+
+#[test]
 fn a_command_is_not_told_what_a_form_asks() {
     // FR-AG-17 (review): the form of a server is a question, and its text stays in the tab.
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));

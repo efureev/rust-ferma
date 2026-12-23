@@ -3128,9 +3128,12 @@ impl Daemon {
                 s.activity = true;
                 self.window_state_dirty = true;
             }
+            if title.is_some() {
+                // The same title too: after an update of Ferma it was not known whose it is.
+                s.seen.titled = s.seen.group;
+            }
             if let Some(t) = title.map(|t| s.title_of(printable(&t, 256))).filter(|t| *t != s.title) {
                 s.title.clone_from(&t);
-                s.seen.titled = s.seen.group;
                 self.broadcast_lossy(id, Event::Title(&t));
                 self.window_state_dirty = true;
             }
