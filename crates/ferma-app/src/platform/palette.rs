@@ -13,14 +13,22 @@ use objc2::runtime::AnyObject;
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_quartz_core::{CALayer, CATransaction};
 
-use crate::palette::{Act, Palette};
+use crate::palette::{Act, Mode, Palette};
 use ferma_render::palette::{PalettePicture, PaletteSpec, palette_picture};
 
 /// Points between the tab bar and the card's top.
 pub const GAP: f64 = 12.0;
-/// The card's width at most, and its room from the window's sides.
-pub const WIDTH: f64 = 640.0;
-pub const SIDES: f64 = 24.0;
+/// The card's width at most, that of the list of tabs with its columns (FR-TAB-12), and the room
+/// from the window's sides.
+const WIDTH: f64 = 640.0;
+const TABS_WIDTH: f64 = 704.0;
+const SIDES: f64 = 24.0;
+
+/// The card's width in a window `window` points wide.
+pub fn width(mode: Mode, window: f64) -> f64 {
+    let most = if mode == Mode::Tabs { TABS_WIDTH } else { WIDTH };
+    (window - 2.0 * SIDES).clamp(320.0, most)
+}
 
 static JOBS: AtomicU64 = AtomicU64::new(0);
 
@@ -240,5 +248,20 @@ pub fn announce(text: &str) {
             NSAccessibilityAnnouncementRequestedNotification,
             Some(&info),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FR-TAB-12, the owner: the list of tabs is a tenth wider than the commands; both keep to the window.
+    #[test]
+    fn the_list_of_tabs_is_wider_where_there_is_room() {
+        let both = |window| (width(Mode::Tabs, window), width(Mode::Commands, window));
+        assert_eq!(both(1000.0), (704.0, 640.0));
+        assert_eq!(both(720.0), (672.0, 640.0));
+        assert_eq!(both(500.0), (452.0, 452.0));
+        assert_eq!(both(300.0), (320.0, 320.0));
     }
 }

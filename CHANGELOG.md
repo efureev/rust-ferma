@@ -12,6 +12,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 ### Changed
 
 - Ferma looks for a new release once an hour when it comes to the front, not once a day (FR-UPD-1).
+- The list of tabs (Cmd+P) is a tenth wider where the window has room for it (FR-TAB-12).
 
 ### Fixed
 

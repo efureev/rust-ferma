@@ -5767,7 +5767,7 @@ impl App {
         let room = place.height - bar - 2.0 * super::palette::GAP - 80.0 - 40.0 - names_h;
         p.model.set_visible((room / row_h).max(0.0) as usize);
         let m = &p.model;
-        let width = (place.width - 2.0 * super::palette::SIDES).clamp(320.0, super::palette::WIDTH);
+        let width = super::palette::width(m.mode, place.width);
         let rows: Vec<ferma_render::palette::PaletteRow> = m
             .shown()
             .map(|i| match &m.rows[i] {
