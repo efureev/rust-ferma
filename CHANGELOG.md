@@ -9,6 +9,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+## [0.1.40] — 2026-12-23
+
 ### Changed
 
 - Ferma looks for a new release once an hour when it comes to the front, not once a day (FR-UPD-1).
@@ -710,7 +712,8 @@ First public build.
 - History in three tiers with budgets in bytes: rows in memory, lz4 blocks in memory, zstd segments on disk.
 - Settings window (Cmd+,) over `~/.config/ferma/config.toml`, applied without a restart.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.39...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.40...HEAD
+[0.1.40]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.40
 [0.1.39]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.39
 [0.1.38]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.38
 [0.1.37]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.37

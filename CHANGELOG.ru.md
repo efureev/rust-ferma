@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.40] — 2026-12-23
+
 ### Изменено
 
 - Ferma ищет новый выпуск раз в час, когда выходит на передний план, а не раз в сутки (FR-UPD-1).
@@ -714,7 +716,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.39...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.40...HEAD
+[0.1.40]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.40
 [0.1.39]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.39
 [0.1.38]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.38
 [0.1.37]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.37
