@@ -250,8 +250,9 @@ A newer `fermad` takes every session over from the running one; the programs nev
    session whether its agent may hold a draft, and the requests not answered yet (FR-AG-14); then format 7: what each of
    them asks (FR-AG-1), who works on behind the agent of each session, and whether a message waits for the end of its
    turn (FR-AG-15, FR-AG-16); then format 8: which group of tabs is that of the quick terminal (FR-TAB-19); then format 9: how
-   long each tab has until `notifications.command` (FR-AG-17). Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take
-   their temporary files away.
+   long each tab has until `notifications.command` (FR-AG-17), when its requests came and how many of those that came together
+   were answered. Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take their temporary
+   files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay
    its children, the lock is never released and the socket keeps accepting connections.

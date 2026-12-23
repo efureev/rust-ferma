@@ -21,6 +21,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 - The tab of an agent stayed at "waiting for input" with the question of a server's form after the form was answered, when the
   agent had been allowed something else shortly before (FR-AG-1).
+- The tab said "working" though an agent's request was still on the screen, when a click had missed the answers and a server then
+  took its form back (FR-AG-1).
+- Of two requests that came at once the tab went back to the one already answered, after a server's form ended or Ferma was
+  updated (FR-AG-1, FR-SES-10).
+- A bell no longer takes the text of the notification before it off the tab (FR-AG-2).
 
 ## [0.1.40] — 2026-12-23
 

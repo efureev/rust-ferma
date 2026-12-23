@@ -64,6 +64,11 @@ impl Away {
         self.due
     }
 
+    #[cfg(test)]
+    pub fn age(&mut self, by: Duration) {
+        self.due = self.due.map(|t| t - by);
+    }
+
     /// Whether the time has come: once.
     fn take(&mut self, now: Instant) -> bool {
         self.due.take_if(|t| now >= *t).is_some()
@@ -98,7 +103,10 @@ impl Session {
     /// The line the command gets: what a macOS notification says, and which wait it is of.
     fn told_away(&mut self, run: &str) -> String {
         let (fg, _) = self.look_in_front();
-        let cwd = self.current_dir().to_string_lossy().into_owned();
+        let dir = self.current_dir();
+        let cwd = dir.to_string_lossy().into_owned();
+        // The home folder has the name of the user, and the title may be that of the folder.
+        let title = self.info(&fg, if is_home(&dir) { "~" } else { &cwd }).display_title();
         // Only what the agent told itself: Codex writes the command it asks for into OSC 9. And not
         // the question of a form.
         let said = self.source == Source::Explicit && !self.status_message.is_empty() && self.prompt.takes_a_message();
@@ -111,7 +119,7 @@ impl Session {
             "{{\"status\":{},\"text\":{},\"title\":{},\"cwd\":{},\"agent\":{},\"session\":{},\"run\":{},\"wait\":{}}}\n",
             quote(self.status.name()),
             quote(&text),
-            quote(&self.info(&fg, &cwd).display_title()),
+            quote(&title),
             quote(&cwd),
             self.seen.agent.map_or("null".into(), |a| quote(a.name())),
             self.id,
@@ -150,11 +158,26 @@ impl Daemon {
         }
     }
 
-    /// The tabs whose time has come.
+    /// Tells the command of the tabs whose time has come.
     pub(super) fn away_due(&mut self, now: Instant) {
         if self.stops() {
             return;
         }
+        for (id, line) in self.away_lines(now) {
+            let command = &self.settings.config.notify_command;
+            if command.is_empty() {
+                continue;
+            }
+            log!("session {id} waits: running {}", command[0]);
+            if let Err(e) = start(command, line, &self.settings.socket) {
+                log!("notifications.command: {e}");
+            }
+        }
+    }
+
+    /// The tabs whose time has come, and what to tell of them.
+    pub(super) fn away_lines(&mut self, now: Instant) -> Vec<(u32, String)> {
+        let mut lines = Vec::new();
         for slot in 0..self.sessions.len() {
             let Some(s) = self.sessions[slot].as_mut() else { continue };
             if !s.away.take(now) {
@@ -167,17 +190,16 @@ impl Daemon {
             if s.muted || !agent || s.waits_on().is_none() {
                 continue;
             }
-            let (id, line) = (s.id, s.told_away(&self.run_id));
-            let command = &self.settings.config.notify_command;
-            if command.is_empty() {
-                continue;
-            }
-            log!("session {id} waits: running {}", command[0]);
-            if let Err(e) = start(command, line, &self.settings.socket) {
-                log!("notifications.command: {e}");
-            }
+            lines.push((s.id, s.told_away(&self.run_id)));
         }
+        lines
     }
+}
+
+fn is_home(dir: &Path) -> bool {
+    let home = ferma_pty::home_dir();
+    // A program tells its folder with the links resolved.
+    dir == home || home.canonicalize().is_ok_and(|h| dir == h)
 }
 
 /// The program as the settings write it: `~/` is the home folder.

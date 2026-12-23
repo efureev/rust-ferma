@@ -7824,6 +7824,34 @@ fn a_form_that_is_gone_is_no_wait() {
 }
 
 #[test]
+fn a_request_behind_a_form_that_ended_itself_waits_still() {
+    // FR-AG-1 (review): a click beside the answers, and nothing told since whether it was one. The server
+    // took its form back, and the tab said "working" though the request was on the screen.
+    let d = Daemon::start_with(&["--idle-after", "60"], "");
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    let mut clicked = || {
+        hook(&d, id, Status::Asking, "Allow Bash: npm test", ALLOW, "s1");
+        press(&mut w, id, &got, b"\x1b[<0;5;5M");
+        press(&mut w, id, &got, b"\x1b[<0;5;5m");
+        hook(&d, id, Status::Waiting, "The key?", FORM, "");
+        assert_eq!(says(&d, id), (Status::Waiting, "The key?".into()));
+    };
+    clicked();
+    step(&d, id, DoingStep::Batch, ferma_proto::A_FORM);
+    assert_eq!(says(&d, id), asks_for("npm test"));
+    // An end told sooner than that is of the calls before (`LATE`).
+    std::thread::sleep(Duration::from_millis(2100));
+    step(&d, id, DoingStep::Batch, "s1");
+    assert_eq!(says(&d, id).0, Status::Working);
+    // The form took the keys: nothing stood in front of it, so the click was an answer.
+    clicked();
+    press(&mut w, id, &got, b"x");
+    press(&mut w, id, &got, b"\r");
+    step(&d, id, DoingStep::Batch, ferma_proto::A_FORM);
+    assert_eq!(says(&d, id).0, Status::Working);
+}
+
+#[test]
 fn the_agents_of_a_killed_agent_are_gone() {
     // FR-AG-15, FR-AG-2: no hook tells of its end, and the next one in the tab has none. Those of one
     // that was only stopped (Ctrl+Z) go on with it (review: the line did not come back).
@@ -8126,6 +8154,95 @@ fn whoever_is_at_the_tab_needs_no_command() {
     let left = Instant::now();
     until_calls(&d, 1, "a draft nobody sent");
     assert!(left.elapsed() < Duration::from_millis(2900), "the focus is no key: {:?}", left.elapsed());
+}
+
+#[test]
+fn whatever_the_user_does_in_the_tab_begins_the_count_anew() {
+    // FR-AG-17 (review): someone who went through a long answer with Cmd+↑ or Cmd+F was called to it.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
+    let (mut w, _, _) = agent_that_reads(&d, PASTES);
+    let program = d.dir.join("claude");
+    let span = ferma_proto::Span { from_row: 0, from_col: 0, to_row: 0, to_col: 5, rect: false };
+    let does: [fn(u32, ferma_proto::Span) -> Msg<'static>; 8] = [
+        |session, _| Msg::Viewport { session, offset: 0 },
+        |session, _| Msg::TabActivate { session },
+        |session, _| Msg::PromptJump { session, up: true },
+        |session, _| Msg::Search { session, id: 1, query: "a" },
+        |session, _| Msg::SearchStep { session, id: 1, up: true },
+        |session, span| Msg::Copy { request: 1, session, span },
+        |session, _| Msg::CopyLastOutput { request: 1, session },
+        |session, _| Msg::ClearHistory { session },
+    ];
+    let mut c = d.conn(ClientKind::Ctl);
+    let tabs = does.map(|does| {
+        let got = d.dir.join(format!("got-of-{}", list(&mut c).len()));
+        let id = new_session(&mut c, &[program.to_str().unwrap(), got.to_str().unwrap(), PASTES]);
+        wait_for("it reads", Duration::from_secs(5), || got.exists());
+        hook(&d, id, Status::TurnDone, "", 1, "");
+        (id, does)
+    });
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(500));
+        tabs.iter().for_each(|&(id, does)| w.send(&does(id, span)).unwrap());
+    }
+    let called: Vec<_> = calls(&d).iter().map(|line| in_call(line, "session").parse::<u32>().unwrap()).collect();
+    let which: Vec<_> = tabs.iter().enumerate().filter(|(_, t)| called.contains(&t.0)).map(|(i, _)| i).collect();
+    assert!(which.is_empty(), "somebody is there, and does {which:?}");
+}
+
+/// What a program in the tab writes.
+fn writes(d: &Daemon, id: u32, bytes: &str) {
+    use std::io::Write as _;
+    let tty = Command::new("ps").args(["-o", "tty=", "-p", &pid_of(d, id)]).output().unwrap();
+    let path = Path::new("/dev").join(String::from_utf8(tty.stdout).unwrap().trim());
+    std::fs::OpenOptions::new().write(true).open(path).unwrap().write_all(bytes.as_bytes()).unwrap();
+}
+
+#[test]
+fn another_signal_of_an_agent_is_another_wait() {
+    // FR-AG-17 (review): Codex tells of itself by OSC 9 alone. It took the message queued in it, and the
+    // end of that turn, which nobody had touched the tab before, was told to nobody.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    drop(agent_that_reads(&d, PASTES));
+    let (program, got) = (d.dir.join("codex"), d.dir.join("got-codex"));
+    std::fs::copy(d.dir.join("claude"), &program).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let codex = new_session(&mut c, &[program.to_str().unwrap(), got.to_str().unwrap(), "\x1b]9;A is done\x07"]);
+    until_calls(&d, 1, "the first turn");
+    writes(&d, codex, "\x1b]9;B is done\x07");
+    until_calls(&d, 2, "the second turn");
+    // The same again, and a bell, which says nothing: it reminds.
+    writes(&d, codex, "\x1b]9;B is done\x07");
+    past_the_time();
+    writes(&d, codex, "\x07");
+    past_the_time();
+    assert_eq!(calls(&d).len(), 2);
+}
+
+#[test]
+fn the_name_of_the_user_is_not_in_a_title() {
+    // FR-AG-18 (review): an agent with no title of its own, in the home folder: the title was the name of
+    // that folder, and went to Telegram.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    drop(agent_that_reads(&d, PASTES));
+    let got = d.dir.join("got-home");
+    let mut l = ListBuf::default();
+    for a in [d.dir.join("claude").to_str().unwrap(), got.to_str().unwrap(), PASTES] {
+        l.push_str(a);
+    }
+    let mut c = d.conn(ClientKind::Ctl);
+    let home = std::fs::canonicalize(&d.dir).unwrap();
+    c.send(&Msg::New { cwd: home.to_str().unwrap(), name: "", argv: l.as_list(), cols: 40, rows: 10 }).unwrap();
+    let id = loop {
+        if let Msg::Created { session } = c.recv().unwrap() {
+            break session;
+        }
+    };
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    let line = until_calls(&d, 1, "the command").remove(0);
+    // Behind the dash stands what the stand-in was started with.
+    assert!(in_call(&line, "title").starts_with("~ \u{2014} "), "{line}");
 }
 
 #[test]

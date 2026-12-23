@@ -1052,6 +1052,29 @@ impl Session {
         true
     }
 
+    /// FR-AG-1: the form of a server is over, and a request may have stood in front of it all the
+    /// while: the tab asks again. True when it does.
+    pub fn asks_behind_a_form(&mut self) -> bool {
+        let Some(what) = self.prompt.behind_a_form().map(str::to_string) else { return false };
+        self.idle_armed = false;
+        self.set_status(Status::Asking, Source::Explicit, &what);
+        true
+    }
+
+    /// A bell, or a notification of the terminal with a text (FR-AG-2). True when it is news.
+    pub fn signals(&mut self, text: &str) -> bool {
+        let before = self.status;
+        if text.is_empty() && before == Status::Waiting && self.source == Source::Terminal {
+            // It says no more than is known.
+            return false;
+        }
+        let news = self.set_status(Status::Waiting, Source::Terminal, text);
+        // FR-AG-17: nothing else tells of the turns of such an agent, and it may have begun one with no
+        // key: a message was queued in it.
+        self.turns = self.turns.wrapping_add(u32::from(news));
+        news
+    }
+
     /// FR-AG-1: something came that may have answered the request `shown`: the tab goes on to the
     /// next one. `done`: with none left it says that the agent works. True when there is something
     /// to tell the windows.

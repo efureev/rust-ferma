@@ -182,7 +182,7 @@ impl Daemon {
         undo(&fds, &file, e)
     }
 
-    fn encode_state(&mut self) -> Vec<u8> {
+    pub(super) fn encode_state(&mut self) -> Vec<u8> {
         let mut o = Out(Vec::new());
         o.0.extend_from_slice(MAGIC);
         o.u8(FORMAT);
@@ -299,10 +299,13 @@ impl Daemon {
         o.u32(self.quick_group().map_or(0, |w| self.windows[w].id));
         o.u8(self.quick_on.map_or(0, |on| 1 + u8::from(on)));
         // Format 9 (FR-AG-17): how long until the command is told of each session, in milliseconds;
-        // 0: nothing to tell.
+        // 0: nothing to tell. Then what its requests are to each other.
         let now = Instant::now();
         for s in self.sessions.iter().flatten() {
             o.u32(s.away.left(now).map_or(0, |ms| ms.max(1)));
+            let (answered, ages) = s.prompt.hand_over_order(now);
+            answered.into_iter().for_each(|n| o.u8(n));
+            ages.for_each(|ms| o.u32(ms));
         }
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
@@ -401,7 +404,17 @@ impl Daemon {
                             w.quick = quick != 0 && w.id == quick;
                         }
                         self.quick_on = [None, Some(false), Some(true)].get(usize::from(on)).copied().flatten();
-                        away.extend((0..if format >= 9 { prompts.len() } else { 0 }).map_while(|_| r.u32()));
+                        for (_, prompt) in prompts.iter_mut().take(if format >= 9 { usize::MAX } else { 0 }) {
+                            let Some((left, answered, ages)) = (|| {
+                                let (left, answered) = (r.u32()?, [r.u8()?, r.u8()?]);
+                                let ages = (0..prompt.count()).map(|_| r.u32()).collect::<Option<Vec<_>>>()?;
+                                Some((left, answered, ages))
+                            })() else {
+                                break;
+                            };
+                            prompt.take_over_order(answered, &ages, Instant::now());
+                            away.push(left);
+                        }
                     }
                 }
             }

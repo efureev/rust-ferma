@@ -108,7 +108,7 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 
 A macOS notification is seen at the Mac alone. `notifications.command` is a program Ferma runs when an agent has waited for you
 for `notifications.command_after` seconds: it asks, waits for input or has finished, and you did not touch its tab. A key, a
-paste, scrolling and switching to the tab begin the count anew; whether the tab is on the screen does not matter. Each wait is told
+paste, scrolling, a search, copying and switching to the tab begin the count anew; whether the tab is on the screen does not matter. Each wait is told
 once. A tab with Mute Tab tells nothing, and `notifications.enabled` changes nothing here (FR-AG-17).
 
 For Telegram there is a program ready: [telegram.md](telegram.md). A program of your own gets a line of JSON on its stdin:

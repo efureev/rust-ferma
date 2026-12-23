@@ -713,11 +713,13 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   message to the phone). `notifications.command` in the settings file is a program with its arguments, empty for nothing;
   `notifications.command_after` is how many seconds later, 60 (ADR-0024).
   - **When.** The tab has stood at "needs an answer", "waiting for input" or "turn done" for that long without a break, and you
-    did not touch it all the while: a key, a paste, scrolling and switching to it begin the count anew. Whether the tab is seen
+    did not touch it all the while: a key, a paste, scrolling (also to a command or a match), a search, copying, Cmd+K and
+    switching to it begin the count anew. Whether the tab is seen
     does not matter: people walk away from a Mac with it on the screen. Nor does `notifications.enabled`; a tab with Mute Tab
     (FR-AG-10) keeps quiet.
   - **Once a wait.** A reminder of the same turn or request makes no second time. The next request (FR-AG-1) is a new wait, and so
-    are the end of the next turn, a subagent that needs input, and a new "waiting for input" of a script. An old
+    are the end of the next turn, a subagent that needs input, a new "waiting for input" of a script, and OSC 9 with another text
+    from an agent that tells of itself in no other way (Codex goes on with a message queued in it). An old
     Claude Code does not say that it reminds (`notification_type`), and a turn is told twice. While subagents work
     (FR-AG-15) the tab does not wait for you.
   - **An agent only.** A known agent in front (FR-TAB-18) or a status told explicitly (FR-AG-2): the BEL of a plain shell calls

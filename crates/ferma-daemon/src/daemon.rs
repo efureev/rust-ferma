@@ -398,6 +398,8 @@ fn new_run() -> String {
 }
 
 mod away;
+#[cfg(test)]
+mod away_model;
 mod bytes;
 mod handover;
 mod pins;
@@ -1158,8 +1160,9 @@ impl Daemon {
                             if s.prompt.calls_ended(text, now) && asks {
                                 s.waits_for = 0;
                                 // The end of a form is told for sure, whatever may be left behind it.
-                                let done = s.prompt.none_left() || text == ferma_proto::A_FORM;
-                                answered = s.next_request(shown, done, now);
+                                let form = text == ferma_proto::A_FORM;
+                                answered = form && s.asks_behind_a_form()
+                                    || s.next_request(shown, form || s.prompt.none_left(), now);
                             }
                             false
                         }
@@ -1319,6 +1322,7 @@ impl Daemon {
                 }
             }
             Msg::Copy { request, session, span } => {
+                self.at_the_tab(session);
                 let text = self
                     .session(session)
                     .and_then(|s| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy_text(s, span))).ok())
@@ -1327,6 +1331,7 @@ impl Daemon {
             }
             // FR-HIS-8: the output of the last command that ended, from every tier.
             Msg::CopyLastOutput { request, session } => {
+                self.at_the_tab(session);
                 let answer = self
                     .session(session)
                     .map(|s| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| last_output_text(s))))
@@ -1341,6 +1346,7 @@ impl Daemon {
                 if let Some(sl) = self.slot_of(session) {
                     // FR-HIS-9: of a pinned tab on the disk too, and at once.
                     self.touched(session);
+                    self.at_the_tab(session);
                     let s = self.sessions[sl].as_mut().unwrap();
                     guarded(s, |s| {
                         s.term.advance(b"\x1b[H\x1b[2J\x1b[3J", &mut NoScrollback);
@@ -1379,6 +1385,7 @@ impl Daemon {
             }
             // FR-HIS-8: Cmd+↑ / Cmd+↓.
             Msg::PromptJump { session, up } => {
+                self.at_the_tab(session);
                 let view = self.client(slot).filter(|c| c.view == Some(session)).map(|c| (c.offset, c.bottom));
                 if let (Some((offset, seen)), Some(s)) = (view, self.session(session)) {
                     // The offset counts from the bottom of the last frame sent; rows that came
@@ -1395,6 +1402,7 @@ impl Daemon {
             }
             // FR-HIS-6: Cmd+F. A new query stops the last search of this window.
             Msg::Search { session, id, query } => {
+                self.at_the_tab(session);
                 let Some(c) = self.client(slot) else { return };
                 c.search = None;
                 let needle = ferma_core::find::Needle::new(query);
@@ -1415,7 +1423,10 @@ impl Daemon {
                     }
                 }
             }
-            Msg::SearchStep { session, id, up } => self.search_step(slot, session, id, up),
+            Msg::SearchStep { session, id, up } => {
+                self.at_the_tab(session);
+                self.search_step(slot, session, id, up)
+            }
             // FR-SES-5: a pinned tab keeps its history, its number and its place.
             Msg::TabRestart { session, cols, rows } if self.pinned(session) == Some(true) => {
                 let rests = self.session(session).is_none_or(|s| s.rests());
@@ -3135,7 +3146,7 @@ impl Daemon {
                     s.attention = true;
                     self.window_state_dirty = true;
                 }
-                status_changed |= s.set_status(Status::Waiting, Source::Terminal, "");
+                status_changed |= s.signals("");
                 s.idle_armed = false;
                 self.broadcast_lossy(id, Event::Bell);
             }
@@ -3146,7 +3157,7 @@ impl Daemon {
                     s.attention = true;
                     self.window_state_dirty = true;
                 }
-                status_changed |= s.set_status(Status::Waiting, Source::Terminal, &body);
+                status_changed |= s.signals(&body);
                 s.idle_armed = false;
                 self.broadcast_lossy(id, Event::Notification { title: &title, body: &body });
             }

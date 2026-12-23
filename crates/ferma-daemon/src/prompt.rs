@@ -67,8 +67,9 @@ struct Ask {
     left: u8,
     /// Something came that may have answered it: a click, which may have missed.
     maybe: bool,
-    /// The title told since that nothing waits: the next request of this agent is not one of calls
-    /// made at once with it, however soon it comes. Not handed over.
+    /// Something told since that it was: the title, or a key that the form of a server took. The next
+    /// request of this agent is not one of calls made at once with it, however soon it comes. Not
+    /// handed over.
     past: bool,
     at: Instant,
 }
@@ -80,8 +81,8 @@ pub struct Prompt {
     last: u32,
     /// Of the first ones, which came together, so many were answered: which of them is not known.
     one_of: usize,
-    /// And one of these answers was a click, which may have missed.
-    missed: bool,
+    /// So many of these answers may have missed: a click, or a key that the prompt may have taken.
+    unsure: usize,
     /// Characters typed into the question and not erased (a digit after them answers nothing).
     typing: u16,
     /// Tab at "Allow …?": the text that follows goes with the answer.
@@ -155,6 +156,22 @@ impl Prompt {
         self.asks.front().map_or("", |a| &a.what)
     }
 
+    /// The form of a server has ended, and nothing is known to be in front: what the last request asks
+    /// that a click may have answered, and nothing has told since that it did.
+    pub fn behind_a_form(&self) -> Option<&str> {
+        let left = self.asks.iter().rfind(|a| a.of != A_FORM && !a.past);
+        left.filter(|_| !self.open()).map(|a| a.what.as_str())
+    }
+
+    /// As if all of it was so much longer ago.
+    #[cfg(test)]
+    pub fn age(&mut self, by: Duration) {
+        self.asks.iter_mut().for_each(|a| a.at -= by);
+        let older = |t: &mut Option<Instant>| *t = t.map(|t| t - by);
+        older(&mut self.entered);
+        older(&mut self.fresh);
+    }
+
     /// No request is left, not even one that may be answered.
     pub fn none_left(&self) -> bool {
         self.asks.is_empty()
@@ -164,6 +181,11 @@ impl Prompt {
     /// which may be there still.
     pub fn takes_a_message(&self) -> bool {
         !self.open() && self.asks.iter().all(|a| a.of != A_FORM)
+    }
+
+    /// How many are kept, answered or not.
+    pub fn count(&self) -> usize {
+        self.asks.len()
     }
 
     fn sole(&self) -> bool {
@@ -268,10 +290,12 @@ impl Prompt {
     fn over(&mut self, over: impl Fn(&Ask) -> bool) {
         // The one that takes the keys, for all that is known.
         let front = |p: &Prompt| p.asks.iter().find(|a| !a.maybe).map(|a| (a.of.clone(), a.at));
-        let (was, n) = (front(self), self.asks.len());
+        let was = front(self);
+        // Of those that came together: the end of another tells nothing of how many were answered.
+        let gone = self.asks.iter().take(self.together()).filter(|a| over(a)).count();
         self.asks.retain(|a| !over(a));
-        self.one_of = if self.together() > 1 { self.one_of.saturating_sub(n - self.asks.len()) } else { 0 };
-        self.missed &= self.one_of > 0;
+        self.one_of = if self.together() > 1 { self.one_of.saturating_sub(gone) } else { 0 };
+        self.unsure = self.unsure.min(self.one_of);
         if was.is_none() || was != front(self) || !self.sole() {
             self.text_went();
         }
@@ -285,9 +309,11 @@ impl Prompt {
         }
     }
 
-    /// How many of the first requests came together.
+    /// How many of the first requests came together. A form is none of them: no key answers it, and
+    /// its end is told.
     fn together(&self) -> usize {
-        let near = |(a, b): (&Ask, &Ask)| b.at.duration_since(a.at) < TOGETHER;
+        let form = |a: &Ask| a.of == A_FORM;
+        let near = |(a, b): (&Ask, &Ask)| b.at.duration_since(a.at) < TOGETHER && !form(a) && !form(b);
         self.asks.iter().zip(self.asks.iter().skip(1)).take_while(|&p| near(p)).count() + 1
     }
 
@@ -333,6 +359,10 @@ impl Prompt {
         }
         // Not when the tab no longer says that it asks: it may be answered on a phone.
         let field = asks && sole.is_some();
+        if agent && !paste && answers(keys) && self.front().is_some_and(|a| a.of == A_FORM) {
+            // It answered what a click may have, or the form had it: that is over now.
+            self.asks.iter_mut().filter(|a| a.maybe).for_each(|a| a.past = true);
+        }
         let ctrl_c = matches!(front, Front::Claude { .. }) && matches!(keys, b"\x03" | b"\x1b[99;5u");
         if ctrl_c && !self.held() && self.sole() && !self.asks[0].allow {
             // The field of the question is empty, whether that was answered or not.
@@ -424,11 +454,14 @@ impl Prompt {
             Some(a) if n > 1 && !a.maybe => {
                 // Even a click answers no more than one: the others are there still.
                 self.one_of += 1;
-                self.missed |= !sure;
-                if self.one_of >= n && self.missed && stands && self.asks.iter().skip(n).all(|a| a.maybe) {
+                self.unsure += usize::from(!sure);
+                if self.one_of >= n && self.unsure > 0 && stands && self.asks.iter().skip(n).all(|a| a.maybe) {
+                    // The title tells that one is there still: one that may have missed did.
+                    let sure = self.one_of - self.unsure;
                     self.one_of = n - 1;
+                    self.unsure = self.one_of.saturating_sub(sure);
                 } else if self.one_of >= n {
-                    if std::mem::take(&mut self.missed) {
+                    if std::mem::take(&mut self.unsure) > 0 {
                         self.asks.iter_mut().take(n).for_each(|a| a.maybe = true);
                     } else {
                         self.asks.drain(..n);
@@ -559,6 +592,23 @@ impl Prompt {
 }
 
 impl Prompt {
+    /// For the hand-over, format 9: how many of the first requests were answered, for how many of them
+    /// that is not sure, and how many ms ago each came.
+    pub fn hand_over_order(&self, now: Instant) -> ([u8; 2], impl Iterator<Item = u32>) {
+        let ms = move |a: &Ask| u32::try_from(now.duration_since(a.at).as_millis()).unwrap_or(u32::MAX);
+        ([self.one_of as u8, self.unsure as u8], self.asks.iter().map(ms))
+    }
+
+    /// The same in the next fermad: which came together, and how many of them were answered.
+    pub fn take_over_order(&mut self, [answered, unsure]: [u8; 2], ages: &[u32], now: Instant) {
+        for (a, &ms) in self.asks.iter_mut().zip(ages) {
+            a.at = now.checked_sub(Duration::from_millis(ms.into())).unwrap_or(a.at);
+        }
+        // Not what a damaged file says: one of them is not answered.
+        self.one_of = usize::from(answered).min(self.together() - 1);
+        self.unsure = usize::from(unsure).min(self.one_of);
+    }
+
     /// From a hand-over: what the requests ask, or (`told` is what the tab says) what only the last
     /// one does: a fermad before format 7 kept no more.
     pub fn take_over_texts(&mut self, texts: Option<Vec<String>>, told: &str) {
@@ -1400,7 +1450,7 @@ mod tests {
                         .iter()
                         .map(|a| (a.of.clone(), a.allow, a.ticks, a.left, a.maybe, a.past))
                         .collect::<Vec<_>>(),
-                    (p.one_of, p.missed),
+                    (p.one_of, p.unsure),
                     p.asks.iter().zip(p.asks.iter().skip(1)).map(|(a, b)| a.at == b.at).collect::<Vec<_>>(),
                     p.typing,
                     p.amends,
@@ -1546,6 +1596,31 @@ mod tests {
         }
         let short = &[Kill, Question(1), Question(FORM), AskTogether, Slash, Amend, Report, Asks("s2"), Late("s1")];
         assert!(the_tab_says_what_waits(false, &[short, TWOS].concat()) > 1000);
+    }
+
+    #[test]
+    fn a_form_is_none_of_the_requests_that_came_together() {
+        // FR-AG-1: its keys were taken for the answer to the second of two requests, and its end for
+        // that of the first: the tab went on to say what was over.
+        let (now, front) = (Instant::now(), Front::Claude { stands: false });
+        let keys = |p: &mut Prompt, keys: &[u8]| p.keys(keys, false, front, true, now);
+        let mut p = Prompt::default();
+        p.asked("s1", "Allow", ALLOW, now);
+        p.asked(A_FORM, "The key?", FORM, now + TOGETHER / 2);
+        keys(&mut p, b"1");
+        assert_eq!(p.front_says(), Some((true, "The key?")));
+        keys(&mut p, b"\r");
+        assert_eq!(p.front_says(), Some((true, "The key?")), "its end is told");
+        assert!(p.calls_ended(A_FORM, now + LATE) && p.none_left());
+        // Of two that did come together one is answered, and the server takes back what came later.
+        for of in ["s1", "s2"] {
+            p.asked(of, of, ALLOW, now);
+        }
+        p.asked(A_FORM, "The key?", FORM, now + LATE);
+        keys(&mut p, b"1");
+        assert_eq!(p.front_says(), Some((false, "s2")));
+        p.calls_ended(A_FORM, now + LATE * 2);
+        assert_eq!(p.front_says(), Some((false, "s2")), "one of two was answered still");
     }
 
     #[test]
