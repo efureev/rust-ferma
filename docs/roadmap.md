@@ -35,7 +35,7 @@ and the window is on the screen sooner than an empty AppKit window, Alacritty an
 [testing.md](testing.md), 2.1). Resizing without flicker is the item of section 4. Closing and quitting work as on a Mac
 (FR-WIN-3, ADR-0014). A gallery of twelve themes, Classic with the colours of xterm among them (mc looks as it was made
 to), and import of `.itermcolors` and Alacritty themes; a theme changes without a restart, text keeps WCAG AA contrast
-(FR-CFG-2, [settings.md](settings.md#themes)). Updates: a check once a day in a program of its own, Update or Skip This
+(FR-CFG-2, [settings.md](settings.md#themes)). Updates: a check once an hour in a program of its own, Update or Skip This
 Version, the sessions go on through the update (FR-UPD-1, ADR-0015). Command marks of OSC 133: Cmd+↑/↓ walks the
 commands in every tier, each with its result, exit code and duration; zsh gets them by itself; 8 bytes a prompt, inside
 the history budget, and the same 813–864 MB/s of history as before (FR-HIS-8, ADR-0016).

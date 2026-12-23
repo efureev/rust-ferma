@@ -69,7 +69,7 @@ Ferma runs on Macs with Apple Silicon and macOS 14 or newer.
    export PATH="$PATH:/Applications/Ferma.app/Contents/MacOS"
    ```
 
-Updates come by themselves: 10 s after the start, and then once a day when it comes to the front, Ferma looks for a new
+Updates come by themselves: 10 s after the start, and then once an hour when it comes to the front, Ferma looks for a new
 release and offers it at the bottom of the
 window, Update or Skip This Version; nothing is installed without Update, and the tabs and their programs go on
 through it. Ferma → Check for Updates… looks at once. Building from source: [docs/building.md](docs/building.md).
@@ -171,5 +171,5 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | `ferma` | The AppKit and Metal window: tabs, rendering, input, notifications |
 | `fermad` | The background process: PTYs, screen state, history, statuses |
 | `fermactl` | Command line: session management, statuses from agent hooks |
-| `ferma-update` | Looks for a new release at start and once a day, and installs it when you press Update ([ADR-0015](docs/adr/0015-own-updater.md)) |
+| `ferma-update` | Looks for a new release at start and once an hour, and installs it when you press Update ([ADR-0015](docs/adr/0015-own-updater.md)) |
 | `ferma-text` | The window for a long text: the changes of a new version, with the button What's New. Runs while the window is open |

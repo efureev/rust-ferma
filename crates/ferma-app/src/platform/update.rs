@@ -1,12 +1,12 @@
 //! Updates in the window (FR-UPD-1, ADR-0015): the window runs `ferma-update` next to it at
 //! a low priority and reads its reports; the network, the download and the swap are that
-//! program's. A check 10 s after the start and, when Ferma comes to the front, once a day:
-//! no timer, nothing while idle. A new release is offered at the bottom of every window (no
+//! program's. A check 10 s after the start and, when Ferma comes to the front, once an
+//! hour: no timer, nothing while idle. A new release is offered at the bottom of every window (no
 //! notification of macOS); Skip This Version quiets it until a later one. Check for Updates…
 //! (FR-UPD-2) runs the same check at once and tells its outcome, whatever it is. What's New
 //! (FR-UPD-3) shows what changed since this version, in the window for text.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -18,7 +18,8 @@ use super::{app, text_window};
 use crate::draw::{Banner, BannerAction, Kind, Topic};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const DAY: u64 = 24 * 60 * 60;
+/// Between two checks Ferma makes by itself, in seconds.
+const BETWEEN: u64 = 60 * 60;
 
 /// Releases, for Release Page when the release itself is not known (a failed swap).
 const RELEASES: &str = "https://github.com/efureev/rust-ferma/releases";
@@ -71,7 +72,10 @@ enum Shown {
 
 thread_local! {
     static OFFER: RefCell<Offer> = RefCell::new(Offer::default());
-    static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static STARTED: Cell<bool> = const { Cell::new(false) };
+    /// `updates.check` of the settings in force. Kept here and not asked of the windows: busy
+    /// ones gave no answer, which read as "off", and a check or what it had found was lost.
+    static ON: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `ferma-update` next to the window's program; FERMA_UPDATER stands in for tests.
@@ -118,7 +122,7 @@ fn now() -> u64 {
 }
 
 fn enabled() -> bool {
-    app::with(|a| a.update_check()).unwrap_or(false) && updater().is_some()
+    ON.get() && updater().is_some()
 }
 
 /// At the start: a swap that failed after the last quit is told, and the first check comes
@@ -197,10 +201,16 @@ pub fn greet(a: &mut app::App) {
     }
 }
 
+/// `updates.check` as the settings a window starts with say it.
+pub fn settings_read(on: bool) {
+    ON.set(on);
+}
+
 /// The settings were applied (a hand edit of the file read when Ferma comes to the front, or
 /// anything saved in Settings): with updates off the offer goes (an install goes on, and what
 /// Check for Updates… found stays).
 pub fn settings_applied(on: bool) {
+    ON.set(on);
     let offered = OFFER.with(|o| {
         let o = o.borrow();
         !on && !o.installing && !o.by_hand && o.shown.as_ref().is_some_and(|(_, k)| *k == Shown::Offer)
@@ -222,10 +232,10 @@ pub fn check_later(secs: u64) {
     }
 }
 
-/// Ferma came to the front: a check when the last one is a day old. Not before the first
-/// one: coming to the front at the start would ask at once and again 10 s later.
+/// Ferma came to the front: a check when the last one is an hour old. Not before the
+/// first one: coming to the front at the start would ask at once and again 10 s later.
 pub fn check_if_due() {
-    if STARTED.with(|s| s.get()) && now().saturating_sub(read_state().last_check) >= DAY {
+    if STARTED.with(|s| s.get()) && now().saturating_sub(read_state().last_check) >= BETWEEN {
         check();
     }
 }
@@ -329,7 +339,7 @@ fn checked(r: Report) {
     });
     let mut state = read_state();
     // An error (no network, GitHub down) says nothing, unless asked for, and is tried again
-    // in a day.
+    // in an hour.
     state.last_check = now();
     write_state(&state);
     // Asked for, a skipped version is offered too, and a check of Ferma's own leaves it.

@@ -685,7 +685,9 @@ The window has no network code: `ferma-update` next to it does the work and writ
 stdout (`ferma_update::Report`: `newer`, `current`, `unsigned`, `progress`, `ready`, `error`). `platform::update`
 starts it through `taskpolicy -b` on a thread of its own and hands each report to the main thread.
 
-- **When.** 10 s after the start, and on `applicationDidBecomeActive` when the last check is a day old; no timer.
+- **When.** 10 s after the start, and on `applicationDidBecomeActive` when the last check is an hour old; no timer.
+  `update.rs` keeps `updates.check` of the settings in force itself: windows busy at that moment would not say, and the check
+  or its answer would be lost.
   `updates.check = false` or no `ferma-update` in the bundle: nothing. An error of the check says nothing.
 - **Asked for** (FR-UPD-2, `check_now`). Ferma → Check for Updates…: the same `check` at the normal priority, also
   with `updates.check = false`; a check that runs already answers for it. Its outcome is always told on the topic
@@ -709,7 +711,7 @@ starts it through `taskpolicy -b` on a thread of its own and hands each report t
   an error, so the window never waits for good. × during an install keeps its next steps quiet; its outcome shows.
 - **Windows.** What the message says is kept: a window opened later shows it too; × closes it in every window. A
   check that finds nothing newer and `updates.check = false` written in the file (read when Ferma comes to the front,
-  before the daily check; Settings has no box for it) take down an offer nobody asked for; the message of an install (its steps, its
+  before the hourly check; Settings has no box for it) take down an offer nobody asked for; the message of an install (its steps, its
   error) stays until it is closed, whatever a check finds meanwhile.
 - **What's New** (FR-UPD-3, `whats_new`). Opens the window for text (6.10) with "Loading…" and runs `ferma-update notes --from
   <this one> --to <the one offered> --lang ru|en`: the CHANGELOG at the tag of the new version, cut out and without the numbers

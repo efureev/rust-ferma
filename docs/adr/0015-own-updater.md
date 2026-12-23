@@ -27,7 +27,7 @@ the tests use and which skips Gatekeeper, works in a debug build only; `FERMA_UP
 every build, and what they bring must still pass every check.
 
 The window starts `check` through `taskpolicy -b` on a thread of its own 10 s after the start and, when it comes to
-the front, once a day; no timer. Ferma → Check for Updates… (FR-UPD-2) runs the same `check` at once. It offers the
+the front, once an hour (once a day until 2026-12-23: the owner wants to hear of a release the same day); no timer. Ferma → Check for Updates… (FR-UPD-2) runs the same `check` at once. It offers the
 release in a message with Update and Skip This Version; the skipped version and the time of the last check are kept in
 `~/Library/Application Support/Ferma/update-state`, not in the settings. Update runs `install`, then starts `swap` and
 quits without ending sessions; the new window takes them over from `fermad` (FR-SES-10).

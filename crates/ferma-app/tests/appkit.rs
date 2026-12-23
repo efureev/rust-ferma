@@ -269,6 +269,12 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: a_failed_swap_is_told_at_the_next_start,
     },
+    Scenario { name: "calls_put_off_wait_for_busy_windows", config: "", steps: calls_put_off_wait_for_busy_windows },
+    Scenario {
+        name: "a_check_beside_busy_windows_is_not_lost",
+        config: "",
+        steps: a_check_beside_busy_windows_is_not_lost,
+    },
     Scenario {
         name: "a_check_during_an_install_does_not_stop_later_ones",
         config: "",
@@ -2015,7 +2021,7 @@ fn check_for_updates_in_the_menu_tells_every_outcome() -> Vec<Step> {
 
 fn an_offer_asked_for_stays_until_answered() -> Vec<Step> {
     // FR-UPD-2, review: an offer asked for, of a version skipped before: Ferma's own check
-    // (10 s after the start, once a day) took it down, or made it one of its own, which
+    // (10 s after the start, once an hour) took it down, or made it one of its own, which
     // updates.check = false takes down. Closed, it is a skipped version again.
     use ferma_app::platform::update;
     fn own_check() {
@@ -2343,18 +2349,21 @@ fn updates_turn_off_in_the_file() -> Vec<Step> {
 
 fn coming_to_the_front_reads_the_file_then_checks_once() -> Vec<Step> {
     // FR-UPD-1, NFR-SEC-5, review: Ferma comes to the front (as macOS tells it): the settings
-    // file is read first, then the daily check. No check before the first one (10 s after the
+    // file is read first, then the hourly check. No check before the first one (10 s after the
     // start); off in the file — none; on — exactly one for two comings in a row; while the
     // app is busy as it comes to the front, the check waits for it, it is not lost.
     use ferma_app::platform::testing::become_active;
     fn checks() -> usize {
         updater_calls().lines().filter(|l| l.starts_with("check")).count()
     }
-    // The last check a day ago and more.
+    // The last check long ago.
     fn stale() {
-        let p = home_file("Library/Application Support/Ferma/update-state");
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, "skipped=\nlast_check=0\n").unwrap();
+        last_check(0);
+    }
+    // The last check `minutes` ago.
+    fn ago(minutes: u64) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        last_check(now - minutes * 60);
     }
     fn updates(on: bool) {
         let text = config_text();
@@ -2397,11 +2406,87 @@ fn coming_to_the_front_reads_the_file_then_checks_once() -> Vec<Step> {
         }),
         pause(1200),
         check("the check waited for it, not lost", || checks() == 3),
+        // The owner: once an hour.
+        act("in front 50 minutes after the last one", || {
+            ago(50);
+            become_active();
+        }),
+        pause(800),
+        check("too early", || checks() == 3),
+        act("in front an hour after it", || {
+            ago(61);
+            become_active();
+        }),
+        until("a check", || checks() == 4),
+    ]
+}
+
+/// The file the last check is noted in.
+fn update_state() -> std::path::PathBuf {
+    home_file("Library/Application Support/Ferma/update-state")
+}
+
+fn last_check(at: u64) {
+    let p = update_state();
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, format!("skipped=\nlast_check={at}\n")).unwrap();
+}
+
+fn calls_put_off_wait_for_busy_windows() -> Vec<Step> {
+    // Found by the scenario below: a call put off while the windows are busy was wrapped anew at
+    // every try, with no pause between them, and Ferma ran out of its stack.
+    use ferma_app::platform::testing::turn_the_loop;
+    thread_local! {
+        static CAME: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let came = || CAME.with(|c| c.borrow().clone());
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("two calls put off, the windows busy for a second", move || {
+            app::with(|_| {
+                for n in [1, 2] {
+                    app::later(move |_| CAME.with(|c| c.borrow_mut().push(n)));
+                }
+                let end = Instant::now() + Duration::from_secs(1);
+                turn_the_loop(move || Instant::now() >= end);
+                assert!(came().is_empty(), "not while the windows are busy");
+            });
+        }),
+        until("both came, in their order", move || came() == [1, 2]),
+        pause(200),
+        check("once", move || came() == [1, 2]),
+    ]
+}
+
+fn a_check_beside_busy_windows_is_not_lost() -> Vec<Step> {
+    // FR-UPD-1: busy windows did not say whether updates are on, which read as "off": a check
+    // asked for then did not run, and what one found was thrown away until the next, with the
+    // time of the last check already noted.
+    use ferma_app::platform::{testing::turn_the_loop, update};
+    let offer = || buttons().contains(&"Update".to_string());
+    vec![
+        until("the first tab", || tabs().len() == 1),
+        act("a newer release, a check while the windows are busy", || {
+            std::fs::write(home_file("updater-mode"), "newer").unwrap();
+            app::with(|_| update::check());
+        }),
+        until("the offer", offer),
+        act("the offer forgotten, the answer to the next check comes while they are busy", || {
+            update::dismissed();
+            update::reset();
+            last_check(0);
+            app::with(|_| {
+                update::check();
+                turn_the_loop(|| std::fs::read_to_string(update_state()).is_ok_and(|s| !s.contains("last_check=0\n")));
+            });
+        }),
+        until("it came", || std::fs::read_to_string(update_state()).is_ok_and(|s| !s.contains("last_check=0\n"))),
+        until("the offer again", offer),
     ]
 }
 
 fn update_works_while_a_check_runs() -> Vec<Step> {
-    // FR-UPD-1: Update pressed while a check runs (coming to the front once a day) installs.
+    // FR-UPD-1: Update pressed while a check runs (coming to the front once an hour) installs.
     use ferma_app::platform::update;
     vec![
         until("the first tab", || tabs().len() == 1),

@@ -282,6 +282,15 @@ pub fn type_text(text: &str) {
     }
 }
 
+/// Turns the run loop where it is called, until `done` or for 5 seconds: from inside the app's
+/// borrow, what comes meanwhile finds the windows busy, as under a call of AppKit that does this.
+pub fn turn_the_loop(done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done() && Instant::now() < end {
+        NSRunLoop::currentRunLoop().runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.02));
+    }
+}
+
 /// The title of the app's window in front of its others (not whether the app itself is).
 pub fn front_title() -> Option<String> {
     let ns = NSApplication::sharedApplication(MainThreadMarker::new()?);
@@ -607,7 +616,7 @@ pub fn press_in_settings(code: u16, chars: &str, flags: NSEventModifierFlags) {
 }
 
 /// Ferma comes to the front as macOS tells it: the notification its app delegate hears
-/// (the settings file read again, the daily check of updates).
+/// (the settings file read again, the hourly check of updates).
 pub fn become_active() {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let app = NSApplication::sharedApplication(mtm);

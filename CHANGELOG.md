@@ -9,6 +9,15 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- Ferma looks for a new release once an hour when it comes to the front, not once a day (FR-UPD-1).
+
+### Fixed
+
+- What a check for updates found was lost until the next one when the windows were busy as the answer came (FR-UPD-1).
+- Ferma could quit unexpectedly when its windows stayed busy for a second or so while it had something to show in them.
+
 ## [0.1.39] — 2026-12-23
 
 ### Changed

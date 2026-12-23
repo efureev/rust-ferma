@@ -468,7 +468,7 @@ pub struct Config {
     /// FR-AG-2 silence threshold.
     pub idle_after: f64,
     pub notifications: bool,
-    /// FR-UPD-1: look for a new release once a day and offer it.
+    /// FR-UPD-1: look for a new release once an hour and offer it.
     pub update_check: bool,
     /// FR-AG-9: working and waiting sessions also in the menu bar.
     pub menu_bar_icon: bool,

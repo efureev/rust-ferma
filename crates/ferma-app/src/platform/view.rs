@@ -562,10 +562,9 @@ define_class!(
         fn applicationDidBecomeActive(&self, _n: &NSNotification) {
             // FR-CFG-3: the settings file may have been edited while Ferma was in the background.
             app::later_all(|a| a.check_settings_file());
-            // FR-UPD-1: a check when the last one is a day old; no timer while idle. On the next
-            // turn of the loop, after the file is read again: when the app was busy as Ferma came
-            // to the front, both wait for it and the check is not lost (it asked the busy app
-            // whether updates are on, heard no, and gave up).
+            // FR-UPD-1: a check when the last one is an hour old; no timer while idle. On the next
+            // turn of the loop, after the file is read again: it may turn the checks off, and when
+            // the app was busy as Ferma came to the front, the reading waits for it.
             dispatch2::DispatchQueue::main().exec_async(super::update::check_if_due);
         }
     }

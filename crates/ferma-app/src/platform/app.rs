@@ -462,10 +462,34 @@ pub fn later_all(f: impl Fn(&mut App) + 'static) {
     later_global(move |apps| apps.iter_mut().flatten().for_each(&f));
 }
 
+/// What was put off, in its order. The windows still busy (a call of AppKit that turns the run
+/// loop): the same calls wait on, with a pause. Each try once wrapped them anew, with no pause:
+/// after a second of that the call went thousands of wrappers deep, and the stack ran out.
 fn run_deferred() {
-    let pending: Vec<Deferred> = DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut()));
-    for f in pending {
-        later_global(f);
+    thread_local! {
+        static AGAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let mut pending: Vec<Deferred> = DEFERRED.with(|d| std::mem::take(&mut *d.borrow_mut()));
+    let busy = APPS.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut apps) => {
+            pending.drain(..).for_each(|f| f(&mut apps));
+            false
+        }
+        Err(_) => true,
+    });
+    if !busy || pending.is_empty() {
+        return;
+    }
+    DEFERRED.with(|d| d.borrow_mut().splice(0..0, pending).for_each(drop));
+    if !AGAIN.replace(true) {
+        let again = || {
+            AGAIN.set(false);
+            run_deferred();
+        };
+        match dispatch2::DispatchTime::try_from(Duration::from_millis(10)) {
+            Ok(t) => drop(dispatch2::DispatchQueue::main().after(t, again)),
+            Err(_) => dispatch2::DispatchQueue::main().exec_async(again),
+        }
     }
 }
 
@@ -1764,6 +1788,7 @@ impl App {
         let layout = Layout::new(800.0, 600.0, renderer.cell_size(), scale);
         let theme = Theme::from_config(&config.resolved(system_is_dark(mtm)));
         super::text_window::theme(crate::theme::text_window(&theme));
+        super::update::settings_read(config.update_check);
         App {
             mtm,
             theme,
@@ -3161,11 +3186,6 @@ impl App {
         }
         // A card of its own: no frame of the terminal (ADR-0019).
         self.notices_sync();
-    }
-
-    /// `updates.check` of the settings (FR-UPD-1).
-    pub fn update_check(&self) -> bool {
-        self.config.update_check
     }
 
     pub fn take_update_down(&mut self) {

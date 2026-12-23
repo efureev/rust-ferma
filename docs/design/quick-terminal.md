@@ -305,7 +305,7 @@ layout.
   is on has no window, no thread and no connection.
 - **It lives** until Ferma quits or the setting is turned off. It hides with `Detach`, as a window in the background.
 - **Ferma being active.** An ordinary window activates Ferma when shown, the quick terminal does not. `NSApp.isActive` cannot decide
-  this (2.2). What Ferma does on coming to the front — reading the settings file again, the daily check for updates (FR-UPD-1) — is
+  this (2.2). What Ferma does on coming to the front — reading the settings file again, the hourly check for updates (FR-UPD-1) — is
   done when the quick terminal is shown too.
 - **There is always at least one ordinary window,** maybe empty and hidden: today too the last window is not destroyed but hidden. It
   owns Settings and the messages for which no window is on the screen. The quick terminal owns nothing of the kind, so it can be taken
