@@ -5498,10 +5498,13 @@ fn an_agent_is_told_in_a_shell_without_marks_whatever_prints() {
     for turn in ["the first", "the second"] {
         w.send(&Msg::Input { session: id, bytes: format!("{}\r", agent.display()).as_bytes() }).unwrap();
         until_agent(&mut w, id, Some(Agent::Claude), turn);
-        let next = b"\rwhile :; do echo busy; sleep 0.05; done\r";
-        w.send(&Msg::Input { session: id, bytes: next }).unwrap();
+        // Ctrl+C between two of its `sleep` would go to nobody: a file ends it.
+        let enough = d.dir.join("enough");
+        let _ = std::fs::remove_file(&enough);
+        let next = format!("\rwhile [ ! -e '{}' ]; do echo busy; sleep 0.05; done\r", enough.display());
+        w.send(&Msg::Input { session: id, bytes: next.as_bytes() }).unwrap();
         until_agent(&mut w, id, None, "its end, another program printing");
-        w.send(&Msg::Input { session: id, bytes: b"\x03" }).unwrap();
+        std::fs::write(&enough, "").unwrap();
     }
 }
 
@@ -8010,7 +8013,10 @@ fn a_command_is_told_what_runs_in_the_background() {
     // A request in the middle of a turn is no end of it.
     turn("b1", "");
     hook(&d, id, Status::Asking, "Allow Bash: ls", ALLOW, "");
-    assert_eq!(told(5), "0");
+    // On a busy Mac the end of the turn may be told before the request comes.
+    let asks = || calls(&d).into_iter().find(|l| l.contains("\"status\":\"asking\""));
+    wait_for("the request", Duration::from_secs(5), || asks().is_some());
+    assert_eq!(in_call(&asks().unwrap(), "background"), "0");
 }
 
 #[test]
