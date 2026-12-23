@@ -116,9 +116,11 @@ pub fn parse(text: &str) -> Option<Told> {
         _ => None,
     };
     let share = |path: &[&str]| number(path).map(|n| n.round().min(100.0) as u8);
+    // Seconds of a year with four digits; anything else is as good as not told.
+    let time = |path: &[&str]| number(path).filter(|n| *n < 253_402_300_800.0).map_or(0, |n| n as u64);
     let limit = |name: &str| {
         let share = share(&["rate_limits", name, "used_percentage"])?;
-        Some((share, number(&["rate_limits", name, "resets_at"]).map_or(0, |n| n as u64)))
+        Some((share, time(&["rate_limits", name, "resets_at"])))
     };
     // A line the user sees, no control characters: as long as a model's name gets.
     let short = |s: String| s.chars().filter(|c| !c.is_control()).take(40).collect::<String>();
@@ -146,6 +148,11 @@ mod tests {
         let told = parse(turn).unwrap();
         assert_eq!((told.conversation.as_str(), told.context), ("7c4a", Some(43)));
         assert_eq!(told.limits, Limits { five_hours: None, seven_days: Some((10, 1798376400)) });
+        // Milliseconds, and a time that no clock adds to.
+        for far in ["1798376400000", "18000000000000000000", "1e300"] {
+            let told = parse(&turn.replace("1798376400", far)).unwrap();
+            assert_eq!(told.limits.seven_days, Some((10, 0)), "{far}");
+        }
         for bad in ["", "[]", "{", "not json", r#"{"context_window":{"used_percentage":-3}}"#] {
             assert!(parse(bad).is_none_or(|t| t.context.is_none()), "{bad}");
         }

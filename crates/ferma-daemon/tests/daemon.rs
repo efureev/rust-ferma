@@ -8020,6 +8020,26 @@ fn a_command_is_told_what_runs_in_the_background() {
 }
 
 #[test]
+fn what_runs_in_the_background_is_told_of_a_turn_that_took_a_second_message() {
+    // FR-AG-16, FR-AG-17 (review): the end of such a turn is held until the title stands.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (_w, id, got) = agent_that_reads(&d, PASTES);
+    let mut c = d.conn(ClientKind::Ctl);
+    for (n, second) in [(1, false), (2, true)] {
+        hook(&d, id, Status::Working, "", 1, "");
+        sign(&d, id, &got, "USR2");
+        if second {
+            hook(&d, id, Status::Working, "", 1, "");
+        }
+        c.send(&Msg::SetStatus { session: id, status: Status::TurnDone, message: "", parts: 1, who: "b1", agents: "" })
+            .unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+        sign(&d, id, &got, "INFO");
+        assert_eq!(in_call(&until_calls(&d, n, "the turn")[n - 1], "background"), "1", "a second message: {second}");
+    }
+}
+
+#[test]
 fn what_a_killed_agent_left_is_not_of_the_next_one() {
     // FR-AG-17: Claude Code with a command in the background is killed, and Codex starts in its tab.
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(1.5));
@@ -8285,6 +8305,30 @@ fn a_wait_the_user_has_seen_is_not_told() {
 }
 
 #[test]
+fn a_tab_that_flashes_by_in_another_window_is_not_seen() {
+    // FR-AG-17 (review): a click on the notification of a tab in window `b` brings the window used last,
+    // `a`, to the front first. And a new tab opened at once hides the one that waits.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(2.0));
+    let (mut a, id, _) = agent_that_reads(&d, PASTES);
+    let (mut b, other) = window(&d);
+    a.send(&Msg::TabActivate { session: id }).unwrap();
+    for (n, new_tab) in [(1, false), (2, true)] {
+        hook(&d, id, Status::Working, "", 1, "");
+        hook(&d, id, Status::TurnDone, "", 1, "");
+        std::thread::sleep(Duration::from_millis(200));
+        a.send(&Msg::WindowFront).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        if new_tab {
+            a.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+        } else {
+            b.send(&Msg::TabActivate { session: other }).unwrap();
+            b.send(&Msg::WindowFront).unwrap();
+        }
+        until_calls(&d, n, "in front for a tenth of a second");
+    }
+}
+
+#[test]
 fn whatever_the_user_does_in_the_tab_tells_that_they_have_seen_it() {
     // FR-AG-17 (review): someone who went through a long answer with Cmd+↑ or Cmd+F was called to it. Once
     // is enough: they may read on for longer than the time.
@@ -8474,6 +8518,69 @@ fn a_command_is_told_when_all_agents_have_stopped() {
     hook(&d, id, Status::TurnDone, "", 1, "");
     past_the_time();
     assert_eq!(calls(&d), [""; 0]);
+}
+
+#[test]
+fn all_agents_have_stopped_once_though_one_without_hooks_prints() {
+    // FR-AG-19 (review): what is taken for work by its output alone begins and ends with each repaint.
+    let d = Daemon::start_with(&["--idle-after", "0.3"], &calls_after(0.5));
+    let (_w, waits, _) = agent_that_reads(&d, PASTES);
+    let (codex, got) = (d.dir.join("codex"), d.dir.join("got-codex"));
+    std::fs::copy(d.dir.join("claude"), &codex).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    let quiet = new_session(&mut c, &[codex.to_str().unwrap(), got.to_str().unwrap(), PASTES]);
+    wait_for("it reads", Duration::from_secs(5), || got.exists());
+    hook(&d, waits, Status::Working, "", 1, "");
+    hook(&d, waits, Status::TurnDone, "", 1, "");
+    until_calls(&d, 1, "the one that waits");
+    for _ in 0..3 {
+        std::thread::sleep(Duration::from_millis(1500));
+        writes(&d, quiet, "\x1b[1;1H.");
+    }
+    past_the_time();
+    let told = of_kind(&d, "all-stopped");
+    assert!(told.len() <= 1, "{told:#?}");
+}
+
+#[test]
+fn a_limit_that_waits_to_be_told_survives_an_update() {
+    // FR-AG-19, FR-SES-10 (review): though the agent says nothing after it.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, id, 10, None, Some((92, FAR)));
+    hook(&d, id, Status::Working, "", 1, "");
+    std::thread::sleep(Duration::from_millis(2000));
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    assert_eq!(in_call(&until_calls(&d, 1, "the limit")[0], "limit"), "seven_day");
+}
+
+#[test]
+fn the_limit_that_stopped_an_agent_is_the_one_used_up() {
+    // FR-AG-19 (review): not the week, of which a little is left and which resets days later.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, id, 10, Some((100, unix_now() + 5)), Some((96, FAR)));
+    hook(&d, id, Status::Working, "", 1, "");
+    step(&d, id, DoingStep::Stop, "You've hit your limit");
+    wait_for("the reset", Duration::from_secs(12), || !of_kind(&d, "limit-reset").is_empty());
+    assert_eq!(in_call(&of_kind(&d, "limit-reset")[0], "limit"), "five_hour");
+    let nearly: Vec<_> = of_kind(&d, "limit").iter().map(|l| in_call(l, "limit")).collect();
+    assert_eq!(nearly, ["seven_day"], "the end of the turn told of the other");
+}
+
+#[test]
+fn a_reset_at_no_time_there_is_does_not_end_fermad() {
+    // FR-AG-13, FR-AG-19 (review): the file is not written by fermad.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, id, 10, Some((100, 18_000_000_000_000_000_000)), None);
+    hook(&d, id, Status::Working, "", 1, "");
+    step(&d, id, DoingStep::Stop, "You've hit your limit");
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(list(&mut d.conn(ClientKind::Ctl)).iter().filter(|r| r.id == id).count(), 1);
 }
 
 #[test]

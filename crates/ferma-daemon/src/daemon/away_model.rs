@@ -192,7 +192,7 @@ impl World {
             s.prompt.goes_on();
             news = s.next_request(shown, s.status == Status::Asking || shown.is_some(), now);
         }
-        news |= ended.is_some_and(|message| s.agent_told(Status::TurnDone, &message, 1, "?", None));
+        news |= ended.is_some_and(|message| s.held_turn_ends(&message));
         if news {
             self.d.status_changed(self.id);
         }
@@ -475,14 +475,14 @@ impl World {
                 let how = r.below(3);
                 match how {
                     0 => self.d.looks_through(id),
-                    _ => self.d.comes_to(id, id),
+                    _ => self.d.comes_to(id),
                 }
                 if how == 1 {
                     // Long enough to see it.
                     self.passes(Duration::from_secs(1));
                 }
                 if how == 2 {
-                    self.d.comes_to(0, id);
+                    self.d.comes_to(0);
                 } else if known {
                     self.told.extend(n);
                 } else {

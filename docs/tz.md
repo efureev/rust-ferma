@@ -762,13 +762,13 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-19 (S).** The command of FR-AG-17 is told of all agents of this Mac too, by a line with another `event`, and only when
   nobody touched any tab for `notifications.command_after`: at the Mac one sees it. `title` and `text` are ready words in every one;
   `limits`, `working`, `waiting` and `prefix` as in FR-AG-17.
-  - **`all-stopped`**: the last agent that worked has stopped, and some wait for you. Told by a line of its own only when no line of a wait
+  - **`all-stopped`**: the last agent that worked, by its own word (FR-AG-2) and not by its output alone, has stopped, and some wait for you. Told by a line of its own only when no line of a wait
     told it (`working` 0) since or is still to, and you have come to no tab: the last one was in a tab with Mute Tab, or ended by
     itself. `background`: what they left running, all together.
   - **`limit`**: 90% of a limit of the account is used (`limit`: `five_hour` or `seven_day`). Once until that one resets; not of
     the one that stopped an agent, as the end of its turn tells that.
   - **`limit-reset`**: the limit that broke off the turn of an agent has reset, and the agent still stands. It is an end of a turn by an
-    error that speaks of a limit, with 95% or more of one used; of two the one that resets later. `stopped`: how many stand; tabs with
+    error that speaks of a limit, with 95% or more of one used; of two the one more used, of equal the one that resets later. `stopped`: how many stand; tabs with
     Mute Tab do not count. The Mac slept through the reset: when `fermad` first wakes after it.
   - An update of Ferma (FR-SES-10) repeats nothing that was told and keeps what waits to be.
 

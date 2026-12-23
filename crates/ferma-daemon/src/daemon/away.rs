@@ -138,7 +138,7 @@ fn wall_clock() -> u64 {
 /// for as long as the command waits.
 #[derive(Debug, Default)]
 pub struct Mac {
-    /// Some agent worked at the last look.
+    /// Some agent worked at the last look, by its own word.
     worked: bool,
     /// None works any more: when to tell it.
     stopped: Option<Instant>,
@@ -171,8 +171,8 @@ impl Mac {
     pub fn due(&self, now: Instant) -> Option<Instant> {
         // The clock on the wall goes on while the Mac sleeps and this one does not: then it is late,
         // until anything else wakes fermad.
-        let ends = (self.ends.1 != 0 && self.reset.is_none())
-            .then(|| now + Duration::from_secs(self.ends.1.saturating_sub(wall_clock()).max(1)));
+        let left = || Duration::from_secs(self.ends.1.saturating_sub(wall_clock()).max(1));
+        let ends = (self.ends.1 != 0 && self.reset.is_none()).then(|| now.checked_add(left())).flatten();
         [self.stopped, self.nearly[0].0, self.nearly[1].0, self.reset, ends].into_iter().flatten().min()
     }
 
@@ -319,10 +319,11 @@ impl Daemon {
         self.mac.seen(self.away_after().unwrap_or_default(), Instant::now());
     }
 
-    /// The user came to a tab: opened it, or its window came to the front with it; `from`: the one that
-    /// was in front there. A click on a macOS notification brings the window first and then the tab.
-    pub(super) fn comes_to(&mut self, session: u32, from: u32) {
+    /// The user came to a tab: opened it, or its window came to the front with it. A click on a macOS
+    /// notification brings a window first, the one used last, and then the tab, be it in another.
+    pub(super) fn comes_to(&mut self, session: u32) {
         let now = Instant::now();
+        let from = std::mem::replace(&mut self.came_to, session);
         if from != session
             && let Some(s) = self.session(from)
         {
@@ -396,13 +397,17 @@ impl Daemon {
             return lines;
         };
         let (working, waiting) = self.agents_now(0);
-        if working > 0 {
+        // Of an agent without hooks it is known only that it prints: each repaint would be work that ends.
+        let works = |s: &Session| s.of_an_agent() && s.status == Status::Working && s.source == Source::Explicit;
+        if self.sessions.iter().flatten().any(works) {
             (self.mac.worked, self.mac.stopped) = (true, None);
         } else if std::mem::take(&mut self.mac.worked) {
             self.mac.stopped = Some(now + after);
         }
         let stopped = self.mac.stopped.is_some();
-        if self.mac.stopped.is_some_and(|t| now >= t) {
+        if working > 0 && self.mac.stopped.is_some_and(|t| now >= t) {
+            self.mac.stopped = Some(now + after);
+        } else if self.mac.stopped.is_some_and(|t| now >= t) {
             // The message of a wait that is still to come will tell it.
             let waits = |s: &&Session| !s.muted && s.of_an_agent() && s.waits_on().is_some();
             self.mac.stopped = self.sessions.iter().flatten().filter(waits).filter_map(|s| s.away.due()).min();
@@ -424,10 +429,12 @@ impl Daemon {
             }
         }
         let wall = wall_clock();
-        // The one that stopped an agent: of two that are used up the one that holds longer.
+        // The one that stopped an agent: the one more used, of equal the one that holds longer. Once it has
+        // reset it is not looked for again: the other would take its place.
+        let look = limited > 0 && (self.mac.ends.1 == 0 || wall < self.mac.ends.1);
         let stopper = limits_now(&self.limits, wall)
-            .filter(|l| limited > 0 && l.1 >= USED_UP && l.2 != 0)
-            .max_by_key(|l| l.2)
+            .filter(|l| look && l.1 >= USED_UP && l.2 != 0)
+            .max_by_key(|l| (l.1, l.2))
             .map(|(i, _, resets)| (i, resets));
         let mut full = [None; 2];
         limits_now(&self.limits, wall).filter(|l| l.1 >= NEARLY).for_each(|(i, share, resets)| {

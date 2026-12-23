@@ -138,6 +138,9 @@ Claude Code alone tells of background tasks, the context and the limits, through
 palette ([README, Agents](../README.md#agents)). The context and the limits come through its status line, so Ferma does not know
 them if you have set a status line of your own. Without the limits 📊 and 🔄 do not come.
 
+That an agent works, 😴 takes from its own word alone, from hooks for one. One that only prints is counted among those that work,
+but its silence sends no 😴.
+
 ## Several Macs
 
 One bot can write to one chat from all of them: run `ferma-telegram setup` on each with the same token, one after another. So

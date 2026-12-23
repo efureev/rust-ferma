@@ -312,6 +312,8 @@ pub struct Daemon {
     limits: Limits,
     /// FR-AG-19: what the command of the user's is to be told of all agents.
     mac: Mac,
+    /// The tab the user came to last, in any window.
+    came_to: u32,
     sessions: Vec<Option<Session>>,
     clients: Vec<Option<Client>>,
     /// Tabs of the window in order (FR-TAB-9).
@@ -455,6 +457,7 @@ impl Daemon {
             agent_reader: None,
             limits: Limits::default(),
             mac: Mac::default(),
+            came_to: 0,
             sessions: Vec::new(),
             clients: Vec::new(),
             windows: Vec::new(),
@@ -1211,8 +1214,7 @@ impl Daemon {
                 None => self.no_session(slot, session),
             },
             Msg::Focus { session } => {
-                let from = self.window_of(session).map_or(0, |w| self.windows[w].active);
-                self.comes_to(session, from);
+                self.comes_to(session);
                 if (self.slot_of(session).is_some() || self.asleep(session).is_some())
                     && let Some(mut w) = self.window_of(session)
                 {
@@ -1560,6 +1562,7 @@ impl Daemon {
                 }
                 match self.new_session(Vec::new(), cwd, String::new(), cols, rows, window) {
                     Ok(id) => {
+                        self.comes_to(id);
                         self.activate(id);
                         self.tell_folder_gone(id, gone.as_deref());
                     }
@@ -1598,7 +1601,10 @@ impl Daemon {
                     self.used(id);
                 }
                 match self.new_session(argv, cwd, String::new(), cols, rows, window) {
-                    Ok(id) => self.activate(id),
+                    Ok(id) => {
+                        self.comes_to(id);
+                        self.activate(id);
+                    }
                     Err(e) => self.reply_error(slot, &format!("cannot start the command: {e}")),
                 }
             }
@@ -1623,7 +1629,7 @@ impl Daemon {
                     && self.windows[w].tabs.contains(&session)
                 {
                     self.used(self.windows[w].id);
-                    self.comes_to(session, self.windows[w].active);
+                    self.comes_to(session);
                     self.activate(session);
                 }
             }
@@ -1688,8 +1694,7 @@ impl Daemon {
                 let hidden = self.clients.get(slot).and_then(Option::as_ref).is_none_or(|c| c.hidden);
                 if let Some(w) = self.client_window(slot).filter(|_| !hidden) {
                     self.used(self.windows[w].id);
-                    let front = self.windows[w].active;
-                    self.comes_to(front, front);
+                    self.comes_to(self.windows[w].active);
                 }
             }
             // NFR-REL-5: the user freed space or fixed the folder; disk history allowed by
@@ -3129,8 +3134,7 @@ impl Daemon {
                 s.prompt.goes_on();
                 went_on = s.next_request(shown, s.status == Status::Asking || shown.is_some(), now);
             }
-            // FR-AG-16: the title stands: the turn that a message waited for was the last.
-            let ended = ended.is_some_and(|message| s.agent_told(Status::TurnDone, &message, 1, "?", None));
+            let ended = ended.is_some_and(|message| s.held_turn_ends(&message));
             let mut status_changed = went_on || ended || !echo && s.set_status(Status::Working, Source::Heuristic, "");
             let shown = self.clients.iter().flatten().any(|c| c.view == Some(id));
             let s = self.sessions[slot].as_mut().unwrap();

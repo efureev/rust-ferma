@@ -890,6 +890,15 @@ impl Session {
         changed
     }
 
+    /// FR-AG-16: the title stands: the turn whose end was held for a message sent in the middle of it was
+    /// the last. What it left in the background its hook has told (FR-AG-17).
+    pub fn held_turn_ends(&mut self, message: &str) -> bool {
+        let background = self.background;
+        let news = self.agent_told(Status::TurnDone, message, 1, "?", None);
+        self.background = background;
+        news
+    }
+
     /// The agent told its status (`Msg::SetStatus`). FR-AG-1: a request that nobody answered stands
     /// in front of all else, and is what the tab says: a subagent that asks does not go on, whether
     /// the agent itself ended its turn or began another. True when there is something to tell the

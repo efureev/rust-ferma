@@ -18,7 +18,7 @@ use mio::Interest;
 use mio::unix::SourceFd;
 
 use super::bytes::{In, Out};
-use super::{Away, Daemon, Mac, TabWindow, insert, log, session_token};
+use super::{AGENT_INFO_AFTER, Away, Daemon, Mac, TabWindow, insert, log, session_token};
 use crate::session::{Kill, KillStage, Session, Source};
 
 const MAGIC: &[u8; 4] = b"FRMD";
@@ -494,6 +494,9 @@ impl Daemon {
         let now = Instant::now();
         for s in self.sessions.iter_mut().flatten() {
             s.last_input = now;
+            // FR-AG-13: what its agent told of itself and of the limits is not handed over, and it may say
+            // nothing for long.
+            s.agent_info.due = Some(now + AGENT_INFO_AFTER);
         }
         // Programs that ended during the hand-over: their SIGCHLD went to the old process.
         self.reap();
