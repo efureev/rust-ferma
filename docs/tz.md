@@ -640,7 +640,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     a plain file of the user, of another run of Ferma, or of another conversation than the tab's is not read. What a
     conversation told goes when it ends (`/clear`) or another agent takes the tab, and comes back with a prompt in the
     same one (`--resume`, `/resume`, `fg`); a hook of it late after its end does not bring it back. A window that opens
-    later gets the limits at once. `fermad` takes away the files of runs whose `fermad` has gone when it starts.
+    later gets the limits at once. The limits stand in the files of all tabs: those of the file written last count. They stay over
+    an update of Ferma (FR-SES-10); the model and the context come again with the next hook. `fermad` takes away the files of runs whose `fermad` has gone when it starts.
     `fermactl stats`: `agents.files_read`.
   - **Where it shows.** The tab: the share of context from 70% on, in place of its number (from 90% red). The tab bar:
     one mark of the account's limit at its right end, from 50% on (70% yellow, 90% red, with the time it resets). The
@@ -762,14 +763,16 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 - **FR-AG-19 (S).** The command of FR-AG-17 is told of all agents of this Mac too, by a line with another `event`, and only when
   nobody touched any tab for `notifications.command_after`: at the Mac one sees it. `title` and `text` are ready words in every one;
   `limits`, `working`, `waiting` and `prefix` as in FR-AG-17.
-  - **`all-stopped`**: the last agent that worked, by its own word (FR-AG-2) and not by its output alone, has stopped, and some wait for you. Told by a line of its own only when no line of a wait
-    told it (`working` 0) since or is still to, and you have come to no tab: the last one was in a tab with Mute Tab, or ended by
-    itself. `background`: what they left running, all together.
+  - **`all-stopped`**: the last agent that worked, by its own word (FR-AG-2) and not by its output alone, has stopped, and some
+    wait for you. Told by a line of its own only when no line of a wait told it (`working` 0) since or is still to, and you have
+    come to no tab: the last one was in a tab with Mute Tab, or ended by itself. `background`: what they left running, all together.
   - **`limit`**: 90% of a limit of the account is used (`limit`: `five_hour` or `seven_day`). Once until that one resets; not of
     the one that stopped an agent, as the end of its turn tells that.
-  - **`limit-reset`**: the limit that broke off the turn of an agent has reset, and the agent still stands. It is an end of a turn by an
-    error that speaks of a limit, with 95% or more of one used; of two the one more used, of equal the one that resets later. `stopped`: how many stand; tabs with
-    Mute Tab do not count. The Mac slept through the reset: when `fermad` first wakes after it.
+  - **`limit-reset`**: the limit that broke off the turn of an agent has reset, and the agent still stands. It is an end of a turn by
+    an error that speaks of a limit, with 95% or more of one used. The agent does not say which: of two it is the one more used, of
+    equal the one that resets later. It stands at that one until the same limit is used up anew before you were told, or another is
+    used up whole (100%): then at this one, and nothing is told while it holds. `stopped`: how many stood at it; tabs with Mute Tab
+    do not count. The Mac slept through the reset: when `fermad` first wakes after it.
   - An update of Ferma (FR-SES-10) repeats nothing that was told and keeps what waits to be.
 
 ### 5.7 fermactl command line

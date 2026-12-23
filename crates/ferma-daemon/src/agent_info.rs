@@ -59,6 +59,9 @@ pub struct Told {
 
 pub struct Found {
     pub session: u32,
+    /// When the file was written, in Unix milliseconds: the limits of the account stand in the files of all
+    /// tabs, and the last written is right, not the last read.
+    pub written: u64,
     pub told: Option<Told>,
 }
 
@@ -74,7 +77,10 @@ impl Reader {
         let (tell, found) = channel();
         std::thread::Builder::new().name("ferma-agent-info".into()).spawn(move || {
             while let Ok((session, path)) = asked.recv() {
-                if tell.send(Found { session, told: read(&path) }).is_err() {
+                let written = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+                let written = written.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+                let written = written.map_or(0, |d| d.as_millis() as u64);
+                if tell.send(Found { session, written, told: read(&path) }).is_err() {
                     return;
                 }
                 let _ = waker.wake();

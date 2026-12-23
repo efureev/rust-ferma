@@ -8558,6 +8558,79 @@ fn a_limit_that_waits_to_be_told_survives_an_update() {
 }
 
 #[test]
+fn an_update_brings_nothing_back_of_a_conversation_that_was_cleared() {
+    // FR-AG-13, FR-SES-10 (review): the file is there still, and nothing says any more that it is over.
+    let d = Daemon::start_with(&["--idle-after", "60"], "");
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    let talk = "3f2a9c1e-5b7d-4e21-9a60-8c4f1d2b7e55";
+    let run = Conn::connect(&d.socket).unwrap().hello_run(ClientKind::Ctl).unwrap().to_string();
+    let json = format!(
+        r#"{{"session_id":"{talk}","model":{{"display_name":"Opus"}},"context_window":{{"used_percentage":91}}}}"#
+    );
+    std::fs::write(d.socket.with_file_name(format!("agent-{run}-{id}.json")), json + "\n").unwrap();
+    let conversation = |talk: &str| {
+        let mut c = d.conn(ClientKind::Ctl);
+        c.send(&Msg::Conversation { session: id, agent: "claude", id: talk, pid: 0, started: 0 }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+    };
+    let context = || {
+        let mut c = d.conn(ClientKind::Ctl);
+        c.send(&Msg::List).unwrap();
+        loop {
+            if let Msg::Sessions(l) = c.recv().unwrap() {
+                return l.sessions().map(Result::unwrap).find(|s| s.id == id).unwrap().context;
+            }
+        }
+    };
+    hook(&d, id, Status::Working, "", 1, "");
+    conversation(talk);
+    wait_for("the context", Duration::from_secs(10), || context() == Some(91));
+    hook(&d, id, Status::Idle, "", 1, "");
+    conversation("");
+    wait_for("/clear", Duration::from_secs(10), || context().is_none());
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    until_agent_listed(&d, id);
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(context(), None, "after the update");
+}
+
+#[test]
+fn the_limits_are_those_of_the_file_written_last() {
+    // FR-AG-13 (review): each tab has them in a file of its own, and a tab where nothing had happened for
+    // hours brought back what was then as soon as it printed.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
+    let (_a, old, _) = agent_that_reads(&d, PASTES);
+    let (_b, new, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, old, 10, None, Some((40, FAR)));
+    std::thread::sleep(Duration::from_millis(50));
+    status_line(&d, new, 10, None, Some((92, FAR)));
+    hook(&d, new, Status::Working, "", 1, "");
+    std::thread::sleep(Duration::from_millis(1500));
+    hook(&d, old, Status::Working, "", 1, "");
+    assert_eq!(in_call(&until_calls(&d, 1, "the week")[0], "title"), "Week limit is at 92%");
+}
+
+#[test]
+fn an_update_from_format_10_keeps_the_limit_an_agent_stands_at() {
+    // FR-AG-19, FR-SES-10: it was one for all agents.
+    let env = [("FERMA_TEST_HANDOVER_FORMAT10", "1")];
+    let d = Daemon::start_env(&["--idle-after", "60"], &calls_after(0.5), &env);
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, id, 10, Some((100, unix_now() + 5)), None);
+    hook(&d, id, Status::Working, "", 1, "");
+    step(&d, id, DoingStep::Stop, "You've hit your limit");
+    std::thread::sleep(Duration::from_millis(2000));
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    wait_for("the reset", Duration::from_secs(10), || of_kind(&d, "limit-reset").len() == 1);
+}
+
+#[test]
 fn the_limit_that_stopped_an_agent_is_the_one_used_up() {
     // FR-AG-19 (review): not the week, of which a little is left and which resets days later.
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));

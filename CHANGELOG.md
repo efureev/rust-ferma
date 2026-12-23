@@ -32,6 +32,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - Of two requests that came at once the tab went back to the one already answered, after a server's form ended or Ferma was
   updated (FR-AG-1, FR-SES-10).
 - A bell no longer takes the text of the notification before it off the tab (FR-AG-2).
+- The mark of the account's limit no longer goes back to an old figure when a tab where nothing had happened for long prints, and it
+  stays after an update of Ferma (FR-AG-13, FR-SES-10).
 
 ## [0.1.40] — 2026-12-23
 

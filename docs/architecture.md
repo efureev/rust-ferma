@@ -233,7 +233,8 @@ reports (`told_only`) do nothing. When it comes, the wait
 is checked once more, with Mute Tab and the agent in front.
 
 What concerns all agents (`away::Mac`, FR-AG-19) is looked at after every round of the loop (`mac_due`): whether one still works, the
-limits their files told, and those a limit stopped. Each has a deadline of its own in the same time-out, which any touch of any tab
+limits their files told, and those a limit stopped: each of these knows the limit it stands at and when that resets
+(`Session::limited`, `stands_at`). Each has a deadline of its own in the same time-out, which any touch of any tab
 puts off; the one of "all have stopped" goes when the user looks at a tab. The reset of a limit is a time of the wall clock: the Mac
 may sleep through it, and then the next event of any kind tells.
 
@@ -250,7 +251,7 @@ A newer `fermad` takes every session over from the running one; the programs nev
    program, an older `fermad`): the requester gets an error and nothing changes.
 3. It lets every parser come to rest (`Terminal::at_rest`) and acts on what they produced (replies to the programs,
    titles, bells), waits for the history thread to finish its writes and deletions (`Worker::idle`, at most 2 s) and
-   writes a state file next to the socket (0600). The file (format 10) starts with the id, PTY master and pid of every
+   writes a state file next to the socket (0600). The file (format 11) starts with the id, PTY master and pid of every
    session, a part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
    snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written; last, each
    session's arguments (format 3, for Restart Tab Command, FR-SES-5): formats 1 and 2 are read without them, and such
@@ -261,7 +262,7 @@ A newer `fermad` takes every session over from the running one; the programs nev
    turn (FR-AG-15, FR-AG-16); then format 8: which group of tabs is that of the quick terminal (FR-TAB-19); then format 9: how
    long each tab has until `notifications.command` (FR-AG-17), when its requests came and how many of those that came together
    were answered; then format 10: what its agent left in the background, whether a limit stopped it, and what was told of all agents
-   (FR-AG-19). Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take their temporary
+   (FR-AG-19); then format 11: which limit that is for each, and the limits of the account (FR-AG-13). Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take their temporary
    files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay

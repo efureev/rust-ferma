@@ -13,18 +13,18 @@ use std::time::{Duration, Instant, SystemTime};
 
 use ferma_core::Terminal;
 use ferma_history::History;
-use ferma_proto::Status;
+use ferma_proto::{Limits, Status};
 use mio::Interest;
 use mio::unix::SourceFd;
 
 use super::bytes::{In, Out};
-use super::{AGENT_INFO_AFTER, Away, Daemon, Mac, TabWindow, insert, log, session_token};
+use super::{Away, Daemon, Mac, TabWindow, insert, log, session_token};
 use crate::session::{Kill, KillStage, Session, Source};
 
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 10;
+const FORMAT: u8 = 11;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -142,6 +142,10 @@ impl Daemon {
             if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT9").is_some() {
                 // Before anything was told of all agents (FR-AG-19).
                 state[4] = 9;
+            }
+            if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT10").is_some() {
+                // Before each agent knew the limit it stands at.
+                state[4] = 10;
             }
             if let Some(ms) = std::env::var("FERMA_TEST_HANDOVER_DELAY").ok().and_then(|v| v.parse().ok()) {
                 std::thread::sleep(Duration::from_millis(ms));
@@ -315,12 +319,29 @@ impl Daemon {
         // what was told of all agents (FR-AG-19).
         for s in self.sessions.iter().flatten() {
             o.u32(s.background as u32);
-            o.u8(s.limited.into());
+            o.u8(s.limited.is_some().into());
         }
         let (worked, left, told) = self.mac.hand_over(now);
         o.u8(worked);
         o.u32(left);
         told.into_iter().for_each(|t| o.u64(t));
+        // In format 10 it was one for all agents.
+        let by = self.sessions.iter().flatten().find_map(|s| s.limited).unwrap_or_default();
+        o.u64(by.0 as u64);
+        o.u64(by.1);
+        // Format 11 (FR-AG-19): the limit each agent stands at; the limits of the account (FR-AG-13), a
+        // share of 255 for one not told, and when they were.
+        for s in self.sessions.iter().flatten() {
+            let (i, resets) = s.limited.unwrap_or_default();
+            o.u8(i as u8);
+            o.u64(resets);
+        }
+        for l in [self.limits.five_hours, self.limits.seven_days] {
+            let (share, resets) = l.unwrap_or((u8::MAX, 0));
+            o.u8(share);
+            o.u64(resets);
+        }
+        o.u64(self.limits_at);
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -367,7 +388,7 @@ impl Daemon {
         let mut texts: Vec<Vec<String>> = Vec::new();
         let mut behind: Vec<crate::behind::Behind> = Vec::new();
         let mut away: Vec<u32> = Vec::new();
-        let mut left_by: Vec<(usize, bool)> = Vec::new();
+        let mut left_by: Vec<(usize, Option<(usize, u64)>)> = Vec::new();
         if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
@@ -432,14 +453,20 @@ impl Daemon {
                         }
                         for _ in 0..if format >= 10 && away.len() == prompts.len() { away.len() } else { 0 } {
                             let (Some(n), Some(limited)) = (r.u32(), r.u8()) else { break };
-                            left_by.push((n as usize, limited != 0));
+                            left_by.push((n as usize, (limited != 0).then_some((0, 0))));
                         }
                         if format >= 10
                             && left_by.len() == prompts.len()
                             && let (Some(worked), Some(left)) = (r.u8(), r.u32())
                             && let [Some(a), Some(b), Some(c), Some(d)] = [r.u64(), r.u64(), r.u64(), r.u64()]
                         {
-                            self.mac = Mac::take_over(worked, left, [a, b, c, d], Instant::now());
+                            self.mac = Mac::take_over(worked, left, [a, b], Instant::now());
+                            for by in left_by.iter_mut().filter_map(|l| l.1.as_mut()) {
+                                *by = (usize::from(c == 1), d);
+                            }
+                            if format >= 11 {
+                                self.limits_from(&mut r, &mut left_by);
+                            }
                         }
                     }
                 }
@@ -494,14 +521,25 @@ impl Daemon {
         let now = Instant::now();
         for s in self.sessions.iter_mut().flatten() {
             s.last_input = now;
-            // FR-AG-13: what its agent told of itself and of the limits is not handed over, and it may say
-            // nothing for long.
-            s.agent_info.due = Some(now + AGENT_INFO_AFTER);
         }
         // Programs that ended during the hand-over: their SIGCHLD went to the old process.
         self.reap();
         self.window_state_dirty = true;
         Ok(())
+    }
+
+    /// Format 11: the limit each agent stands at, and the limits themselves.
+    fn limits_from(&mut self, r: &mut In<'_>, left_by: &mut [(usize, Option<(usize, u64)>)]) -> Option<()> {
+        for (_, by) in left_by {
+            let (i, resets) = (r.u8()?, r.u64()?);
+            *by = by.map(|_| (usize::from(i == 1), resets));
+        }
+        let mut limit = || Some((r.u8()?, r.u64()?));
+        let (five, seven) = (limit()?, limit()?);
+        let told = |l: (u8, u64)| (l.0 <= 100).then_some(l);
+        self.limits = Limits { five_hours: told(five), seven_days: told(seven) };
+        self.limits_at = r.u64()?;
+        Some(())
     }
 
     /// `taken`: the id and descriptor of every session rebuilt here.

@@ -130,7 +130,15 @@ fn limits_now(l: &Limits, wall: u64) -> impl Iterator<Item = (usize, u8, u64)> +
     all.filter_map(|(i, l)| l.map(|(share, resets)| (i, share, resets))).filter(move |l| l.2 == 0 || l.2 > wall)
 }
 
-fn wall_clock() -> u64 {
+/// The limit an agent stands at that was stopped by one: `by`, what is known of it so far. The agent does
+/// not tell which it was: the one more used, of equal the one that holds longer. Known once, only the
+/// same limit used up anew takes its place, or another that is used up whole.
+fn stands_at(by: (usize, u64), limits: &Limits, wall: u64) -> (usize, u64) {
+    let new = |l: &(usize, u8, u64)| l.2 != 0 && l.1 >= USED_UP && (by.1 == 0 || l.0 == by.0 || l.1 == 100);
+    limits_now(limits, wall).filter(new).max_by_key(|l| (l.1, l.2)).map_or(by, |(i, _, resets)| (i, resets))
+}
+
+pub fn wall_clock() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -144,9 +152,9 @@ pub struct Mac {
     stopped: Option<Instant>,
     /// Each limit is nearly used up: when to tell it, and until when that was told (Unix seconds).
     nearly: [(Option<Instant>, u64); 2],
-    /// The limit that stopped an agent: its place, and when it resets (Unix seconds; 0: none is known).
-    ends: (usize, u64),
-    /// It has reset: when to tell it.
+    /// When the first limit resets that an agent stands at (Unix seconds; 0: none).
+    ends: u64,
+    /// One has reset: when to tell it.
     reset: Option<Instant>,
 }
 
@@ -169,32 +177,37 @@ impl Mac {
 
     /// When to look again.
     pub fn due(&self, now: Instant) -> Option<Instant> {
+        self.due_at(now, if self.ends == 0 { 0 } else { wall_clock() })
+    }
+
+    pub fn due_at(&self, now: Instant, wall: u64) -> Option<Instant> {
         // The clock on the wall goes on while the Mac sleeps and this one does not: then it is late,
         // until anything else wakes fermad.
-        let left = || Duration::from_secs(self.ends.1.saturating_sub(wall_clock()).max(1));
-        let ends = (self.ends.1 != 0 && self.reset.is_none()).then(|| now.checked_add(left())).flatten();
+        let left = || Duration::from_secs(self.ends.saturating_sub(wall).max(1));
+        let ends = (self.ends != 0).then(|| now.checked_add(left())).flatten();
         [self.stopped, self.nearly[0].0, self.nearly[1].0, self.reset, ends].into_iter().flatten().min()
     }
 
-    /// For a hand-over (FR-SES-10): what was told, and what waits to be. The figures of the limits come
-    /// again from the files of the agents.
-    pub fn hand_over(&self, now: Instant) -> (u8, u32, [u64; 4]) {
-        let left = self.stopped.map_or(0, |t| t.saturating_duration_since(now).as_millis().max(1));
-        let ends = (self.ends.0 as u64, self.ends.1);
-        (
-            self.worked.into(),
-            u32::try_from(left).unwrap_or(u32::MAX),
-            [self.nearly[0].1, self.nearly[1].1, ends.0, ends.1],
-        )
+    #[cfg(test)]
+    pub fn age(&mut self, by: Duration) {
+        let [five, seven] = &mut self.nearly;
+        for due in [&mut self.stopped, &mut five.0, &mut seven.0, &mut self.reset] {
+            *due = due.map(|t| t - by);
+        }
     }
 
-    pub fn take_over(worked: u8, left: u32, told: [u64; 4], now: Instant) -> Mac {
+    /// For a hand-over (FR-SES-10): what was told, and what waits to be.
+    pub fn hand_over(&self, now: Instant) -> (u8, u32, [u64; 2]) {
+        let left = self.stopped.map_or(0, |t| t.saturating_duration_since(now).as_millis().max(1));
+        (self.worked.into(), u32::try_from(left).unwrap_or(u32::MAX), self.nearly.map(|n| n.1))
+    }
+
+    pub fn take_over(worked: u8, left: u32, told: [u64; 2], now: Instant) -> Mac {
         Mac {
             worked: worked != 0,
             stopped: (left != 0).then(|| now + Duration::from_millis(left.into())),
-            nearly: [(None, told[0]), (None, told[1])],
-            ends: ((told[2] as usize).min(LIMITS.len() - 1), told[3]),
-            reset: None,
+            nearly: told.map(|until| (None, until)),
+            ..Mac::default()
         }
     }
 }
@@ -350,7 +363,7 @@ impl Daemon {
         if self.stops() {
             return;
         }
-        for (what, line) in self.mac_lines(now) {
+        for (what, line) in self.mac_lines(now, wall_clock()) {
             self.tell_away(format_args!("{what}"), line);
         }
     }
@@ -388,8 +401,8 @@ impl Daemon {
         Around { limits, working, waiting, prefix: self.settings.config.notify_prefix.clone() }
     }
 
-    /// What has come due of all agents: for the log, and the line for the command.
-    fn mac_lines(&mut self, now: Instant) -> Vec<(&'static str, String)> {
+    /// What has come due of all agents: for the log, and the line for the command. `wall`: Unix seconds.
+    pub(super) fn mac_lines(&mut self, now: Instant, wall: u64) -> Vec<(&'static str, String)> {
         let mut lines = Vec::new();
         let Some(after) = self.away_after() else {
             // What was told stays told.
@@ -418,68 +431,59 @@ impl Daemon {
             let text = format!("{waiting} waiting for you");
             lines.push(("all agents have stopped", self.of_all("all-stopped", "All agents have stopped", &text, &own)));
         }
-        let limited =
-            self.sessions.iter().flatten().filter(|s| s.limited && !s.muted && s.waits_on().is_some()).count();
-        let nearly = |l: Option<(u8, u64)>| l.is_some_and(|l| l.0 >= NEARLY);
-        if limited == 0 {
-            (self.mac.ends, self.mac.reset) = ((0, 0), None);
-            if !nearly(self.limits.five_hours) && !nearly(self.limits.seven_days) {
-                self.mac.nearly.iter_mut().for_each(|n| n.0 = None);
-                return lines;
+        // Until when each limit holds an agent.
+        let (mut held, mut passed) = ([0; 2], false);
+        self.mac.ends = 0;
+        for s in self.sessions.iter_mut().flatten().filter(|s| !s.muted && s.waits_on().is_some()) {
+            let Some(by) = s.limited.map(|by| stands_at(by, &self.limits, wall)) else { continue };
+            s.limited = Some(by);
+            let (i, resets) = by;
+            held[i] = resets.max(held[i]);
+            passed |= resets != 0 && resets <= wall;
+            if resets > wall && (self.mac.ends == 0 || resets < self.mac.ends) {
+                self.mac.ends = resets;
             }
         }
-        let wall = wall_clock();
-        // The one that stopped an agent: the one more used, of equal the one that holds longer. Once it has
-        // reset it is not looked for again: the other would take its place.
-        let look = limited > 0 && (self.mac.ends.1 == 0 || wall < self.mac.ends.1);
-        let stopper = limits_now(&self.limits, wall)
-            .filter(|l| look && l.1 >= USED_UP && l.2 != 0)
-            .max_by_key(|l| (l.1, l.2))
-            .map(|(i, _, resets)| (i, resets));
         let mut full = [None; 2];
-        limits_now(&self.limits, wall).filter(|l| l.1 >= NEARLY).for_each(|(i, share, resets)| {
+        for (i, share, resets) in limits_now(&self.limits, wall).filter(|l| l.1 >= NEARLY) {
             full[i] = Some((share, resets));
-        });
+        }
         for (i, l) in full.into_iter().enumerate() {
             let (due, told) = &mut self.mac.nearly[i];
-            let Some((share, resets)) = l.filter(|_| wall >= *told) else {
+            // Of one that stopped an agent the end of its turn tells.
+            let Some((share, resets)) = l.filter(|_| wall >= *told && held[i] <= wall) else {
                 *due = None;
                 continue;
             };
-            let (name, words, lasts) = LIMITS[i];
-            let until = if resets > wall { resets } else { wall + lasts };
-            if stopper.is_some_and(|s| s.0 == i) {
-                // The end of the agent's turn tells it.
-                (*due, *told) = (None, until);
-                continue;
-            }
             due.get_or_insert(now + after);
             if due.take_if(|t| now >= *t).is_none() {
                 continue;
             }
-            *told = until;
+            let (name, words, lasts) = LIMITS[i];
+            *told = if resets > wall { resets } else { wall + lasts };
             let text = if resets > wall { format!("Resets {}", ferma_pty::when(resets, wall)) } else { String::new() };
             let (title, own) = (format!("{words} is at {share}%"), format!("\"limit\":\"{name}\","));
             lines.push(("a limit is nearly used up", self.of_all("limit", &title, &text, &own)));
         }
-        if limited == 0 {
-            return lines;
-        }
-        if let Some(s) = stopper {
-            self.mac.ends = s;
-        }
-        if self.mac.ends.1 == 0 || wall < self.mac.ends.1 {
+        if !passed {
             self.mac.reset = None;
             return lines;
         }
         self.mac.reset.get_or_insert(now + after);
-        if self.mac.reset.take_if(|t| now >= *t).is_some() {
-            let (name, words, _) = LIMITS[self.mac.ends.0];
-            let own = format!("\"limit\":\"{name}\",\"stopped\":{limited},");
-            let text = format!("{} stopped because of it", counted(limited, "agent"));
-            lines.push(("a limit has reset", self.of_all("limit-reset", &format!("{words} has reset"), &text, &own)));
-            self.sessions.iter_mut().flatten().for_each(|s| s.limited = false);
-            self.mac.ends = (0, 0);
+        if self.mac.reset.take_if(|t| now >= *t).is_none() {
+            return lines;
+        }
+        for (i, (name, words, _)) in LIMITS.into_iter().enumerate() {
+            let mut stopped = 0;
+            for s in self.sessions.iter_mut().flatten().filter(|s| !s.muted && s.waits_on().is_some()) {
+                stopped += usize::from(s.limited.take_if(|by| by.0 == i && by.1 != 0 && by.1 <= wall).is_some());
+            }
+            if stopped > 0 {
+                let own = format!("\"limit\":\"{name}\",\"stopped\":{stopped},");
+                let text = format!("{} stopped because of it", counted(stopped, "agent"));
+                let line = self.of_all("limit-reset", &format!("{words} has reset"), &text, &own);
+                lines.push(("a limit has reset", line));
+            }
         }
         lines
     }

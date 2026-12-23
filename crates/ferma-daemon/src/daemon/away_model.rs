@@ -13,7 +13,7 @@ use ferma_proto::{A_FORM, ALLOW, ASIDE, Agent, FORM};
 
 use super::*;
 
-const AFTER: Duration = Duration::from_secs(60);
+pub(super) const AFTER: Duration = Duration::from_secs(60);
 const SUBAGENTS: [&str; 2] = ["s1", "s2"];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -63,10 +63,10 @@ struct World {
     chain: Vec<String>,
 }
 
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 
 impl Random {
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -74,7 +74,7 @@ impl Random {
     }
 }
 
-fn claude_in(dir: &Path) -> PathBuf {
+pub(super) fn claude_in(dir: &Path) -> PathBuf {
     let path = dir.join("claude");
     let mut cc = std::process::Command::new("cc");
     cc.args(["-x", "c", "-o"]).arg(&path).arg("-").stdin(std::process::Stdio::piped());
@@ -85,7 +85,7 @@ fn claude_in(dir: &Path) -> PathBuf {
 }
 
 /// A fermad, and a client that says things to it.
-fn fermad(dir: &Path) -> Daemon {
+pub(super) fn fermad(dir: &Path) -> Daemon {
     let socket = dir.join("fermad.sock");
     let _ = std::fs::remove_file(&socket);
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();

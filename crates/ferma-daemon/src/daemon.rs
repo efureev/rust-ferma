@@ -310,6 +310,8 @@ pub struct Daemon {
     /// the limits of the account, as the latest of them told.
     agent_reader: Option<crate::agent_info::Reader>,
     limits: Limits,
+    /// When the file was written that told them, in Unix milliseconds.
+    limits_at: u64,
     /// FR-AG-19: what the command of the user's is to be told of all agents.
     mac: Mac,
     /// The tab the user came to last, in any window.
@@ -406,6 +408,8 @@ mod away;
 mod away_model;
 mod bytes;
 mod handover;
+#[cfg(test)]
+mod limits_model;
 mod pins;
 mod quick;
 mod talks;
@@ -456,6 +460,7 @@ impl Daemon {
             waker,
             agent_reader: None,
             limits: Limits::default(),
+            limits_at: 0,
             mac: Mac::default(),
             came_to: 0,
             sessions: Vec::new(),
@@ -1985,6 +1990,12 @@ impl Daemon {
                     c.send(&Msg::SessionEvent { session: id, event });
                 }
             }
+            // The file of a tab where nothing happens is read again too, and tells what was. The clock may
+            // have been set back.
+            if f.written < self.limits_at && self.limits_at <= away::wall_clock() * 1000 {
+                continue;
+            }
+            self.limits_at = f.written;
             // One not told yet (before the first answer of the API) leaves what was known.
             let limits = Limits {
                 five_hours: told.limits.five_hours.or(self.limits.five_hours),
@@ -2596,6 +2607,7 @@ impl Daemon {
             tabs.insert(at, new);
             self.settle_tabs(w);
         }
+        self.comes_to(new);
         self.activate(new);
     }
 
