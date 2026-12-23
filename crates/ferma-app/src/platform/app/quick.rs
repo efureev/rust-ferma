@@ -815,7 +815,7 @@ impl App {
     fn quick_forget_screen(&mut self) {
         let mut s = self.shared.lock().unwrap();
         s.mirror = Default::default();
-        s.screen_pending = false;
+        (s.screen_pending, s.screen_news) = (false, false);
     }
 
     /// Once for this user: how it goes away again.

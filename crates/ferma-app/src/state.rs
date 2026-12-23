@@ -138,6 +138,9 @@ pub struct Shared {
     pub mirror: Mirror,
     /// A screen update arrived and is not drawn yet; a frame credit is owed.
     pub screen_pending: bool,
+    /// A screen update arrived that `App::on_network` has not acted on yet. Not the same: a frame
+    /// drawn for another reason (the window came in sight, the cursor blinks) draws it before that.
+    pub screen_news: bool,
     pub tabs: Vec<Tab>,
     pub active: u32,
     pub tabs_changed: bool,
@@ -181,16 +184,11 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
     match msg {
         Msg::Screen(u) => {
             if u.session == s.active || s.active == 0 {
-                if s.mirror.apply(&u).is_ok() {
-                    s.screen_pending = true;
-                } else {
-                    // A diff for another size: the next full update fixes it.
-                    s.screen_pending = true;
-                }
-            } else {
-                // An update for a tab that is no longer shown still owes a credit.
-                s.screen_pending = true;
+                // A diff for another size fails: the next full update fixes it.
+                let _ = s.mirror.apply(&u);
             }
+            // An update for a tab that is no longer shown still owes a credit.
+            (s.screen_pending, s.screen_news) = (true, true);
         }
         Msg::WindowState { window, active, unclaimed, tabs } => {
             s.window = window;

@@ -2680,14 +2680,15 @@ impl App {
 
     /// News from the network thread. Returns tab close confirmations to ask about.
     pub fn on_network(&mut self) -> Vec<Ask> {
-        let (notes, tabs_changed, progress, doing, agent, screen) = {
+        let (notes, tabs_changed, progress, doing, agent, news, screen) = {
             let mut s = self.shared.lock().unwrap();
             let notes = std::mem::take(&mut s.notes);
             let tabs = std::mem::take(&mut s.tabs_changed);
             let progress = std::mem::take(&mut s.progress_changed);
             let doing = std::mem::take(&mut s.doing_changed);
             let agent = std::mem::take(&mut s.agent_changed);
-            (notes, tabs, progress, doing, agent, s.screen_pending)
+            let news = std::mem::take(&mut s.screen_news);
+            (notes, tabs, progress, doing, agent, news, s.screen_pending)
         };
         // Output, scrolling or another tab may have put another row under the pointer.
         if self.tip_row.is_some() {
@@ -2895,11 +2896,13 @@ impl App {
                 self.place_line();
             }
         }
-        if screen || tabs_changed {
+        // `news`, not `screen`: what follows from a new screen does so when a frame for another
+        // reason has drawn it already.
+        if news || tabs_changed {
             self.sync_size();
         }
         // New output under an underlined link: look again (FR-IN-11).
-        if screen {
+        if news {
             self.link_probe = None;
             if self.hover_link.is_some() {
                 if NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Command) {
@@ -2910,7 +2913,7 @@ impl App {
                 }
             }
         }
-        if screen || tabs_changed {
+        if news || tabs_changed {
             self.focus_follow();
         }
         // FR-WIN-11: before the frame, for the program may answer what was typed with the next.
@@ -8381,6 +8384,39 @@ mod windowless_tests {
         modes(&a, Modes::default());
         a.focus_changed(false);
         assert_eq!(told(&mut far), Vec::<String>::new());
+    }
+
+    /// The new screen of a tab was drawn for another reason (the window came in sight) before the
+    /// news of it: its program was not told of the focus, nor of its size.
+    #[test]
+    fn a_screen_drawn_before_its_news_still_counts() {
+        use ferma_core::{NoScrollback, Terminal};
+        use ferma_proto::{FrameReader, TableMark, ViewInfo, encode_screen};
+        let (mut a, mut far) = app();
+        a.on_network();
+        far.got();
+        {
+            let mut s = a.shared.lock().unwrap();
+            s.active = 2;
+            let mut t = Terminal::new(30, 4, ferma_core::Config::default());
+            t.advance(b"\x1b[?1004h", &mut NoScrollback);
+            let mut out = Vec::new();
+            encode_screen(&mut out, 2, &t, 0, ViewInfo::hot(&t, 0), 0..4, true, &mut TableMark::default());
+            let mut reader = FrameReader::default();
+            reader.read_from(&mut &out[..]).unwrap();
+            let (kind, payload) = reader.next_frame().unwrap().unwrap();
+            crate::state::apply(&mut s, Msg::decode(kind, payload).unwrap());
+            // As `redraw` leaves it.
+            assert!(std::mem::take(&mut s.screen_pending));
+        }
+        a.on_network();
+        let got = far.got();
+        assert!(got.iter().any(|m| m == "2<\\x1b[I"), "FR-VT-4: {got:?}");
+        assert!(got.iter().any(|m| m.starts_with("Resize { session: 2,")), "{got:?}");
+        assert_eq!(a.focus_told, Some(2));
+        // Once: with no other screen there is nothing to act on.
+        a.on_network();
+        assert_eq!(far.got(), Vec::<String>::new());
     }
 
     #[test]
