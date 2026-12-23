@@ -253,6 +253,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferma-telegram"
+version = "0.1.40"
+dependencies = [
+ "ferma-client",
+ "ferma-config",
+]
+
+[[package]]
 name = "ferma-text"
 version = "0.1.40"
 dependencies = [

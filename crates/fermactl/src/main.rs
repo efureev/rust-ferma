@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ferma_client::Conn;
+use ferma_client::json::quote as json_str;
 use ferma_proto::{A_FORM, ALLOW, ASIDE, ClientKind, DoingStep, FORM, ListBuf, Msg, SessionInfo, Status};
 use ferma_pty::Program;
 
@@ -81,27 +82,6 @@ fn expect_done(c: &mut Conn) -> io::Result<()> {
         Msg::Error { text } => Err(io::Error::other(text.to_string())),
         other => Err(io::Error::other(format!("unexpected reply {other:?}"))),
     }
-}
-
-fn json_str(s: &str) -> String {
-    let mut o = String::with_capacity(s.len() + 2);
-    o.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => o.push_str("\\\""),
-            '\\' => o.push_str("\\\\"),
-            '\n' => o.push_str("\\n"),
-            '\r' => o.push_str("\\r"),
-            '\t' => o.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                o.push('\\');
-                o.push_str(&format!("u{:04x}", c as u32));
-            }
-            c => o.push(c),
-        }
-    }
-    o.push('"');
-    o
 }
 
 fn status_label(s: &SessionInfo<'_>) -> String {

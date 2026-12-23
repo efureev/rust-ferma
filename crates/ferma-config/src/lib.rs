@@ -481,6 +481,10 @@ pub struct Config {
     pub clipboard_notice: ClipboardNotice,
     /// FR-AG-5: at most one notification per session in this many seconds.
     pub notify_interval: f64,
+    /// FR-AG-17: a program with its arguments, run when an agent has waited for the user for so many
+    /// seconds; empty: none.
+    pub notify_command: Vec<String>,
+    pub notify_command_after: f64,
     /// FR-WIN-11.
     pub quick: QuickTerminal,
     /// FR-CFG-5: shortcuts of [keys], later lines over earlier ones.
@@ -572,6 +576,8 @@ impl Default for Config {
             bell_sound: false,
             clipboard_notice: ClipboardNotice::Unexpected,
             notify_interval: 30.0,
+            notify_command: Vec::new(),
+            notify_command_after: 60.0,
             quick: QuickTerminal::default(),
             keys: Vec::new(),
         }
@@ -830,6 +836,9 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
             }
         }
         ("notifications.min_interval", Num(n)) if (0.0..=3600.0).contains(&n) => c.notify_interval = n,
+        ("notifications.command", Array(a)) => c.notify_command = a,
+        ("notifications.command", Str(s)) => c.notify_command = Some(s).filter(|s| !s.is_empty()).into_iter().collect(),
+        ("notifications.command_after", Num(n)) if (0.1..=86400.0).contains(&n) => c.notify_command_after = n,
         ("quick_terminal.enabled", Bool(b)) => c.quick.enabled = b,
         ("quick_terminal.keep_open", Bool(b)) => c.quick.keep_open = b,
         ("quick_terminal.shortcut", Str(s)) => match Shortcut::parse_global(&s) {
@@ -888,6 +897,7 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
 pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
     let s = |v: &str| Some(quote(v));
     let n = |v: f64| Some(number(v));
+    let list = |a: &[String]| Some(format!("[{}]", a.iter().map(|a| quote(a)).collect::<Vec<_>>().join(", ")));
     let b = |v: bool| Some(v.to_string());
     let mb = |v: f64| Some(number((v / 1048576.0 * 100.0).round() / 100.0));
     let mut out = vec![
@@ -924,7 +934,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
                 OptionAsMeta::None => "none",
             }),
         ),
-        ("command".into(), Some(format!("[{}]", c.command.iter().map(|a| quote(a)).collect::<Vec<_>>().join(", ")))),
+        ("command".into(), list(&c.command)),
         ("editor".into(), s(&c.editor)),
         ("new_tab_dir".into(), s(c.new_tab_dir.id())),
         ("new_window_dir".into(), s(c.new_window_dir.id())),
@@ -941,6 +951,8 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ("menu_bar_icon".into(), b(c.menu_bar_icon)),
         ("shell_integration".into(), b(c.shell_integration)),
         ("notifications.min_interval".into(), n(c.notify_interval)),
+        ("notifications.command".into(), list(&c.notify_command)),
+        ("notifications.command_after".into(), n(c.notify_command_after)),
         ("quick_terminal.enabled".into(), b(c.quick.enabled)),
         ("quick_terminal.shortcut".into(), s(&c.quick.shortcut.id())),
         ("quick_terminal.edge".into(), s(c.quick.edge.id())),
@@ -1360,6 +1372,20 @@ mod tests {
     }
 
     #[test]
+    fn the_command_for_an_agent_that_waits_is_a_word_or_a_list() {
+        // FR-AG-17: empty for nothing, however it is written.
+        let command = |v: &str| {
+            let (c, w) = parse(&format!("notifications.command = {v}\n"));
+            assert_eq!(w.len(), 0, "{v}: {w:?}");
+            c.notify_command
+        };
+        assert_eq!(command("[\"/bin/sh\", \"-c\", \"say \\\"hi\\\"\"]"), ["/bin/sh", "-c", "say \"hi\""]);
+        assert_eq!(command("\"~/bin/tell me\""), ["~/bin/tell me"]);
+        assert_eq!((command("[]").len(), command("\"\"").len()), (0, 0));
+        assert_eq!(parse("notifications.command_after = 0\n").1.len(), 1, "it would call at once");
+    }
+
+    #[test]
     fn every_setting_survives_a_write_and_a_read() {
         // FR-CFG-6: every key the window writes reads back the same.
         let mut c = Config {
@@ -1385,6 +1411,8 @@ mod tests {
             idle_after: 12.0,
             notifications: false,
             notify_interval: 0.0,
+            notify_command: vec!["~/bin/tell me".into(), "--quiet".into()],
+            notify_command_after: 300.0,
             update_check: false,
             menu_bar_icon: true,
             shell_integration: false,

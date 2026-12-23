@@ -709,6 +709,36 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     never stands, the agent's reminder of itself puts the status right ("waiting for input").
   - While subagents work, the tab says "working" anyway (FR-AG-15), and the sign in the title turns because of them: there is
     a notification of the end of each of the two turns, within the limit of FR-AG-5.
+- **FR-AG-17 (S).** A command of your own when an agent waits and you do not answer: how one hears of it away from the Mac (a
+  message to the phone). `notifications.command` in the settings file is a program with its arguments, empty for nothing;
+  `notifications.command_after` is how many seconds later, 60 (ADR-0024).
+  - **When.** The tab has stood at "needs an answer", "waiting for input" or "turn done" for that long without a break, and you
+    did not touch it all the while: a key, a paste, scrolling and switching to it begin the count anew. Whether the tab is seen
+    does not matter: people walk away from a Mac with it on the screen. Nor does `notifications.enabled`; a tab with Mute Tab
+    (FR-AG-10) keeps quiet.
+  - **Once a wait.** A reminder of the same turn or request makes no second time. The next request (FR-AG-1) is a new wait, and so
+    are the end of the next turn, a subagent that needs input, and a new "waiting for input" of a script. An old
+    Claude Code does not say that it reminds (`notification_type`), and a turn is told twice. While subagents work
+    (FR-AG-15) the tab does not wait for you.
+  - **An agent only.** A known agent in front (FR-TAB-18) or a status told explicitly (FR-AG-2): the BEL of a plain shell calls
+    nobody. Nor does an agent that ended before the time came.
+  - **What the command gets.** A line of JSON on stdin: `status`, `text` — the words of the macOS notification, `title` — the name
+    of the tab, `cwd`, `agent`, `session`, `run` and `wait`, the number of the wait (FR-AG-14), 0 when it cannot be answered. The
+    command of the agent and its question are not in `text`, as in the notification (FR-AG-1). Nor, unlike there, are the question
+    in the form of a server and the text of a signal of the terminal (OSC 9): Codex writes the command there.
+  - **How it runs.** Without a shell; `~/` at the start of the path is the home folder; `FERMA_SOCKET` of this `fermad` is in the
+    environment. One that does not start, or ends with an error, is a line in the log of `fermad`, and the tabs do not feel it. At
+    most 16 at a time.
+  - An update of Ferma (FR-SES-10) keeps the count, and does not repeat what was told.
+- **FR-AG-18 (S).** `ferma-telegram`, a program for FR-AG-17: writes of an agent that waits to Telegram, through a bot of the
+  user's. It is not in `Ferma.app` and is installed on its own (docs/telegram.md).
+  - `ferma-telegram setup` reads the bot's token from stdin, gives a link with a code for one use, and remembers the chat the code
+    came from: a stranger who wrote to the bot first does not become it. `ferma-telegram test` sends a message to try it.
+  - Without arguments: a message made of the line of FR-AG-17: the name of the tab, `text` and the name of the folder. Nothing else
+    of the line goes out.
+  - The token is in a file with mode 0600, and gets into neither the arguments of programs nor a log.
+  - No network: a few tries within a minute, then a line in the log; a message that was lost is not told of again. When
+    Telegram asks to wait, it waits for as long as it says, but not over 5 minutes.
 
 ### 5.7 fermactl command line
 

@@ -38,6 +38,7 @@ ferma ──► macOS Notification Center, Dock icon
 | `fermactl` | Commands for scripts and hooks | One command — one short run |
 | `ferma-update` | The release check, the download and the swap of the app (FR-UPD-1, ADR-0015) | One command — one run, started by `ferma` |
 | `ferma-text` | The window for a long text: header, text, buttons (FR-WIN-10). Whoever opens it says what it shows | While the window is open; `ferma` gone, it closes |
+| `ferma-telegram` | A message in Telegram about an agent that waits (FR-AG-18, ADR-0024); not in `Ferma.app` | One message — one run, started by `fermad` as `notifications.command` |
 
 **Starting `fermad`.** The client connects to the socket. If it cannot connect, it starts `fermad`
 in a separate session (`setsid`), waits for the socket to be ready (up to 3 s) and connects again. Two simultaneous
@@ -69,6 +70,7 @@ loaded their drivers and font tables when the window makes its own (NFR-PERF-8; 
 | `fermactl` | Command line | `ferma-client`, `ferma-proto`, `signal-hook` (fast startup, small size) |
 | `ferma-update` | Updates: GitHub release, checks, swap; reports as lines of JSON | — (`curl`, `codesign` and others of macOS) |
 | `ferma-text` | Library: the contract of the window for text (`Say`, `Told`) and its markup, no I/O. Program: the window itself, a platform layer | `objc2-app-kit`, `dispatch2` in the versions of `ferma-app` |
+| `ferma-telegram` | Telegram's bot API: connecting a bot, one message; not in the bundle | `ferma-client` (`json`), `ferma-config`; `curl` of macOS |
 
 **Dependency direction:** `core → history → daemon`; `proto` and `client` are used by `daemon` (tests), `app`, `fermactl`;
 `render` is used only by `app`. No crate depends on `ferma-daemon` or `ferma-app`.
@@ -85,6 +87,7 @@ Platform crates (`objc2-*`, `rustix`) do not get into `ferma-core`, `ferma-histo
 | Search (FR-HIS-6) | One per open search of a window: reads the history from the newest rows, hands matches over in batches (ADR-0017) | Lives from `Search` to its end or the next query; wakes the loop via `mio::Waker` at most every 50 ms |
 | Agent info (FR-AG-13, ADR-0022) | Reads `agent-<run>-<tab>.json` that the status line of Claude Code writes beside the socket: a plain file of the user of at most 64 KB | Started at the first read; a read asked a second after a hook of a tab with an agent (a deadline), or while it prints, at most once in 10 s; wakes the loop via `mio::Waker` with what it read |
 | Save (FR-HIS-7) | One per save of a window: writes the history as text from the oldest rows, block by block, into a temporary file renamed into place | Lives from `SaveHistory` to its end, or stops at the next block when the window goes; wakes the loop once, at the end |
+| The command for an agent that waits (FR-AG-17, ADR-0024) | One per running `notifications.command`, 16 at most: starts it, gives it the line, waits for its end | Lives as long as the program does; does not wake the loop |
 
 `fermad` has no other threads (a search or save thread exists only while a window searches or saves; the agent info thread once a tab with an agent was read). The memory pressure handler is called by libdispatch on its own thread: it only
 sets a flag and wakes the loop via `Waker` (section 4.6). Process resource accounting (FR-SES-8) is not
@@ -220,6 +223,11 @@ while the command is due. While the process of the
 agent lives (its pid and start time) and is not in the terminal session of the ended program of the tab, the conversation is
 not offered.
 
+The command for a wait (`daemon/away.rs`, FR-AG-17). Every status event (`status_changed`) says what the tab waits for: the request on
+the screen, by its number, or the next message. Another wait puts a deadline into the time-out of `poll`, the same one does not, so a
+reminder of the agent changes nothing. Input, scrolling and switching to the tab put the deadline off; focus and pointer reports
+(`told_only`) do not. When it comes, the wait is checked once more, with Mute Tab and the agent in front.
+
 ### 4.8 Updating without stopping sessions (FR-SES-10)
 
 A newer `fermad` takes every session over from the running one; the programs never notice.
@@ -233,7 +241,7 @@ A newer `fermad` takes every session over from the running one; the programs nev
    program, an older `fermad`): the requester gets an error and nothing changes.
 3. It lets every parser come to rest (`Terminal::at_rest`) and acts on what they produced (replies to the programs,
    titles, bells), waits for the history thread to finish its writes and deletions (`Worker::idle`, at most 2 s) and
-   writes a state file next to the socket (0600). The file (format 7) starts with the id, PTY master and pid of every
+   writes a state file next to the socket (0600). The file (format 9) starts with the id, PTY master and pid of every
    session, a part that never changes; then windows and the order of their tabs, and for each session its metadata, the screen
    snapshot (`Terminal::snapshot`), the history (`History::hand_over`) and the input not yet written; last, each
    session's arguments (format 3, for Restart Tab Command, FR-SES-5): formats 1 and 2 are read without them, and such
@@ -241,7 +249,8 @@ A newer `fermad` takes every session over from the running one; the programs nev
    places of windows (FR-TAB-15); then format 5: the conversations with agents (FR-AG-11); then format 6: for each
    session whether its agent may hold a draft, and the requests not answered yet (FR-AG-14); then format 7: what each of
    them asks (FR-AG-1), who works on behind the agent of each session, and whether a message waits for the end of its
-   turn (FR-AG-15, FR-AG-16). Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take
+   turn (FR-AG-15, FR-AG-16); then format 8: which group of tabs is that of the quick terminal (FR-TAB-19); then format 9: how
+   long each tab has until `notifications.command` (FR-AG-17). Files of older formats are read without it. Saves of a history (FR-HIS-7) stop first and take
    their temporary files away.
 4. The lock, the listening socket and every PTY master are kept open across exec, and `fermad` execs the new
    program with `--resume <file> --lock-fd <n> --listener-fd <n>`. The process stays the same, so the programs stay

@@ -30,3 +30,4 @@ is not deleted: its status is changed and a link to the new one is added.
 | [0021](0021-pinned-tabs.md) | A pinned tab lives on disk and sleeps |
 | [0022](0022-agent-info-through-a-file.md) | What an agent tells of itself: a file its shell writes, read off the loop |
 | [0023](0023-quick-terminal.md) | The quick terminal: a panel that does not bring Ferma forward, and a marked group of tabs |
+| [0024](0024-command-for-an-agent-that-waits.md) | A command of the user's tells of an agent that waits |

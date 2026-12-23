@@ -18,13 +18,13 @@ use mio::Interest;
 use mio::unix::SourceFd;
 
 use super::bytes::{In, Out};
-use super::{Daemon, TabWindow, insert, log, session_token};
+use super::{Away, Daemon, TabWindow, insert, log, session_token};
 use crate::session::{Kill, KillStage, Session, Source};
 
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 8;
+const FORMAT: u8 = 9;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -298,6 +298,12 @@ impl Daemon {
         // not told, 1 off, 2 on.
         o.u32(self.quick_group().map_or(0, |w| self.windows[w].id));
         o.u8(self.quick_on.map_or(0, |on| 1 + u8::from(on)));
+        // Format 9 (FR-AG-17): how long until the command is told of each session, in milliseconds;
+        // 0: nothing to tell.
+        let now = Instant::now();
+        for s in self.sessions.iter().flatten() {
+            o.u32(s.away.left(now).map_or(0, |ms| ms.max(1)));
+        }
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -343,6 +349,7 @@ impl Daemon {
         let mut prompts: Vec<(u32, crate::prompt::Prompt)> = Vec::new();
         let mut texts: Vec<Vec<String>> = Vec::new();
         let mut behind: Vec<crate::behind::Behind> = Vec::new();
+        let mut away: Vec<u32> = Vec::new();
         if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
@@ -394,6 +401,7 @@ impl Daemon {
                             w.quick = quick != 0 && w.id == quick;
                         }
                         self.quick_on = [None, Some(false), Some(true)].get(usize::from(on)).copied().flatten();
+                        away.extend((0..if format >= 9 { prompts.len() } else { 0 }).map_while(|_| r.u32()));
                     }
                 }
             }
@@ -408,6 +416,7 @@ impl Daemon {
         // back, until the next message sent in the tab.
         for s in self.sessions.iter_mut().flatten() {
             let mut asks = None;
+            let left = prompts.iter().position(|p| p.0 == s.id).and_then(|i| away.get(i).copied());
             match prompts.iter().position(|p| p.0 == s.id) {
                 Some(i) => {
                     s.prompt = std::mem::take(&mut prompts[i].1);
@@ -423,6 +432,8 @@ impl Daemon {
             if s.agent_free() {
                 s.agents_go_on();
             }
+            // FR-AG-17: what was told, or began under a fermad that told nobody, is not told now.
+            s.away = Away::take_over(s.waits_on(), left.filter(|&ms| ms != 0), Instant::now());
         }
         // Every session in some window: the first, or a new one when none was read. A
         // window reconnecting with a number that is gone gets one no client shows yet.

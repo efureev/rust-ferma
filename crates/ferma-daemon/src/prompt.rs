@@ -132,6 +132,19 @@ impl Prompt {
         self.front().map(|a| a.n)
     }
 
+    /// The request a reminder is of: the one on the screen, or, when all may be answered, the last:
+    /// it waits for sure.
+    fn reminded(&self) -> Option<usize> {
+        let front = self.asks.iter().skip(self.one_of).position(|a| !a.maybe).map(|i| i + self.one_of);
+        let last = || self.asks.iter().rposition(|a| a.of != A_FORM).or(self.asks.len().checked_sub(1));
+        front.or_else(last)
+    }
+
+    /// FR-AG-17: its number, which a click that may have answered it does not change.
+    pub fn reminded_n(&self) -> Option<u32> {
+        self.reminded().map(|i| self.asks[i].n)
+    }
+
     /// FR-AG-1: what the tab says of it: whether it is the form of a server, and the text.
     pub fn front_says(&self) -> Option<(bool, &str)> {
         self.front().map(|a| (a.of == A_FORM, a.what.as_str()))
@@ -166,13 +179,9 @@ impl Prompt {
     /// A question of `parts` (`Msg::SetStatus`) by the subagent `of`. `what` is empty for a
     /// reminder, which is of one that is known, if there is any.
     pub fn asked(&mut self, of: &str, what: &str, parts: u8, now: Instant) {
-        if what.is_empty() && !self.asks.is_empty() {
-            // The agent reminds when no key came for a while: the click has missed. Of several
-            // that may be answered the last one waits for sure.
-            if self.front().is_none() {
-                let last = self.asks.iter().rposition(|a| a.of != A_FORM).unwrap_or(self.asks.len() - 1);
-                self.asks[last].maybe = false;
-            }
+        if let Some(i) = self.reminded().filter(|_| what.is_empty()) {
+            // The agent reminds when no key came for a while: the click has missed.
+            self.asks[i].maybe = false;
             return;
         }
         // FR-AG-1: one answer a part, and one more for the Submit of a question in parts.

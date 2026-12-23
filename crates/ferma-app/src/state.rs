@@ -556,17 +556,7 @@ pub fn notification(
         return None;
     }
     if question {
-        // FR-AG-1, the owner: the tool alone. What it would run, or ask, stays in Ferma: a
-        // secret in it would be kept by the Notification Center.
-        // As fermactl writes it: "Allow" and the tool, one or two words (an MCP server and its
-        // tool), then ": " or nothing; a question that begins with the word is no tool.
-        let tool = detail.as_deref().and_then(|d| d.strip_prefix("Allow ")).map(|d| d.split(": ").next().unwrap_or(d));
-        let named = |t: &&str| {
-            let words = t.split(' ').count();
-            words <= 2
-                && t.split(' ').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)))
-        };
-        return Some(tool.filter(named).map_or_else(|| "needs your answer".to_string(), |t| format!("Allow {t}")));
+        return Some(ferma_proto::request_outside(detail.as_deref().unwrap_or_default()));
     }
     match agents {
         Some(0) => return Some(detail.unwrap_or_else(|| "all its agents have finished".into())),
@@ -578,11 +568,8 @@ pub fn notification(
     }
     match (detail, status.unwrap_or(tab.status)) {
         (Some(d), _) => Some(d),
-        (None, Status::Asking) => Some("needs your answer".into()),
-        (None, Status::Waiting) => Some("waiting for input".into()),
-        (None, Status::TurnDone) => Some("finished its turn".into()),
         (None, Status::Exited) => Some("exited".into()),
-        (None, _) => None,
+        (None, status) => status.words().map(str::to_string),
     }
 }
 

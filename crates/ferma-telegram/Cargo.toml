@@ -1,0 +1,16 @@
+[package]
+name = "ferma-telegram"
+description = "Tells of an agent that waits in Ferma by a message in Telegram (FR-AG-18, ADR-0024). Not a part of Ferma.app."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ferma-client = { path = "../ferma-client" }
+ferma-config = { path = "../ferma-config" }

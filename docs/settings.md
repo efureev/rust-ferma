@@ -28,6 +28,9 @@ clipboard_notice = "unexpected"  # a program's copy (OSC 52): right after your k
                             # line, otherwise a card naming the program and the tab; "always": a card, "never": nothing
 notifications.enabled = true      # macOS notifications when an agent waits for input or has finished
 notifications.min_interval = 30   # seconds between notifications of one tab
+notifications.command = []        # a program run when an agent has waited for you, e.g. ["~/.cargo/bin/ferma-telegram"]
+                                  # (see "A message away from the Mac")
+notifications.command_after = 60  # after so many seconds without an answer, 0.1–86400
 updates.check = true        # look for a new Ferma once an hour and offer it; nothing is installed without Update.
                             # In this file only (no box in Settings): false leaves only Check for Updates… in the menu
 menu_bar_icon = false       # working and waiting sessions also in the menu bar (the Dock menu lists them always)
@@ -98,7 +101,29 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Notifications | Menu bar | `menu_bar_icon` | `true`, `false` |
 | — | file only | `dark_theme`, `light_theme` | the themes Match System takes |
 | — | file only | `updates.check` | `true`, `false` |
+| — | file only | `notifications.command`, `notifications.command_after` | a program with its arguments; seconds (see A message away from the Mac) |
 | — | file only | the `[keys]` section | your own shortcuts (see Shortcuts) |
+
+## A message away from the Mac
+
+A macOS notification is seen at the Mac alone. `notifications.command` is a program Ferma runs when an agent has waited for you
+for `notifications.command_after` seconds: it asks, waits for input or has finished, and you did not touch its tab. A key, a
+paste, scrolling and switching to the tab begin the count anew; whether the tab is on the screen does not matter. Each wait is told
+once. A tab with Mute Tab tells nothing, and `notifications.enabled` changes nothing here (FR-AG-17).
+
+For Telegram there is a program ready: [telegram.md](telegram.md). A program of your own gets a line of JSON on its stdin:
+
+```json
+{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7}
+```
+
+- `status`: `asking` (it needs an answer), `waiting` (waits for input), `turn-done`.
+- `text`: the words of the macOS notification. The command the agent asks for, its question and the text of a terminal signal (OSC 9)
+  are not there: they may hold a secret.
+- `agent`: `null` for a script that tells its status itself (`fermactl status`).
+
+It runs without a shell; for one write it out: `["/bin/sh", "-c", "…"]`. What it prints to stderr, and its end with an error, go to
+`~/Library/Logs/Ferma/fermad.log`.
 
 ## Themes
 

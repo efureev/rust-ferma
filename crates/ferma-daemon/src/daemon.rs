@@ -397,11 +397,13 @@ fn new_run() -> String {
     format!("{at:x}-{:x}", std::process::id())
 }
 
+mod away;
 mod bytes;
 mod handover;
 mod pins;
 mod quick;
 mod talks;
+pub use away::Away;
 pub use handover::state_formats;
 pub use pins::Pin;
 
@@ -549,6 +551,7 @@ impl Daemon {
             test_hold();
             self.maintenance(Instant::now());
             self.agent_due(Instant::now());
+            self.away_due(Instant::now());
             self.look_again(Instant::now());
             self.save_due(Instant::now());
             self.unload();
@@ -642,6 +645,10 @@ impl Daemon {
                 at(t);
             }
             if let Some(t) = s.seen.due {
+                at(t);
+            }
+            // FR-AG-17: a stopping fermad tells no command.
+            if let Some(t) = s.away.due().filter(|_| !self.stops()) {
                 at(t);
             }
             if s.idle_armed || s.trim_armed || s.progress.look {
@@ -1082,6 +1089,7 @@ impl Daemon {
                         self.reply(slot, &Msg::Done);
                     }
                     Some(false) => {
+                        self.away_reminded(session);
                         self.window_state_dirty |= self.session(session).is_some_and(|s| s.doing.untold());
                         self.reply(slot, &Msg::Done);
                     }
@@ -1190,6 +1198,7 @@ impl Daemon {
                 None => self.no_session(slot, session),
             },
             Msg::Focus { session } => {
+                self.at_the_tab(session);
                 if (self.slot_of(session).is_some() || self.asleep(session).is_some())
                     && let Some(mut w) = self.window_of(session)
                 {
@@ -1300,6 +1309,7 @@ impl Daemon {
                 }
             }
             Msg::Viewport { session, offset } => {
+                self.at_the_tab(session);
                 let max = self.session(session).map_or(0, |s| s.rows_above());
                 if let Some(c) = self.client(slot)
                     && c.view == Some(session)
@@ -1591,6 +1601,7 @@ impl Daemon {
                     && self.windows[w].tabs.contains(&session)
                 {
                     self.used(self.windows[w].id);
+                    self.at_the_tab(session);
                     self.activate(session);
                 }
             }
@@ -1963,6 +1974,7 @@ impl Daemon {
     fn type_in(&mut self, sl: usize, bytes: &[u8], paste: Option<usize>, told: bool) -> bool {
         let Some(session) = self.sessions[sl].as_ref().map(|s| s.id) else { return false };
         if !told {
+            self.at_the_tab(session);
             self.touched(session);
             self.heard(sl, bytes, paste.is_some());
         }
@@ -2048,6 +2060,7 @@ impl Daemon {
         let s = self.sessions[slot].as_mut().unwrap();
         let (status, message, wait, agents) = (s.status, s.status_message.clone(), s.wait(), s.tell_of_agents());
         self.broadcast_event(id, Event::Status { status, message: &message, wait, agents });
+        self.away_waits(slot);
         self.window_state_dirty = true;
     }
 

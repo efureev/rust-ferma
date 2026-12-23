@@ -172,6 +172,10 @@ pub struct Session {
     pub last_wait: u64,
     /// FR-AG-1, FR-AG-14: what the agent asks, and what may lie in its prompt.
     pub prompt: crate::prompt::Prompt,
+    /// FR-AG-17: how long the tab has waited, for the command of the user's.
+    pub away: crate::daemon::Away,
+    /// Waits for a message told so far; the reminder of one is not another.
+    pub turns: u32,
 }
 
 /// FR-AG-2: what the sign in front of the latest title says of the agent. Not handed over
@@ -591,6 +595,8 @@ impl Session {
             seen: crate::agent::Seen::default(),
             title_sign: TitleSign::default(),
             waits_for: 0,
+            away: Default::default(),
+            turns: 0,
             last_wait: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64),
             prompt: Default::default(),
         }
@@ -981,7 +987,14 @@ impl Session {
         // Neither a new line nor an answer behind it is a word of a request that waits: it would be
         // a second notification.
         let more = (cleared || self.behind.tells()) && self.prompt.front_n().is_none();
-        changed && !again || more || (self.waits_for != was && self.waits_for != 0)
+        let news = changed && !again || more || (self.waits_for != was && self.waits_for != 0);
+        // FR-AG-17: a hook reminds of the turn as `Waiting` of one part, also from tmux, where no
+        // agent is seen. An agent behind (`ASIDE`) and a script (`?`) wait for something else.
+        let reminder = status == Status::Waiting && parts == 1 && who != "?";
+        if news && ended(status) && !reminder {
+            self.turns = self.turns.wrapping_add(1);
+        }
+        news
     }
 
     /// FR-AG-15: what to tell the windows of the agents, once; a request in front goes first.

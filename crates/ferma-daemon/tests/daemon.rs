@@ -7878,3 +7878,345 @@ fn until_agent_listed(d: &Daemon, id: u32) {
     let mut c = d.conn(ClientKind::Ctl);
     wait_for("the agent", Duration::from_secs(10), || agent_of(&mut c, id).is_some());
 }
+
+/// FR-AG-17: a command that writes the lines it gets into the file `calls` of the test's home.
+fn calls_after(seconds: f64) -> String {
+    format!(
+        "notifications.command = [\"/bin/sh\", \"-c\", \"cat >> $HOME/calls\"]\nnotifications.command_after = {seconds}\n"
+    )
+}
+
+/// The lines it got so far.
+fn calls(d: &Daemon) -> Vec<String> {
+    std::fs::read_to_string(d.dir.join("calls")).unwrap_or_default().lines().map(str::to_string).collect()
+}
+
+fn until_calls(d: &Daemon, n: usize, what: &str) -> Vec<String> {
+    wait_for(what, Duration::from_secs(10), || calls(d).len() >= n);
+    calls(d)
+}
+
+/// A string or a number of a line.
+fn in_call(line: &str, key: &str) -> String {
+    use ferma_client::json::{Value, decode, field, parse};
+    let Value::Object(o) = parse(line).unwrap() else { panic!("no object: {line}") };
+    match field(&o, key) {
+        Some(Value::Raw(raw)) if raw.starts_with('"') => decode(raw),
+        Some(Value::Raw(raw)) => raw.clone(),
+        other => panic!("{key} of {line}: {other:?}"),
+    }
+}
+
+/// Longer than the time of `calls_after(0.5)`: what should not be told would have been.
+fn past_the_time() {
+    std::thread::sleep(Duration::from_millis(1500));
+}
+
+#[test]
+fn a_command_is_told_of_an_agent_nobody_answered() {
+    // FR-AG-17: with the tab on the screen all the while, and once.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    let wait = told_wait(&d, &mut w, id, Status::Asking, "Allow Bash: curl -H 'Token: s3cret' x.y");
+    assert_ne!(wait, 0);
+    let line = until_calls(&d, 1, "the command").remove(0);
+    assert_eq!(in_call(&line, "status"), "asking");
+    assert_eq!(in_call(&line, "text"), "Allow Bash");
+    assert!(!line.contains("s3cret") && !line.contains("curl"), "what it wants to run stays here: {line}");
+    assert_eq!(in_call(&line, "agent"), "claude");
+    assert_eq!(in_call(&line, "session"), id.to_string());
+    assert_eq!(in_call(&line, "wait"), wait.to_string());
+    assert!(!in_call(&line, "run").is_empty());
+    assert!(in_call(&line, "cwd").ends_with("/tmp"), "{line}");
+    assert!(!in_call(&line, "title").is_empty());
+    // The agent's own reminder is of the same question.
+    hook(&d, id, Status::Asking, "", 1, "");
+    past_the_time();
+    assert_eq!(calls(&d).len(), 1);
+}
+
+#[test]
+fn a_command_is_not_told_of_what_was_answered_in_time() {
+    // FR-AG-17: nor of a tab the user muted (FR-AG-10), nor while its subagents work (FR-AG-15).
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: ls", ALLOW, "");
+    press(&mut w, id, &got, b"1");
+    past_the_time();
+    assert_eq!(calls(&d), [""; 0], "answered");
+    w.send(&Msg::SetMuted { session: id, muted: true }).unwrap();
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    past_the_time();
+    assert_eq!(calls(&d), [""; 0], "muted");
+    w.send(&Msg::SetMuted { session: id, muted: false }).unwrap();
+    hook(&d, id, Status::Working, "", 1, "");
+    ends_with(&d, id, TWO);
+    past_the_time();
+    assert_eq!(calls(&d), [""; 0], "its agents work");
+    hook(&d, id, Status::Working, "", ASIDE, "s1 s2");
+    ends_with(&d, id, "");
+    until_calls(&d, 1, "the last of them is done");
+}
+
+#[test]
+fn a_command_is_told_once_of_a_turn_and_again_of_the_next() {
+    // FR-AG-17: Claude Code reminds of a turn that ended a minute later: the time of the command.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    std::thread::sleep(Duration::from_millis(250));
+    hook(&d, id, Status::Waiting, "Claude is waiting for your input", 1, "");
+    let first = until_calls(&d, 1, "the turn");
+    hook(&d, id, Status::Waiting, "Claude is waiting for your input", 1, "");
+    past_the_time();
+    assert_eq!(calls(&d), first, "the same turn");
+    hook(&d, id, Status::Working, "", 1, "");
+    hook(&d, id, Status::TurnDone, "API error: rate_limit", 1, "");
+    let line = until_calls(&d, 2, "the next turn").remove(1);
+    assert_eq!(
+        (in_call(&line, "status"), in_call(&line, "text")),
+        ("turn-done".into(), "API error: rate_limit".into())
+    );
+}
+
+#[test]
+fn a_command_is_told_of_a_question_that_is_repeated() {
+    // FR-AG-17 (review: told of none). A script reminds by asking the same again, which has another
+    // number (FR-AG-1); a click beside the buttons may have answered, and the tab asks still.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(1.0));
+    let script = new_session(&mut d.conn(ClientKind::Ctl), &["cat"]);
+    hook(&d, script, Status::Asking, "Deploy?", 1, "");
+    std::thread::sleep(Duration::from_millis(400));
+    hook(&d, script, Status::Asking, "Deploy?", 1, "");
+    until_calls(&d, 1, "the script");
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: ls", ALLOW, "");
+    press(&mut w, id, &got, b"\x1b[<0;5;5M");
+    press(&mut w, id, &got, b"\x1b[<0;5;5m");
+    let told = until_calls(&d, 2, "the click");
+    assert_eq!(in_call(&told[1], "session"), id.to_string());
+    // Both are reminded of, and are the same as before.
+    hook(&d, script, Status::Asking, "Deploy?", 1, "");
+    hook(&d, id, Status::Asking, "", 1, "");
+    std::thread::sleep(Duration::from_millis(2000));
+    assert_eq!(calls(&d), told);
+}
+
+#[test]
+fn a_command_is_told_of_another_wait_for_a_message() {
+    // FR-AG-17 (review: taken for the turn before). An agent behind needs input after the end of the
+    // turn; a script waits a second time; an agent with no hook for the start of a turn ends the next.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    until_calls(&d, 1, "the turn");
+    hook(&d, id, Status::Waiting, "worker-1 needs your input", ASIDE, "");
+    let line = until_calls(&d, 2, "the agent behind").remove(1);
+    assert_eq!(in_call(&line, "text"), "worker-1 needs your input");
+    hook(&d, id, Status::Waiting, "worker-1 needs your input", ASIDE, "");
+    press(&mut w, id, &got, b"go on\r");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    until_calls(&d, 3, "the next turn");
+    press(&mut w, id, &got, b"more\r");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    until_calls(&d, 4, "the turn after it");
+    let script = new_session(&mut d.conn(ClientKind::Ctl), &["cat"]);
+    // `?`: `fermactl status` without `--hook`.
+    hook(&d, script, Status::Waiting, "Enter the tag", 1, "?");
+    until_calls(&d, 5, "the script");
+    w.send(&Msg::Input { session: script, bytes: b"v1\r" }).unwrap();
+    hook(&d, script, Status::Waiting, "Enter the password", 1, "?");
+    let line = until_calls(&d, 6, "the script again").remove(5);
+    assert_eq!(in_call(&line, "text"), "Enter the password");
+    // The same in the tab of an agent Ferma knows.
+    hook(&d, id, Status::Waiting, "Approve the plan", 1, "?");
+    until_calls(&d, 7, "the script of the agent");
+    press(&mut w, id, &got, b"y\r");
+    hook(&d, id, Status::Waiting, "Approve the deploy", 1, "?");
+    until_calls(&d, 8, "the script of the agent again");
+    past_the_time();
+    assert_eq!(calls(&d).len(), 8, "each once");
+}
+
+#[test]
+fn a_command_is_told_once_of_a_turn_in_tmux() {
+    // FR-AG-17 (review: twice a turn): the hooks speak, and the agent is not in front.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let tmux = new_session(&mut d.conn(ClientKind::Ctl), &["cat"]);
+    hook(&d, tmux, Status::TurnDone, "", 1, "");
+    until_calls(&d, 1, "the turn");
+    hook(&d, tmux, Status::Waiting, "Claude is waiting for your input", 1, "");
+    past_the_time();
+    assert_eq!(calls(&d).len(), 1);
+    hook(&d, tmux, Status::TurnDone, "the next", 1, "");
+    until_calls(&d, 2, "the next turn");
+}
+
+#[test]
+fn an_update_repeats_no_command_told_of_a_click_beside() {
+    // FR-AG-17, FR-SES-10 (review): the request that a click may have answered keeps its number.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: ls", ALLOW, "");
+    press(&mut w, id, &got, b"\x1b[<0;5;5m");
+    until_calls(&d, 1, "the request");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    wait_for("the next fermad", Duration::from_secs(5), || Conn::connect(&d.socket).is_ok());
+    hook(&d, id, Status::Asking, "", 1, "");
+    past_the_time();
+    assert_eq!(calls(&d).len(), 1);
+    hook(&d, id, Status::Asking, "Allow Edit: a.rs", ALLOW, "s2");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    until_calls(&d, 2, "what comes next");
+}
+
+#[test]
+fn a_command_is_not_told_what_a_form_asks() {
+    // FR-AG-17 (review): the form of a server is a question, and its text stays in the tab.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Waiting, "The key of sk-live-123?", FORM, "");
+    let line = until_calls(&d, 1, "the form").remove(0);
+    assert_eq!((in_call(&line, "status"), in_call(&line, "text")), ("waiting".into(), "waiting for input".into()));
+}
+
+#[test]
+fn a_command_is_told_of_each_request() {
+    // FR-AG-17, FR-AG-1: the one behind comes on the screen once the first is answered.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Asking, "Allow Bash: npm publish", ALLOW, "s1");
+    std::thread::sleep(Duration::from_millis(300));
+    hook(&d, id, Status::Asking, "Allow Write: a.rs", ALLOW, "s2");
+    until_calls(&d, 1, "the first");
+    past_the_time();
+    assert_eq!(calls(&d).len(), 1, "the second is not on the screen");
+    press(&mut w, id, &got, b"1");
+    let told = until_calls(&d, 2, "the second");
+    assert_eq!([in_call(&told[0], "text"), in_call(&told[1], "text")], ["Allow Bash", "Allow Write"]);
+    // A question: its words stay here too.
+    press(&mut w, id, &got, b"1");
+    hook(&d, id, Status::Asking, "Is hunter2 the password?", 1, "");
+    assert_eq!(in_call(&until_calls(&d, 3, "a question")[2], "text"), "needs your answer");
+}
+
+#[test]
+fn whoever_is_at_the_tab_needs_no_command() {
+    // FR-AG-17: a key, a paste and scrolling begin the count anew. The time is long for a busy Mac.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
+    let (mut w, id, got) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    let started = Instant::now();
+    for i in 0..10 {
+        std::thread::sleep(Duration::from_millis(500));
+        match i % 3 {
+            0 => press(&mut w, id, &got, b"x"),
+            1 => w.send(&Msg::Viewport { session: id, offset: 0 }).unwrap(),
+            _ => w.send(&Msg::TabActivate { session: id }).unwrap(),
+        }
+    }
+    assert!(started.elapsed() > Duration::from_secs(4));
+    assert_eq!(calls(&d), [""; 0], "somebody is there");
+    // The program that follows the focus is told of it: no hand did that.
+    std::thread::sleep(Duration::from_millis(1500));
+    w.send(&Msg::Input { session: id, bytes: b"\x1b[O" }).unwrap();
+    let left = Instant::now();
+    until_calls(&d, 1, "a draft nobody sent");
+    assert!(left.elapsed() < Duration::from_millis(2900), "the focus is no key: {:?}", left.elapsed());
+}
+
+#[test]
+fn a_bell_calls_only_when_an_agent_rang_it() {
+    // FR-AG-17: a shell rings for a Tab that completes nothing. Codex writes the command it asks for
+    // into the signal.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    drop(agent_that_reads(&d, PASTES));
+    let mut c = d.conn(ClientKind::Ctl);
+    let shell = new_session(&mut c, &["sh", "-c", "printf '\\a'; sleep 60"]);
+    wait_for("the bell", Duration::from_secs(5), || says(&d, shell).0 == Status::Waiting);
+    past_the_time();
+    assert_eq!(calls(&d), [""; 0], "a shell");
+    let (program, got) = (d.dir.join("codex"), d.dir.join("got-codex"));
+    std::fs::copy(d.dir.join("claude"), &program).unwrap();
+    let rings = "\x1b]9;Approval requested: rm -rf /\x07";
+    let codex = new_session(&mut c, &[program.to_str().unwrap(), got.to_str().unwrap(), rings]);
+    let line = until_calls(&d, 1, "codex").remove(0);
+    assert_eq!(in_call(&line, "session"), codex.to_string());
+    assert_eq!((in_call(&line, "agent"), in_call(&line, "text")), ("codex".into(), "waiting for input".into()));
+    assert!(!line.contains("rm -rf"), "{line}");
+}
+
+#[test]
+fn an_agent_that_is_gone_calls_nobody() {
+    // FR-AG-17, FR-AG-2: killed after its turn, with no hook to say so. A script that tells its status
+    // itself is no agent, but speaks.
+    let config = calls_after(1.5);
+    let d = Daemon::start_env(&["--idle-after", "0.5"], &config, &[("SHELL", "/bin/zsh")]);
+    let claude = d.dir.join("claude");
+    stand_in(&claude);
+    let (mut w, (_, id, _, _)) = attach(&d, 0);
+    w.send(&Msg::Input { session: id, bytes: format!("{}\r", claude.display()).as_bytes() }).unwrap();
+    until_agent(&mut w, id, Some(Agent::Claude), "started");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    let line = until_calls(&d, 1, "the agent lives").remove(0);
+    assert_eq!(in_call(&line, "agent"), "claude");
+    hook(&d, id, Status::Working, "", 1, "");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    let killed = Command::new("pkill").args(["-9", "-f", &format!("^{}$", claude.display())]).status().unwrap();
+    assert!(killed.success());
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(calls(&d).len(), 1, "the agent is gone");
+    let script = new_session(&mut d.conn(ClientKind::Ctl), &["cat"]);
+    hook(&d, script, Status::Asking, "Deploy?", 1, "");
+    let line = until_calls(&d, 2, "the script").remove(1);
+    assert_eq!(in_call(&line, "session"), script.to_string());
+}
+
+#[test]
+fn a_command_that_fails_is_felt_by_no_tab() {
+    // FR-AG-17: a program that is not there, and one that reads nothing and stays; the settings are
+    // read again without a restart (FR-CFG-3).
+    let missing = "notifications.command = [\"/no/such/program\"]\nnotifications.command_after = 0.5\n";
+    let d = Daemon::start_with(&["--idle-after", "60"], missing);
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    let mut c = d.conn(ClientKind::Ctl);
+    let turn = |c: &mut Conn, config: &str| {
+        std::fs::write(d.dir.join("config.toml"), config).unwrap();
+        c.send(&Msg::ReloadSettings).unwrap();
+        hook(&d, id, Status::Working, "", 1, "");
+        hook(&d, id, Status::TurnDone, "", 1, "");
+        past_the_time();
+        assert_eq!(says(&d, id).0, Status::TurnDone, "fermad answers");
+    };
+    turn(&mut c, missing);
+    turn(&mut c, "notifications.command = [\"/bin/sleep\", \"5\"]\nnotifications.command_after = 0.5\n");
+    turn(&mut c, "");
+    assert_eq!(calls(&d), [""; 0]);
+    turn(&mut c, &calls_after(0.5));
+    assert_eq!(calls(&d).len(), 1);
+}
+
+#[test]
+fn an_update_keeps_the_time_of_the_command() {
+    // FR-AG-17, FR-SES-10: a wait told before the update is not told again, one that was not is.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
+    let (w, told, _) = agent_that_reads(&d, PASTES);
+    hook(&d, told, Status::Asking, "Allow Bash: ls", ALLOW, "");
+    until_calls(&d, 1, "the first");
+    let (w2, later, _) = agent_that_reads(&d, PASTES);
+    hook(&d, later, Status::TurnDone, "", 1, "");
+    std::thread::sleep(Duration::from_millis(1000));
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    let updated = Instant::now();
+    drop((c, w, w2));
+    let lines = until_calls(&d, 2, "the other");
+    assert!(updated.elapsed() < Duration::from_millis(2900), "the count went on: {:?}", updated.elapsed());
+    assert_eq!(in_call(&lines[1], "session"), later.to_string());
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_eq!(calls(&d).len(), 2, "nothing is told twice");
+}

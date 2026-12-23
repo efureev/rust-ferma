@@ -113,6 +113,8 @@ What Ferma tells about an agent in a tab:
 - **What it has left:** the model, the effort, the context and the limits of the account in the session line; from 70% the
   context shows on the tab, from 50% the limit at the right end of the tab bar.
 - **A notification** when it asks or has finished. Reply sends your answer and Decline refuses, without opening Ferma.
+- **A message on the phone** when you have not answered for a minute: Ferma runs a program of yours, and for Telegram there is one
+  ready ([docs/telegram.md](docs/telegram.md)).
 
 The logo needs no setup; the rest comes from the hooks of Claude Code, below.
 
@@ -155,6 +157,7 @@ Every document has a Russian copy next to it (`*.ru.md`).
 | [docs/memory-model.md](docs/memory-model.md) | Cells, pages, styles, three history tiers, budgets |
 | [CHANGELOG.md](CHANGELOG.md) | What changed in each version |
 | [docs/settings.md](docs/settings.md) | Every setting and how to reassign keys |
+| [docs/telegram.md](docs/telegram.md) | Messages in Telegram about an agent that waits |
 | [docs/hotkeys.md](docs/hotkeys.md) | Every shortcut and mouse action |
 | [docs/building.md](docs/building.md) | Building from source, signing and notarizing a release, the icon |
 | [docs/testing.md](docs/testing.md) | Test layers and the measurement method for every non-functional requirement |

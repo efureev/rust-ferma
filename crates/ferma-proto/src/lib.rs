@@ -7,7 +7,7 @@ pub mod wire;
 
 pub use msg::{
     A_FORM, ALLOW, ASIDE, Agent, ClientKind, DoingStep, EndHow, Event, FORM, Frame, Limits, List, ListBuf, Msg, Notice,
-    Progress, Refused, STOPPING, SessionInfo, Span, Status, VERSION,
+    Progress, Refused, STOPPING, SessionInfo, Span, Status, VERSION, request_outside,
 };
 pub use screen::{Mirror, ScreenUpdate, TableMark, ViewInfo, encode_screen, view_row};
 pub use wire::{FrameReader, ProtoError};

@@ -9,6 +9,14 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- A program of yours can be run when an agent has waited for you for a minute and you did not touch its tab:
+  `notifications.command` and `notifications.command_after` in the settings file. It gets a line of JSON with the status, the tab and
+  the folder (FR-AG-17).
+- `ferma-telegram`, a program for that setting: a message in Telegram through a bot of your own. It is built from the sources and is
+  not a part of Ferma.app ([docs/telegram.md](docs/telegram.md), FR-AG-18).
+
 ### Fixed
 
 - The tab of an agent stayed at "waiting for input" with the question of a server's form after the form was answered, when the

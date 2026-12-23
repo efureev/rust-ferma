@@ -90,6 +90,28 @@ pub fn decode(raw: &str) -> String {
     out
 }
 
+/// `s` as a JSON string with its quotes, escaped.
+pub fn quote(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => o.push_str("\\\""),
+            '\\' => o.push_str("\\\\"),
+            '\n' => o.push_str("\\n"),
+            '\r' => o.push_str("\\r"),
+            '\t' => o.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                o.push('\\');
+                o.push_str(&format!("u{:04x}", c as u32));
+            }
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}
+
 struct Parser<'a> {
     s: &'a [u8],
     at: usize,

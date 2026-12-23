@@ -141,6 +141,30 @@ impl Status {
     pub fn waits(self) -> bool {
         matches!(self, Status::Waiting | Status::Asking)
     }
+
+    /// What is said of a status that waits for the user when the agent said nothing itself.
+    pub fn words(self) -> Option<&'static str> {
+        match self {
+            Status::Asking => Some("needs your answer"),
+            Status::Waiting => Some("waiting for input"),
+            Status::TurnDone => Some("finished its turn"),
+            _ => None,
+        }
+    }
+}
+
+/// FR-AG-1, the owner: what is said outside Ferma of a request (`message`, as fermactl writes it):
+/// the tool alone. What it would run, or ask, stays in Ferma: a secret in it would be kept by the
+/// Notification Center, or by the server of others a command sends it to (FR-AG-17).
+pub fn request_outside(message: &str) -> String {
+    // "Allow" and the tool, one or two words (an MCP server and its tool), then ": " or nothing; a
+    // question that begins with the word is no tool.
+    let tool = message.strip_prefix("Allow ").map(|d| d.split(": ").next().unwrap_or(d));
+    let named = |t: &&str| {
+        let words = t.split(' ').count();
+        words <= 2 && t.split(' ').all(|w| !w.is_empty() && w.chars().all(|c| c.is_alphanumeric() || "_-.".contains(c)))
+    };
+    tool.filter(named).map_or_else(|| "needs your answer".to_string(), |t| format!("Allow {t}"))
 }
 
 /// Session row of `List` and tab of `WindowState`.

@@ -28,6 +28,9 @@ clipboard_notice = "unexpected"  # копия программы (OSC 52): ср�
                             # сессии, иначе карточка с программой и вкладкой; "always": карточка, "never": ничего
 notifications.enabled = true      # уведомления macOS, когда агент ждёт ввода или закончил
 notifications.min_interval = 30   # секунд между уведомлениями одной вкладки
+notifications.command = []        # программа, когда агент вас ждёт, например ["~/.cargo/bin/ferma-telegram"]
+                                  # (см. «Сообщение вдали от Mac»)
+notifications.command_after = 60  # через сколько секунд без ответа, 0.1–86400
 updates.check = true        # раз в час искать новую Ferma и предлагать её; без Update ничего не ставится.
                             # Только в этом файле (в Settings флажка нет): false — только по Check for Updates… в меню
 menu_bar_icon = false       # сессии, которые работают и ждут, ещё и в строке меню (в меню Dock они есть всегда)
@@ -98,7 +101,29 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Notifications | Menu bar | `menu_bar_icon` | `true`, `false` |
 | — | только в файле | `dark_theme`, `light_theme` | темы, которые берёт Match System |
 | — | только в файле | `updates.check` | `true`, `false` |
+| — | только в файле | `notifications.command`, `notifications.command_after` | программа с аргументами; секунды (см. «Сообщение вдали от Mac») |
 | — | только в файле | раздел `[keys]` | свои сочетания (см. «Сочетания клавиш») |
+
+## Сообщение вдали от Mac
+
+Уведомление macOS видно только у Mac. `notifications.command` — программа, которую Ferma запускает, когда агент ждёт вас уже
+`notifications.command_after` секунд: спрашивает, ждёт ввода или закончил, а его вкладку вы не трогали. Клавиша, вставка,
+прокрутка и переход на вкладку начинают отсчёт заново; на экране ли она, не важно. О каждом ожидании — один раз. Вкладка с Mute Tab
+молчит, а `notifications.enabled` здесь ничего не меняет (FR-AG-17).
+
+Для Telegram есть готовая программа: [telegram.ru.md](telegram.ru.md). Своя получает на stdin строку JSON:
+
+```json
+{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7}
+```
+
+- `status`: `asking` (нужен ответ), `waiting` (ждёт ввода), `turn-done` (ход завершён).
+- `text`: слова уведомления macOS. Команды, на которую агент просит разрешения, его вопроса и текста сигнала терминала (OSC 9) там
+  нет: в них может быть секрет.
+- `agent`: `null` у скрипта, который сам сообщает свой статус (`fermactl status`).
+
+Программа запускается без оболочки; нужна оболочка — напишите её: `["/bin/sh", "-c", "…"]`. То, что программа пишет в stderr, и её
+конец с ошибкой попадают в `~/Library/Logs/Ferma/fermad.log`.
 
 ## Темы
 
