@@ -223,10 +223,11 @@ while the command is due. While the process of the
 agent lives (its pid and start time) and is not in the terminal session of the ended program of the tab, the conversation is
 not offered.
 
-The command for a wait (`daemon/away.rs`, FR-AG-17). Every status event (`status_changed`) says what the tab waits for: the request on
-the screen, by its number, or the next message. Another wait puts a deadline into the time-out of `poll`, the same one does not, so a
-reminder of the agent changes nothing. Input, scrolling and switching to the tab put the deadline off; focus and pointer reports
-(`told_only`) do not. When it comes, the wait is checked once more, with Mute Tab and the agent in front.
+The command for a wait (`daemon/away.rs`, FR-AG-17). Every status event (`status_changed`) says what the tab waits for: the
+request on the screen, by its place (of those that came together it goes by which is over first), or the next message. Another
+wait puts a deadline into the time-out of `poll`, the same one does not, so a reminder of the agent changes nothing. Input,
+scrolling and switching to the tab put the deadline off; focus and pointer reports (`told_only`) do not. When it comes, the wait
+is checked once more, with Mute Tab and the agent in front.
 
 ### 4.8 Updating without stopping sessions (FR-SES-10)
 
