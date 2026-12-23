@@ -8,7 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::io::BufRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use ferma_text::{Say, Told};
@@ -76,6 +76,8 @@ thread_local! {
     /// `updates.check` of the settings in force. Kept here and not asked of the windows: busy
     /// ones gave no answer, which read as "off", and a check or what it had found was lost.
     static ON: Cell<bool> = const { Cell::new(false) };
+    /// For the AppKit tests ([`at_once`]).
+    static AT_ONCE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `ferma-update` next to the window's program; FERMA_UPDATER stands in for tests.
@@ -240,6 +242,23 @@ pub fn check_if_due() {
     }
 }
 
+/// At background priority macOS gives a program only what the others leave: on a Mac busy for
+/// minutes a check takes as long as that.
+fn command(exe: &Path, background: bool) -> Command {
+    if !background {
+        return Command::new(exe);
+    }
+    let mut c = Command::new("/usr/sbin/taskpolicy");
+    c.arg("-b").arg(exe);
+    c
+}
+
+/// For the AppKit tests: checks at the normal priority. A scenario waits 10 s for an answer, and
+/// beside busy programs one of background priority took longer.
+pub fn at_once() {
+    AT_ONCE.set(true);
+}
+
 /// Runs `ferma-update` with `args` off the main thread, at background priority when
 /// `background` (a check; a download the user asked for goes at the normal one); every
 /// report goes to `on` on the main thread.
@@ -248,14 +267,9 @@ fn run(args: Vec<String>, background: bool, on: impl Fn(Report) + Clone + Send +
         on(Report::Error("ferma-update is not next to Ferma".into()));
         return;
     };
+    let background = background && !AT_ONCE.get();
     let _ = std::thread::Builder::new().name("ferma-update".into()).spawn(move || {
-        let mut cmd = if background {
-            let mut c = Command::new("/usr/sbin/taskpolicy");
-            c.arg("-b").arg(&exe);
-            c
-        } else {
-            Command::new(&exe)
-        };
+        let mut cmd = command(&exe, background);
         let child = cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
         let mut child = match child {
             Ok(c) => c,
@@ -606,4 +620,21 @@ pub fn open_page() {
 pub fn reset() {
     close_news();
     OFFER.with(|o| *o.borrow_mut() = Offer::default());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// FR-UPD-1: Ferma's own check gives way to every other program; what the user asked for does
+    /// not. The scenarios run both at the normal one ([`at_once`]).
+    #[test]
+    fn only_a_check_of_its_own_runs_in_the_background() {
+        let said = |c: Command| -> Vec<String> {
+            std::iter::once(c.get_program()).chain(c.get_args()).map(|a| a.to_string_lossy().into_owned()).collect()
+        };
+        let exe = Path::new("/a/ferma-update");
+        assert_eq!(said(command(exe, true)), ["/usr/sbin/taskpolicy", "-b", "/a/ferma-update"]);
+        assert_eq!(said(command(exe, false)), ["/a/ferma-update"]);
+    }
 }

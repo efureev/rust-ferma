@@ -85,6 +85,7 @@ pub fn drive(steps: Vec<Step>) {
     app::hold_quit();
     // A menu that opens tracks the mouse until it closes: the scenarios look at it instead.
     super::overview::hold_menus();
+    super::update::at_once();
     let mut all = VecDeque::from([
         act("the app in front", come_forward),
         until("the app in front, its window on the screen (no other window over it)", in_front),
