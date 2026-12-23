@@ -30,8 +30,11 @@ struct World {
     wall: u64,
     /// Of each limit: the share used, and when it resets.
     used: [(u8, u64); 2],
-    /// Until when "nearly used up" was told.
+    /// Until when it is told that a limit is nearly used up: by a line of its own, or by the end of the turn
+    /// of an agent it stopped.
     said: [u64; 2],
+    /// Until when an agent stands or stood at it. The user may have ended the agent before that was told.
+    stood: [u64; 2],
     /// How long nobody has touched anything.
     alone: Duration,
     chain: Vec<String>,
@@ -58,6 +61,7 @@ impl World {
             wall: 0,
             used: [(0, 0); 2],
             said: [0; 2],
+            stood: [0; 2],
             alone: Duration::ZERO,
             chain: Vec::new(),
         }
@@ -68,7 +72,7 @@ impl World {
         for (i, lasts) in LASTS.into_iter().enumerate() {
             self.used[i] = (r.below(90) as u8, self.wall + 1 + r.below(lasts as usize) as u64);
         }
-        (self.is, self.said, self.alone) = ([Is::Rests; 2], [0; 2], Duration::ZERO);
+        (self.is, self.said, self.stood, self.alone) = ([Is::Rests; 2], [0; 2], [0; 2], Duration::ZERO);
         self.chain.clear();
         for i in 0..2 {
             self.hook(i, Status::Idle, "");
@@ -108,6 +112,7 @@ impl World {
             let new = (0..2).filter(|&l| used[l].0 == 100 || l == at && used[l].0 >= 95 && used[l].1 != until);
             if let Some(l) = new.max_by_key(|&l| used[l]) {
                 *is = Is::Stopped(l, used[l].1, told);
+                self.stood[l] = used[l].1;
             }
         }
     }
@@ -126,7 +131,8 @@ impl World {
             let (share, resets) = self.used[l];
             if line.contains("\"event\":\"limit\"") {
                 assert!(share >= 90 && self.said[l] != resets, "{}", chain());
-                assert!(!self.at_it(l), "the end of its turn tells it: {}", chain());
+                let stands = |is: &Is| matches!(is, Is::Stopped(at, until, _) if (*at, *until) == (l, resets));
+                assert!(!self.is.iter().any(stands), "the end of its turn tells it: {}", chain());
                 self.said[l] = resets;
                 continue;
             }
@@ -143,11 +149,6 @@ impl World {
             let said = format!("\"stopped\":{stopped},");
             assert!(stopped > 0 && line.contains(&said), "{stopped} of {line}\n  {}", self.chain.join("\n  "));
         }
-    }
-
-    /// An agent stands at limit `l` as it is now: the end of its turn told of it.
-    fn at_it(&self, l: usize) -> bool {
-        self.is.iter().any(|is| matches!(is, Is::Stopped(at, until, _) if (*at, *until) == (l, self.used[l].1)))
     }
 
     /// Time goes by, and nobody touches anything; fermad wakes when it means to.
@@ -170,8 +171,11 @@ impl World {
             self.in_time();
         }
         for (l, (share, resets)) in self.used.into_iter().enumerate() {
-            let told = share < 90 || self.said[l] == resets || self.at_it(l);
+            let told = share < 90 || [self.said[l], self.stood[l]].contains(&resets);
             assert!(told || by < AFTER * 2, "{} is not told at {}\n  {}", NAMES[l], self.wall, self.chain.join("\n  "));
+            if share >= 90 && by >= AFTER * 2 {
+                self.said[l] = resets;
+            }
         }
     }
 
@@ -212,6 +216,7 @@ impl World {
             l = 1 - l;
         }
         self.is[i] = Is::Stopped(l, self.used[l].1, false);
+        self.stood[l] = self.used[l].1;
         if late {
             self.pass();
             self.figures();
@@ -251,6 +256,13 @@ impl World {
                 self.hook(i, Status::TurnDone, "");
                 self.is[i] = Is::Rests;
                 format!("the turn of {i} ends")
+            }
+            7 if self.is[i] != Is::Rests => {
+                self.d.at_the_tab(self.ids[i]);
+                self.touched();
+                self.hook(i, Status::Idle, "");
+                self.is[i] = Is::Rests;
+                format!("the user ends agent {i}")
             }
             8 | 9 => {
                 let by = [20, 90, 1800, 6 * 3600, 30 * 3600][r.below(5)];

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ferma_client::Conn;
 use ferma_proto::{
@@ -8611,6 +8611,69 @@ fn the_limits_are_those_of_the_file_written_last() {
     std::thread::sleep(Duration::from_millis(1500));
     hook(&d, old, Status::Working, "", 1, "");
     assert_eq!(in_call(&until_calls(&d, 1, "the week")[0], "title"), "Week limit is at 92%");
+}
+
+/// What `fermactl stats` tells of the week.
+fn week(d: &Daemon) -> Option<u64> {
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Stats).unwrap();
+    loop {
+        if let Msg::Counters(l) = c.recv().unwrap() {
+            return l.counters().map(Result::unwrap).find(|(k, _)| *k == "limits.seven_day").map(|(_, v)| v);
+        }
+    }
+}
+
+#[test]
+fn an_old_file_read_in_the_second_of_the_new_one_tells_nothing() {
+    // FR-AG-13 (review): a time in whole seconds took the newer file for one from the future.
+    let d = Daemon::start_with(&["--idle-after", "60"], "");
+    let (_a, old, _) = agent_that_reads(&d, PASTES);
+    let (_b, new, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, old, 10, None, Some((40, FAR)));
+    let run = Conn::connect(&d.socket).unwrap().hello_run(ClientKind::Ctl).unwrap().to_string();
+    let file = std::fs::File::options().write(true).open(d.socket.with_file_name(format!("agent-{run}-{old}.json")));
+    file.unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+    // At the beginning of a second.
+    let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().subsec_millis();
+    std::thread::sleep(Duration::from_millis(1020 - u64::from(ms)));
+    status_line(&d, new, 10, None, Some((92, FAR)));
+    step(&d, new, DoingStep::Start, "ls");
+    wait_for("the new file", Duration::from_secs(5), || week(&d) == Some(92));
+    step(&d, old, DoingStep::Start, "ls");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(week(&d), Some(92));
+}
+
+#[test]
+fn a_file_that_tells_no_limits_does_not_hide_those_of_another() {
+    // FR-AG-13 (review): an agent that has just begun knows none.
+    let d = Daemon::start_with(&["--idle-after", "60"], "");
+    let (_a, one, _) = agent_that_reads(&d, PASTES);
+    let (_b, two, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, one, 10, None, Some((92, FAR)));
+    std::thread::sleep(Duration::from_millis(50));
+    status_line(&d, two, 0, None, None);
+    step(&d, two, DoingStep::Start, "ls");
+    std::thread::sleep(Duration::from_millis(500));
+    step(&d, one, DoingStep::Start, "ls");
+    wait_for("the limits", Duration::from_secs(5), || week(&d) == Some(92));
+}
+
+#[test]
+fn a_limit_that_stopped_an_agent_is_not_told_once_the_agent_is_gone() {
+    // FR-AG-19 (review): the end of its turn told it.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(1.0));
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, id, 10, Some((100, FAR)), None);
+    hook(&d, id, Status::Working, "", 1, "");
+    std::thread::sleep(Duration::from_millis(100));
+    step(&d, id, DoingStep::Stop, "You've hit your limit");
+    until_calls(&d, 1, "the end of the turn");
+    std::thread::sleep(Duration::from_millis(1500));
+    w.send(&Msg::TabClose { session: id, force: true }).unwrap();
+    std::thread::sleep(Duration::from_millis(3000));
+    assert_eq!(of_kind(&d, "limit"), [""; 0]);
 }
 
 #[test]

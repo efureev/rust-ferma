@@ -138,6 +138,11 @@ fn stands_at(by: (usize, u64), limits: &Limits, wall: u64) -> (usize, u64) {
     limits_now(limits, wall).filter(new).max_by_key(|l| (l.1, l.2)).map_or(by, |(i, _, resets)| (i, resets))
 }
 
+/// Unix milliseconds, as `Found::written`.
+pub fn wall_clock_ms() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
 pub fn wall_clock() -> u64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -450,8 +455,7 @@ impl Daemon {
         }
         for (i, l) in full.into_iter().enumerate() {
             let (due, told) = &mut self.mac.nearly[i];
-            // Of one that stopped an agent the end of its turn tells.
-            let Some((share, resets)) = l.filter(|_| wall >= *told && held[i] <= wall) else {
+            let Some((share, resets)) = l.filter(|_| wall >= *told) else {
                 *due = None;
                 continue;
             };
@@ -461,6 +465,10 @@ impl Daemon {
             }
             let (name, words, lasts) = LIMITS[i];
             *told = if resets > wall { resets } else { wall + lasts };
+            // Of one that stopped an agent the end of its turn has told, though the agent may go now.
+            if held[i] > wall {
+                continue;
+            }
             let text = if resets > wall { format!("Resets {}", ferma_pty::when(resets, wall)) } else { String::new() };
             let (title, own) = (format!("{words} is at {share}%"), format!("\"limit\":\"{name}\","));
             lines.push(("a limit is nearly used up", self.of_all("limit", &title, &text, &own)));

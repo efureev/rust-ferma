@@ -767,12 +767,12 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     wait for you. Told by a line of its own only when no line of a wait told it (`working` 0) since or is still to, and you have
     come to no tab: the last one was in a tab with Mute Tab, or ended by itself. `background`: what they left running, all together.
   - **`limit`**: 90% of a limit of the account is used (`limit`: `five_hour` or `seven_day`). Once until that one resets; not of
-    the one that stopped an agent, as the end of its turn tells that.
+    the one that stopped an agent, as the end of its turn told that, though the agent may be gone since.
   - **`limit-reset`**: the limit that broke off the turn of an agent has reset, and the agent still stands. It is an end of a turn by
-    an error that speaks of a limit, with 95% or more of one used. The agent does not say which: of two it is the one more used, of
-    equal the one that resets later. It stands at that one until the same limit is used up anew before you were told, or another is
-    used up whole (100%): then at this one, and nothing is told while it holds. `stopped`: how many stood at it; tabs with Mute Tab
-    do not count. The Mac slept through the reset: when `fermad` first wakes after it.
+    an error that speaks of a limit, with 95% or more of one used. The agent does not say which: of two it is the one more used by
+    what was known when it stopped, of equal the one that resets later. It stands at that one until the same limit is used up anew
+    before you were told, or another is used up whole (100%): then at this one, and nothing is told while it holds. `stopped`: how
+    many stood at it; tabs with Mute Tab do not count. The Mac slept through the reset: when `fermad` first wakes after it.
   - An update of Ferma (FR-SES-10) repeats nothing that was told and keeps what waits to be.
 
 ### 5.7 fermactl command line

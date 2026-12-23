@@ -1991,8 +1991,9 @@ impl Daemon {
                 }
             }
             // The file of a tab where nothing happens is read again too, and tells what was. The clock may
-            // have been set back.
-            if f.written < self.limits_at && self.limits_at <= away::wall_clock() * 1000 {
+            // have been set back. An agent that has just begun knows no limits yet.
+            let old = f.written < self.limits_at && self.limits_at <= away::wall_clock_ms();
+            if old || told.limits == Limits::default() {
                 continue;
             }
             self.limits_at = f.written;
