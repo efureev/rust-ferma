@@ -107,32 +107,12 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 
 ## A message away from the Mac
 
-A macOS notification is seen at the Mac alone. `notifications.command` is a program Ferma runs when an agent has waited for you
-for `notifications.command_after` seconds: it asks, waits for input or has finished, and you did not touch its tab. A key, a
-paste, scrolling, a search, copying and switching to the tab begin the count anew; whether the tab is on the screen does not matter. Each wait is told
-once. A tab with Mute Tab tells nothing, and `notifications.enabled` changes nothing here (FR-AG-17).
+When you are away from the Mac, Ferma runs the program named in `notifications.command`, and it writes to your phone: an agent
+waits for you, all agents have stopped, a limit of the account is nearly used up or has reset. `notifications.command_after` is
+how long Ferma waits for you first, `notifications.prefix` tells which of your Macs calls (FR-AG-17, FR-AG-19).
 
-For Telegram there is a program ready: [telegram.md](telegram.md). A program of your own gets a line of JSON on its stdin:
-
-```json
-{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7,"background":1,"prefix":"Home"}
-```
-
-- `status`: `asking` (it needs an answer), `waiting` (waits for input), `turn-done`.
-- `text`: the words of the macOS notification. The command the agent asks for, its question and the text of a terminal signal (OSC 9)
-  are not there: they may hold a secret.
-- `title`: your name for the tab, or the title the agent set; without them the folder and the agent (`site — codex`). A title of
-  the shell is not used: it may have your user name or the line you typed.
-- `agent`: `null` for a script that tells its status itself (`fermactl status`).
-- `background`: how many tasks the agent left running when its turn ended ("1 shell" at the prompt of Claude Code), 0 when there are none
-  or the agent does not tell. It goes on by itself when one of them ends. Subagents are not counted: while they work the tab does not
-  wait for you.
-- `prefix`: `notifications.prefix`, empty when it is not set. With Ferma on several Macs give each its own, and the messages tell
-  which of them calls. Ferma never takes the name of the computer itself: it often has yours in it. A settings file that is the same
-  on all your Macs gives them one prefix.
-
-It runs without a shell; for one write it out: `["/bin/sh", "-c", "…"]`. What it prints to stderr, and its end with an error, go to
-`~/Library/Logs/Ferma/fermad.log`.
+For Telegram there is a program ready. How to connect it, what each message means and what a program of your own gets:
+[Messages on the phone](telegram.md).
 
 ## Themes
 
