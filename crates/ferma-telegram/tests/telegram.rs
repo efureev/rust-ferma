@@ -248,6 +248,11 @@ fn setup_takes_the_chat_the_code_came_from() {
         let method = a.path.rsplit('/').next().unwrap();
         Some(match method {
             "getMe" => r#"{"ok":true,"result":{"id":1,"username":"my_bot"}}"#.into(),
+            // Telegram keeps the filter for whoever asks next with none: a program that shares the bot
+            // got no presses of its buttons after a setup (review).
+            "getUpdates" if a.body.contains("allowed_updates") => {
+                r#"{"ok":false,"error_code":400,"description":"the filter of another program"}"#.into()
+            }
             "getUpdates" if said(&object(&a.body), "offset") == "0" => {
                 format!("{{\"ok\":true,\"result\":[{}]}}", start(7, 666, "private", "/start"))
             }

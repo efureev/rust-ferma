@@ -213,7 +213,8 @@ fn code() -> Result<String, String> {
 fn find_chat(token: &str, said: &str) -> Result<i64, String> {
     let (end, mut offset) = (Instant::now() + SETUP, 0);
     while Instant::now() < end {
-        let body = format!("{{\"offset\":{offset},\"timeout\":{LISTEN},\"allowed_updates\":[\"message\"]}}");
+        // No filter: Telegram would keep it for the next program that reads this bot and names none.
+        let body = format!("{{\"offset\":{offset},\"timeout\":{LISTEN}}}");
         let news = match call(token, "getUpdates", &body, LISTEN + REQUEST) {
             Ok(n) => n,
             Err(f) if f.again => {
