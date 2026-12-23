@@ -121,6 +121,8 @@ pub struct Seen {
     pub bar_drawn: usize,
     pub bar_buttons: Vec<(&'static str, f32, f32)>,
     pub tab_grounds: Vec<([u8; 4], bool, f64)>,
+    /// The end of each tab given over to its close button (`Bar::tab_covers`).
+    pub tab_covers: Vec<Option<(f64, f64)>>,
     pub tab_marks: Vec<&'static str>,
     /// FR-TAB-17: the strips shown, as Core Animation places them.
     pub strips: Vec<SeenStrip>,
@@ -293,6 +295,7 @@ pub fn seen() -> Vec<Seen> {
                     bar_drawn: a.bar.as_ref().map_or(0, |b| b.frame(f64::from(a.scale())).1),
                     bar_buttons: a.bar_buttons(),
                     tab_grounds: a.bar.as_ref().map_or_else(Vec::new, |b| b.tab_grounds()),
+                    tab_covers: a.bar.as_ref().map_or_else(Vec::new, |b| b.tab_covers()),
                     tab_marks: a.tab_marks.clone(),
                     strips: a.bar.as_ref().map_or_else(Vec::new, |b| b.strips(f64::from(a.scale()))),
                     place: a.window_frame().map(|f| (f.x, f.y, f.w, f.h)),

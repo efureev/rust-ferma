@@ -16,6 +16,7 @@ scenarios! {
     the_palette_has_one_list_of_tabs,
     cmd_p_and_enter_do_not_wait_for_the_numbers,
     the_row_chosen_stays_while_the_list_changes,
+    the_close_button_takes_the_place_of_the_share,
 }
 
 // ---- what the scenarios look at ----
@@ -79,6 +80,48 @@ fn status(args: &[&str], run: &str, input: &str) {
     assert!(c.wait().unwrap().success(), "{args:?}");
 }
 
+/// What the run of Ferma is called, as the agent in the first tab was told.
+fn run() -> String {
+    std::fs::read_to_string(config_file().with_file_name("run")).unwrap_or_default()
+}
+
+/// An agent in the first tab after its turn, its context 93% full.
+fn an_agent() -> Vec<Step> {
+    fn program() -> PathBuf {
+        config_file().with_file_name("claude")
+    }
+    const SOURCE: &str = "#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) { FILE *f = fopen(argv[1], \"w\"); fputs(getenv(\"FERMA_RUN\"), f); fclose(f); printf(\"\\033]2;agent\\007\"); fflush(stdout); while (getchar() != EOF) {} return 0; }\n";
+    vec![
+        until("the prompt", prompt),
+        act("an agent", || {
+            use std::io::Write as _;
+            let mut cc = Command::new("cc")
+                .args(["-x", "c", "-o"])
+                .arg(program())
+                .arg("-")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap();
+            cc.stdin.take().unwrap().write_all(SOURCE.as_bytes()).unwrap();
+            assert!(cc.wait().unwrap().success(), "cc did not build it");
+            let run = config_file().with_file_name("run");
+            type_text(&format!("'{}' '{}'\n", program().display(), run.display()));
+        }),
+        until("its sign on the tab", || {
+            front().bar_agents.first() == Some(&Some(ferma_render::tabbar::AgentSign::Claude)) && !run().is_empty()
+        }),
+        act("its model and context, after its turn", || {
+            status(&["status", "turn-done", "--hook"], &run(), r#"{"hook_event_name":"Stop"}"#);
+            std::thread::sleep(Duration::from_millis(300));
+            let json = r#"{"session_id":"x","model":{"display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":93}}"#;
+            let socket = PathBuf::from(std::env::var_os("FERMA_SOCKET").unwrap());
+            let file = format!("agent-{}-{}.json", run(), tabs()[0]);
+            std::fs::write(socket.with_file_name(file), format!("{json}\n")).unwrap();
+        }),
+        until("on the tab", || front().bar_meters.first().is_some_and(|m| m == "93%")),
+    ]
+}
+
 // ---- scenarios ----
 
 fn cmd_p_tells_what_every_tab_does() -> Vec<Step> {
@@ -137,42 +180,7 @@ fn cmd_p_tells_what_every_tab_does() -> Vec<Step> {
 }
 
 fn cmd_p_tells_what_an_agent_does_and_has_left() -> Vec<Step> {
-    fn program() -> PathBuf {
-        config_file().with_file_name("claude")
-    }
-    fn run() -> String {
-        std::fs::read_to_string(config_file().with_file_name("run")).unwrap_or_default()
-    }
-    const SOURCE: &str = "#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) { FILE *f = fopen(argv[1], \"w\"); fputs(getenv(\"FERMA_RUN\"), f); fclose(f); printf(\"\\033]2;agent\\007\"); fflush(stdout); while (getchar() != EOF) {} return 0; }\n";
-    let mut steps = vec![
-        until("the prompt", prompt),
-        act("an agent", || {
-            use std::io::Write as _;
-            let mut cc = Command::new("cc")
-                .args(["-x", "c", "-o"])
-                .arg(program())
-                .arg("-")
-                .stdin(Stdio::piped())
-                .spawn()
-                .unwrap();
-            cc.stdin.take().unwrap().write_all(SOURCE.as_bytes()).unwrap();
-            assert!(cc.wait().unwrap().success(), "cc did not build it");
-            let run = config_file().with_file_name("run");
-            type_text(&format!("'{}' '{}'\n", program().display(), run.display()));
-        }),
-        until("its sign on the tab", || {
-            front().bar_agents.first() == Some(&Some(ferma_render::tabbar::AgentSign::Claude)) && !run().is_empty()
-        }),
-        act("its model and context, after its turn", || {
-            status(&["status", "turn-done", "--hook"], &run(), r#"{"hook_event_name":"Stop"}"#);
-            std::thread::sleep(Duration::from_millis(300));
-            let json = r#"{"session_id":"x","model":{"display_name":"Opus 5.5"},"effort":{"level":"xhigh"},"context_window":{"used_percentage":93}}"#;
-            let socket = PathBuf::from(std::env::var_os("FERMA_SOCKET").unwrap());
-            let file = format!("agent-{}-{}.json", run(), tabs()[0]);
-            std::fs::write(socket.with_file_name(file), format!("{json}\n")).unwrap();
-        }),
-        until("on the tab", || front().bar_meters.first().is_some_and(|m| m == "93%")),
-    ];
+    let mut steps = an_agent();
     steps.extend(tab("shell", 2));
     steps.extend([
         act("Cmd+P", || press("cmd+p")),
@@ -195,6 +203,37 @@ fn cmd_p_tells_what_an_agent_does_and_has_left() -> Vec<Step> {
         until("the command in its row", || row("agent").contains("cargo test")),
         act("Esc", || command("cancelOperation:")),
         until("closed", closed),
+    ]);
+    steps
+}
+
+fn the_close_button_takes_the_place_of_the_share() -> Vec<Step> {
+    // The owner: under the pointer the close button came over a half of the share, and cut the
+    // line under the title. It takes the place of the whole end of the tab.
+    fn hover_tab(i: usize) {
+        let (_, x0, x1, _) = front().bar[i];
+        hover(wid(), (x0 + x1) / 2.0, front().bar_h / 2.0);
+    }
+    let cover = |i: usize| front().tab_covers.get(i).copied().flatten();
+    let mut steps = an_agent();
+    steps.extend(tab("shell", 2));
+    steps.extend([
+        act("the agent runs a command", || {
+            status(
+                &["doing", "--hook"],
+                &run(),
+                r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_use_id":"t1","tool_input":{"command":"cargo test"}}"#,
+            );
+        }),
+        check("nothing gives way while the pointer is elsewhere", move || cover(0).is_none() && cover(1).is_none()),
+        act("the pointer over the agent's tab in the back", || hover_tab(0)),
+        until("its close button in place of the share, as high as the tab", move || {
+            // "93%" on its ground is about 34 points wide, 10 from the edge.
+            front().tab_grounds[0].1 && cover(0).is_some_and(|(w, h)| w > 38.0 && w < 56.0 && h == 38.0)
+        }),
+        act("the pointer over the tab in front", || hover_tab(1)),
+        until("nothing gives way there: it has room for both", move || cover(0).is_none() && cover(1).is_none()),
+        check("its close button shows", || front().tab_grounds[1].1),
     ]);
     steps
 }

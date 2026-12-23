@@ -148,7 +148,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   another window, unless its Keep Open pin is pressed. It asks for no permissions and sees no other keys. Off until the
   user turns it on.
 - **FR-TAB-1 (M).** Tab bar at the top of the window. A tab shows the agent status icon (FR-AG-1),
-  the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover.
+  the title, a mark for new output in the background, an attention mark after BEL, and a close button on hover, in place of
+  what stands at its end.
 - **FR-TAB-2 (M).** Cmd+T opens a new tab in the working folder of the active tab (from OSC 7, otherwise from
   the current folder of the foreground process) with the default command.
 - **FR-TAB-3 (M).** Cmd+W or the button closes the tab and terminates its session (FR-SES-4). If anything other

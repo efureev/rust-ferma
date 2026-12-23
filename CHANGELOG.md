@@ -17,6 +17,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 ### Fixed
 
 - What a check for updates found was lost until the next one when the windows were busy as the answer came (FR-UPD-1).
+- The close button of a tab under the pointer came over a half of the share of context and cut the line under the title. It
+  takes the place of the share or the number now (FR-TAB-1).
 - Ferma could quit unexpectedly when its windows stayed busy for a second or so while it had something to show in them.
 
 ## [0.1.39] — 2026-12-23

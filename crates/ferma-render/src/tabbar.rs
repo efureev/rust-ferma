@@ -79,8 +79,8 @@ pub struct TabSpec {
     pub meter: Option<(String, Rgba, Rgba)>,
     /// The tab in front: its title in the emphasized system font.
     pub strong: bool,
-    /// Room is kept for the close button (the tab in front, where it always shows); on
-    /// another tab it shows over the number under the pointer.
+    /// Room is kept for the close button (the tab in front, where it always shows); on another
+    /// tab, under the pointer, it takes the place of the number or the share ([`end_room`]).
     pub close_room: bool,
     /// FR-TAB-15: a pinned tab: its title starts right after the mark, not in the middle.
     pub pinned: bool,
@@ -177,6 +177,25 @@ const DOING_SIZE: f64 = 10.5;
 const TITLE_UP: f64 = 6.5;
 const DOING_DOWN: f64 = 7.5;
 
+/// Around a share, on each side of its text.
+const METER_PAD: f64 = 5.0;
+
+/// How far from the right edge of a tab in the back its number or share begins, and at least the
+/// room of the close button, which takes their place under the pointer.
+pub fn end_room(s: &TabSpec) -> f64 {
+    let wide = |text: &str, strong, pad: f64| {
+        let l = font(SMALL_SIZE, strong).and_then(|f| line(text, &f));
+        l.map_or(0.0, |l| width_of(&l).ceil() + 2.0 * pad)
+    };
+    let shown = match (&s.meter, s.number) {
+        _ if s.width < NUMBER_MIN_WIDTH => 0.0,
+        (Some((text, ..)), _) => wide(text, true, METER_PAD),
+        (None, Some(n)) => wide(&format!("⌘{n}"), false, 0.0),
+        (None, None) => 0.0,
+    };
+    (TAB_PAD_RIGHT + 2.0 + shown).max(TAB_CLOSE_ROOM)
+}
+
 /// Draws a tab's mark, title and number (or its name being typed) on a clear ground, leaving
 /// room for the close button on the right. Thread-safe: Core Graphics and Core Text only.
 pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
@@ -229,14 +248,14 @@ pub fn tab_picture(s: &TabSpec) -> Option<CFRetained<CGImage>> {
             let f = font(SMALL_SIZE, true)?;
             let t = line(text, &f)?;
             let tw = width_of(&t).ceil();
-            let (pw, ph) = (tw + 10.0, 16.0);
+            let (pw, ph) = (tw + 2.0 * METER_PAD, 16.0);
             let px = right - pw;
             fill(
                 c,
                 &rounded(rect(px, (mid - ph / 2.0).round(), pw, ph), 5.0),
                 rgb(*ground, f64::from(ground.0[3]) / 255.0),
             );
-            draw_at(c, &t, px + 5.0, around(mid, metrics(&t)), *ink);
+            draw_at(c, &t, px + METER_PAD, around(mid, metrics(&t)), *ink);
             end = px - TAB_GAP;
         } else if let Some(n) = s.number.filter(|_| w >= NUMBER_MIN_WIDTH) {
             let num = line(&format!("⌘{n}"), &small)?;
@@ -440,6 +459,31 @@ mod tests {
         assert!(n > 20 && left > w / 2, "on the right, where the number was: {n} from {left} of {w}");
         // A tab too narrow for a number has no room for the share either.
         assert_eq!(amber_at(&TabSpec { meter, width: 60.0, ..plain }).0, 0);
+    }
+
+    /// The owner: the close button came over a half of the share. It takes the place of all that stands
+    /// at the end of the tab: nothing of it is left of that room, and the title ends before it.
+    #[test]
+    fn the_close_button_takes_the_place_of_the_whole_end_of_a_tab() {
+        let red = Rgba::rgb(255, 0, 0);
+        let meter = |text: &str| Some((text.to_string(), red, red));
+        for (number, meter, title) in [
+            (Some(3), None, "ferma"),
+            (Some(8), meter("70%"), "ferma"),
+            (None, meter("100%"), "a long title that is cut before the share"),
+        ] {
+            let back = TabSpec { number, meter, number_color: red, close_room: false, ..spec(title, 240.0) };
+            let (from, to) = signs(&back).expect("the end of the tab in red");
+            let room = 240.0 - end_room(&back);
+            assert!(from >= room - 0.5 && from < room + 2.0, "{title}: from {from}, the room from {room}");
+            assert!(to <= 240.0 - TAB_PAD_RIGHT, "{title}: to {to}");
+            let (_, _, title_end) =
+                ink(&tab_picture(&TabSpec { number_color: Rgba([0; 4]), meter: None, ..back.clone() }).unwrap());
+            assert!(back.meter.is_some() || (title_end as f64) / back.scale <= room, "{title}: the title before it");
+        }
+        // Nothing stands there: the room of the button itself.
+        let narrow = TabSpec { close_room: false, meter: meter("80%"), ..spec("ferma", 120.0) };
+        assert_eq!(end_room(&narrow), TAB_CLOSE_ROOM);
     }
 
     #[test]

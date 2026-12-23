@@ -30,7 +30,8 @@ tabs, buttons and information panels, a professional look in the themes of Ferma
   always among them, and the rest go under a "+N" button (a menu of the window's tabs). The rules are a plain function (`ferma_app::tabbar::layout`), tested on their own.
 - **A tab** shows its mark, its title in the system font (emphasized in front), centred, cut with "…", and its key
   (⌘1…⌘8, ⌘9 on the last tab, as the keys go; none on a tab narrower than 150 points). Its close button shows on the
-  tab in front, which keeps room for it, and under the pointer, over the number. The tab in front has the terminal's ground, so the two
+  tab in front, which keeps room for it, and under the pointer, in place of the number or the share of context:
+  they go as a whole, the end of the title and of the second line fades under it, and nothing moves. The tab in front has the terminal's ground, so the two
   are one, and a line of the theme's colour of progress along its top. Its name is typed in a field in the tab (FR-TAB-6).
 - **Marks**, most urgent first, in the theme's colours of kinds (ADR-0019): ◆ waiting for the user, ▲ a failed program
   (a session that ended with an error, or a command that failed in a tab in the back, until the tab is shown), ● a bell,

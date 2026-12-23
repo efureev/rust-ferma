@@ -8,11 +8,11 @@ use std::time::Instant;
 use objc2::rc::Retained;
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, CGImage};
-use objc2_foundation::{NSNumber, NSString};
-use objc2_quartz_core::{CABasicAnimation, CAFrameRateRange, CALayer, CAMediaTiming, CATransaction};
+use objc2_foundation::{NSArray, NSNumber, NSString};
+use objc2_quartz_core::{CABasicAnimation, CAFrameRateRange, CAGradientLayer, CALayer, CAMediaTiming, CATransaction};
 
 use ferma_render::Rgba;
-use ferma_render::tabbar::{BarIcon, TAB_CLOSE, TAB_PAD_RIGHT, TabSpec};
+use ferma_render::tabbar::{BarIcon, TAB_CLOSE, TAB_PAD_RIGHT, TabSpec, end_room};
 
 use super::app::SeenStrip;
 use crate::tabbar::{BAR, BUTTON, Geometry, KEEP, MENU, Span};
@@ -248,13 +248,17 @@ pub fn draw(jobs: Vec<Job>) -> Vec<Drawn> {
         .collect()
 }
 
+/// The soft edge of a tab's end that gives way to its close button.
+const FADE: f64 = 18.0;
+
 struct Slot {
     /// The session whose tab it shows: another one clears its picture until its own comes.
     id: u32,
     ground: Retained<CALayer>,
     label: Retained<CALayer>,
-    /// Under the close button of a tab in the back: the tab's ground over its number.
-    cover: Retained<CALayer>,
+    /// Under the close button of a tab in the back: the tab's ground over its end, as high as the
+    /// tab, coming in softly over what is left of it.
+    cover: Retained<CAGradientLayer>,
     close: Retained<CALayer>,
     accent: Retained<CALayer>,
     separator: Retained<CALayer>,
@@ -345,6 +349,18 @@ fn set_image(l: &CALayer, image: Option<&CGImage>, scale: f64) {
     // SAFETY: contents accepts a CGImage or nothing.
     unsafe { l.setContents(contents) };
     l.setContentsScale(scale);
+}
+
+/// Clear at its left edge, `ground` from the second stop on.
+fn set_cover(l: &CAGradientLayer, ground: Rgba) {
+    let [r, g, b, _] = ground.0;
+    let (clear, full) = (color(Rgba([r, g, b, 0])), color(ground));
+    // A CGColor is a Core Foundation object, toll-free an Objective-C object.
+    let object = |c: &CGColor| -> *const objc2::runtime::AnyObject { (c as *const CGColor).cast() };
+    // SAFETY: both colours live to the end of this function, and the array keeps its own hold.
+    let colors = unsafe { [&*object(&clear), &*object(&full), &*object(&full)] };
+    // SAFETY: an array of CGColors is what CAGradientLayer.colors takes.
+    unsafe { l.setColors(Some(&NSArray::from_slice(&colors))) };
 }
 
 /// Layer changes without Core Animation's implicit animations.
@@ -569,7 +585,10 @@ impl Bar {
                     label.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityCenter });
                     // A picture of another width, until its own comes, stays inside the tab.
                     label.setMasksToBounds(true);
-                    let cover = sublayer(&ground);
+                    let cover = CAGradientLayer::new();
+                    cover.setStartPoint(CGPoint::new(0.0, 0.5));
+                    cover.setEndPoint(CGPoint::new(1.0, 0.5));
+                    ground.addSublayer(&cover);
                     let close = sublayer(&ground);
                     close.setCornerRadius(4.0);
                     set_image(&close, self.buttons[0].image.as_deref(), s.scale);
@@ -627,11 +646,14 @@ impl Bar {
                 _ => c.bar,
             };
             let close_hover = s.hover == Some(Part::Close(t.index));
-            // The close button lights round as on the tab in front; on a tab in the back it shows
-            // over its number, a cover of the tab's ground under it.
+            // The close button lights round as on the tab in front; on a tab in the back it takes the
+            // place of its number or share, a cover of the tab's ground under it.
             let close_ground = close_hover.then_some(c.separator);
             let dragged = s.drag.filter(|d| d.0 == t.id);
             let show_close = (t.active || t.hover || t.pinned) && t.spec.edit.is_none() && dragged.is_none();
+            // A pinned tab has nothing under its pin.
+            let covered = (show_close && !t.active && !t.pinned)
+                .then(|| end_room(&TabSpec { width: w, title: String::new(), doing: String::new(), ..t.spec.clone() }));
             let other = slot.id != t.id;
             let button = match () {
                 _ if !t.pinned => Which::Close,
@@ -649,7 +671,7 @@ impl Bar {
             // when it changes.
             let applied = digest((
                 (t.id, dragged.map_or(x0, |d| d.1).to_bits(), w.to_bits(), hair.to_bits(), flipped),
-                (show_close, t.active, t.pinned, t.hover, close_hover, dragged.map(|d| d.2)),
+                (show_close, covered.map(f64::to_bits), t.active, t.pinned, t.hover, close_hover, dragged.map(|d| d.2)),
                 (ground.0, close_ground.map(|g| g.0), c.active.0, c.accent.0, c.separator.0, c.lift.0),
             ));
             if other || slot.applied != applied {
@@ -681,16 +703,13 @@ impl Bar {
                     let cx = w - TAB_PAD_RIGHT - TAB_CLOSE;
                     slot.close.setFrame(rect(cx, y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE), TAB_CLOSE, TAB_CLOSE));
                     slot.close.setHidden(!show_close);
-                    // Wide enough to hide the number, as high as the button.
-                    let cover_w = TAB_CLOSE + 12.0;
-                    slot.cover.setFrame(rect(
-                        w - TAB_PAD_RIGHT - cover_w,
-                        y((BAR - TAB_CLOSE) / 2.0, TAB_CLOSE),
-                        cover_w,
-                        TAB_CLOSE,
-                    ));
-                    // A pinned tab has no number under its pin.
-                    slot.cover.setHidden(!show_close || t.active || t.pinned);
+                    slot.cover.setHidden(covered.is_none());
+                    if let Some(room) = covered {
+                        let wide = room + FADE;
+                        slot.cover.setFrame(rect(w - wide, 0.0, wide, BAR));
+                        let stops = [0.0, FADE / wide, 1.0].map(NSNumber::new_f64);
+                        slot.cover.setLocations(Some(&NSArray::from_retained_slice(&stops)));
+                    }
                     slot.accent.setFrame(rect(0.0, y(0.0, 2.0), w, 2.0));
                     slot.accent.setBackgroundColor(Some(&color(c.accent)));
                     // The line of the tab in front goes while it is lifted (its corners are round).
@@ -717,7 +736,7 @@ impl Bar {
                 soft(|| {
                     slot.ground.setBackgroundColor(Some(&color(if dragged.is_some() { c.active } else { ground })));
                     slot.close.setBackgroundColor(close_ground.map(color).as_deref());
-                    slot.cover.setBackgroundColor(Some(&color(ground)));
+                    set_cover(&slot.cover, ground);
                 });
             }
             if other {
@@ -1007,6 +1026,18 @@ impl Bar {
         let drawn =
             self.slots.iter().filter(|s| !s.ground.isHidden() && unsafe { s.label.contents() }.is_some()).count();
         (self.pixels(&self.root, scale), drawn)
+    }
+
+    /// For the tests: the end of each shown tab, left to right, given over to its close button, in
+    /// points: how wide without its soft edge, and how high; None where nothing gives way.
+    pub fn tab_covers(&self) -> Vec<Option<(f64, f64)>> {
+        let mut shown: Vec<&Slot> = self.slots.iter().filter(|s| !s.ground.isHidden()).collect();
+        shown.sort_by(|a, b| a.ground.frame().origin.x.total_cmp(&b.ground.frame().origin.x));
+        let of = |s: &Slot| {
+            let size = s.cover.frame().size;
+            (!s.cover.isHidden()).then_some((size.width - FADE, size.height))
+        };
+        shown.into_iter().map(of).collect()
     }
 
     /// For the tests: the ground colour of each shown tab, left to right, whether its close
