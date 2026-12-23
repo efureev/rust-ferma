@@ -225,13 +225,17 @@ not offered.
 
 The command for a wait (`daemon/away.rs`, FR-AG-17). Every status event (`status_changed`) says what the tab waits for: the
 request on the screen, by its place (of those that came together it goes by which is over first), or the next message. Another
-wait puts a deadline into the time-out of `poll`, the same one does not, so a reminder of the agent changes nothing. Input,
-scrolling and switching to the tab put the deadline off; focus and pointer reports (`told_only`) do not. When it comes, the wait
+wait puts a deadline into the time-out of `poll`, the same one does not, so a reminder of the agent changes nothing. Input
+puts the deadline off (`at_the_tab`); what shows that the user has seen the tab takes it away: scrolling, a search, copying
+(`looks_through`), switching to it, and its window in front (`comes_to`: `TabActivate`, `Focus`, `WindowFront`). A tab left for
+another within a second gets its deadline back: a click on a notification may bring the window before the tab. Focus and pointer
+reports (`told_only`) do nothing. When it comes, the wait
 is checked once more, with Mute Tab and the agent in front.
 
 What concerns all agents (`away::Mac`, FR-AG-19) is looked at after every round of the loop (`mac_due`): whether one still works, the
 limits their files told, and those a limit stopped. Each has a deadline of its own in the same time-out, which any touch of any tab
-puts off. The reset of a limit is a time of the wall clock: the Mac may sleep through it, and then the next event of any kind tells.
+puts off; the one of "all have stopped" goes when the user looks at a tab. The reset of a limit is a time of the wall clock: the Mac
+may sleep through it, and then the next event of any kind tells.
 
 ### 4.8 Updating without stopping sessions (FR-SES-10)
 

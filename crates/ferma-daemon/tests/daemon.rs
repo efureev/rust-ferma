@@ -8251,6 +8251,38 @@ fn whoever_is_at_the_tab_needs_no_command() {
 }
 
 #[test]
+fn a_wait_the_user_has_seen_is_not_told() {
+    // FR-AG-17, the owner: opened the tab from the macOS notification, was reading the answer, and a minute
+    // later the phone told of the same. Nor "all agents have stopped" in its place (FR-AG-19).
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(2.0));
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    let other = list(&mut d.conn(ClientKind::Ctl)).into_iter().find(|r| r.id != id).expect("a shell").id;
+    let turn = || {
+        hook(&d, id, Status::Working, "", 1, "");
+        hook(&d, id, Status::TurnDone, "", 1, "");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let reads = || std::thread::sleep(Duration::from_millis(3200));
+    turn();
+    w.send(&Msg::TabActivate { session: id }).unwrap();
+    reads();
+    assert_eq!(calls(&d), [""; 0], "it was opened");
+    turn();
+    assert_eq!(in_call(&until_calls(&d, 1, "the next turn")[0], "event"), "wait");
+    // The window comes to the front, with the tab open in it.
+    turn();
+    w.send(&Msg::WindowFront).unwrap();
+    reads();
+    assert_eq!(calls(&d).len(), 1, "it is what the window shows");
+    // A click on the notification of another tab: this one flashes by.
+    turn();
+    w.send(&Msg::WindowFront).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    w.send(&Msg::TabActivate { session: other }).unwrap();
+    until_calls(&d, 2, "nobody has read it");
+}
+
+#[test]
 fn whatever_the_user_does_in_the_tab_begins_the_count_anew() {
     // FR-AG-17 (review): someone who went through a long answer with Cmd+↑ or Cmd+F was called to it.
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
@@ -8423,6 +8455,17 @@ fn a_command_is_told_when_all_agents_have_stopped() {
     assert_eq!((in_call(&line, "working"), in_call(&line, "waiting")), ("0".into(), "1".into()));
     past_the_time();
     assert_eq!(calls(&d).len(), 2, "once");
+    // A message of a wait will come a little later and tell it: none before that one.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(2.0));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    std::thread::sleep(Duration::from_millis(1000));
+    hook(&d, id, Status::Asking, "Allow Bash: ls", ALLOW, "s1");
+    let line = until_calls(&d, 1, "the request").remove(0);
+    assert_eq!((in_call(&line, "event"), in_call(&line, "status")), ("wait".into(), "asking".into()));
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(calls(&d).len(), 1, "it said so");
     // One that is alone and muted keeps quiet.
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
     let (mut w, id, _) = agent_that_reads(&d, PASTES);

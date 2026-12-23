@@ -243,7 +243,7 @@ impl World {
     fn happens(&mut self, r: &mut Random) -> bool {
         let known = self.doubt.is_none();
         let first = self.open.first().copied();
-        let what = match r.below(26) {
+        let what = match r.below(27) {
             op @ 0..=2 => {
                 let of = ["", "s1", "s2"][r.below(3)];
                 let can = if of.is_empty() { self.rests.is_none() } else { self.alive.contains(of) };
@@ -468,6 +468,28 @@ impl World {
                 self.hook(Status::Working, "", 1, "", "?");
                 self.called();
                 what
+            }
+            26 => {
+                // Comes to the tab, or looks through it; or it flashes by, and nothing is seen.
+                let (id, n) = (self.id, first.map(|o| o.n).or(self.rests.filter(|_| self.alive.is_empty())));
+                let how = r.below(3);
+                match how {
+                    0 => self.d.looks_through(id),
+                    _ => self.d.comes_to(id, id),
+                }
+                if how == 1 {
+                    // Long enough to see it.
+                    self.passes(Duration::from_secs(1));
+                }
+                if how == 2 {
+                    self.d.comes_to(0, id);
+                } else if known {
+                    self.told.extend(n);
+                } else {
+                    // What fermad takes to be on the screen may be another.
+                    self.perhaps = n;
+                }
+                ["the user looks through the tab", "the user opens the tab", "the tab flashes by"][how].into()
             }
             _ => return false,
         };

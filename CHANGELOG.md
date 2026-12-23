@@ -20,6 +20,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   is, how much of the account's limits is used, and how many other agents work and wait (FR-AG-17, FR-AG-18).
 - Away from the Mac you also hear, once each, that all agents have stopped, that a limit of the account is at 90%, and that the limit
   that stopped an agent has reset. In Telegram only questions come with a sound (FR-AG-18, FR-AG-19).
+- Once you have opened the tab, from a macOS notification say, or looked through it, no message about it comes to the phone (FR-AG-17).
 - `notifications.prefix`: a word of yours before the name of the tab in these messages, to tell one Mac from another (FR-AG-17).
 
 ### Fixed

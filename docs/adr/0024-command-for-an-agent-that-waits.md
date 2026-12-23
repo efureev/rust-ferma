@@ -32,7 +32,8 @@ requirements, section 3; NFR-SEC-5).
 
 ## Consequences
 Any agent that can tell Ferma its status has this for free; none needs a setup of its own. Outside Ferma there are no messages.
-Reading a long answer for longer than the time without touching the tab brings a message too: Ferma does not know of a look. An
+Whoever opened the tab or looked through it is not called to it any more (2026-12-24). Reading an answer in a tab that was in front
+all along, without touching it for longer than the time, brings a message still: Ferma does not know of a look. An
 update in the middle of a running command leaves an entry of it in the table of processes until `fermad` exits, and at the moment it
 starts may lose it.
 

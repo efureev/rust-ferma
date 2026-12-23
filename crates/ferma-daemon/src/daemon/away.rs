@@ -20,6 +20,8 @@ const MOST: usize = 16;
 
 /// The longest `text`, in characters: an agent's own words may be a page.
 const TEXT: usize = 200;
+/// A tab that was in front for less than this was not seen: one passes it on the way to another.
+const FLASH: Duration = Duration::from_secs(1);
 
 /// What a tab waits for. The same thing told again (a reminder) is no new wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,15 +36,17 @@ pub enum On {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Away {
     on: Option<On>,
-    /// None with a wait: it was told, or no command was set when it began.
+    /// None with a wait: it was told, the user has seen it, or no command was set when it began.
     due: Option<Instant>,
+    /// The user came to the tab: when, and the `due` before that. It may only flash by.
+    shown: Option<(Instant, Instant)>,
 }
 
 impl Away {
     /// The status of the tab was told: it waits for `on`; `after`: the time, when a command is set.
     pub fn waits(&mut self, on: Option<On>, after: Option<Duration>, now: Instant) {
         if self.on != on {
-            *self = Away { on, due: on.and(after).map(|a| now + a) };
+            *self = Away { on, due: on.and(after).map(|a| now + a), shown: None };
         }
     }
 
@@ -54,11 +58,32 @@ impl Away {
         }
     }
 
-    /// The user is at the tab.
+    /// The user types in the tab: perhaps the answer, perhaps a draft that is left there.
     pub fn touched(&mut self, after: Duration, now: Instant) {
         if self.due.is_some() {
             self.due = Some(now + after);
         }
+    }
+
+    /// The user came to the tab, and sees what it waits for.
+    fn shown(&mut self, now: Instant) {
+        if let Some(due) = self.due.take() {
+            self.shown = Some((now, due));
+        }
+    }
+
+    /// The user went to another tab: this one was not seen if it was there for a moment only.
+    fn left_for_another(&mut self, now: Instant) {
+        if let Some((at, due)) = self.shown.take()
+            && now.saturating_duration_since(at) < FLASH
+        {
+            self.due = Some(due);
+        }
+    }
+
+    /// The user looks through the tab.
+    fn seen(&mut self) {
+        (self.due, self.shown) = (None, None);
     }
 
     pub fn due(&self) -> Option<Instant> {
@@ -68,6 +93,7 @@ impl Away {
     #[cfg(test)]
     pub fn age(&mut self, by: Duration) {
         self.due = self.due.map(|t| t - by);
+        self.shown = self.shown.map(|(at, due)| (at - by, due - by));
     }
 
     /// Whether the time has come: once.
@@ -83,7 +109,7 @@ impl Away {
 
     /// The same in the next fermad, which numbers the requests anew.
     pub fn take_over(on: Option<On>, left: Option<u32>, now: Instant) -> Away {
-        Away { on, due: on.and(left).map(|ms| now + Duration::from_millis(ms.into())) }
+        Away { on, due: on.and(left).map(|ms| now + Duration::from_millis(ms.into())), shown: None }
     }
 }
 
@@ -125,6 +151,12 @@ pub struct Mac {
 }
 
 impl Mac {
+    /// The user looks at a tab, and sees by the others that none works.
+    fn seen(&mut self, after: Duration, now: Instant) {
+        self.stopped = None;
+        self.touched(after, now);
+    }
+
     /// The user is at the Mac.
     fn touched(&mut self, after: Duration, now: Instant) {
         let [five, seven] = &mut self.nearly;
@@ -279,6 +311,29 @@ impl Daemon {
         self.mac.touched(after, now);
     }
 
+    /// The user looks through a tab: scrolls, searches, copies. What it waits for is seen.
+    pub(super) fn looks_through(&mut self, session: u32) {
+        if let Some(s) = self.session(session) {
+            s.away.seen();
+        }
+        self.mac.seen(self.away_after().unwrap_or_default(), Instant::now());
+    }
+
+    /// The user came to a tab: opened it, or its window came to the front with it; `from`: the one that
+    /// was in front there. A click on a macOS notification brings the window first and then the tab.
+    pub(super) fn comes_to(&mut self, session: u32, from: u32) {
+        let now = Instant::now();
+        if from != session
+            && let Some(s) = self.session(from)
+        {
+            s.away.left_for_another(now);
+        }
+        if let Some(s) = self.session(session) {
+            s.away.shown(now);
+        }
+        self.mac.seen(self.away_after().unwrap_or_default(), now);
+    }
+
     /// Tells the command of the tabs whose time has come.
     pub(super) fn away_due(&mut self, now: Instant) {
         if self.stops() {
@@ -346,7 +401,13 @@ impl Daemon {
         } else if std::mem::take(&mut self.mac.worked) {
             self.mac.stopped = Some(now + after);
         }
-        if self.mac.stopped.take_if(|t| now >= *t).is_some() && waiting > 0 {
+        let stopped = self.mac.stopped.is_some();
+        if self.mac.stopped.is_some_and(|t| now >= t) {
+            // The message of a wait that is still to come will tell it.
+            let waits = |s: &&Session| !s.muted && s.of_an_agent() && s.waits_on().is_some();
+            self.mac.stopped = self.sessions.iter().flatten().filter(waits).filter_map(|s| s.away.due()).min();
+        }
+        if stopped && self.mac.stopped.is_none() && waiting > 0 {
             let background: usize = self.sessions.iter().flatten().filter(|s| !s.muted).map(|s| s.background).sum();
             let own = format!("\"background\":{background},");
             let text = format!("{waiting} waiting for you");

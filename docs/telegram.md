@@ -72,10 +72,11 @@ Context 91% · week 74%, resets 27 Dec 15:00
 site · claude
 ```
 
-**Why it came.** The agent has waited for you for `notifications.command_after` seconds, and all that time you did not touch its
-tab. A key, a paste, scrolling, a search, copying and switching to the tab begin the count anew. Whether the tab is on the
-screen does not matter: Ferma does not know if you look at it, so a long answer that you read without touching anything brings a
-message too. Each wait is told once; the next question and the end of the next turn are new ones.
+**Why it came.** The agent has waited for you for `notifications.command_after` seconds, and you have not seen it. If you open the
+tab in that time, from a macOS notification or by yourself, or go back to the window that shows it, the message is called off,
+however long you read. Scrolling, a search and copying in the tab call it off too. Typing begins the count anew: you may leave a
+draft and go. If the tab was in front all along and you touch nothing, the message comes: Ferma cannot tell if you are at the
+screen. Each wait is told once; the next question and the end of the next turn are new ones.
 
 **What it says,** line by line. A line that has nothing to tell is left out.
 
@@ -104,7 +105,7 @@ message too. Each wait is told once; the next question and the end of the next t
 
 **Why it came.** The last agent at work has stopped, and no message about a wait could tell you: it is in a tab with Mute Tab,
 or it ended by itself. After a message that said "No agent is working" this one does not come; nor does it when no agent waits
-for you.
+for you, or you have looked at any tab since.
 
 If the agents left something running in the background, the line with ⏳ is here too.
 
@@ -211,7 +212,7 @@ folder. What it prints to stderr, and its end with an error, go to the [log](#wh
 
 **No such line:** Ferma had nothing to tell, or does not know whom to run.
 
-- The tab was touched and the count began anew, or the agent went on or ended before the time came.
+- You have opened the tab or typed in it, or the agent went on or ended before the time came.
 - The tab is muted: 🔕 stands before its title. Unmute Tab brings the messages back.
 - There is no agent in the tab. The bell (BEL) of a plain shell calls nobody; a script does once it tells its status with
   `fermactl status`.

@@ -1211,7 +1211,8 @@ impl Daemon {
                 None => self.no_session(slot, session),
             },
             Msg::Focus { session } => {
-                self.at_the_tab(session);
+                let from = self.window_of(session).map_or(0, |w| self.windows[w].active);
+                self.comes_to(session, from);
                 if (self.slot_of(session).is_some() || self.asleep(session).is_some())
                     && let Some(mut w) = self.window_of(session)
                 {
@@ -1322,7 +1323,7 @@ impl Daemon {
                 }
             }
             Msg::Viewport { session, offset } => {
-                self.at_the_tab(session);
+                self.looks_through(session);
                 let max = self.session(session).map_or(0, |s| s.rows_above());
                 if let Some(c) = self.client(slot)
                     && c.view == Some(session)
@@ -1332,7 +1333,7 @@ impl Daemon {
                 }
             }
             Msg::Copy { request, session, span } => {
-                self.at_the_tab(session);
+                self.looks_through(session);
                 let text = self
                     .session(session)
                     .and_then(|s| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| copy_text(s, span))).ok())
@@ -1341,7 +1342,7 @@ impl Daemon {
             }
             // FR-HIS-8: the output of the last command that ended, from every tier.
             Msg::CopyLastOutput { request, session } => {
-                self.at_the_tab(session);
+                self.looks_through(session);
                 let answer = self
                     .session(session)
                     .map(|s| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| last_output_text(s))))
@@ -1356,7 +1357,7 @@ impl Daemon {
                 if let Some(sl) = self.slot_of(session) {
                     // FR-HIS-9: of a pinned tab on the disk too, and at once.
                     self.touched(session);
-                    self.at_the_tab(session);
+                    self.looks_through(session);
                     let s = self.sessions[sl].as_mut().unwrap();
                     guarded(s, |s| {
                         s.term.advance(b"\x1b[H\x1b[2J\x1b[3J", &mut NoScrollback);
@@ -1395,7 +1396,7 @@ impl Daemon {
             }
             // FR-HIS-8: Cmd+↑ / Cmd+↓.
             Msg::PromptJump { session, up } => {
-                self.at_the_tab(session);
+                self.looks_through(session);
                 let view = self.client(slot).filter(|c| c.view == Some(session)).map(|c| (c.offset, c.bottom));
                 if let (Some((offset, seen)), Some(s)) = (view, self.session(session)) {
                     // The offset counts from the bottom of the last frame sent; rows that came
@@ -1412,7 +1413,7 @@ impl Daemon {
             }
             // FR-HIS-6: Cmd+F. A new query stops the last search of this window.
             Msg::Search { session, id, query } => {
-                self.at_the_tab(session);
+                self.looks_through(session);
                 let Some(c) = self.client(slot) else { return };
                 c.search = None;
                 let needle = ferma_core::find::Needle::new(query);
@@ -1434,7 +1435,7 @@ impl Daemon {
                 }
             }
             Msg::SearchStep { session, id, up } => {
-                self.at_the_tab(session);
+                self.looks_through(session);
                 self.search_step(slot, session, id, up)
             }
             // FR-SES-5: a pinned tab keeps its history, its number and its place.
@@ -1622,7 +1623,7 @@ impl Daemon {
                     && self.windows[w].tabs.contains(&session)
                 {
                     self.used(self.windows[w].id);
-                    self.at_the_tab(session);
+                    self.comes_to(session, self.windows[w].active);
                     self.activate(session);
                 }
             }
@@ -1687,6 +1688,8 @@ impl Daemon {
                 let hidden = self.clients.get(slot).and_then(Option::as_ref).is_none_or(|c| c.hidden);
                 if let Some(w) = self.client_window(slot).filter(|_| !hidden) {
                     self.used(self.windows[w].id);
+                    let front = self.windows[w].active;
+                    self.comes_to(front, front);
                 }
             }
             // NFR-REL-5: the user freed space or fixed the folder; disk history allowed by

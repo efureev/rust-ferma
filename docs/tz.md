@@ -713,9 +713,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   message to the phone). `notifications.command` in the settings file is a program with its arguments, empty for nothing;
   `notifications.command_after` is how many seconds later, 60 (ADR-0024).
   - **When.** The tab has stood at "needs an answer", "waiting for input" or "turn done" for that long without a break, and you
-    did not touch it all the while: a key, a paste, scrolling (also to a command or a match), a search, copying, Cmd+K and
-    switching to it begin the count anew. Whether the tab is seen
-    does not matter: people walk away from a Mac with it on the screen. Nor does `notifications.enabled`; a tab with Mute Tab
+    have not seen it. Seen is a tab you switched to, or whose window came to the front with it, for a second at least (a click on a
+    macOS notification does it), and one you looked through: scrolling (also to a command or a match), a search, copying, Cmd+K. Of
+    this wait the command is told no more, however long you read. Typing and a paste begin the count anew: a draft may be left there.
+    A tab that was on the screen all the while is not taken as seen: people walk away from a Mac with it there.
+    `notifications.enabled` does not matter; a tab with Mute Tab
     (FR-AG-10) keeps quiet.
   - **Once a wait.** A reminder of the same turn or request makes no second time. The next request (FR-AG-1) is a new wait, and so
     are the end of the next turn, a subagent that needs input, a new "waiting for input" of a script, and OSC 9 with another text
@@ -761,8 +763,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   nobody touched any tab for `notifications.command_after`: at the Mac one sees it. `title` and `text` are ready words in every one;
   `limits`, `working`, `waiting` and `prefix` as in FR-AG-17.
   - **`all-stopped`**: the last agent that worked has stopped, and some wait for you. Told by a line of its own only when no line of a wait
-    told it (`working` 0) since: the last one was in a tab with Mute Tab, or ended by itself. `background`: what they left running, all
-    together.
+    told it (`working` 0) since or is still to, and you have come to no tab: the last one was in a tab with Mute Tab, or ended by
+    itself. `background`: what they left running, all together.
   - **`limit`**: 90% of a limit of the account is used (`limit`: `five_hour` or `seven_day`). Once until that one resets; not of
     the one that stopped an agent, as the end of its turn tells that.
   - **`limit-reset`**: the limit that broke off the turn of an agent has reset, and the agent still stands. It is an end of a turn by an
