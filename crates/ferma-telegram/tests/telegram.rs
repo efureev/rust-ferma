@@ -156,7 +156,7 @@ fn an_agent_that_waits_is_a_message() {
     assert_eq!(a.path, format!("/bot{TOKEN}/sendMessage"));
     let body = object(&a.body);
     assert_eq!(said(&body, "chat_id"), "42");
-    assert_eq!(said(&body, "text"), format!("{title}\nAllow Bash\nNotes"));
+    assert_eq!(said(&body, "text"), format!("❓ {title}\nAllow Bash\nNotes · claude"));
     assert!(!a.body.contains("somebody") && !a.body.contains("r1"), "{}", a.body);
     // Telegram would open the address to show what is there.
     assert!(a.body.contains("\"is_disabled\":true"), "{}", a.body);
@@ -178,19 +178,19 @@ fn the_mac_a_message_came_from_is_its_first_word() {
         let Value::Object(bold) = &bold[0] else { panic!("nothing is bold") };
         (said(&body, "text"), said(bold, "length").parse::<usize>().unwrap())
     };
-    let first = "🏠 Дом · Notes";
+    let first = "❓ 🏠 Дом · Notes";
     assert_eq!(
         from("🏠 Дом", "Notes", "/w/Notes"),
-        (format!("{first}\nAllow Bash"), first.encode_utf16().count()),
+        (format!("{first}\nAllow Bash\nclaude"), first.encode_utf16().count()),
         "the whole first line is bold"
     );
     // The folder is left out for the name of the tab, not for that of the Mac.
-    assert_eq!(from("Work", "Fix the build", "/w/Work").0, "Work · Fix the build\nAllow Bash\nWork");
-    assert_eq!(from("", "Notes", "/w/Notes").0, "Notes\nAllow Bash");
+    assert_eq!(from("Work", "Fix the build", "/w/Work").0, "❓ Work · Fix the build\nAllow Bash\nWork · claude");
+    assert_eq!(from("", "Notes", "/w/Notes").0, "❓ Notes\nAllow Bash\nclaude");
     // `test` shows what the messages will look like.
     std::fs::write(t.dir.join("config.toml"), "notifications.prefix = \"Дом\"\n").unwrap();
     assert!(t.run(&["test"], "").status.success());
-    assert!(said(&object(&t.next().body), "text").starts_with("Дом · Ferma\n"));
+    assert!(said(&object(&t.next().body), "text").starts_with("👋 Дом · Ferma\n"));
 }
 
 /// The parts of the text that Telegram marks, each with how.
@@ -249,7 +249,7 @@ fn a_folder_that_tells_nothing_new_is_left_out() {
     t.is_set_up();
     for cwd in ["/Users/somebody", "/w/Notes", "/", ""] {
         assert!(t.run(&[], &line("Notes", "finished its turn", cwd)).status.success());
-        assert_eq!(said(&object(&t.next().body), "text"), "Notes\nfinished its turn", "{cwd}");
+        assert_eq!(said(&object(&t.next().body), "text"), "❓ Notes\nFinished its turn\nclaude", "{cwd}");
     }
 }
 
