@@ -161,6 +161,9 @@ pub fn with_shift(base: &str) -> String {
     }
 }
 
+/// The longest `notifications.prefix`, in characters: the name of the tab comes after it.
+const PREFIX: usize = 24;
+
 const KEY_NAMES: [&str; 14] = [
     "enter",
     "tab",
@@ -485,6 +488,9 @@ pub struct Config {
     /// seconds; empty: none.
     pub notify_command: Vec<String>,
     pub notify_command_after: f64,
+    /// FR-AG-17: which Ferma calls, before the name of the tab in what the command tells: one of several
+    /// Macs. Empty: none.
+    pub notify_prefix: String,
     /// FR-WIN-11.
     pub quick: QuickTerminal,
     /// FR-CFG-5: shortcuts of [keys], later lines over earlier ones.
@@ -578,6 +584,7 @@ impl Default for Config {
             notify_interval: 30.0,
             notify_command: Vec::new(),
             notify_command_after: 60.0,
+            notify_prefix: String::new(),
             quick: QuickTerminal::default(),
             keys: Vec::new(),
         }
@@ -839,6 +846,13 @@ fn apply(c: &mut Config, key: &str, v: Value) -> bool {
         ("notifications.command", Array(a)) => c.notify_command = a,
         ("notifications.command", Str(s)) => c.notify_command = Some(s).filter(|s| !s.is_empty()).into_iter().collect(),
         ("notifications.command_after", Num(n)) if (0.1..=86400.0).contains(&n) => c.notify_command_after = n,
+        ("notifications.prefix", Str(s)) => {
+            let s = s.trim();
+            if s.chars().count() > PREFIX || s.contains(char::is_control) {
+                return false;
+            }
+            c.notify_prefix = s.into();
+        }
         ("quick_terminal.enabled", Bool(b)) => c.quick.enabled = b,
         ("quick_terminal.keep_open", Bool(b)) => c.quick.keep_open = b,
         ("quick_terminal.shortcut", Str(s)) => match Shortcut::parse_global(&s) {
@@ -953,6 +967,7 @@ pub fn entries(c: &Config) -> Vec<(String, Option<String>)> {
         ("notifications.min_interval".into(), n(c.notify_interval)),
         ("notifications.command".into(), list(&c.notify_command)),
         ("notifications.command_after".into(), n(c.notify_command_after)),
+        ("notifications.prefix".into(), s(&c.notify_prefix)),
         ("quick_terminal.enabled".into(), b(c.quick.enabled)),
         ("quick_terminal.shortcut".into(), s(&c.quick.shortcut.id())),
         ("quick_terminal.edge".into(), s(c.quick.edge.id())),
@@ -1386,6 +1401,22 @@ mod tests {
     }
 
     #[test]
+    fn the_prefix_of_messages_is_one_short_line() {
+        // FR-AG-17: it stands before the name of the tab, on the screen of a phone.
+        let prefix = |v: &str| {
+            let (c, w) = parse(&format!("notifications.prefix = {v}\n"));
+            (c.notify_prefix, w.len())
+        };
+        assert_eq!(prefix("\"Дом\""), ("Дом".into(), 0));
+        assert_eq!(prefix("\"  🏠 \""), ("🏠".into(), 0));
+        assert_eq!((prefix("\"\""), prefix("\"  \"")), ((String::new(), 0), (String::new(), 0)));
+        assert_eq!(prefix(&format!("\"{}\"", "я".repeat(24))), ("я".repeat(24), 0));
+        for bad in [format!("\"{}\"", "я".repeat(25)), "\"a\\nb\"".into(), "5".into(), "true".into()] {
+            assert_eq!(prefix(&bad), (String::new(), 1), "{bad}");
+        }
+    }
+
+    #[test]
     fn every_setting_survives_a_write_and_a_read() {
         // FR-CFG-6: every key the window writes reads back the same.
         let mut c = Config {
@@ -1413,6 +1444,7 @@ mod tests {
             notify_interval: 0.0,
             notify_command: vec!["~/bin/tell me".into(), "--quiet".into()],
             notify_command_after: 300.0,
+            notify_prefix: "Дом \"1\"".into(),
             update_check: false,
             menu_bar_icon: true,
             shell_integration: false,

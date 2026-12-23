@@ -31,6 +31,7 @@ notifications.min_interval = 30   # секунд между уведомлени
 notifications.command = []        # программа, когда агент вас ждёт, например ["~/.cargo/bin/ferma-telegram"]
                                   # (см. «Сообщение вдали от Mac»)
 notifications.command_after = 60  # через сколько секунд без ответа, 0.1–86400
+notifications.prefix = ""         # какой Mac зовёт: стоит перед именем вкладки, например "Дом"; до 24 знаков
 updates.check = true        # раз в час искать новую Ferma и предлагать её; без Update ничего не ставится.
                             # Только в этом файле (в Settings флажка нет): false — только по Check for Updates… в меню
 menu_bar_icon = false       # сессии, которые работают и ждут, ещё и в строке меню (в меню Dock они есть всегда)
@@ -101,7 +102,7 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Notifications | Menu bar | `menu_bar_icon` | `true`, `false` |
 | — | только в файле | `dark_theme`, `light_theme` | темы, которые берёт Match System |
 | — | только в файле | `updates.check` | `true`, `false` |
-| — | только в файле | `notifications.command`, `notifications.command_after` | программа с аргументами; секунды (см. «Сообщение вдали от Mac») |
+| — | только в файле | `notifications.command`, `notifications.command_after`, `notifications.prefix` | программа с аргументами; секунды; до 24 знаков (см. «Сообщение вдали от Mac») |
 | — | только в файле | раздел `[keys]` | свои сочетания (см. «Сочетания клавиш») |
 
 ## Сообщение вдали от Mac
@@ -114,7 +115,7 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 Для Telegram есть готовая программа: [telegram.ru.md](telegram.ru.md). Своя получает на stdin строку JSON:
 
 ```json
-{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7}
+{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7,"prefix":"Дом"}
 ```
 
 - `status`: `asking` (нужен ответ), `waiting` (ждёт ввода), `turn-done` (ход завершён).
@@ -123,6 +124,8 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 - `title`: ваше имя вкладки или заголовок, который поставил агент; без них — папка и агент (`site — codex`). Заголовок оболочки не
   берётся: в нём бывают имя пользователя и набранная строка.
 - `agent`: `null` у скрипта, который сам сообщает свой статус (`fermactl status`).
+- `prefix`: `notifications.prefix`, пусто, если не задан. Ferma на нескольких Mac — дайте каждой свой, и по сообщению видно, какая из них
+  зовёт. Имя компьютера Ferma сама не берёт: в нём часто стоит ваше. Файл настроек, общий для всех Mac, даёт им один префикс.
 
 Программа запускается без оболочки; нужна оболочка — напишите её: `["/bin/sh", "-c", "…"]`. То, что программа пишет в stderr, и её
 конец с ошибкой попадают в `~/Library/Logs/Ferma/fermad.log`.

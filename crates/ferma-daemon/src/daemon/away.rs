@@ -100,8 +100,9 @@ impl Session {
         }
     }
 
-    /// The line the command gets: what a macOS notification says, and which wait it is of.
-    fn told_away(&mut self, run: &str) -> String {
+    /// The line the command gets: what a macOS notification says, and which wait it is of; `prefix`:
+    /// which Ferma calls.
+    fn told_away(&mut self, run: &str, prefix: &str) -> String {
         let (fg, _) = self.look_in_front();
         let dir = self.current_dir();
         let cwd = dir.to_string_lossy().into_owned();
@@ -123,7 +124,8 @@ impl Session {
             status => status.words().unwrap_or_default().to_string(),
         };
         format!(
-            "{{\"status\":{},\"text\":{},\"title\":{},\"cwd\":{},\"agent\":{},\"session\":{},\"run\":{},\"wait\":{}}}\n",
+            "{{\"status\":{},\"text\":{},\"title\":{},\"cwd\":{},\"agent\":{},\"session\":{},\"run\":{},\"wait\":{},\
+             \"prefix\":{}}}\n",
             quote(self.status.name()),
             quote(&text),
             quote(&title),
@@ -132,6 +134,7 @@ impl Session {
             self.id,
             quote(run),
             self.wait(),
+            quote(prefix),
         )
     }
 }
@@ -197,7 +200,7 @@ impl Daemon {
             if s.muted || !agent || s.waits_on().is_none() {
                 continue;
             }
-            lines.push((s.id, s.told_away(&self.run_id)));
+            lines.push((s.id, s.told_away(&self.run_id, &self.settings.config.notify_prefix)));
         }
         lines
     }

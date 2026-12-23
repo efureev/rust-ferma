@@ -31,6 +31,7 @@ notifications.min_interval = 30   # seconds between notifications of one tab
 notifications.command = []        # a program run when an agent has waited for you, e.g. ["~/.cargo/bin/ferma-telegram"]
                                   # (see "A message away from the Mac")
 notifications.command_after = 60  # after so many seconds without an answer, 0.1–86400
+notifications.prefix = ""         # which Mac calls, before the name of the tab, e.g. "Home"; 24 characters at most
 updates.check = true        # look for a new Ferma once an hour and offer it; nothing is installed without Update.
                             # In this file only (no box in Settings): false leaves only Check for Updates… in the menu
 menu_bar_icon = false       # working and waiting sessions also in the menu bar (the Dock menu lists them always)
@@ -101,7 +102,7 @@ background = "#1e1e1e"      # foreground, cursor, selection, color0…color15
 | Notifications | Menu bar | `menu_bar_icon` | `true`, `false` |
 | — | file only | `dark_theme`, `light_theme` | the themes Match System takes |
 | — | file only | `updates.check` | `true`, `false` |
-| — | file only | `notifications.command`, `notifications.command_after` | a program with its arguments; seconds (see A message away from the Mac) |
+| — | file only | `notifications.command`, `notifications.command_after`, `notifications.prefix` | a program with its arguments; seconds; up to 24 characters (see A message away from the Mac) |
 | — | file only | the `[keys]` section | your own shortcuts (see Shortcuts) |
 
 ## A message away from the Mac
@@ -114,7 +115,7 @@ once. A tab with Mute Tab tells nothing, and `notifications.enabled` changes not
 For Telegram there is a program ready: [telegram.md](telegram.md). A program of your own gets a line of JSON on its stdin:
 
 ```json
-{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7}
+{"status":"asking","text":"Allow Bash","title":"Fix the build","cwd":"/Users/me/work/site","agent":"claude","session":3,"run":"66352754ab08f-3c49","wait":7,"prefix":"Home"}
 ```
 
 - `status`: `asking` (it needs an answer), `waiting` (waits for input), `turn-done`.
@@ -123,6 +124,9 @@ For Telegram there is a program ready: [telegram.md](telegram.md). A program of 
 - `title`: your name for the tab, or the title the agent set; without them the folder and the agent (`site — codex`). A title of
   the shell is not used: it may have your user name or the line you typed.
 - `agent`: `null` for a script that tells its status itself (`fermactl status`).
+- `prefix`: `notifications.prefix`, empty when it is not set. With Ferma on several Macs give each its own, and the messages tell
+  which of them calls. Ferma never takes the name of the computer itself: it often has yours in it. A settings file that is the same
+  on all your Macs gives them one prefix.
 
 It runs without a shell; for one write it out: `["/bin/sh", "-c", "…"]`. What it prints to stderr, and its end with an error, go to
 `~/Library/Logs/Ferma/fermad.log`.

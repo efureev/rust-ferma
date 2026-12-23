@@ -7964,6 +7964,22 @@ fn a_command_is_told_of_an_agent_nobody_answered() {
 }
 
 #[test]
+fn a_command_is_told_which_ferma_calls() {
+    // FR-AG-17: the prefix of the settings, as it is when the command runs.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    assert_eq!(in_call(&until_calls(&d, 1, "the first turn")[0], "prefix"), "");
+    let config = calls_after(0.5) + "notifications.prefix = \"Дом \\\"1\\\"\"\n";
+    std::fs::write(d.dir.join("config.toml"), config).unwrap();
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::ReloadSettings).unwrap();
+    hook(&d, id, Status::Working, "", 1, "");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    assert_eq!(in_call(&until_calls(&d, 2, "the next turn")[1], "prefix"), "Дом \"1\"");
+}
+
+#[test]
 fn a_command_is_not_told_of_what_was_answered_in_time() {
     // FR-AG-17: nor of a tab the user muted (FR-AG-10), nor while its subagents work (FR-AG-15).
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));

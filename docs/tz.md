@@ -730,6 +730,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     in the form of a server and the text of a signal of the terminal (OSC 9): Codex writes the command there. `title` is a name
     of yours or the title the program in front set itself; otherwise the folder (`~` for the home folder) and the agent. A
     shell's title is not used: it may have the name of the user or the line that was typed.
+  - **Which Ferma calls.** `notifications.prefix` in the settings file, up to 24 characters in one line, empty by default, goes into the
+    line as `prefix`: with Ferma on several Macs the message tells which. The name of the computer is not used by itself: it may have
+    the name of the user. A change applies to the next message.
   - **How it runs.** Without a shell; `~/` at the start of the path is the home folder; `FERMA_SOCKET` of this `fermad` is in the
     environment. One that does not start, or ends with an error, is a line in the log of `fermad`, and the tabs do not feel it. At
     most 16 at a time.
@@ -738,8 +741,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   user's. It is not in `Ferma.app` and is installed on its own (docs/telegram.md).
   - `ferma-telegram setup` reads the bot's token from stdin, gives a link with a code for one use, and remembers the chat the code
     came from: a stranger who wrote to the bot first does not become it. `ferma-telegram test` sends a message to try it.
-  - Without arguments: a message made of the line of FR-AG-17: the name of the tab, `text` and the name of the folder. Nothing else
-    of the line goes out.
+  - Without arguments: a message made of the line of FR-AG-17: `prefix` and the name of the tab ("Home · Notes"), `text` and the name
+    of the folder. Nothing else of the line goes out.
   - The token is in a file with mode 0600, and gets into neither the arguments of programs nor a log.
   - No network: a few tries within a minute, then a line in the log; a message that was lost is not told of again. When
     Telegram asks to wait, it waits for as long as it says, but not over 5 minutes.

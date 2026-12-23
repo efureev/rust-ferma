@@ -64,11 +64,14 @@ fn tell() -> Result<(), String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let cwd = string(&line, "cwd").unwrap_or_default();
     let (title, text) = (get("title")?, get("text")?);
-    Account::load()?.send(&title, &message(&title, &text, Path::new(&cwd), &home))
+    // A Ferma from before the prefix has none in the line.
+    let prefix = string(&line, "prefix").unwrap_or_default();
+    Account::load()?.send(&first_line(&prefix, &title), &below(&title, &text, Path::new(&cwd), &home))
 }
 
 fn test() -> Result<(), String> {
-    Account::load()?.send("Ferma", "Ferma\na message to try it")?;
+    let account = Account::load()?;
+    account.send(&first_line(&ferma_config::load().0.notify_prefix, "Ferma"), "a message to try it")?;
     println!("Sent.");
     Ok(())
 }
@@ -84,7 +87,8 @@ fn setup() -> Result<(), String> {
     let _ = io::stdout().flush();
     let chat = find_chat(&token, &format!("/start {code}"))?;
     let account = Account { token, chat };
-    account.send("Ferma", "Ferma\nwill write here when an agent waits for you")?;
+    let first = first_line(&ferma_config::load().0.notify_prefix, "Ferma");
+    account.send(&first, "will write here when an agent waits for you")?;
     account.save()?;
     let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into());
@@ -94,11 +98,16 @@ fn setup() -> Result<(), String> {
     Ok(())
 }
 
-/// The name of the tab, what the agent waits for, and the folder when its name tells something new.
-fn message(title: &str, text: &str, cwd: &Path, home: &Path) -> String {
+/// The name of the tab, after that of the Mac when the settings give one (`notifications.prefix`).
+fn first_line(prefix: &str, title: &str) -> String {
+    if prefix.is_empty() { title.into() } else { format!("{prefix} \u{b7} {title}") }
+}
+
+/// What the agent waits for, and the folder when its name tells something new beside the tab's.
+fn below(title: &str, text: &str, cwd: &Path, home: &Path) -> String {
     // The home folder has the name of the user.
     let folder = cwd.file_name().filter(|_| cwd != home).map(|n| n.to_string_lossy()).unwrap_or_default();
-    let mut m = format!("{title}\n{text}");
+    let mut m = text.to_string();
     if !folder.is_empty() && !title.contains(&*folder) {
         m.push('\n');
         m.push_str(&folder);
@@ -152,15 +161,15 @@ impl Account {
         write().map_err(|e: io::Error| format!("{}: {e}", file.display()))
     }
 
-    /// Sends `text`, whose first line is `title`; tries again when the network fails.
-    fn send(&self, title: &str, text: &str) -> Result<(), String> {
+    /// Sends `first` in bold and `rest` below it; tries again when the network fails.
+    fn send(&self, first: &str, rest: &str) -> Result<(), String> {
         // Offsets are in units of UTF-16. No preview: Telegram would open an address in a title.
         let body = format!(
             "{{\"chat_id\":{},\"text\":{},\"entities\":[{{\"type\":\"bold\",\"offset\":0,\"length\":{}}}],\
              \"link_preview_options\":{{\"is_disabled\":true}}}}",
             self.chat,
-            quote(text),
-            title.encode_utf16().count()
+            quote(&format!("{first}\n{rest}")),
+            first.encode_utf16().count()
         );
         let mut pauses = PAUSES.into_iter();
         loop {

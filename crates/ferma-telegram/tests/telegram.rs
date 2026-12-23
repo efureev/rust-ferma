@@ -165,6 +165,35 @@ fn an_agent_that_waits_is_a_message() {
 }
 
 #[test]
+fn the_mac_a_message_came_from_is_its_first_word() {
+    // FR-AG-18: two Macs write to one chat. The line has the prefix of the settings of that Ferma.
+    let t = telegram(|_, _| Some(OK.into()));
+    t.is_set_up();
+    let from = |prefix: &str, title: &str, cwd: &str| {
+        let line = line(title, "Allow Bash", cwd).replace("\"wait\":7", &format!("\"wait\":7,\"prefix\":\"{prefix}\""));
+        let out = t.run(&[], &line);
+        assert!(out.status.success(), "{}", err(&out));
+        let body = object(&t.next().body);
+        let Some(Value::Array(bold)) = field(&body, "entities") else { panic!("nothing is bold") };
+        let Value::Object(bold) = &bold[0] else { panic!("nothing is bold") };
+        (said(&body, "text"), said(bold, "length").parse::<usize>().unwrap())
+    };
+    let first = "🏠 Дом · Notes";
+    assert_eq!(
+        from("🏠 Дом", "Notes", "/w/Notes"),
+        (format!("{first}\nAllow Bash"), first.encode_utf16().count()),
+        "the whole first line is bold"
+    );
+    // The folder is left out for the name of the tab, not for that of the Mac.
+    assert_eq!(from("Work", "Fix the build", "/w/Work").0, "Work · Fix the build\nAllow Bash\nWork");
+    assert_eq!(from("", "Notes", "/w/Notes").0, "Notes\nAllow Bash");
+    // `test` shows what the messages will look like.
+    std::fs::write(t.dir.join("config.toml"), "notifications.prefix = \"Дом\"\n").unwrap();
+    assert!(t.run(&["test"], "").status.success());
+    assert!(said(&object(&t.next().body), "text").starts_with("Дом · Ferma\n"));
+}
+
+#[test]
 fn a_folder_that_tells_nothing_new_is_left_out() {
     // FR-AG-18: the home folder has the name of the user.
     let t = telegram(|_, _| Some(OK.into()));
