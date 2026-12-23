@@ -8227,18 +8227,14 @@ fn a_command_is_told_of_each_request() {
 
 #[test]
 fn whoever_is_at_the_tab_needs_no_command() {
-    // FR-AG-17: a key, a paste and scrolling begin the count anew. The time is long for a busy Mac.
+    // FR-AG-17: typing begins the count anew. The time is long for a busy Mac.
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
     let (mut w, id, got) = agent_that_reads(&d, PASTES);
     hook(&d, id, Status::TurnDone, "", 1, "");
     let started = Instant::now();
-    for i in 0..10 {
+    for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(500));
-        match i % 3 {
-            0 => press(&mut w, id, &got, b"x"),
-            1 => w.send(&Msg::Viewport { session: id, offset: 0 }).unwrap(),
-            _ => w.send(&Msg::TabActivate { session: id }).unwrap(),
-        }
+        press(&mut w, id, &got, b"x");
     }
     assert!(started.elapsed() > Duration::from_secs(4));
     assert_eq!(calls(&d), [""; 0], "somebody is there");
@@ -8283,8 +8279,9 @@ fn a_wait_the_user_has_seen_is_not_told() {
 }
 
 #[test]
-fn whatever_the_user_does_in_the_tab_begins_the_count_anew() {
-    // FR-AG-17 (review): someone who went through a long answer with Cmd+↑ or Cmd+F was called to it.
+fn whatever_the_user_does_in_the_tab_tells_that_they_have_seen_it() {
+    // FR-AG-17 (review): someone who went through a long answer with Cmd+↑ or Cmd+F was called to it. Once
+    // is enough: they may read on for longer than the time.
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
     let (mut w, _, _) = agent_that_reads(&d, PASTES);
     let program = d.dir.join("claude");
@@ -8307,11 +8304,8 @@ fn whatever_the_user_does_in_the_tab_begins_the_count_anew() {
         hook(&d, id, Status::TurnDone, "", 1, "");
         (id, does)
     });
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(500));
-        tabs.iter().for_each(|&(id, does)| w.send(&does(id, span)).unwrap());
-    }
+    tabs.iter().for_each(|&(id, does)| w.send(&does(id, span)).unwrap());
+    std::thread::sleep(Duration::from_secs(5));
     let called: Vec<_> = calls(&d).iter().map(|line| in_call(line, "session").parse::<u32>().unwrap()).collect();
     let which: Vec<_> = tabs.iter().enumerate().filter(|(_, t)| called.contains(&t.0)).map(|(i, _)| i).collect();
     assert!(which.is_empty(), "somebody is there, and does {which:?}");
