@@ -755,6 +755,17 @@ pub fn local_time(unix: u64) -> Option<LocalTime> {
     }
 }
 
+/// `unix` seconds as a message says them at `now`: "19:00" today, "27 Dec 15:00" on another day.
+pub fn when(unix: u64, now: u64) -> String {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let Some(t) = local_time(unix) else { return String::new() };
+    let clock = format!("{:02}:{:02}", t.hour, t.minute);
+    if local_time(now).is_some_and(|n| (n.year, n.month, n.day) == (t.year, t.month, t.day)) {
+        return clock;
+    }
+    format!("{} {} {clock}", t.day, MONTHS[(t.month as usize - 1) % 12])
+}
+
 /// Keeps `path` (a folder with all in it) out of Time Machine: the mark
 /// `CSBackupSetItemExcluded` leaves, a property list holding "com.apple.backupd".
 pub fn exclude_from_backup(path: &Path) -> io::Result<()> {
@@ -1101,6 +1112,17 @@ pub fn self_footprint() -> u64 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_time_of_today_is_told_without_the_day() {
+        // FR-AG-17, FR-AG-19. Noon of some day here, whatever the time zone.
+        let noon = (0..48).map(|h| 1_798_000_000 + h * 1800).find(|&t| local_time(t).is_some_and(|t| t.hour == 12));
+        let noon = noon.unwrap();
+        let clock = local_time(noon).map(|t| format!("12:{:02}", t.minute)).unwrap();
+        assert_eq!(when(noon, noon - 3600), clock);
+        let tomorrow = when(noon, noon - 24 * 3600);
+        assert!(tomorrow.ends_with(&format!(" Dec {clock}")), "{tomorrow}");
+    }
 
     #[test]
     fn memory_pressure_is_watched_once() {

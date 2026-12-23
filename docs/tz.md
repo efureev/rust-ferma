@@ -732,7 +732,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     shell's title is not used: it may have the name of the user or the line that was typed.
   - **What runs in the background.** `background` in the line: how many tasks (commands, monitors) the agent left running when its turn
     ended; they do not hold the tab (FR-AG-15), but the agent goes on by itself when one ends. Of the hook Stop; 0 when it does not tell,
-    and in the middle of a turn. An update of Ferma while the tab waits loses the number.
+    and in the middle of a turn.
+  - **Whether it is time to go back.** `context`: how full the context of the agent is, in percent, or null; `limits`: how much of the
+    limits of the account is used and when each resets (FR-AG-13), without those that have reset; `working` and `waiting`: how many other
+    tabs with agents work and wait for you, the waiting without those with Mute Tab. `event` is `wait`: the other lines are FR-AG-19.
   - **Which Ferma calls.** `notifications.prefix` in the settings file, up to 24 characters in one line, empty by default, goes into the
     line as `prefix`: with Ferma on several Macs the message tells which. The name of the computer is not used by itself: it may have
     the name of the user. A change applies to the next message.
@@ -746,11 +749,26 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     came from: a stranger who wrote to the bot first does not become it. `ferma-telegram test` sends a message to try it.
   - Without arguments: a message made of the line of FR-AG-17. The first line, in bold: a sign of the kind (❓ asks, 💬 waits for input,
     ✅ has finished, ⚠️ an error broke the turn off), `prefix` and the name of the tab ("✅ Home · Notes"); then `text`; "⏳ 1 background
-    task still running" when there are any; last, in italics, the folder and the agent, without what the name of the tab tells already.
-    Nothing else of the line goes out.
+    task still running" when there are any; the context and the limits from 70% on ("Context 91% · week 74%, resets 27 Dec 15:00", a
+    reset of today by its time alone); the others: "2 working, 1 more waiting" or "😴 No agent is working, 1 more waiting"; last, in
+    italics, the folder and the agent, without what the name of the tab tells already. Nothing else of the line goes out.
+  - The lines of FR-AG-19 are messages with 😴 (all have stopped), 📊 (a limit, with the line about the others) and 🔄 (it has reset).
+  - ❓ and 💬 come with a sound, the others without: only a question cannot wait.
   - The token is in a file with mode 0600, and gets into neither the arguments of programs nor a log.
   - No network: a few tries within a minute, then a line in the log; a message that was lost is not told of again. When
     Telegram asks to wait, it waits for as long as it says, but not over 5 minutes.
+- **FR-AG-19 (S).** The command of FR-AG-17 is told of all agents of this Mac too, by a line with another `event`, and only when
+  nobody touched any tab for `notifications.command_after`: at the Mac one sees it. `title` and `text` are ready words in every one;
+  `limits`, `working`, `waiting` and `prefix` as in FR-AG-17.
+  - **`all-stopped`**: the last agent that worked has stopped, and some wait for you. Told by a line of its own only when no line of a wait
+    told it (`working` 0) since: the last one was in a tab with Mute Tab, or ended by itself. `background`: what they left running, all
+    together.
+  - **`limit`**: 90% of a limit of the account is used (`limit`: `five_hour` or `seven_day`). Once until that one resets; not of
+    the one that stopped an agent, as the end of its turn tells that.
+  - **`limit-reset`**: the limit that broke off the turn of an agent has reset, and the agent still stands. It is an end of a turn by an
+    error that speaks of a limit, with 95% or more of one used; of two the one that resets later. `stopped`: how many stand; tabs with
+    Mute Tab do not count. The Mac slept through the reset: when `fermad` first wakes after it.
+  - An update of Ferma (FR-SES-10) repeats nothing that was told and keeps what waits to be.
 
 ### 5.7 fermactl command line
 

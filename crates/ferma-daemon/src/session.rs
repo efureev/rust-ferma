@@ -179,6 +179,8 @@ pub struct Session {
     /// FR-AG-17: what the agent left running in the background when its turn ended, beside its agents
     /// (FR-AG-15): commands, mostly. 0 when that was not told.
     pub background: usize,
+    /// FR-AG-19: a limit of the account broke off the turn, and the agent has done nothing since.
+    pub limited: bool,
 }
 
 /// FR-AG-2: what the sign in front of the latest title says of the agent. Not handed over
@@ -601,6 +603,7 @@ impl Session {
             away: Default::default(),
             turns: 0,
             background: 0,
+            limited: false,
             last_wait: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(1, |d| d.as_millis() as u64),
             prompt: Default::default(),
         }
@@ -788,7 +791,7 @@ impl Session {
         if had && self.seen.agent.is_none() && ferma_pty::process_started(pid).is_none() {
             self.prompt.ended();
             self.behind = Behind::default();
-            self.background = 0;
+            (self.background, self.limited) = (0, false);
             changed |= self.agent_ended();
         }
         if changed && (self.seen.titled.is_none() || self.seen.titled == self.seen.group) {
@@ -902,6 +905,10 @@ impl Session {
             Status::Working | Status::Idle => self.background = 0,
             _ => {}
         }
+        // An error of the API tells no numbers (`?`), and names what it is in words. The agent's
+        // reminder that it waits comes a minute after it.
+        let error = status == Status::TurnDone && who == "?" && message.to_lowercase().contains("limit");
+        self.limited = error || self.limited && status == Status::Waiting;
         // A script that asks the same again reminds: not a notification each time. What was typed
         // before belongs to the question before, as with any new one.
         let again = status == Status::Asking

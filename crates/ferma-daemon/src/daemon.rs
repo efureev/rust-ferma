@@ -310,6 +310,8 @@ pub struct Daemon {
     /// the limits of the account, as the latest of them told.
     agent_reader: Option<crate::agent_info::Reader>,
     limits: Limits,
+    /// FR-AG-19: what the command of the user's is to be told of all agents.
+    mac: Mac,
     sessions: Vec<Option<Session>>,
     clients: Vec<Option<Client>>,
     /// Tabs of the window in order (FR-TAB-9).
@@ -405,7 +407,7 @@ mod handover;
 mod pins;
 mod quick;
 mod talks;
-pub use away::Away;
+pub use away::{Away, Mac};
 pub use handover::state_formats;
 pub use pins::Pin;
 
@@ -452,6 +454,7 @@ impl Daemon {
             waker,
             agent_reader: None,
             limits: Limits::default(),
+            mac: Mac::default(),
             sessions: Vec::new(),
             clients: Vec::new(),
             windows: Vec::new(),
@@ -555,6 +558,7 @@ impl Daemon {
             self.agent_due(Instant::now());
             self.away_due(Instant::now());
             self.look_again(Instant::now());
+            self.mac_due(Instant::now());
             self.save_due(Instant::now());
             self.unload();
             self.limits();
@@ -663,6 +667,9 @@ impl Daemon {
             {
                 at(t + SYNC_LIMIT);
             }
+        }
+        if let Some(t) = self.mac.due(now).filter(|_| !self.stops()) {
+            at(t);
         }
         // FR-HIS-9: a pinned tab to save.
         if let Some(t) = self.next_save() {

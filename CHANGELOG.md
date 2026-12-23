@@ -16,7 +16,10 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   the folder (FR-AG-17).
 - `ferma-telegram`, a program for that setting: a message in Telegram through a bot of your own. It is built from the sources and is
   not a part of Ferma.app ([docs/telegram.md](docs/telegram.md), FR-AG-18).
-- That line of JSON and the message in Telegram tell how many tasks Claude Code left running in the background (FR-AG-17, FR-AG-18).
+- That line of JSON and the message in Telegram tell how many tasks Claude Code left running in the background, how full its context
+  is, how much of the account's limits is used, and how many other agents work and wait (FR-AG-17, FR-AG-18).
+- Away from the Mac you also hear, once each, that all agents have stopped, that a limit of the account is at 90%, and that the limit
+  that stopped an agent has reset. In Telegram only questions come with a sound (FR-AG-18, FR-AG-19).
 - `notifications.prefix`: a word of yours before the name of the tab in these messages, to tell one Mac from another (FR-AG-17).
 
 ### Fixed

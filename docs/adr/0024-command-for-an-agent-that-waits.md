@@ -26,6 +26,10 @@ requirements, section 3; NFR-SEC-5).
   to a server of others in the bundle would break the promise of NFR-SEC-5. The network is the system's `curl`, as in `ferma-update`
   (ADR-0015); it gets the token through stdin: arguments are seen in the list of processes.
 
+- **The same command is told what concerns all agents** (2026-12-24, FR-AG-19): none works any more, a limit is nearly used up, a limit
+  has reset. There is no second setting and no second program for it: the line has `event`, and its `title` and `text` are always ready
+  to show. One rule selects: a line of its own only for what brings one back to the Mac; all else is a field in the line of a wait.
+
 ## Consequences
 Any agent that can tell Ferma its status has this for free; none needs a setup of its own. Outside Ferma there are no messages.
 Reading a long answer for longer than the time without touching the tab brings a message too: Ferma does not know of a look. An

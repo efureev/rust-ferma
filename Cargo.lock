@@ -258,6 +258,7 @@ version = "0.1.40"
 dependencies = [
  "ferma-client",
  "ferma-config",
+ "ferma-pty",
 ]
 
 [[package]]

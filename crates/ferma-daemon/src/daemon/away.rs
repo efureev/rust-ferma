@@ -1,15 +1,16 @@
 //! FR-AG-17: an agent waits, and nobody has touched its tab for a while: a command of the user's is
-//! told, once a wait, and carries the word to where the user is (ADR-0024).
+//! told, once a wait, and carries the word to where the user is (ADR-0024). FR-AG-19: so it is of what
+//! concerns all agents of this Mac: none works any more, a limit of the account.
 
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ferma_client::json::quote;
-use ferma_proto::{Status, request_outside};
+use ferma_proto::{Limits, Status, request_outside};
 
 use super::{Daemon, log};
 use crate::session::{Session, Source};
@@ -86,7 +87,113 @@ impl Away {
     }
 }
 
+/// FR-AG-19: from this share of a limit on, in percent, it is told that it is nearly used up; and from
+/// which on it may have stopped an agent (its error comes before the last figures).
+const NEARLY: u8 = 90;
+const USED_UP: u8 = 95;
+
+/// The limits of an account (`Limits`), by their place here: the name in the line of the command, the
+/// name in words, how long each lasts at most, in seconds.
+const LIMITS: [(&str, &str, u64); 2] =
+    [("five_hour", "5-hour limit", 5 * 3600), ("seven_day", "Week limit", 7 * 24 * 3600)];
+
+/// Those that were told and have not reset by `wall` (Unix seconds): place, share, when it resets (0:
+/// not told).
+fn limits_now(l: &Limits, wall: u64) -> impl Iterator<Item = (usize, u8, u64)> + use<> {
+    let all = [l.five_hours, l.seven_days].into_iter().enumerate();
+    all.filter_map(|(i, l)| l.map(|(share, resets)| (i, share, resets))).filter(move |l| l.2 == 0 || l.2 > wall)
+}
+
+fn wall_clock() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// FR-AG-19: what is to be told of all agents of this Mac, each once, when nobody has touched any tab
+/// for as long as the command waits.
+#[derive(Debug, Default)]
+pub struct Mac {
+    /// Some agent worked at the last look.
+    worked: bool,
+    /// None works any more: when to tell it.
+    stopped: Option<Instant>,
+    /// Each limit is nearly used up: when to tell it, and until when that was told (Unix seconds).
+    nearly: [(Option<Instant>, u64); 2],
+    /// The limit that stopped an agent: its place, and when it resets (Unix seconds; 0: none is known).
+    ends: (usize, u64),
+    /// It has reset: when to tell it.
+    reset: Option<Instant>,
+}
+
+impl Mac {
+    /// The user is at the Mac.
+    fn touched(&mut self, after: Duration, now: Instant) {
+        let [five, seven] = &mut self.nearly;
+        for due in [&mut self.stopped, &mut five.0, &mut seven.0, &mut self.reset] {
+            if due.is_some() {
+                *due = Some(now + after);
+            }
+        }
+    }
+
+    /// When to look again.
+    pub fn due(&self, now: Instant) -> Option<Instant> {
+        // The clock on the wall goes on while the Mac sleeps and this one does not: then it is late,
+        // until anything else wakes fermad.
+        let ends = (self.ends.1 != 0 && self.reset.is_none())
+            .then(|| now + Duration::from_secs(self.ends.1.saturating_sub(wall_clock()).max(1)));
+        [self.stopped, self.nearly[0].0, self.nearly[1].0, self.reset, ends].into_iter().flatten().min()
+    }
+
+    /// For a hand-over (FR-SES-10): what was told, and what waits to be. The figures of the limits come
+    /// again from the files of the agents.
+    pub fn hand_over(&self, now: Instant) -> (u8, u32, [u64; 4]) {
+        let left = self.stopped.map_or(0, |t| t.saturating_duration_since(now).as_millis().max(1));
+        let ends = (self.ends.0 as u64, self.ends.1);
+        (
+            self.worked.into(),
+            u32::try_from(left).unwrap_or(u32::MAX),
+            [self.nearly[0].1, self.nearly[1].1, ends.0, ends.1],
+        )
+    }
+
+    pub fn take_over(worked: u8, left: u32, told: [u64; 4], now: Instant) -> Mac {
+        Mac {
+            worked: worked != 0,
+            stopped: (left != 0).then(|| now + Duration::from_millis(left.into())),
+            nearly: [(None, told[0]), (None, told[1])],
+            ends: ((told[2] as usize).min(LIMITS.len() - 1), told[3]),
+            reset: None,
+        }
+    }
+}
+
+/// What a line for the command has beside its own: the same in all of them.
+struct Around {
+    limits: String,
+    /// Tabs with agents, without the one the line is of.
+    working: usize,
+    waiting: usize,
+    prefix: String,
+}
+
+impl Around {
+    /// The end of the line.
+    fn json(&self) -> String {
+        let Around { limits, working, waiting, prefix } = self;
+        format!("\"limits\":{{{limits}}},\"working\":{working},\"waiting\":{waiting},\"prefix\":{}}}\n", quote(prefix))
+    }
+}
+
+fn counted(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 impl Session {
+    /// Whose status is of an agent: a known one in front, or a program that tells it itself.
+    fn of_an_agent(&self) -> bool {
+        (self.source == Source::Explicit || self.seen.agent.is_some()) && !self.asleep && self.kill.is_none()
+    }
+
     /// What the tab waits for the user to do.
     pub fn waits_on(&self) -> Option<On> {
         if self.asleep || self.kill.is_some() {
@@ -100,9 +207,8 @@ impl Session {
         }
     }
 
-    /// The line the command gets: what a macOS notification says, and which wait it is of; `prefix`:
-    /// which Ferma calls.
-    fn told_away(&mut self, run: &str, prefix: &str) -> String {
+    /// The line the command gets: what a macOS notification says, and which wait it is of.
+    fn told_away(&mut self, run: &str, around: &Around) -> String {
         let (fg, _) = self.look_in_front();
         let dir = self.current_dir();
         let cwd = dir.to_string_lossy().into_owned();
@@ -124,8 +230,9 @@ impl Session {
             status => status.words().unwrap_or_default().to_string(),
         };
         format!(
-            "{{\"status\":{},\"text\":{},\"title\":{},\"cwd\":{},\"agent\":{},\"session\":{},\"run\":{},\"wait\":{},\
-             \"background\":{},\"prefix\":{}}}\n",
+            "{{\"event\":\"wait\",\"status\":{},\"text\":{},\"title\":{},\"cwd\":{},\
+             \"agent\":{},\"session\":{},\"run\":{},\"wait\":{},\
+             \"background\":{},\"context\":{},{}",
             quote(self.status.name()),
             quote(&text),
             quote(&title),
@@ -136,7 +243,8 @@ impl Session {
             self.wait(),
             // In the middle of a turn it is not known.
             if matches!(self.waits_on(), Some(On::Turn(_))) { self.background } else { 0 },
-            quote(prefix),
+            self.agent_info.context.map_or("null".into(), |c| c.to_string()),
+            around.json(),
         )
     }
 }
@@ -164,10 +272,11 @@ impl Daemon {
 
     /// The user did something in the tab: it is no time to call them there.
     pub(super) fn at_the_tab(&mut self, session: u32) {
-        let after = self.away_after().unwrap_or_default();
+        let (after, now) = (self.away_after().unwrap_or_default(), Instant::now());
         if let Some(s) = self.session(session) {
-            s.away.touched(after, Instant::now());
+            s.away.touched(after, now);
         }
+        self.mac.touched(after, now);
     }
 
     /// Tells the command of the tabs whose time has come.
@@ -176,15 +285,141 @@ impl Daemon {
             return;
         }
         for (id, line) in self.away_lines(now) {
-            let command = &self.settings.config.notify_command;
-            if command.is_empty() {
-                continue;
-            }
-            log!("session {id} waits: running {}", command[0]);
-            if let Err(e) = start(command, line, &self.settings.socket) {
-                log!("notifications.command: {e}");
+            self.tell_away(format_args!("session {id} waits"), line);
+        }
+    }
+
+    /// Tells the command what has come due of all agents (FR-AG-19).
+    pub(super) fn mac_due(&mut self, now: Instant) {
+        if self.stops() {
+            return;
+        }
+        for (what, line) in self.mac_lines(now) {
+            self.tell_away(format_args!("{what}"), line);
+        }
+    }
+
+    fn tell_away(&self, what: std::fmt::Arguments<'_>, line: String) {
+        let command = &self.settings.config.notify_command;
+        if command.is_empty() {
+            return;
+        }
+        log!("{what}: running {}", command[0]);
+        if let Err(e) = start(command, line, &self.settings.socket) {
+            log!("notifications.command: {e}");
+        }
+    }
+
+    /// How many agents work, and how many wait for the user in tabs that are not muted; not `but`.
+    fn agents_now(&self, but: u32) -> (usize, usize) {
+        let (mut working, mut waiting) = (0, 0);
+        for s in self.sessions.iter().flatten().filter(|s| s.id != but && s.of_an_agent()) {
+            if s.status == Status::Working {
+                working += 1;
+            } else if !s.muted && s.waits_on().is_some() {
+                waiting += 1;
             }
         }
+        (working, waiting)
+    }
+
+    fn around(&self, but: u32) -> Around {
+        let (working, waiting) = self.agents_now(but);
+        let one = |(i, share, resets): (usize, u8, u64)| {
+            format!("\"{}\":{{\"used\":{share},\"resets\":{resets}}}", LIMITS[i].0)
+        };
+        let limits = limits_now(&self.limits, wall_clock()).map(one).collect::<Vec<_>>().join(",");
+        Around { limits, working, waiting, prefix: self.settings.config.notify_prefix.clone() }
+    }
+
+    /// What has come due of all agents: for the log, and the line for the command.
+    fn mac_lines(&mut self, now: Instant) -> Vec<(&'static str, String)> {
+        let mut lines = Vec::new();
+        let Some(after) = self.away_after() else {
+            // What was told stays told.
+            self.mac = Mac { nearly: self.mac.nearly.map(|n| (None, n.1)), ..Mac::default() };
+            return lines;
+        };
+        let (working, waiting) = self.agents_now(0);
+        if working > 0 {
+            (self.mac.worked, self.mac.stopped) = (true, None);
+        } else if std::mem::take(&mut self.mac.worked) {
+            self.mac.stopped = Some(now + after);
+        }
+        if self.mac.stopped.take_if(|t| now >= *t).is_some() && waiting > 0 {
+            let background: usize = self.sessions.iter().flatten().filter(|s| !s.muted).map(|s| s.background).sum();
+            let own = format!("\"background\":{background},");
+            let text = format!("{waiting} waiting for you");
+            lines.push(("all agents have stopped", self.of_all("all-stopped", "All agents have stopped", &text, &own)));
+        }
+        let limited =
+            self.sessions.iter().flatten().filter(|s| s.limited && !s.muted && s.waits_on().is_some()).count();
+        let nearly = |l: Option<(u8, u64)>| l.is_some_and(|l| l.0 >= NEARLY);
+        if limited == 0 {
+            (self.mac.ends, self.mac.reset) = ((0, 0), None);
+            if !nearly(self.limits.five_hours) && !nearly(self.limits.seven_days) {
+                self.mac.nearly.iter_mut().for_each(|n| n.0 = None);
+                return lines;
+            }
+        }
+        let wall = wall_clock();
+        // The one that stopped an agent: of two that are used up the one that holds longer.
+        let stopper = limits_now(&self.limits, wall)
+            .filter(|l| limited > 0 && l.1 >= USED_UP && l.2 != 0)
+            .max_by_key(|l| l.2)
+            .map(|(i, _, resets)| (i, resets));
+        let mut full = [None; 2];
+        limits_now(&self.limits, wall).filter(|l| l.1 >= NEARLY).for_each(|(i, share, resets)| {
+            full[i] = Some((share, resets));
+        });
+        for (i, l) in full.into_iter().enumerate() {
+            let (due, told) = &mut self.mac.nearly[i];
+            let Some((share, resets)) = l.filter(|_| wall >= *told) else {
+                *due = None;
+                continue;
+            };
+            let (name, words, lasts) = LIMITS[i];
+            let until = if resets > wall { resets } else { wall + lasts };
+            if stopper.is_some_and(|s| s.0 == i) {
+                // The end of the agent's turn tells it.
+                (*due, *told) = (None, until);
+                continue;
+            }
+            due.get_or_insert(now + after);
+            if due.take_if(|t| now >= *t).is_none() {
+                continue;
+            }
+            *told = until;
+            let text = if resets > wall { format!("Resets {}", ferma_pty::when(resets, wall)) } else { String::new() };
+            let (title, own) = (format!("{words} is at {share}%"), format!("\"limit\":\"{name}\","));
+            lines.push(("a limit is nearly used up", self.of_all("limit", &title, &text, &own)));
+        }
+        if limited == 0 {
+            return lines;
+        }
+        if let Some(s) = stopper {
+            self.mac.ends = s;
+        }
+        if self.mac.ends.1 == 0 || wall < self.mac.ends.1 {
+            self.mac.reset = None;
+            return lines;
+        }
+        self.mac.reset.get_or_insert(now + after);
+        if self.mac.reset.take_if(|t| now >= *t).is_some() {
+            let (name, words, _) = LIMITS[self.mac.ends.0];
+            let own = format!("\"limit\":\"{name}\",\"stopped\":{limited},");
+            let text = format!("{} stopped because of it", counted(limited, "agent"));
+            lines.push(("a limit has reset", self.of_all("limit-reset", &format!("{words} has reset"), &text, &own)));
+            self.sessions.iter_mut().flatten().for_each(|s| s.limited = false);
+            self.mac.ends = (0, 0);
+        }
+        lines
+    }
+
+    /// A line that is of no tab; `own`: its own fields, each with a comma after it.
+    fn of_all(&self, event: &str, title: &str, text: &str, own: &str) -> String {
+        let (title, text, around) = (quote(title), quote(text), self.around(0).json());
+        format!("{{\"event\":\"{event}\",\"title\":{title},\"text\":{text},{own}{around}")
     }
 
     /// The tabs whose time has come, and what to tell of them.
@@ -202,7 +437,14 @@ impl Daemon {
             if s.muted || !agent || s.waits_on().is_none() {
                 continue;
             }
-            lines.push((s.id, s.told_away(&self.run_id, &self.settings.config.notify_prefix)));
+            let id = s.id;
+            let around = self.around(id);
+            if around.working == 0 {
+                // This message says so.
+                self.mac.stopped = None;
+            }
+            let Some(s) = self.sessions[slot].as_mut() else { continue };
+            lines.push((id, s.told_away(&self.run_id, &around)));
         }
         lines
     }

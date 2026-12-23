@@ -8348,6 +8348,195 @@ fn the_name_of_the_user_is_not_in_a_title() {
     assert_eq!(in_call(&line, "title"), "tmp \u{2014} codex");
 }
 
+/// FR-AG-19: the lines of one kind of those the command got.
+fn of_kind(d: &Daemon, event: &str) -> Vec<String> {
+    calls(d).into_iter().filter(|l| in_call(l, "event") == event).collect()
+}
+
+/// What Claude Code in tab `id` gives its status line: its context, and the limits of the account, each
+/// its share and when it resets. Read by fermad a little after the next hook of the tab.
+fn status_line(d: &Daemon, id: u32, context: u8, five_hours: Option<(u8, u64)>, seven_days: Option<(u8, u64)>) {
+    let mut c = Conn::connect(&d.socket).unwrap();
+    let run = c.hello_run(ClientKind::Ctl).unwrap();
+    let limit = |name: &str, l: Option<(u8, u64)>| {
+        l.map(|(share, resets)| format!(r#""{name}":{{"used_percentage":{share},"resets_at":{resets}}}"#))
+    };
+    let limits: Vec<String> =
+        [limit("five_hour", five_hours), limit("seven_day", seven_days)].into_iter().flatten().collect();
+    let json = format!(
+        r#"{{"model":{{"display_name":"Opus"}},"context_window":{{"used_percentage":{context}}},"rate_limits":{{{}}}}}"#,
+        limits.join(",")
+    );
+    std::fs::write(d.socket.with_file_name(format!("agent-{run}-{id}.json")), json + "\n").unwrap();
+}
+
+/// A time far from now, in Unix seconds, and now.
+const FAR: u64 = 4_102_444_800;
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+#[test]
+fn a_command_is_told_how_full_the_agent_is_and_who_else_works() {
+    // FR-AG-17, the owner: whether it is time to go back to the Mac.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(2.5));
+    let (_a, one, _) = agent_that_reads(&d, PASTES);
+    let (_b, other, _) = agent_that_reads(&d, PASTES);
+    hook(&d, one, Status::Working, "", 1, "");
+    // The five hours are over: what was told of them is of no use.
+    status_line(&d, other, 91, Some((88, 1000)), Some((74, FAR)));
+    hook(&d, other, Status::TurnDone, "", 1, "");
+    let line = until_calls(&d, 1, "the first").remove(0);
+    assert_eq!((in_call(&line, "event"), in_call(&line, "context")), ("wait".into(), "91".into()));
+    assert!(line.contains(&format!("\"limits\":{{\"seven_day\":{{\"used\":74,\"resets\":{FAR}}}}}")), "{line}");
+    assert_eq!((in_call(&line, "working"), in_call(&line, "waiting")), ("1".into(), "0".into()));
+    hook(&d, one, Status::TurnDone, "", 1, "");
+    let line = until_calls(&d, 2, "the second").remove(1);
+    assert_eq!((in_call(&line, "working"), in_call(&line, "waiting")), ("0".into(), "1".into()));
+    assert_eq!(in_call(&line, "context"), "null", "this one told nothing");
+    // It says that nobody works: no second message about that.
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_eq!(calls(&d).len(), 2);
+}
+
+#[test]
+fn a_command_is_told_when_all_agents_have_stopped() {
+    // FR-AG-19: when no message of a wait can tell it: the last one is in a muted tab.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(1.0));
+    let (mut w, waits, _) = agent_that_reads(&d, PASTES);
+    let (_b, works, _) = agent_that_reads(&d, PASTES);
+    w.send(&Msg::SetMuted { session: works, muted: true }).unwrap();
+    hook(&d, works, Status::Working, "", 1, "");
+    hook(&d, waits, Status::TurnDone, "", 1, "b1");
+    until_calls(&d, 1, "the one that waits");
+    hook(&d, works, Status::TurnDone, "", 1, "");
+    // Somebody is at the Mac: in a tab, whichever.
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(400));
+        w.send(&Msg::Input { session: works, bytes: b"x" }).unwrap();
+    }
+    assert_eq!(of_kind(&d, "all-stopped").len(), 0, "touched");
+    let line = until_calls(&d, 2, "all have stopped").remove(1);
+    assert_eq!(in_call(&line, "event"), "all-stopped");
+    assert_eq!(in_call(&line, "title"), "All agents have stopped");
+    assert_eq!(in_call(&line, "text"), "1 waiting for you");
+    assert_eq!((in_call(&line, "working"), in_call(&line, "waiting")), ("0".into(), "1".into()));
+    past_the_time();
+    assert_eq!(calls(&d).len(), 2, "once");
+    // One that is alone and muted keeps quiet.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    w.send(&Msg::SetMuted { session: id, muted: true }).unwrap();
+    hook(&d, id, Status::Working, "", 1, "");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    past_the_time();
+    assert_eq!(calls(&d), [""; 0]);
+}
+
+#[test]
+fn a_command_is_told_once_of_a_limit_that_is_nearly_used_up() {
+    // FR-AG-19: at 90%, while the agent works on; and an update of Ferma does not tell it again.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    let used = |five: Option<(u8, u64)>, seven: u8| {
+        status_line(&d, id, 10, five, Some((seven, FAR)));
+        hook(&d, id, Status::Working, "", 1, "");
+        std::thread::sleep(Duration::from_millis(2500));
+    };
+    used(None, 89);
+    assert_eq!(calls(&d), [""; 0]);
+    used(None, 91);
+    let line = until_calls(&d, 1, "the week").remove(0);
+    assert_eq!((in_call(&line, "event"), in_call(&line, "limit")), ("limit".into(), "seven_day".into()));
+    assert_eq!(in_call(&line, "title"), "Week limit is at 91%");
+    assert!(in_call(&line, "text").starts_with("Resets "), "{line}");
+    assert_eq!((in_call(&line, "working"), in_call(&line, "waiting")), ("1".into(), "0".into()));
+    used(None, 95);
+    assert_eq!(calls(&d).len(), 1, "told");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    wait_for("the next fermad", Duration::from_secs(5), || Conn::connect(&d.socket).is_ok());
+    used(None, 96);
+    assert_eq!(calls(&d).len(), 1, "told before the update");
+    used(Some((92, FAR)), 96);
+    assert_eq!(calls(&d).len(), 2);
+    assert_eq!(in_call(&calls(&d)[1], "title"), "5-hour limit is at 92%");
+}
+
+#[test]
+fn a_command_is_told_when_the_limit_that_stopped_an_agent_has_reset() {
+    // FR-AG-19: not when the agent went on by itself, nor after an error of another kind; with an update
+    // of Ferma in between.
+    for (says, goes_on, told) in [
+        ("You've hit your limit \u{b7} resets 3pm", false, 1),
+        ("You've hit your limit \u{b7} resets 3pm", true, 0),
+        ("API Error: 529 Overloaded", false, 0),
+    ] {
+        let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+        let (w, id, _) = agent_that_reads(&d, PASTES);
+        status_line(&d, id, 10, Some((100, unix_now() + 5)), None);
+        hook(&d, id, Status::Working, "", 1, "");
+        step(&d, id, DoingStep::Stop, says);
+        until_calls(&d, 1, "the end of the turn");
+        std::thread::sleep(Duration::from_millis(1500));
+        let mut c = d.conn(ClientKind::Ctl);
+        c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+        assert!(matches!(c.recv().unwrap(), Msg::Done));
+        drop((c, w));
+        wait_for("the next fermad", Duration::from_secs(5), || Conn::connect(&d.socket).is_ok());
+        assert_eq!(of_kind(&d, "limit-reset").len(), 0, "not yet: {says}");
+        // The end of the turn has told of the limit that stopped it: not said twice.
+        let stopped = says.contains("your limit");
+        assert_eq!(of_kind(&d, "limit").len(), usize::from(!stopped), "{says}");
+        if goes_on {
+            // And it waits again at the reset, for another reason.
+            hook(&d, id, Status::Working, "", 1, "");
+            hook(&d, id, Status::TurnDone, "", 1, "");
+        }
+        std::thread::sleep(Duration::from_millis(5500));
+        let lines = of_kind(&d, "limit-reset");
+        assert_eq!(lines.len(), told, "{says}, goes on: {goes_on}");
+        if let Some(line) = lines.first() {
+            assert_eq!(in_call(line, "title"), "5-hour limit has reset");
+            assert_eq!(in_call(line, "text"), "1 agent stopped because of it");
+            assert_eq!((in_call(line, "limit"), in_call(line, "stopped")), ("five_hour".into(), "1".into()));
+        }
+    }
+}
+
+#[test]
+fn an_update_from_the_format_before_keeps_the_wait() {
+    // FR-SES-10, FR-AG-17: format 9 told nothing of what is in the background.
+    let env = [("FERMA_TEST_HANDOVER_FORMAT9", "1")];
+    let d = Daemon::start_env(&["--idle-after", "60"], &calls_after(1.5), &env);
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    hook(&d, id, Status::Working, "", 1, "");
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    let line = until_calls(&d, 1, "the wait").remove(0);
+    assert_eq!((in_call(&line, "event"), in_call(&line, "background")), ("wait".into(), "0".into()));
+}
+
+#[test]
+fn an_update_keeps_what_runs_in_the_background() {
+    // FR-SES-10, FR-AG-17.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(1.5));
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::SetStatus { session: id, status: Status::TurnDone, message: "", parts: 1, who: "b1 b2", agents: "" })
+        .unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    assert_eq!(in_call(&until_calls(&d, 1, "the wait")[0], "background"), "2");
+}
+
 #[test]
 fn a_bell_calls_only_when_an_agent_rang_it() {
     // FR-AG-17: a shell rings for a Tab that completes nothing. Codex writes the command it asks for

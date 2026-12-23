@@ -243,6 +243,75 @@ fn a_message_tells_at_a_glance_what_it_is_of() {
 }
 
 #[test]
+fn a_message_tells_what_helps_to_decide_and_only_a_question_rings() {
+    // FR-AG-17 to 19, the owner: how full, how much of the limits is used, who else works; a sound for
+    // what needs an answer alone.
+    let t = telegram(|_, _| Some(OK.into()));
+    t.is_set_up();
+    let send = |line: &str| {
+        let out = t.run(&[], line);
+        assert!(out.status.success(), "{}", err(&out));
+        let body = object(&t.next().body);
+        (said(&body, "text"), said(&body, "disable_notification") == "true", marked(&body))
+    };
+    // The end of 2099, as the clock on this wall has it.
+    let resets = 4_102_444_800;
+    let date = ferma_pty::when(resets, 0);
+    let wait = |status: &str, text: &str, more: &str| {
+        format!(
+            "{{\"event\":\"wait\",\"status\":\"{status}\",\"text\":\"{text}\",\"title\":\"Fix\",\"cwd\":\"/w/site\",\"agent\":\"claude\",\"session\":3,\"run\":\"r\",\"wait\":7,{more},\"prefix\":\"\"}}\n"
+        )
+    };
+    let limits = |five: u8, seven: u8| {
+        format!(
+            "\"limits\":{{\"five_hour\":{{\"used\":{five},\"resets\":0}},\"seven_day\":{{\"used\":{seven},\"resets\":{resets}}}}}"
+        )
+    };
+    let full = format!("\"background\":1,\"context\":91,{},\"working\":2,\"waiting\":1", limits(69, 74));
+    let (text, silent, _) = send(&wait("turn-done", "finished its turn", &full));
+    let want = format!(
+        "✅ Fix\nFinished its turn\n⏳ 1 background task still running\nContext 91% · week 74%, resets {date}\n2 working, 1 more waiting\nsite · claude"
+    );
+    assert_eq!((text, silent), (want, true));
+    // From 70% on, each by itself; the first word begins the line.
+    let some = format!("\"context\":69,{},\"working\":0,\"waiting\":2", limits(70, 71));
+    let (text, silent, _) = send(&wait("asking", "Allow Bash", &some));
+    let want = format!(
+        "❓ Fix\nAllow Bash\n5h 70% · week 71%, resets {date}\n😴 No agent is working, 2 more waiting\nsite · claude"
+    );
+    assert_eq!((text, silent), (want, false));
+    let none = "\"context\":null,\"limits\":{},\"working\":1,\"waiting\":0";
+    let (text, silent, _) = send(&wait("waiting", "waiting for input", none));
+    assert_eq!((text.as_str(), silent), ("💬 Fix\nWaiting for input\n1 working\nsite · claude", false));
+    let (text, silent, _) = send(&wait("turn-done", "API error: x", "\"working\":0,\"waiting\":0"));
+    assert_eq!((text.as_str(), silent), ("⚠️ Fix\nAPI error: x\nsite · claude", true));
+    // What is of no tab.
+    let of_all = |event: &str, title: &str, text: &str, more: &str| {
+        send(&format!(
+            "{{\"event\":\"{event}\",\"title\":\"{title}\",\"text\":\"{text}\",{more},\"prefix\":\"Дом\"}}\n"
+        ))
+    };
+    let (text, silent, marks) = of_all(
+        "all-stopped",
+        "All agents have stopped",
+        "2 waiting for you",
+        "\"working\":0,\"waiting\":2,\"background\":3",
+    );
+    assert_eq!(text, "😴 Дом · All agents have stopped\n2 waiting for you\n⏳ 3 background tasks still running");
+    assert!(silent && marks == [("bold".to_string(), "😴 Дом · All agents have stopped".to_string())], "{marks:?}");
+    let week = limits(10, 91);
+    let (text, silent, _) =
+        of_all("limit", "Week limit is at 91%", "Resets 27 Dec 15:00", &format!("\"working\":2,\"waiting\":1,{week}"));
+    assert_eq!(text, "📊 Дом · Week limit is at 91%\nResets 27 Dec 15:00\n2 working, 1 waiting", "not said twice");
+    assert!(silent);
+    let (text, silent, _) = of_all("limit", "5-hour limit is at 92%", "", "\"working\":0,\"waiting\":0");
+    assert_eq!((text.as_str(), silent), ("📊 Дом · 5-hour limit is at 92%", true));
+    let more = "\"stopped\":1,\"working\":0,\"waiting\":1";
+    let (text, silent, _) = of_all("limit-reset", "Week limit has reset", "1 agent stopped because of it", more);
+    assert_eq!((text.as_str(), silent), ("🔄 Дом · Week limit has reset\n1 agent stopped because of it", true));
+}
+
+#[test]
 fn a_folder_that_tells_nothing_new_is_left_out() {
     // FR-AG-18: the home folder has the name of the user.
     let t = telegram(|_, _| Some(OK.into()));

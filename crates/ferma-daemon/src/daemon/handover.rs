@@ -18,13 +18,13 @@ use mio::Interest;
 use mio::unix::SourceFd;
 
 use super::bytes::{In, Out};
-use super::{Away, Daemon, TabWindow, insert, log, session_token};
+use super::{Away, Daemon, Mac, TabWindow, insert, log, session_token};
 use crate::session::{Kill, KillStage, Session, Source};
 
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 9;
+const FORMAT: u8 = 10;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -138,6 +138,10 @@ impl Daemon {
             if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT6").is_some() {
                 // What fermad 0.1.36 wrote: whose the requests are, and not what they ask.
                 state[4] = 6;
+            }
+            if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT9").is_some() {
+                // Before anything was told of all agents (FR-AG-19).
+                state[4] = 9;
             }
             if let Some(ms) = std::env::var("FERMA_TEST_HANDOVER_DELAY").ok().and_then(|v| v.parse().ok()) {
                 std::thread::sleep(Duration::from_millis(ms));
@@ -307,6 +311,16 @@ impl Daemon {
             answered.into_iter().for_each(|n| o.u8(n));
             ages.for_each(|ms| o.u32(ms));
         }
+        // Format 10: what each agent left in the background (FR-AG-17), whether a limit stopped it; then
+        // what was told of all agents (FR-AG-19).
+        for s in self.sessions.iter().flatten() {
+            o.u32(s.background as u32);
+            o.u8(s.limited.into());
+        }
+        let (worked, left, told) = self.mac.hand_over(now);
+        o.u8(worked);
+        o.u32(left);
+        told.into_iter().for_each(|t| o.u64(t));
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -353,6 +367,7 @@ impl Daemon {
         let mut texts: Vec<Vec<String>> = Vec::new();
         let mut behind: Vec<crate::behind::Behind> = Vec::new();
         let mut away: Vec<u32> = Vec::new();
+        let mut left_by: Vec<(usize, bool)> = Vec::new();
         if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
@@ -415,6 +430,17 @@ impl Daemon {
                             prompt.take_over_order(answered, &ages, Instant::now());
                             away.push(left);
                         }
+                        for _ in 0..if format >= 10 && away.len() == prompts.len() { away.len() } else { 0 } {
+                            let (Some(n), Some(limited)) = (r.u32(), r.u8()) else { break };
+                            left_by.push((n as usize, limited != 0));
+                        }
+                        if format >= 10
+                            && left_by.len() == prompts.len()
+                            && let (Some(worked), Some(left)) = (r.u8(), r.u32())
+                            && let [Some(a), Some(b), Some(c), Some(d)] = [r.u64(), r.u64(), r.u64(), r.u64()]
+                        {
+                            self.mac = Mac::take_over(worked, left, [a, b, c, d], Instant::now());
+                        }
                     }
                 }
             }
@@ -435,6 +461,7 @@ impl Daemon {
                     s.prompt = std::mem::take(&mut prompts[i].1);
                     asks = texts.get_mut(i).map(std::mem::take);
                     s.behind = behind.get_mut(i).map(std::mem::take).unwrap_or_default();
+                    (s.background, s.limited) = left_by.get(i).copied().unwrap_or_default();
                 }
                 None => {
                     let asks = (s.status == Status::Asking).then(Default::default);

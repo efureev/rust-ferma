@@ -14,3 +14,4 @@ workspace = true
 [dependencies]
 ferma-client = { path = "../ferma-client" }
 ferma-config = { path = "../ferma-config" }
+ferma-pty = { path = "../ferma-pty" }

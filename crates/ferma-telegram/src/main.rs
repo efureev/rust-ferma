@@ -11,7 +11,7 @@
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferma_client::json::{Value, decode, field, parse, quote};
 
@@ -63,17 +63,22 @@ fn tell() -> Result<(), String> {
     let get = |key: &str| string(&line, key).ok_or_else(|| format!("no \"{key}\" in the line on stdin"));
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let cwd = string(&line, "cwd").unwrap_or_default();
-    let wait = Wait {
+    // A Ferma from before some of these has none in the line.
+    let count = |key: &str| number(&line, key).unwrap_or(0);
+    let news = News {
+        event: string(&line, "event").unwrap_or_else(|| "wait".into()),
         status: string(&line, "status").unwrap_or_default(),
         text: get("text")?,
         title: get("title")?,
         folder: folder(Path::new(&cwd), &home),
         agent: string(&line, "agent"),
-        // A Ferma from before these has none in the line.
-        background: number(&line, "background").unwrap_or(0),
+        background: count("background"),
+        figures: figures(&line),
+        working: count("working"),
+        waiting: count("waiting"),
         prefix: string(&line, "prefix").unwrap_or_default(),
     };
-    Account::load()?.send(&wait.message())
+    Account::load()?.send(&news.message())
 }
 
 fn test() -> Result<(), String> {
@@ -110,6 +115,8 @@ fn setup() -> Result<(), String> {
 struct Message {
     text: String,
     marks: String,
+    /// It comes without a sound: nobody waits for an answer.
+    silent: bool,
 }
 
 impl Message {
@@ -144,8 +151,9 @@ fn hello(text: &str) -> Message {
     m
 }
 
-/// The line of FR-AG-17: an agent that waits.
-struct Wait {
+/// The line of FR-AG-17 and FR-AG-19: an agent that waits, or what concerns all of them.
+struct News {
+    event: String,
     status: String,
     text: String,
     title: String,
@@ -153,10 +161,15 @@ struct Wait {
     /// None for a script that tells its status itself.
     agent: Option<String>,
     background: i64,
+    /// How full the agent is and how much of the limits is used, where that is much.
+    figures: String,
+    /// Tabs with agents; of an agent that waits, the others.
+    working: i64,
+    waiting: i64,
     prefix: String,
 }
 
-impl Wait {
+impl News {
     fn message(&self) -> Message {
         // What Ferma says itself; anything else is in the words of the agent or the script.
         let plain = match self.text.as_str() {
@@ -165,19 +178,40 @@ impl Wait {
             "finished its turn" => Some("Finished its turn"),
             _ => None,
         };
-        let sign = match self.status.as_str() {
-            "asking" => "❓",
+        let wait = self.event == "wait";
+        let sign = match (self.event.as_str(), self.status.as_str()) {
+            ("wait", "asking") => "❓",
             // An agent has words of its own for the end of a turn when an error broke it off.
-            "turn-done" if plain.is_none() && self.agent.is_some() => "⚠️",
-            "turn-done" => "✅",
-            _ => "💬",
+            ("wait", "turn-done") if plain.is_none() && self.agent.is_some() => "⚠️",
+            ("wait", "turn-done") => "✅",
+            ("wait", _) => "💬",
+            ("limit", _) => "📊",
+            ("limit-reset", _) => "🔄",
+            _ => "😴",
         };
         let mut m = Message::head(sign, &self.prefix, &self.title);
-        m.line("", plain.unwrap_or(&self.text));
+        m.silent = !matches!(sign, "❓" | "💬");
+        if !self.text.is_empty() {
+            m.line("", plain.unwrap_or(&self.text));
+        }
         match self.background {
             ..=0 => {}
             1 => m.line("", "⏳ 1 background task still running"),
             n => m.line("", &format!("⏳ {n} background tasks still running")),
+        }
+        if wait && !self.figures.is_empty() {
+            m.line("", &self.figures);
+        }
+        if wait || self.event == "limit" {
+            let working = (self.working > 0).then(|| format!("{} working", self.working));
+            let more = if wait { "more " } else { "" };
+            let waiting = (self.waiting > 0).then(|| format!("{} {more}waiting", self.waiting));
+            match (working, waiting) {
+                (None, None) => {}
+                (None, Some(waiting)) => m.line("", &format!("😴 No agent is working, {waiting}")),
+                (Some(working), None) => m.line("", &working),
+                (Some(working), Some(waiting)) => m.line("", &format!("{working}, {waiting}")),
+            }
         }
         // What the name of the tab does not tell: without one of its own it is "folder — agent".
         let folder = Some(self.folder.as_str()).filter(|f| !f.is_empty() && !self.title.contains(f));
@@ -188,6 +222,31 @@ impl Wait {
         }
         m
     }
+}
+
+/// From this share on, in percent, a figure is worth a place in the message; a tab of Ferma shows its
+/// context from there on too.
+const MUCH: i64 = 70;
+
+/// "Context 91% · week 74%, resets 27 Dec 15:00": what there is much of.
+fn figures(line: &Object) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut all = Vec::new();
+    if let Some(c) = number(line, "context").filter(|&c| c >= MUCH) {
+        all.push(format!("context {c}%"));
+    }
+    for (key, name) in [("five_hour", "5h"), ("seven_day", "week")] {
+        let Some(limit) = inner(line, "limits").and_then(|l| inner(l, key)) else { continue };
+        let Some(used) = number(limit, "used").filter(|&u| u >= MUCH) else { continue };
+        let resets = number(limit, "resets").and_then(|t| u64::try_from(t).ok()).filter(|&t| t > now);
+        let resets = resets.map_or(String::new(), |t| format!(", resets {}", ferma_pty::when(t, now)));
+        all.push(format!("{name} {used}%{resets}"));
+    }
+    let mut text = all.join(" \u{b7} ");
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    text
 }
 
 /// The name of the folder; none for the home folder, which has the name of the user.
@@ -245,10 +304,12 @@ impl Account {
     fn send(&self, m: &Message) -> Result<(), String> {
         // No preview: Telegram would open an address in a title.
         let body = format!(
-            "{{\"chat_id\":{},\"text\":{},\"entities\":[{}],\"link_preview_options\":{{\"is_disabled\":true}}}}",
+            "{{\"chat_id\":{},\"text\":{},\"entities\":[{}],\"link_preview_options\":{{\"is_disabled\":true}},\
+             \"disable_notification\":{}}}",
             self.chat,
             quote(&m.text),
-            m.marks
+            m.marks,
+            m.silent
         );
         let mut pauses = PAUSES.into_iter();
         loop {
