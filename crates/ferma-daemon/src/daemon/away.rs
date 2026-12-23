@@ -23,7 +23,7 @@ const TEXT: usize = 200;
 /// What a tab waits for. The same thing told again (a reminder) is no new wait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum On {
-    /// The request on the screen, by its number (`Prompt::reminded_n`); 0: none is known.
+    /// The request on the screen, by its place (`Prompt::place`); 0: none is known.
     Request(u32),
     /// A message, by the turns that ended (`Session::turns`).
     Turn(u32),
@@ -93,7 +93,7 @@ impl Session {
             return None;
         }
         match self.status {
-            Status::Asking => Some(On::Request(self.prompt.reminded_n().unwrap_or(0))),
+            Status::Asking => Some(On::Request(self.prompt.place().unwrap_or(0))),
             Status::Waiting => Some(self.prompt.front_n().map_or(On::Turn(self.turns), On::Request)),
             Status::TurnDone => Some(On::Turn(self.turns)),
             _ => None,
@@ -105,8 +105,15 @@ impl Session {
         let (fg, _) = self.look_in_front();
         let dir = self.current_dir();
         let cwd = dir.to_string_lossy().into_owned();
-        // The home folder has the name of the user, and the title may be that of the folder.
-        let title = self.info(&fg, if is_home(&dir) { "~" } else { &cwd }).display_title();
+        // It leaves the Mac. The home folder has the name of the user; so may the title of a shell, or
+        // the line that was typed, and the command of the tab has all its arguments.
+        let agent = self.seen.agent.map_or(fg.as_str(), |a| a.name());
+        let mut info = self.info(agent, if is_home(&dir) { "~" } else { &cwd });
+        if self.seen.titled.is_none() || self.seen.titled != self.seen.group {
+            info.title = "";
+        }
+        info.command = info.command.split(' ').next().unwrap_or_default();
+        let title = info.display_title();
         // Only what the agent told itself: Codex writes the command it asks for into OSC 9. And not
         // the question of a form.
         let said = self.source == Source::Explicit && !self.status_message.is_empty() && self.prompt.takes_a_message();

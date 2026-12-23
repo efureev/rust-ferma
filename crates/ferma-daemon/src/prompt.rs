@@ -57,6 +57,9 @@ struct Ask {
     what: String,
     /// Tells it from the others of the tab.
     n: u32,
+    /// FR-AG-17: tells its wait from the others: the same as `n`, but among those that came together
+    /// it goes by which is over first, not by whose hook came first.
+    place: u32,
     /// "Allow …?": letters do nothing before a Tab ("tab to amend"), and a paste goes to the prompt
     /// behind it. Any other may have a field, which a text goes to.
     allow: bool,
@@ -141,9 +144,9 @@ impl Prompt {
         front.or_else(last)
     }
 
-    /// FR-AG-17: its number, which a click that may have answered it does not change.
-    pub fn reminded_n(&self) -> Option<u32> {
-        self.reminded().map(|i| self.asks[i].n)
+    /// FR-AG-17: its place, which a click that may have answered it does not change.
+    pub fn place(&self) -> Option<u32> {
+        self.reminded().map(|i| self.asks[i].place)
     }
 
     /// FR-AG-1: what the tab says of it: whether it is the form of a server, and the text.
@@ -221,6 +224,7 @@ impl Prompt {
                 of,
                 what: what.to_string(),
                 n: self.last,
+                place: self.last,
                 allow,
                 ticks,
                 left,
@@ -292,7 +296,15 @@ impl Prompt {
         let front = |p: &Prompt| p.asks.iter().find(|a| !a.maybe).map(|a| (a.of.clone(), a.at));
         let was = front(self);
         // Of those that came together: the end of another tells nothing of how many were answered.
-        let gone = self.asks.iter().take(self.together()).filter(|a| over(a)).count();
+        let together = self.together();
+        let gone = self.asks.iter().take(together).filter(|a| over(a)).count();
+        if gone > 0 && together > 1 {
+            // Their hooks may have come in another order than they are shown in: whichever ended first
+            // was the first, and those that are left wait in the places behind it.
+            let left = self.asks.range(gone..together).map(|a| a.place).collect::<Vec<_>>();
+            let stay = self.asks.iter_mut().take(together).filter(|a| !over(a));
+            stay.zip(left).for_each(|(a, place)| a.place = place);
+        }
         self.asks.retain(|a| !over(a));
         self.one_of = if self.together() > 1 { self.one_of.saturating_sub(gone) } else { 0 };
         self.unsure = self.unsure.min(self.one_of);
@@ -571,6 +583,7 @@ impl Prompt {
                 of,
                 what: String::new(),
                 n: 0,
+                place: 0,
                 maybe: is(1),
                 allow: is(2),
                 ticks: is(4),
@@ -582,7 +595,7 @@ impl Prompt {
         self.asks = asks.take(ASKS).map(ask).collect();
         for a in &mut self.asks {
             self.last += 1;
-            a.n = self.last;
+            (a.n, a.place) = (self.last, self.last);
         }
         self.fresh = (text & 2 != 0).then_some(now);
         if text & 1 != 0 {

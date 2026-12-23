@@ -8241,8 +8241,17 @@ fn the_name_of_the_user_is_not_in_a_title() {
     };
     hook(&d, id, Status::TurnDone, "", 1, "");
     let line = until_calls(&d, 1, "the command").remove(0);
-    // Behind the dash stands what the stand-in was started with.
-    assert!(in_call(&line, "title").starts_with("~ \u{2014} "), "{line}");
+    assert_eq!(in_call(&line, "title"), "~ \u{2014} claude");
+    // A shell writes who is where, or the line that was typed, and the agent it starts sets no title.
+    let (codex, got) = (d.dir.join("codex"), d.dir.join("got-codex"));
+    std::fs::copy(d.dir.join("claude"), &codex).unwrap();
+    let (codex, got) = (codex.display(), got.display());
+    let script = format!(
+        "set -m; printf '\\033]0;somebody@mac: ~/work\\007'; sleep 0.5; {codex} {got} \"$(printf '\\033]9;done\\007')\"; :"
+    );
+    new_session(&mut c, &["/bin/sh", "-c", &script]);
+    let line = until_calls(&d, 2, "codex").remove(1);
+    assert_eq!(in_call(&line, "title"), "tmp \u{2014} codex");
 }
 
 #[test]

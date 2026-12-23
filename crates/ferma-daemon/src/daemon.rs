@@ -1169,6 +1169,9 @@ impl Daemon {
                     };
                     if turn_ended || answered {
                         self.status_changed(session);
+                    } else if step == DoingStep::Batch {
+                        // The tab may say the same of the request that comes on the screen now.
+                        self.away_waits(at);
                     }
                     if changed {
                         self.tell_doing(at, now);

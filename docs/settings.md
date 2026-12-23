@@ -120,6 +120,8 @@ For Telegram there is a program ready: [telegram.md](telegram.md). A program of 
 - `status`: `asking` (it needs an answer), `waiting` (waits for input), `turn-done`.
 - `text`: the words of the macOS notification. The command the agent asks for, its question and the text of a terminal signal (OSC 9)
   are not there: they may hold a secret.
+- `title`: your name for the tab, or the title the agent set; without them the folder and the agent (`site — codex`). A title of
+  the shell is not used: it may have your user name or the line you typed.
 - `agent`: `null` for a script that tells its status itself (`fermactl status`).
 
 It runs without a shell; for one write it out: `["/bin/sh", "-c", "…"]`. What it prints to stderr, and its end with an error, go to

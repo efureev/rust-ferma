@@ -727,7 +727,9 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   - **What the command gets.** A line of JSON on stdin: `status`, `text` — the words of the macOS notification, `title` — the name
     of the tab, `cwd`, `agent`, `session`, `run` and `wait`, the number of the wait (FR-AG-14), 0 when it cannot be answered. The
     command of the agent and its question are not in `text`, as in the notification (FR-AG-1). Nor, unlike there, are the question
-    in the form of a server and the text of a signal of the terminal (OSC 9): Codex writes the command there.
+    in the form of a server and the text of a signal of the terminal (OSC 9): Codex writes the command there. `title` is a name
+    of yours or the title the program in front set itself; otherwise the folder (`~` for the home folder) and the agent. A
+    shell's title is not used: it may have the name of the user or the line that was typed.
   - **How it runs.** Without a shell; `~/` at the start of the path is the home folder; `FERMA_SOCKET` of this `fermad` is in the
     environment. One that does not start, or ends with an error, is a line in the log of `fermad`, and the tabs do not feel it. At
     most 16 at a time.

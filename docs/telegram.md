@@ -27,7 +27,8 @@ named ([ADR-0024](adr/0024-command-for-an-agent-that-waits.md)).
 
 A chat with a bot is not end-to-end encrypted, and Telegram keeps it. A message has:
 
-- the name of the tab. It is often the title the agent gave the conversation; a name of your own (Rename Tab) goes instead of it;
+- the name of the tab. It is often the title the agent gave the conversation; a name of your own (Rename Tab) goes instead of it,
+  and without either the folder and the agent, "~" for the home folder;
 - "Allow Bash", "needs your answer", "waiting for input" or "finished its turn". A text the agent told with its status goes in their
   place, 200 characters at most: Claude Code tells of an error that ended the turn and of an agent behind that needs input, a script of
   yours whatever it gave `fermactl status waiting --message`;
