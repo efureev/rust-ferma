@@ -7807,6 +7807,23 @@ fn esc_ends_the_turn_and_not_the_agents() {
 }
 
 #[test]
+fn a_form_that_is_gone_is_no_wait() {
+    // FR-AG-1 (review of FR-AG-17): the request of a subagent was answered on a phone, and its call
+    // runs on. A server shows a form then, and the hook of its end comes before the title tells of work:
+    // the tab said "waiting for input" with the question of the form until the next hook.
+    let d = Daemon::start_with(&["--idle-after", "60"], "");
+    let (_w, id, _) = agent_that_reads(&d, "\x1b[?2004h\x1b]2;\u{2733} It works\x07");
+    let pid = list(&mut d.conn(ClientKind::Ctl)).into_iter().find(|r| r.id == id).unwrap().pid;
+    hook(&d, id, Status::Asking, "Allow Bash: npm test", ALLOW, "s1");
+    assert!(Command::new("kill").args(["-USR2", &pid.to_string()]).status().unwrap().success());
+    wait_for("the title to tell of work", Duration::from_secs(5), || says(&d, id).0 == Status::Working);
+    hook(&d, id, Status::Waiting, "The key?", FORM, "");
+    assert_eq!(says(&d, id), (Status::Waiting, "The key?".into()));
+    step(&d, id, DoingStep::Batch, ferma_proto::A_FORM);
+    assert_eq!(says(&d, id).0, Status::Working);
+}
+
+#[test]
 fn the_agents_of_a_killed_agent_are_gone() {
     // FR-AG-15, FR-AG-2: no hook tells of its end, and the next one in the tab has none. Those of one
     // that was only stopped (Ctrl+Z) go on with it (review: the line did not come back).

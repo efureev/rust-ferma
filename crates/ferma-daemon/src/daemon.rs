@@ -1149,7 +1149,9 @@ impl Daemon {
                             let asks = s.status == Status::Asking || shown.is_some();
                             if s.prompt.calls_ended(text, now) && asks {
                                 s.waits_for = 0;
-                                answered = s.next_request(shown, s.prompt.none_left(), now);
+                                // The end of a form is told for sure, whatever may be left behind it.
+                                let done = s.prompt.none_left() || text == ferma_proto::A_FORM;
+                                answered = s.next_request(shown, done, now);
                             }
                             false
                         }

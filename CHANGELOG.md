@@ -9,6 +9,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- The tab of an agent stayed at "waiting for input" with the question of a server's form after the form was answered, when the
+  agent had been allowed something else shortly before (FR-AG-1).
+
 ## [0.1.40] — 2026-12-23
 
 ### Changed
