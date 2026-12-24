@@ -9,6 +9,11 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- A program stopped by a signal (`kill -STOP`, `suspend` in bash) is no longer taken for one that ended: its terminal was
+  closed, and the program was lost (FR-SES-1).
+
 ## [0.1.42] — 2026-12-24
 
 ### Fixed

@@ -295,7 +295,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
 ### 5.2 Sessions and processes
 
 - **FR-SES-1 (M).** A session consists of a PTY, a command, screen state, history and metadata, and lives in `fermad`
-  independently of the window.
+  independently of the window. A program stopped by a signal (`kill -STOP`, `suspend` in bash) has not ended: the
+  tab stays its own, and after `kill -CONT` it goes on.
 - **FR-SES-2 (M).** The default command is the user's login shell (`$SHELL`, `argv[0]` prefixed with "-").
   Another command (for example, `claude`) can be set in the settings or in `fermactl new`.
 - **FR-SES-3 (M).** Session environment: `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Ferma`,

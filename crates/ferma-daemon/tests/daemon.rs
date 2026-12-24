@@ -201,6 +201,40 @@ fn prompts_until(c: &mut Conn, m: &mut Mirror, n: usize) {
 }
 
 #[test]
+fn a_tab_whose_program_was_stopped_goes_on_with_it() {
+    // FR-SES-1: `kill -STOP`, or `suspend` in the shell. fermad took the stop for an end, closed
+    // the terminal, and the program was lost with its work.
+    let d = Daemon::start(&["--kill-grace", "0.3"]);
+    let mut c = d.conn(ClientKind::Ctl);
+    let id = new_session(&mut c, &["sh", "-c", "echo ready; read x; echo \"got $x\"; sleep 30"]);
+    let mut v = d.conn(ClientKind::Attach);
+    v.send(&Msg::Attach { session: id, cols: 40, rows: 10 }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut v, &mut m, "ready");
+    let pid = list(&mut c)[0].pid.to_string();
+    let tell = |signal: &str| assert!(Command::new("kill").args([signal, &pid]).status().unwrap().success());
+    let stat = || {
+        let ps = Command::new("ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+        String::from_utf8(ps.stdout).unwrap()
+    };
+    tell("-STOP");
+    wait_for("it to stop", Duration::from_secs(5), || stat().starts_with('T'));
+    // Typed meanwhile: it reads that when it goes on.
+    v.send(&Msg::Input { session: id, bytes: b"more\r" }).unwrap();
+    // fermad has heard of the stop by then (SIGCHLD).
+    std::thread::sleep(Duration::from_millis(300));
+    assert_ne!(list(&mut c)[0].status, Status::Exited, "{}", stat());
+    tell("-CONT");
+    screen_until(&mut v, &mut m, "got more");
+    // One stopped for good is closed as any other.
+    tell("-STOP");
+    c.send(&Msg::Kill { session: id }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    assert!(list(&mut c).is_empty(), "the tab leaves the list at once");
+    wait_for("the stopped program to die", Duration::from_secs(10), || !alive(pid.parse().unwrap()));
+}
+
+#[test]
 fn session_runs_shows_screen_and_takes_input() {
     // FR-SES-1, FR-SES-3, FR-CLI-6.
     let d = Daemon::start(&[]);

@@ -269,10 +269,12 @@ impl Pty {
             if r != 0 || info.si_pid == 0 {
                 return None;
             }
-            Some(match info.si_code {
-                libc::CLD_EXITED => info.si_status,
-                _ => 128 + info.si_status,
-            })
+            match info.si_code {
+                libc::CLD_EXITED => Some(info.si_status),
+                libc::CLD_KILLED | libc::CLD_DUMPED => Some(128 + info.si_status),
+                // Stopped, or going on again: macOS tells of these too, though only ends are asked for.
+                _ => None,
+            }
         }
     }
 
@@ -1506,6 +1508,42 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(p.try_wait().unwrap().is_some());
+    }
+
+    #[test]
+    fn a_program_that_is_stopped_has_not_ended() {
+        // `kill -STOP`, `suspend` in a shell: asked of ends alone, macOS tells of a stop too, and
+        // fermad took it for one and closed the terminal of a program that was to go on.
+        let mut p = Pty::spawn(&spec(&["-c", "echo ready; read x; exit 7"])).unwrap();
+        read_until(&mut p, "ready", Duration::from_secs(5));
+        let pid = p.pid().to_string();
+        let tell = |signal: &str| {
+            assert!(std::process::Command::new("/bin/kill").args([signal, &pid]).status().unwrap().success());
+        };
+        let stopped = || {
+            let ps = std::process::Command::new("/bin/ps").args(["-o", "stat=", "-p", &pid]).output().unwrap();
+            ps.stdout.starts_with(b"T")
+        };
+        let until = |what: &str, done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        tell("-STOP");
+        until("stopped", &stopped);
+        assert_eq!(p.exit_code(), None, "it is stopped");
+        tell("-CONT");
+        until("going on", &|| !stopped());
+        assert_eq!(p.exit_code(), None, "it goes on");
+        // Killed while it is stopped: an end.
+        tell("-STOP");
+        until("stopped again", &stopped);
+        tell("-KILL");
+        until("ended", &|| p.exit_code().is_some());
+        assert_eq!(p.exit_code(), Some(128 + 9));
+        p.reap();
     }
 
     #[test]
