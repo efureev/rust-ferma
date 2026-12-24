@@ -7615,7 +7615,7 @@ impl App {
     /// once a row what it knows of the command; elsewhere the tooltip goes.
     fn hover_mark(&mut self, x: f32, y: f32) {
         let (ox, oy) = self.layout.grid_origin();
-        let row = (y >= oy).then(|| ((y - oy) / self.layout.cell_h) as usize);
+        let row = (y >= oy).then_some(((y - oy) / self.layout.cell_h) as usize);
         let (abs, tab) = {
             let s = self.shared.lock().unwrap();
             let abs = row
