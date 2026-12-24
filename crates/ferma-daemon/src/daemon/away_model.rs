@@ -566,6 +566,12 @@ impl World {
                 None => "",
             };
             assert!(said.contains(words), "not {words:?}\n{}", chain());
+            let status = match waits.map(|o| o.kind) {
+                Some(Kind::Allow | Kind::Question) => "\"status\":\"asking\"",
+                Some(Kind::Form) => "\"status\":\"waiting\"",
+                None => "\"status\":\"turn-done\"",
+            };
+            assert!(said.contains(status), "not {status}\n{}", chain());
         }
         self.told.extend(n);
         self.chain.push(format!("  told: {}", if want == 1 { said } else { "nothing" }));

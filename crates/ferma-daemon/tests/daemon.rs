@@ -8056,6 +8056,27 @@ fn a_limit_is_told_though_an_agent_that_stood_at_it_goes_on_untold() {
 }
 
 #[test]
+fn a_limit_is_not_told_after_one_of_two_agents_that_stood_at_it() {
+    // FR-AG-19 (review): the message of the first has told of it, and the second goes on before its own.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
+    let (_a, one, _) = agent_that_reads(&d, PASTES);
+    let (_b, two, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, one, 10, None, Some((96, FAR)));
+    hook(&d, two, Status::Working, "", 1, "");
+    hook(&d, one, Status::Working, "", 1, "");
+    wait_for("the limits", Duration::from_secs(5), || week(&d) == Some(96));
+    step(&d, one, DoingStep::Stop, "You've hit your limit");
+    std::thread::sleep(Duration::from_millis(2000));
+    step(&d, two, DoingStep::Stop, "You've hit your limit");
+    assert_eq!(in_call(&until_calls(&d, 1, "the first")[0], "session"), one.to_string());
+    for id in [one, two] {
+        hook(&d, id, Status::Working, "", 1, "");
+    }
+    std::thread::sleep(Duration::from_millis(4000));
+    assert_eq!(of_kind(&d, "limit"), [""; 0]);
+}
+
+#[test]
 fn an_update_from_format_11_goes_on_telling() {
     // FR-SES-10: it did not say since which end of a turn a tab waits.
     let env = [("FERMA_TEST_HANDOVER_FORMAT11", "1")];

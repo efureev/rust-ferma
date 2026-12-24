@@ -460,15 +460,16 @@ impl Daemon {
             let text = format!("{waiting} waiting for you");
             lines.push(("all agents have stopped", self.of_all("all-stopped", "All agents have stopped", &text, &own)));
         }
-        // Until when each limit holds an agent, and when the last of these agents is told of.
-        let (mut held, mut tells, mut passed) = ([0; 2], [None; 2], false);
+        // Until when each limit holds an agent; when the first of these agents is told of; whether one was.
+        let (mut held, mut tells, mut said, mut passed) = ([0; 2], [None; 2], [false; 2], false);
         self.mac.ends = 0;
         for s in self.sessions.iter_mut().flatten().filter(|s| !s.muted && s.waits_on().is_some()) {
             let Some(by) = s.limited.map(|by| stands_at(by, &self.limits, wall)) else { continue };
             s.limited = Some(by);
             let (i, resets) = by;
             held[i] = resets.max(held[i]);
-            tells[i] = s.away.due().max(tells[i]);
+            tells[i] = [s.away.due(), tells[i]].into_iter().flatten().min();
+            said[i] |= s.away.due().is_none();
             passed |= resets != 0 && resets <= wall;
             if resets > wall && (self.mac.ends == 0 || resets < self.mac.ends) {
                 self.mac.ends = resets;
@@ -486,7 +487,7 @@ impl Daemon {
             };
             due.get_or_insert(now + after);
             // The agent may go on before that.
-            *due = tells[i].max(*due);
+            *due = tells[i].filter(|_| !said[i]).max(*due);
             if due.take_if(|t| now >= *t).is_none() {
                 continue;
             }
