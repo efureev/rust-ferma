@@ -188,9 +188,16 @@ impl Heads {
         let i = self.files.iter().position(|h| h.due.is_some_and(|t| now >= t))?;
         (self.files[i].due, self.files[i].looked) = (None, Some(now));
         let gone = self.files[i].tries < HEAD_TRIES;
-        self.watch(i, now);
+        // The path was checked when a tab came there, and its folders may be others by now: a
+        // symlink to a network disk, or one mounted over them, would hang the loop (`Place::look`).
+        // Then it is as good as gone, and the tabs there look anew.
+        let local =
+            self.files[i].path.parent().is_some_and(|d| ferma_pty::local_path(d).is_some_and(|real| real == *d));
+        if local {
+            self.watch(i, now);
+        }
         let h = &mut self.files[i];
-        let there = std::fs::symlink_metadata(&h.path).is_ok();
+        let there = local && std::fs::symlink_metadata(&h.path).is_ok();
         if !there && h.tries > 0 {
             h.tries -= 1;
             h.due = Some(now + HEAD_EVERY);
@@ -346,6 +353,31 @@ mod tests {
         assert!(p.reread());
         assert_eq!(p.branch, "0123456", "a detached HEAD: its short commit");
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn a_head_whose_folder_leads_elsewhere_by_now_is_not_read_by_its_old_path() {
+        // The path was checked when the tab came there. The project has moved since, to a network
+        // disk say, and left a symlink: a look by the old path would hang the loop on that disk.
+        let d = temp("moved");
+        let (repo, old, new) = (d.join("repo"), d.join("old"), d.join("new"));
+        put(&repo, "main");
+        put(&new, "elsewhere");
+        let mut t = Tab::at(&repo);
+        std::fs::rename(&repo, &old).unwrap();
+        std::os::unix::fs::symlink(&new, &repo).unwrap();
+        // The file that is followed is in the old folder still.
+        put(&old, "other");
+        let now = Instant::now();
+        t.heads.changed(now);
+        let later = now + HEAD_AFTER;
+        let news = t.heads.read(later).expect("it changed");
+        assert_eq!(news.branch, None, "read through the symlink, unchecked");
+        assert!(t.heads.files.iter().all(|h| h.file.is_none()), "nor is it followed there");
+        // The tab looks at its folder anew, each step checked.
+        assert!(t.place.hears(&news, &mut t.heads, later));
+        assert_eq!(t.branch, "elsewhere");
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]

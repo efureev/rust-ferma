@@ -75,8 +75,9 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
 `draw()` of a dense 200×60 frame with the line and without it: 149.6–151.3 µs both (the stand of the find bar, in
 turn). `fermad` per prompt: 23–32 µs (the repository looked for again). Each side is a picture of its cells × the cell width ×
 the line's height × 4 bytes: about 100–300 KB for the two. The watch of HEAD: one descriptor per repository, no wakeup from `git status`
-and `commit`; a change of the branch is two wakeups and 0.16–0.18 ms of CPU with 10 tabs as with 50, and reaches the window in
-50–55 ms.
+and `commit`; a change of the branch is two wakeups and 0.20–0.23 ms of CPU with 10 tabs as with 50, and reaches the window in
+50–55 ms. 0.05–0.08 ms of it is the path of HEAD, checked anew before each reading: its folders may lead to a network
+disk by then.
 
 ## Limits
 
