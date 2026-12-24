@@ -3161,7 +3161,7 @@ impl Daemon {
             }
             if title.is_some() {
                 // The same title too: after an update of Ferma it was not known whose it is. Nor is it
-                // right after a program came in front: a shell writes the line that was typed first.
+                // right after a program came in front: the shell wrote the line that was typed.
                 s.seen.titled = s.seen.group.filter(|_| s.seen.wrote);
             }
             if let Some(t) = title.map(|t| s.title_of(printable(&t, 256))).filter(|t| *t != s.title) {

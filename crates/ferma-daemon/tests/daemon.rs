@@ -8589,6 +8589,46 @@ fn the_line_that_was_typed_is_not_in_a_title() {
     assert_eq!(in_call(&until_calls(&d, 2, "its next turn")[1], "title"), "Its own");
 }
 
+#[test]
+fn a_status_a_script_set_has_not_the_title_of_the_shell() {
+    // FR-AG-17 (security review): `make; fermactl status turn-done`, and the shell is in front again with
+    // the line that was typed in its title.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    drop(agent_that_reads(&d, PASTES));
+    let mut c = d.conn(ClientKind::Ctl);
+    let id =
+        new_session(&mut c, &["/bin/sh", "-c", "printf .; sleep 0.3; printf '\\033]0;make --key secret\\007'; read x"]);
+    let titled = || list(&mut d.conn(ClientKind::Ctl)).into_iter().any(|s| s.id == id && s.title.contains("secret"));
+    wait_for("the title", Duration::from_secs(5), titled);
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    let line = until_calls(&d, 1, "the script").remove(0);
+    assert!(!line.contains("secret"), "{line}");
+}
+
+#[test]
+fn an_agent_in_the_place_of_the_shell_has_not_its_title() {
+    // FR-AG-17 (security review): `exec` puts the agent into the process of the shell, which wrote the
+    // line that was typed into the title.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(0.5));
+    drop(agent_that_reads(&d, PASTES));
+    let mut c = d.conn(ClientKind::Ctl);
+    let (codex, got) = (d.dir.join("codex"), d.dir.join("got-codex"));
+    std::fs::copy(d.dir.join("claude"), &codex).unwrap();
+    let (codex, got) = (codex.display(), got.display());
+    let script = format!(
+        "printf .; sleep 0.3; printf '\\033]0;codex --key secret\\007'; sleep 0.5; exec {codex} {got} \"$(printf '\\033]9;done\\007')\""
+    );
+    let id = new_session(&mut c, &["/bin/sh", "-c", &script]);
+    let line = until_calls(&d, 1, "codex").remove(0);
+    assert!(!line.contains("secret"), "{line}");
+    assert_eq!((in_call(&line, "agent"), in_call(&line, "title")), ("codex".into(), "tmp \u{2014} codex".into()));
+    // Its own title is.
+    writes(&d, id, "\x1b]2;Its own\x07");
+    std::thread::sleep(Duration::from_millis(200));
+    writes(&d, id, "\x1b]9;more is done\x07");
+    assert_eq!(in_call(&until_calls(&d, 2, "its next turn")[1], "title"), "Its own");
+}
+
 /// FR-AG-19: the lines of one kind of those the command got.
 fn of_kind(d: &Daemon, event: &str) -> Vec<String> {
     calls(d).into_iter().filter(|l| in_call(l, "event") == event).collect()

@@ -275,11 +275,12 @@ impl Session {
         let (fg, _) = self.look_in_front();
         let dir = self.current_dir();
         let cwd = dir.to_string_lossy().into_owned();
-        // It leaves the Mac. The home folder has the name of the user; so may the title of a shell, or
-        // the line that was typed, and the command of the tab has all its arguments.
+        // It leaves the Mac. The home folder has the name of the user; so may a title that no agent
+        // set (of a shell, here or behind `ssh`), or the line that was typed, and the command of the
+        // tab has all its arguments.
         let agent = self.seen.agent.map_or(fg.as_str(), |a| a.name());
         let mut info = self.info(agent, if is_home(&dir) { "~" } else { &cwd });
-        if self.seen.titled.is_none() || self.seen.titled != self.seen.group {
+        if self.seen.agent.is_none() || self.seen.titled.is_none() || self.seen.titled != self.seen.group {
             info.title = "";
         }
         info.command = info.command.split(' ').next().unwrap_or_default();

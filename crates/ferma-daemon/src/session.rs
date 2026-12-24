@@ -762,7 +762,7 @@ impl Session {
     /// system for each pass of output.
     pub fn front_changed(&mut self) -> bool {
         let group = if self.exit_code.is_none() { self.pty.foreground_group() } else { None };
-        group.is_some_and(|g| self.seen.in_front(g, self.pty.pid(), || !self.pty.has_output()))
+        group.is_some_and(|g| self.seen.in_front(g, || !self.pty.has_output()))
     }
 
     /// `foreground_name` for a list of tabs, and the agent looked at with it (FR-TAB-18): the
@@ -799,6 +799,9 @@ impl Session {
             // It set this one before it was known; not the shell, before it started.
             let told = std::mem::take(&mut self.title);
             self.title = self.title_of(told);
+        }
+        if self.seen.agent != before {
+            self.seen.another(!self.pty.has_output());
         }
         (name, changed)
     }
