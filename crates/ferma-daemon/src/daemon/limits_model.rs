@@ -119,6 +119,7 @@ impl World {
 
     /// One round of the loop of fermad: what it tells is right.
     fn pass(&mut self) {
+        let _ = self.d.away_lines(Instant::now());
         let lines = self.d.mac_lines(Instant::now(), self.wall);
         for (_, line) in lines {
             let chain =
@@ -156,16 +157,15 @@ impl World {
         let mut left = by.as_secs();
         while left > 0 {
             let now = Instant::now();
-            let due = self
-                .d
-                .mac
-                .due_at(now, self.wall)
-                .map_or(u64::MAX, |t| t.saturating_duration_since(now).as_secs_f64().ceil().max(1.0) as u64);
+            let waits = self.d.sessions.iter().flatten().filter_map(|s| s.away.due());
+            let due = waits.chain(self.d.mac.due_at(now, self.wall)).min();
+            let due = due.map_or(u64::MAX, |t| t.saturating_duration_since(now).as_secs_f64().ceil().max(1.0) as u64);
             let step = left.min(due);
             left -= step;
             self.wall += step;
             self.alone += Duration::from_secs(step);
             self.d.mac.age(Duration::from_secs(step));
+            self.d.sessions.iter_mut().flatten().for_each(|s| s.away.age(Duration::from_secs(step)));
             self.resets();
             self.pass();
             self.in_time();

@@ -8007,6 +8007,73 @@ fn typing_begins_the_time_of_a_question_anew() {
 }
 
 #[test]
+fn a_reminder_makes_no_question_of_the_end_of_a_turn() {
+    // FR-AG-17 (review): the agent reminds after a minute, and command_after may be longer. It is the end
+    // of a turn still, with its error, after an update too, and a draft begins its own time anew.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after_question(5.0, 0.5));
+    let (_a, ended, _) = agent_that_reads(&d, PASTES);
+    let (_b, failed, _) = agent_that_reads(&d, PASTES);
+    let (mut w, draft, _) = agent_that_reads(&d, PASTES);
+    let start = Instant::now();
+    hook(&d, ended, Status::TurnDone, "", 1, "");
+    hook(&d, draft, Status::TurnDone, "", 1, "");
+    hook(&d, failed, Status::Working, "", 1, "");
+    step(&d, failed, DoingStep::Stop, "API Error: 500 Internal server error");
+    std::thread::sleep(Duration::from_millis(500));
+    for id in [ended, failed, draft] {
+        hook(&d, id, Status::Waiting, "", 1, "");
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    w.send(&Msg::Input { session: draft, bytes: b"a draft" }).unwrap();
+    let typed = Instant::now();
+    std::thread::sleep(Duration::from_millis(500));
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((_a, _b, w, c));
+    let all = until_calls(&d, 3, "the ends of the turns");
+    assert!(start.elapsed() >= Duration::from_secs(5) && typed.elapsed() >= Duration::from_secs(5));
+    assert!(all.iter().all(|l| in_call(l, "status") == "turn-done"), "{all:#?}");
+    assert_eq!(in_call(&all[2], "session"), draft.to_string(), "{all:#?}");
+    let error = all.iter().find(|l| in_call(l, "session") == failed.to_string()).unwrap();
+    assert_eq!(in_call(error, "text"), "API Error: 500 Internal server error");
+}
+
+#[test]
+fn a_limit_is_told_though_an_agent_that_stood_at_it_goes_on_untold() {
+    // FR-AG-19 (review): the end of its turn would have told of it, and never came to that.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
+    let (_w, id, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, id, 10, None, Some((96, FAR)));
+    hook(&d, id, Status::Working, "", 1, "");
+    std::thread::sleep(Duration::from_millis(2500));
+    step(&d, id, DoingStep::Stop, "API Error: 429 rate limit");
+    std::thread::sleep(Duration::from_millis(2500));
+    assert_eq!(calls(&d), [""; 0]);
+    hook(&d, id, Status::Working, "", 1, "");
+    let line = until_calls(&d, 1, "the limit").remove(0);
+    assert_eq!((in_call(&line, "event"), in_call(&line, "title")), ("limit".into(), "Week limit is at 96%".into()));
+}
+
+#[test]
+fn an_update_from_format_11_goes_on_telling() {
+    // FR-SES-10: it did not say since which end of a turn a tab waits.
+    let env = [("FERMA_TEST_HANDOVER_FORMAT11", "1")];
+    let d = Daemon::start_env(&["--idle-after", "60"], &calls_after(2.0), &env);
+    let (w, id, _) = agent_that_reads(&d, PASTES);
+    status_line(&d, id, 10, None, Some((40, FAR)));
+    hook(&d, id, Status::Working, "", 1, "");
+    wait_for("the limits", Duration::from_secs(5), || week(&d) == Some(40));
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    assert_eq!(in_call(&until_calls(&d, 1, "the turn")[0], "status"), "turn-done");
+    assert_eq!(week(&d), Some(40));
+}
+
+#[test]
 fn without_a_time_of_its_own_a_question_waits_as_long_as_all_else() {
     // FR-AG-17: 0, the default.
     let d = Daemon::start_with(&["--idle-after", "60"], &calls_after_question(2.0, 0.0));

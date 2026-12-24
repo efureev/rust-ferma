@@ -33,20 +33,23 @@ pub enum On {
 }
 
 /// The wait of a tab, and when the command is to be told of it.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Away {
     on: Option<On>,
     /// None with a wait: it was told, the user has seen it, or no command was set when it began.
     due: Option<Instant>,
     /// The user came to the tab: when, and the `due` before that. It may only flash by.
     shown: Option<(Instant, Instant)>,
+    /// It waits since the end of a turn: what was said of it. The agent's reminder a minute later makes
+    /// the status "waiting for input" and says nothing.
+    pub ended: Option<String>,
 }
 
 impl Away {
     /// The status of the tab was told: it waits for `on`; `after`: the time, when a command is set.
     pub fn waits(&mut self, on: Option<On>, after: Option<Duration>, now: Instant) {
         if self.on != on {
-            *self = Away { on, due: on.and(after).map(|a| now + a), shown: None };
+            *self = Away { on, due: on.and(after).map(|a| now + a), ..Away::default() };
         }
     }
 
@@ -109,7 +112,7 @@ impl Away {
 
     /// The same in the next fermad, which numbers the requests anew.
     pub fn take_over(on: Option<On>, left: Option<u32>, now: Instant) -> Away {
-        Away { on, due: on.and(left).map(|ms| now + Duration::from_millis(ms.into())), shown: None }
+        Away { on, due: on.and(left).map(|ms| now + Duration::from_millis(ms.into())), ..Away::default() }
     }
 }
 
@@ -257,9 +260,14 @@ impl Session {
         }
     }
 
+    /// The end of the turn it waits since, whatever a reminder has made of the status.
+    fn ended(&self) -> Option<&str> {
+        self.away.ended.as_deref().filter(|_| self.away.on == self.waits_on())
+    }
+
     /// It stands until it is answered: the message of it comes with a sound (`ferma-telegram`).
     fn asks(&self) -> bool {
-        matches!(self.status, Status::Asking | Status::Waiting)
+        matches!(self.status, Status::Asking | Status::Waiting) && self.ended().is_none()
     }
 
     /// The line the command gets: what a macOS notification says, and which wait it is of.
@@ -278,17 +286,18 @@ impl Session {
         let title = info.display_title();
         // Only what the agent told itself: Codex writes the command it asks for into OSC 9. And not
         // the question of a form.
-        let said = self.source == Source::Explicit && !self.status_message.is_empty() && self.prompt.takes_a_message();
-        let text = match self.status {
-            Status::Asking => request_outside(&self.status_message),
-            _ if said => self.status_message.chars().take(TEXT).collect(),
+        let (status, message) = self.ended().map_or((self.status, &*self.status_message), |m| (Status::TurnDone, m));
+        let said = self.source == Source::Explicit && !message.is_empty() && self.prompt.takes_a_message();
+        let text = match status {
+            Status::Asking => request_outside(message),
+            _ if said => message.chars().take(TEXT).collect(),
             status => status.words().unwrap_or_default().to_string(),
         };
         format!(
             "{{\"event\":\"wait\",\"status\":{},\"text\":{},\"title\":{},\"cwd\":{},\
              \"agent\":{},\"session\":{},\"run\":{},\"wait\":{},\
              \"background\":{},\"context\":{},{}",
-            quote(self.status.name()),
+            quote(status.name()),
             quote(&text),
             quote(&title),
             quote(&cwd),
@@ -322,6 +331,9 @@ impl Daemon {
         let (after, question) = (self.away_after(), self.question_after());
         let Some(s) = self.sessions[slot].as_mut() else { return };
         s.away.waits(s.waits_on(), if s.asks() { question } else { after }, Instant::now());
+        if s.status == Status::TurnDone {
+            s.away.ended = Some(s.status_message.clone());
+        }
     }
 
     /// The agent in the tab told its status, which is no news.
@@ -448,14 +460,15 @@ impl Daemon {
             let text = format!("{waiting} waiting for you");
             lines.push(("all agents have stopped", self.of_all("all-stopped", "All agents have stopped", &text, &own)));
         }
-        // Until when each limit holds an agent.
-        let (mut held, mut passed) = ([0; 2], false);
+        // Until when each limit holds an agent, and when the last of these agents is told of.
+        let (mut held, mut tells, mut passed) = ([0; 2], [None; 2], false);
         self.mac.ends = 0;
         for s in self.sessions.iter_mut().flatten().filter(|s| !s.muted && s.waits_on().is_some()) {
             let Some(by) = s.limited.map(|by| stands_at(by, &self.limits, wall)) else { continue };
             s.limited = Some(by);
             let (i, resets) = by;
             held[i] = resets.max(held[i]);
+            tells[i] = s.away.due().max(tells[i]);
             passed |= resets != 0 && resets <= wall;
             if resets > wall && (self.mac.ends == 0 || resets < self.mac.ends) {
                 self.mac.ends = resets;
@@ -472,6 +485,8 @@ impl Daemon {
                 continue;
             };
             due.get_or_insert(now + after);
+            // The agent may go on before that.
+            *due = tells[i].max(*due);
             if due.take_if(|t| now >= *t).is_none() {
                 continue;
             }

@@ -19,7 +19,7 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - That line of JSON and the message in Telegram tell how many tasks Claude Code left running in the background, how full its context
   is, how much of the account's limits is used, and how many other agents work and wait (FR-AG-17, FR-AG-18).
 - Away from the Mac you also hear, once each, that all agents have stopped, that a limit of the account is at 90%, and that the limit
-  that stopped an agent has reset. In Telegram only questions come with a sound (FR-AG-18, FR-AG-19).
+  that stopped an agent has reset. In Telegram only a question and "waits for input" come with a sound (FR-AG-18, FR-AG-19).
 - Once you have opened the tab, from a macOS notification say, or looked through it, no message about it comes to the phone (FR-AG-17).
 - `notifications.command_after_question`: a question of an agent may come to the phone sooner than the end of a turn, after 20 seconds
   say (FR-AG-17).
@@ -34,8 +34,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - Of two requests that came at once the tab went back to the one already answered, after a server's form ended or Ferma was
   updated (FR-AG-1, FR-SES-10).
 - A bell no longer takes the text of the notification before it off the tab (FR-AG-2).
-- The mark of the account's limit no longer goes back to an old figure when a tab where nothing had happened for long prints, and it
-  stays after an update of Ferma (FR-AG-13, FR-SES-10).
+- The mark of the account's limit went back to an old figure when something happened in a tab that had been quiet for long, and was
+  gone after an update of Ferma until an agent worked (FR-AG-13, FR-SES-10).
 
 ## [0.1.40] — 2026-12-23
 

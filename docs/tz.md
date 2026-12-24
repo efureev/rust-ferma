@@ -722,7 +722,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     A tab that was on the screen all the while is not taken as seen: people walk away from a Mac with it there.
     `notifications.enabled` does not matter; a tab with Mute Tab
     (FR-AG-10) keeps quiet.
-  - **Once a wait.** A reminder of the same turn or request makes no second time. The next request (FR-AG-1) is a new wait, and so
+  - **Once a wait.** A reminder of the same turn or request makes no second time, and the end of a turn stays one, with its text and
+    its time, though the status is "waiting for input" by then. The next request (FR-AG-1) is a new wait, and so
     are the end of the next turn, a subagent that needs input, a new "waiting for input" of a script, and OSC 9 with another text
     from an agent that tells of itself in no other way (Codex goes on with a message queued in it). An old
     Claude Code does not say that it reminds (`notification_type`), and a turn is told twice. While subagents work

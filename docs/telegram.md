@@ -42,7 +42,8 @@ All four are in the same file, above the first `[section]`; the Settings window 
 | `notifications.prefix` | `""` | Which Mac calls, "Home" say: it stands at the start of every message. Up to 24 characters, emoji too (see [Several Macs](#several-macs)) |
 
 20 is a good time for a question: Claude Code in auto mode denies some requests by itself when nobody has answered for about two
-minutes. But then a question that you read at the Mac for longer than that, and touch nothing, comes to the phone too.
+minutes. But then a question that you read at the Mac for longer than that, and touch nothing, comes to the phone too. Codex does not
+tell the end of its turn from a question: both are 💬.
 
 `notifications.enabled` is about the notifications of macOS and changes nothing here.
 

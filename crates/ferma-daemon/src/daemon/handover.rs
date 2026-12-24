@@ -24,7 +24,7 @@ use crate::session::{Kill, KillStage, Session, Source};
 const MAGIC: &[u8; 4] = b"FRMD";
 /// 2: the ids, descriptors and pids of the sessions come first and never change.
 /// 1 (fermad 8d6dcb1..5cee835): the same body without that part; still read.
-const FORMAT: u8 = 11;
+const FORMAT: u8 = 12;
 
 /// The state file of a hand-over: next to the socket, readable by the user only.
 pub fn state_path(socket: &Path) -> PathBuf {
@@ -146,6 +146,10 @@ impl Daemon {
             if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT10").is_some() {
                 // Before each agent knew the limit it stands at.
                 state[4] = 10;
+            }
+            if std::env::var_os("FERMA_TEST_HANDOVER_FORMAT11").is_some() {
+                // Before the end of a turn was kept over a reminder.
+                state[4] = 11;
             }
             if let Some(ms) = std::env::var("FERMA_TEST_HANDOVER_DELAY").ok().and_then(|v| v.parse().ok()) {
                 std::thread::sleep(Duration::from_millis(ms));
@@ -342,6 +346,11 @@ impl Daemon {
             o.u64(resets);
         }
         o.u64(self.limits_at);
+        // Format 12 (FR-AG-17): the end of the turn each waits since.
+        for s in self.sessions.iter().flatten() {
+            o.u8(s.away.ended.is_some().into());
+            o.str(s.away.ended.as_deref().unwrap_or_default());
+        }
         // Debug builds only: a damaged file naming the first session twice.
         #[cfg(debug_assertions)]
         if std::env::var_os("FERMA_TEST_HANDOVER_DUP").is_some() && !first_record.is_empty() {
@@ -389,6 +398,7 @@ impl Daemon {
         let mut behind: Vec<crate::behind::Behind> = Vec::new();
         let mut away: Vec<u32> = Vec::new();
         let mut left_by: Vec<(usize, Option<(usize, u64)>)> = Vec::new();
+        let mut ended: Vec<Option<String>> = Vec::new();
         if (1..=FORMAT).contains(&format) {
             if self.decode_state(&mut r, &reserved, &mut taken).is_none() {
                 log!("the hand-over state is cut short; the rest of the sessions go on blank");
@@ -464,8 +474,10 @@ impl Daemon {
                             for by in left_by.iter_mut().filter_map(|l| l.1.as_mut()) {
                                 *by = (usize::from(c == 1), d);
                             }
-                            if format >= 11 {
-                                self.limits_from(&mut r, &mut left_by);
+                            let whole = format >= 11 && self.limits_from(&mut r, &mut left_by).is_some();
+                            for _ in 0..if format >= 12 && whole { prompts.len() } else { 0 } {
+                                let (Some(is), Some(said)) = (r.u8(), r.str()) else { break };
+                                ended.push((is != 0).then_some(said));
                             }
                         }
                     }
@@ -482,8 +494,9 @@ impl Daemon {
         // back, until the next message sent in the tab.
         for s in self.sessions.iter_mut().flatten() {
             let mut asks = None;
-            let left = prompts.iter().position(|p| p.0 == s.id).and_then(|i| away.get(i).copied());
-            match prompts.iter().position(|p| p.0 == s.id) {
+            let at = prompts.iter().position(|p| p.0 == s.id);
+            let left = at.and_then(|i| away.get(i).copied());
+            match at {
                 Some(i) => {
                     s.prompt = std::mem::take(&mut prompts[i].1);
                     asks = texts.get_mut(i).map(std::mem::take);
@@ -501,6 +514,8 @@ impl Daemon {
             }
             // FR-AG-17: what was told, or began under a fermad that told nobody, is not told now.
             s.away = Away::take_over(s.waits_on(), left.filter(|&ms| ms != 0), Instant::now());
+            let now = (s.status == Status::TurnDone).then(|| s.status_message.clone());
+            s.away.ended = at.and_then(|i| ended.get_mut(i)?.take()).or(now);
         }
         // Every session in some window: the first, or a new one when none was read. A
         // window reconnecting with a number that is gone gets one no client shows yet.
