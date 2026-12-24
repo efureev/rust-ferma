@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.41] — 2026-12-24
+
 ### Добавлено
 
 - Когда агент ждёт вас уже минуту, а его вкладку вы не трогали, Ferma может запустить вашу программу:
@@ -744,7 +746,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.40...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.41...HEAD
+[0.1.41]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.41
 [0.1.40]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.40
 [0.1.39]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.39
 [0.1.38]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.38
