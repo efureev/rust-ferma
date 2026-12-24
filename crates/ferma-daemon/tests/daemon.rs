@@ -10,6 +10,8 @@ use ferma_proto::{
     Status, VERSION,
 };
 
+mod branch;
+
 struct Daemon {
     child: Child,
     socket: PathBuf,

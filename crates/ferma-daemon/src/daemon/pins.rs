@@ -1040,6 +1040,7 @@ impl Daemon {
         s.prompt = Default::default();
         s.commands.clear();
         s.line = Default::default();
+        self.heads.forget();
         s.started = SystemTime::now();
         s.last_output = now;
         s.changed = true;
@@ -1205,6 +1206,7 @@ impl Daemon {
             }
             let meta = s.meta(p);
             self.sessions[slot] = None;
+            self.heads.forget();
             self.more.retain(|&m| m != slot);
             self.pins.asleep.push(Asleep { id, meta });
         }

@@ -1,39 +1,206 @@
 //! FR-WIN-6: where a session is: its folder and the git branch there, for the session line
-//! of the window. Found when the folder changes and read again at each prompt, never polled.
+//! of the window. Found when the folder changes, read again at each prompt and when the HEAD of
+//! the repository changes (another program did a checkout), never polled.
 
+use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use ferma_pty::{FileWatch, Watched};
+
+/// A changed HEAD is read this long after: who writes it in place has finished by then.
+const HEAD_AFTER: Duration = Duration::from_millis(50);
+/// And not again sooner than this: a rebase writes it for every commit.
+const HEAD_EVERY: Duration = Duration::from_millis(500);
+/// Looks for the HEAD of a repository that went (`rm -rf .git && git init`), that far apart.
+const HEAD_TRIES: u8 = 3;
 
 /// The folder of a session and the branch of the repository it is in.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct Place {
     pub dir: PathBuf,
-    /// The repository's HEAD file; None outside a repository (or on a network disk, where a
-    /// look could hang the loop of fermad).
-    head: Option<PathBuf>,
+    /// The repository's HEAD file, followed by `Heads`; None outside a repository (or on a
+    /// network disk, where a look could hang the loop of fermad).
+    head: Option<Rc<Path>>,
     pub branch: String,
 }
 
 impl Place {
-    /// The place of `dir`. It runs on fermad's loop, and `dir` may come from a program's
-    /// output (OSC 7) and a `.git` file from a cloned repository: nothing here may block. No
-    /// look on a network disk or an automount (/net), none past the disk `dir` is on (as git
-    /// by default), and only regular files are read, opened without waiting (a FIFO named
-    /// HEAD would hang the loop otherwise).
-    pub fn at(dir: &Path) -> Place {
+    /// Looks at `dir`, again or for the first time; true when the folder or the branch is another
+    /// one. The repository is looked for each time: one made in the folder or in a folder of the
+    /// repository it was in (git init), or one removed (rm -rf .git), changes it.
+    ///
+    /// It runs on fermad's loop, and `dir` may come from a program's output (OSC 7) and a `.git`
+    /// file from a cloned repository: nothing here may block. No look on a network disk or an
+    /// automount (/net), none past the disk `dir` is on (as git by default), and only regular
+    /// files are read, opened without waiting (a FIFO named HEAD would hang the loop otherwise).
+    pub fn look(&mut self, dir: &Path, heads: &mut Heads, now: Instant) -> bool {
         let remote = ferma_pty::not_local();
         let head = ferma_pty::resolve(dir, &remote).and_then(|real| find_head(&real, &remote));
+        // Read after it is followed: what changes from here on is told.
+        let head = head.map(|h| heads.at(&h, now));
         let branch = head.as_deref().map(branch_of).unwrap_or_default();
-        Place { dir: dir.to_path_buf(), head, branch }
+        let news = dir != self.dir || branch != self.branch;
+        self.branch = branch;
+        if dir != self.dir {
+            self.dir = dir.to_path_buf();
+        }
+        if head != self.head {
+            self.head = head;
+            heads.forget();
+        }
+        news
     }
 
-    /// Reads the branch again (a checkout between prompts); true when it changed.
-    pub fn reread(&mut self) -> bool {
-        // The repository is looked for again too: one made in the folder or in a folder of the
-        // repository it was in (git init), or one removed (rm -rf .git), changes it.
-        let again = Place::at(&self.dir);
-        let changed = again.branch != self.branch;
-        *self = again;
-        changed
+    /// What became of a HEAD that changed; true when the branch here is another one.
+    pub fn hears(&mut self, news: &News, heads: &mut Heads, now: Instant) -> bool {
+        let here = self.head.as_deref() == Some(&*news.path);
+        match &news.branch {
+            // Read once for all the tabs that are there.
+            Some(branch) if !news.back => {
+                let other = here && self.branch != *branch;
+                if other {
+                    self.branch.clone_from(branch);
+                }
+                other
+            }
+            None if !here => false,
+            // Gone: there may be a repository further up. Back: it may be this tab's again.
+            _ => {
+                let dir = std::mem::take(&mut self.dir);
+                let was = std::mem::take(&mut self.branch);
+                self.look(&dir, heads, now);
+                self.branch != was
+            }
+        }
+    }
+}
+
+/// The HEAD files of the repositories the sessions are in, each watched and read once however many
+/// tabs are there.
+pub struct Heads {
+    watch: FileWatch,
+    files: Vec<Head>,
+    /// So many are watched at most: a descriptor each, and macOS gives an app 256 of them, which
+    /// the tabs need. The branch of the others is read at a prompt and when the user comes to the tab.
+    most: usize,
+    tags: u32,
+}
+
+#[derive(Debug)]
+struct Head {
+    /// Shared with the places that are there: with none left it is forgotten.
+    path: Rc<Path>,
+    tag: u32,
+    /// Watched for its next change.
+    file: Option<Watched>,
+    /// It changed: when to read it.
+    due: Option<Instant>,
+    /// The last time it was read because of that.
+    looked: Option<Instant>,
+    /// How many times more a HEAD that is gone is looked for.
+    tries: u8,
+}
+
+/// A HEAD that changed. It keeps nothing followed: the path is a copy.
+pub struct News {
+    path: PathBuf,
+    /// None: it is gone.
+    branch: Option<String>,
+    /// It was gone and is there again.
+    back: bool,
+}
+
+impl Head {
+    fn changed(&mut self, now: Instant) {
+        self.file = None;
+        self.tries = HEAD_TRIES;
+        let soon = now + HEAD_AFTER;
+        self.due.get_or_insert(self.looked.map_or(soon, |t| soon.max(t + HEAD_EVERY)));
+    }
+}
+
+impl Heads {
+    pub fn new() -> io::Result<Heads> {
+        let most = usize::try_from(ferma_pty::descriptor_limit() / 4).unwrap_or(usize::MAX);
+        Ok(Heads { watch: FileWatch::new()?, files: Vec::new(), most, tags: 0 })
+    }
+
+    /// Readable when a HEAD changed.
+    pub fn fd(&self) -> std::os::fd::RawFd {
+        self.watch.fd()
+    }
+
+    /// The HEAD at `path`, followed from now on while the path given back is kept.
+    fn at(&mut self, path: &Path, now: Instant) -> Rc<Path> {
+        let Some(i) = self.files.iter().position(|h| *h.path == *path) else {
+            self.tags = self.tags.wrapping_add(1);
+            let path: Rc<Path> = path.into();
+            let head = Head { path: Rc::clone(&path), tag: self.tags, file: None, due: None, looked: None, tries: 0 };
+            self.files.push(head);
+            self.watch(self.files.len() - 1, now);
+            return path;
+        };
+        if self.files[i].due.is_none() {
+            let unseen = match &self.files[i].file {
+                // Another file is there, and no news of it (`.git` itself was put in its place).
+                Some(f) => !f.is_at(path),
+                // It could not be watched before.
+                None => {
+                    self.watch(i, now);
+                    self.files[i].file.is_some()
+                }
+            };
+            // Who asks reads it now; the other tabs there are to hear as well.
+            if unseen {
+                self.files[i].changed(now);
+            }
+        }
+        Rc::clone(&self.files[i].path)
+    }
+
+    fn watch(&mut self, i: usize, now: Instant) {
+        let watched = self.files.iter().filter(|h| h.file.is_some()).count();
+        let h = &mut self.files[i];
+        h.file = if watched < self.most { self.watch.once(&h.path, h.tag) } else { None };
+        // Replaced just before it was watched: nobody would tell.
+        if h.file.as_ref().is_some_and(|f| !f.is_at(&h.path)) {
+            h.changed(now);
+        }
+    }
+
+    /// Takes the news of the kernel: the files that changed are read in a moment, `due`.
+    pub fn changed(&mut self, now: Instant) {
+        while let Some(tag) = self.watch.next() {
+            if let Some(h) = self.files.iter_mut().find(|h| h.tag == tag) {
+                h.changed(now);
+            }
+        }
+    }
+
+    pub fn due(&self) -> Option<Instant> {
+        self.files.iter().filter_map(|h| h.due).min()
+    }
+
+    /// Reads the next HEAD whose time has come, watched for its next change first.
+    pub fn read(&mut self, now: Instant) -> Option<News> {
+        let i = self.files.iter().position(|h| h.due.is_some_and(|t| now >= t))?;
+        (self.files[i].due, self.files[i].looked) = (None, Some(now));
+        let gone = self.files[i].tries < HEAD_TRIES;
+        self.watch(i, now);
+        let h = &mut self.files[i];
+        let there = std::fs::symlink_metadata(&h.path).is_ok();
+        if !there && h.tries > 0 {
+            h.tries -= 1;
+            h.due = Some(now + HEAD_EVERY);
+        }
+        Some(News { path: h.path.to_path_buf(), branch: there.then(|| branch_of(&h.path)), back: there && gone })
+    }
+
+    /// Lets go of what no tab is at any more; one that is gone is still looked for a few times.
+    pub fn forget(&mut self) {
+        self.files.retain(|h| h.due.is_some() || Rc::strong_count(&h.path) > 1);
     }
 }
 
@@ -78,6 +245,11 @@ fn branch_of(head: &Path) -> String {
     let text = text.trim();
     if let Some(r) = text.strip_prefix("ref:") {
         let r = r.trim();
+        // Branches kept in tables (`git init --ref-format=reftable`): HEAD is a stub for older
+        // programs, the branch is in a binary file. No name rather than a wrong one.
+        if r == "refs/heads/.invalid" {
+            return String::new();
+        }
         // Shown in the window: one line of printable text, not too long.
         return r.strip_prefix("refs/heads/").unwrap_or(r).chars().filter(|c| !c.is_control()).take(128).collect();
     }
@@ -114,6 +286,46 @@ fn read_small(path: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// A folder looked at again and again, as at the prompts of a tab.
+    struct Tab {
+        dir: PathBuf,
+        place: Place,
+        heads: Heads,
+    }
+
+    impl Tab {
+        fn at(dir: &Path) -> Tab {
+            let mut t = Tab { dir: dir.to_path_buf(), place: Place::default(), heads: Heads::new().unwrap() };
+            t.reread();
+            t
+        }
+
+        fn reread(&mut self) -> bool {
+            self.place.look(&self.dir, &mut self.heads, Instant::now())
+        }
+    }
+
+    impl std::ops::Deref for Tab {
+        type Target = Place;
+
+        fn deref(&self) -> &Place {
+            &self.place
+        }
+    }
+
+    impl Place {
+        fn at(dir: &Path) -> Place {
+            Tab::at(dir).place
+        }
+    }
+
+    /// Another file put over HEAD, as git does it.
+    fn put(repo: &Path, branch: &str) {
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git/HEAD.lock"), format!("ref: refs/heads/{branch}\n")).unwrap();
+        std::fs::rename(repo.join(".git/HEAD.lock"), repo.join(".git/HEAD")).unwrap();
+    }
+
     fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("ferma-place-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -127,13 +339,84 @@ mod tests {
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/feat/line\n").unwrap();
         std::fs::create_dir_all(repo.join("src/deep")).unwrap();
-        let mut p = Place::at(&repo.join("src/deep"));
+        let mut p = Tab::at(&repo.join("src/deep"));
         assert_eq!(p.branch, "feat/line");
         assert!(!p.reread(), "nothing changed");
         std::fs::write(repo.join(".git/HEAD"), "0123456789abcdef0123456789abcdef01234567\n").unwrap();
         assert!(p.reread());
         assert_eq!(p.branch, "0123456", "a detached HEAD: its short commit");
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn a_head_that_changes_is_read_a_moment_later_and_once_for_all_tabs() {
+        // A rebase writes HEAD for each commit: read at once after a pause, then twice a second.
+        let repo = temp("follow");
+        put(&repo, "one");
+        let mut heads = Heads::new().unwrap();
+        let (mut a, mut b) = (Place::default(), Place::default());
+        let start = Instant::now();
+        for p in [&mut a, &mut b] {
+            assert!(p.look(&repo, &mut heads, start) && !p.look(&repo, &mut heads, start));
+        }
+        assert_eq!((heads.files.len(), heads.due()), (1, None));
+        put(&repo, "two");
+        heads.changed(start);
+        assert_eq!(heads.due(), Some(start + HEAD_AFTER));
+        assert!(heads.read(start).is_none(), "its time has not come");
+        let at = start + HEAD_AFTER;
+        let news = heads.read(at).unwrap();
+        assert!(a.hears(&news, &mut heads, at) && b.hears(&news, &mut heads, at) && !b.hears(&news, &mut heads, at));
+        assert_eq!((a.branch.as_str(), b.branch.as_str(), heads.due()), ("two", "two", None));
+        put(&repo, "three");
+        // A prompt of one tab comes before the news: it reads the file, and the other still hears.
+        assert!(a.look(&repo, &mut heads, at));
+        heads.changed(at);
+        assert_eq!((a.branch.as_str(), heads.due()), ("three", Some(at + HEAD_EVERY)));
+        let at = at + HEAD_EVERY;
+        let news = heads.read(at).unwrap();
+        assert!(!a.hears(&news, &mut heads, at) && b.hears(&news, &mut heads, at));
+        // Gone: looked for a few times more, then no more (NFR-IDLE-1).
+        std::fs::remove_dir_all(repo.join(".git")).unwrap();
+        heads.changed(at);
+        let (mut at, mut looks) = (at, 0);
+        while let Some(due) = heads.due() {
+            assert!(due > at, "a deadline ahead, or the loop would spin");
+            at = due;
+            let news = heads.read(at).unwrap();
+            assert_eq!(a.hears(&news, &mut heads, at) && b.hears(&news, &mut heads, at), looks == 0);
+            looks += 1;
+        }
+        heads.forget();
+        assert_eq!((looks, a.branch.as_str(), heads.files.len()), (1 + HEAD_TRIES, "", 0));
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn so_many_heads_are_watched_and_the_rest_are_read_at_a_prompt() {
+        // Review: the watch is not to take the descriptors the tabs need.
+        let root = temp("many");
+        let mut heads = Heads::new().unwrap();
+        heads.most = 2;
+        let now = Instant::now();
+        let mut tabs: Vec<(PathBuf, Place)> = (0..3).map(|i| (root.join(format!("r{i}")), Place::default())).collect();
+        for (dir, place) in &mut tabs {
+            put(dir, "one");
+            assert!(place.look(dir, &mut heads, now) && place.branch == "one");
+        }
+        let watched = |h: &Heads| h.files.iter().map(|h| h.file.is_some()).collect::<Vec<_>>();
+        assert_eq!((watched(&heads), heads.due()), (vec![true, true, false], None));
+        let (dir, place) = &mut tabs[2];
+        put(dir, "two");
+        assert!(place.look(dir, &mut heads, now) && place.branch == "two" && heads.due().is_none());
+        // A tab goes: there is room for it.
+        tabs.remove(0);
+        heads.forget();
+        let (dir, place) = &mut tabs[1];
+        assert!(!place.look(dir, &mut heads, now));
+        assert!(heads.read(now + HEAD_AFTER).is_some());
+        assert_eq!((watched(&heads), heads.due()), (vec![true, true], None));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -161,7 +444,7 @@ mod tests {
         std::fs::write(root.join("c/.git"), format!("gitdir: {}\n", root.join("fifo-dir").display())).unwrap();
         let started = std::time::Instant::now();
         for d in ["a", "b", "c"] {
-            let mut p = Place::at(&root.join(d));
+            let mut p = Tab::at(&root.join(d));
             assert_eq!(p.branch, "", "{d}");
             assert!(!p.reread(), "{d}");
         }
@@ -225,7 +508,7 @@ mod tests {
     #[test]
     fn a_repository_made_in_the_folder_is_seen_at_the_next_prompt() {
         let d = temp("init");
-        let mut p = Place::at(&d);
+        let mut p = Tab::at(&d);
         if find_head(&d, &|_, _| false).is_none() {
             assert_eq!(p.branch, "");
             std::fs::create_dir_all(d.join(".git")).unwrap();
@@ -242,7 +525,7 @@ mod tests {
         std::fs::create_dir_all(outer.join(".git")).unwrap();
         std::fs::write(outer.join(".git/HEAD"), "ref: refs/heads/outer\n").unwrap();
         std::fs::create_dir_all(outer.join("inner")).unwrap();
-        let mut p = Place::at(&outer.join("inner"));
+        let mut p = Tab::at(&outer.join("inner"));
         assert_eq!(p.branch, "outer");
         std::fs::create_dir_all(outer.join("inner/.git")).unwrap();
         std::fs::write(outer.join("inner/.git/HEAD"), "ref: refs/heads/inner\n").unwrap();
@@ -276,9 +559,18 @@ mod tests {
     }
 
     #[test]
+    fn a_repository_with_its_branches_in_tables_shows_no_wrong_name() {
+        let repo = temp("reftable");
+        std::fs::create_dir_all(repo.join(".git/reftable")).unwrap();
+        std::fs::write(repo.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        assert_eq!(Place::at(&repo).branch, "");
+        let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn outside_a_repository_there_is_no_branch() {
         let d = temp("plain");
-        let mut p = Place::at(&d);
+        let mut p = Tab::at(&d);
         // The temp folder may itself sit in a repository on some machines; only "none" is
         // checked where there is no .git above.
         if find_head(&d, &|_, _| false).is_none() {

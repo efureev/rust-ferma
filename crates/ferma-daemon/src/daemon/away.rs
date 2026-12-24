@@ -372,8 +372,14 @@ impl Daemon {
         {
             s.away.left_for_another(now);
         }
-        if let Some(s) = self.session(session) {
+        if let Some(slot) = self.slot_of(session)
+            && let Some(s) = self.sessions[slot].as_mut()
+        {
             s.away.shown(now);
+            // FR-WIN-6: a repository another program made here meanwhile, or put in the place of the
+            // one that is watched: no news tells of these.
+            let dir = s.current_dir();
+            self.window_state_dirty |= s.line.place.look(&dir, &mut self.heads, now);
         }
         self.mac.seen(self.away_after().unwrap_or_default(), now);
     }

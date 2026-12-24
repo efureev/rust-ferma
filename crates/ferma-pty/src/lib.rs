@@ -799,6 +799,96 @@ pub fn sync_file(file: &File) -> io::Result<()> {
     }
 }
 
+/// How many descriptors this process may have open; macOS gives 256 to an app and to what it starts.
+pub fn descriptor_limit() -> u64 {
+    let mut l = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: getrlimit writes one rlimit into a local of that type.
+    match cvt(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &raw mut l) }) {
+        Ok(_) => l.rlim_cur,
+        Err(_) => 256,
+    }
+}
+
+/// FR-WIN-6: tells which files were written, put another over or removed. The kernel tells it
+/// (kqueue, EVFILT_VNODE): nothing is polled, and a file nobody touches costs nothing. `fd` is
+/// readable while there is news, so another poll can wait for it.
+pub struct FileWatch {
+    queue: OwnedFd,
+}
+
+/// A file under watch until it is dropped. Opened for events only (O_EVTONLY): its disk can be
+/// ejected meanwhile.
+#[derive(Debug)]
+pub struct Watched {
+    file: File,
+}
+
+impl FileWatch {
+    pub fn new() -> io::Result<FileWatch> {
+        // SAFETY: kqueue takes nothing and returns a new descriptor or -1; it is owned from here on.
+        let queue = unsafe { OwnedFd::from_raw_fd(cvt(libc::kqueue())?) };
+        set_inherited(queue.as_raw_fd(), false)?;
+        Ok(FileWatch { queue })
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.queue.as_raw_fd()
+    }
+
+    /// Watches the file at `path` for its next change, told once with `tag` by `next`; what comes
+    /// after needs a new watch. None when there is no plain file there (a symlink is not followed,
+    /// a FIFO not waited for, a file in the cloud not downloaded) or no descriptor is left.
+    pub fn once(&self, path: &Path, tag: u32) -> Option<Watched> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let plain = |m: &std::fs::Metadata| m.is_file() && !is_dataless(m);
+        if !plain(&std::fs::symlink_metadata(path).ok()?) {
+            return None;
+        }
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_EVTONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .ok()
+            .filter(|f| f.metadata().is_ok_and(|m| plain(&m)))?;
+        let change = libc::kevent {
+            ident: file.as_raw_fd() as usize,
+            filter: libc::EVFILT_VNODE,
+            flags: libc::EV_ADD | libc::EV_ONESHOT,
+            // Another file renamed over this one deletes it, as git does; two files swapped
+            // rename it.
+            fflags: libc::NOTE_DELETE | libc::NOTE_WRITE | libc::NOTE_RENAME | libc::NOTE_REVOKE,
+            data: 0,
+            udata: tag as usize as *mut libc::c_void,
+        };
+        // SAFETY: one change is read from a local of that type, no event is written; the kernel
+        // only carries `udata` and never follows it.
+        cvt(unsafe { libc::kevent(self.fd(), &raw const change, 1, std::ptr::null_mut(), 0, std::ptr::null()) })
+            .ok()?;
+        Some(Watched { file })
+    }
+
+    /// The tag of a file that changed since; None when there is no more news. Never waits.
+    pub fn next(&self) -> Option<u32> {
+        let now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
+        // SAFETY: room for one event is given, with the count 1; the timeout is a local.
+        let n =
+            cvt(unsafe { libc::kevent(self.fd(), std::ptr::null(), 0, event.as_mut_ptr(), 1, &raw const now) }).ok()?;
+        // SAFETY: the kernel wrote the event it counted.
+        (n == 1).then(|| unsafe { event.assume_init() }.udata as usize as u32)
+    }
+}
+
+impl Watched {
+    /// Whether this very file is still the one at `path`. While it is watched no other file
+    /// takes its number.
+    pub fn is_at(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt as _;
+        let (Ok(own), Ok(there)) = (self.file.metadata(), std::fs::symlink_metadata(path)) else { return false };
+        (own.dev(), own.ino()) == (there.dev(), there.ino())
+    }
+}
+
 /// Closes what the process got from the one that started it beyond stdin, stdout and stderr: a
 /// program that lives on would hold a pipe its starter waits on, or its lock. For the start of a
 /// program, before it opens anything of its own.
@@ -1122,6 +1212,47 @@ mod tests {
         assert_eq!(when(noon, noon - 3600), clock);
         let tomorrow = when(noon, noon - 24 * 3600);
         assert!(tomorrow.ends_with(&format!(" Dec {clock}")), "{tomorrow}");
+    }
+
+    #[test]
+    fn a_watched_file_tells_of_its_next_change_once() {
+        // FR-WIN-6: put another over (as git does), written in place, removed; what only looks at
+        // it or works beside it tells nothing.
+        let dir = std::env::temp_dir().join(format!("ferma-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (head, lock) = (dir.join("HEAD"), dir.join("HEAD.lock"));
+        std::fs::write(&head, "one").unwrap();
+        let w = FileWatch::new().unwrap();
+        assert!(w.once(&dir.join("none"), 1).is_none() && w.once(&dir, 1).is_none(), "no plain file");
+        std::os::unix::fs::symlink(&head, dir.join("link")).unwrap();
+        assert!(w.once(&dir.join("link"), 1).is_none(), "a symlink is not followed");
+
+        let file = w.once(&head, 7).unwrap();
+        std::fs::read(&head).unwrap();
+        std::fs::write(&lock, "two").unwrap();
+        assert_eq!(w.next(), None);
+        assert!(file.is_at(&head));
+        std::fs::rename(&lock, &head).unwrap();
+        assert_eq!((w.next(), w.next()), (Some(7), None));
+        assert!(!file.is_at(&head), "another file is there now");
+
+        let file = w.once(&head, u32::MAX).unwrap();
+        std::fs::write(&head, "three").unwrap();
+        std::fs::write(&head, "four").unwrap();
+        assert_eq!((w.next(), w.next()), (Some(u32::MAX), None), "once, however often it is written");
+        drop(file);
+
+        let file = w.once(&head, 9).unwrap();
+        std::fs::remove_file(&head).unwrap();
+        assert_eq!((w.next(), w.next()), (Some(9), None));
+        assert!(!file.is_at(&head));
+
+        std::fs::write(&head, "five").unwrap();
+        drop(w.once(&head, 11).unwrap());
+        std::fs::remove_file(&head).unwrap();
+        assert_eq!(w.next(), None, "dropped: watched no more");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

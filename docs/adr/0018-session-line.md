@@ -43,6 +43,17 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
   deadline of the loop, not a timer). A change marks the window state dirty: the window hears it in the next
   `WindowState`, as titles; `SessionInfo` carries `branch`, `running`, `running_ms`, `last`, `last_exit`,
   `last_ms` (protocol 15).
+- **A branch changed by another program** (added 2026-12-24). A prompt alone was not enough: a checkout in another tab, in
+  an editor, or by the agent that runs in the tab left the old name until the next prompt. `fermad` watches the HEAD file
+  it has read (`ferma_pty::FileWatch`: a kqueue of its own with EVFILT_VNODE, itself a source of the loop's `poll`).
+  The file, not the `.git` folder: git puts a new file over HEAD only when it changes, and `git status`, `commit` and `fetch`
+  do not touch it, while in the folder each makes up to a dozen events and a rebase over a hundred. One watch a repository,
+  shared by its tabs (`place::Heads`): the branch is read once for all of them, 50 ms after the change and at most twice a
+  second, then the new file is watched. A HEAD that is gone is looked for three times more, half a second apart. The file is
+  opened for events only (O_EVTONLY), so its disk can be ejected, under the same rules as for reading. macOS gives an app 256
+  descriptors, and the tabs need them: the watches take a quarter at most. What nothing tells of (a repository past that
+  quarter, one made where there was none or inside another, a `.git` folder put in the place of another) is seen at the
+  next prompt and when the user comes to the tab: each time the look of a prompt.
 - **The running command** shows from 0.3 s on (`ls` does not flash a mark for a frame), its time from 3 s on. While a
   pipeline runs whose first process ended (`echo x | fzf`), the folder is the shell's and the name that of a process
   still in the group.
@@ -63,7 +74,9 @@ cursor, the chip of hidden windows), so a change of them draws no frame.
 
 `draw()` of a dense 200×60 frame with the line and without it: 149.6–151.3 µs both (the stand of the find bar, in
 turn). `fermad` per prompt: 23–32 µs (the repository looked for again). Each side is a picture of its cells × the cell width ×
-the line's height × 4 bytes: about 100–300 KB for the two.
+the line's height × 4 bytes: about 100–300 KB for the two. The watch of HEAD: one descriptor per repository, no wakeup from `git status`
+and `commit`; a change of the branch is two wakeups and 0.16–0.18 ms of CPU with 10 tabs as with 50, and reaches the window in
+50–55 ms.
 
 ## Limits
 
@@ -76,6 +89,7 @@ the line's height × 4 bytes: about 100–300 KB for the two.
 - A timer set for the running time cannot be taken back (`dispatch_after`): when the command ends first, it wakes the
   window once more, for nothing.
 - The number of changed files is not shown: `git status` is a process per prompt; a later version may offer it.
+- With `--ref-format=reftable` HEAD is a stub and the branch is in a binary table: no branch is shown.
 - Without the shell's marks (a shell without integration) there is no command on the right; the folder is read when
   the window state is sent.
 
@@ -85,3 +99,7 @@ the line's height × 4 bytes: about 100–300 KB for the two.
 - **A `CATextLayer`**: text drawn by Core Text in another font and size than the rest of the window, and laid out by
   the layer, not in cells.
 - **Polling the folder and the branch**: a wakeup per tab per interval, in idle too (NFR-IDLE).
+- **A watch per tab**: with 50 tabs of one repository a change cost 4.2 ms of CPU instead of 0.18, and half as many tabs fit
+  the 256 descriptors (121 instead of 239).
+- **Watching the `.git` folder (FSEvents or kqueue)**: it would also see a HEAD made anew, but wakes `fermad` for every
+  git command of every agent.

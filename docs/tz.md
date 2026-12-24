@@ -66,6 +66,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   and its git branch; the command running with its time and how the last one ended (exit code, duration), from the
   shell's marks (FR-HIS-8). A click on the folder shows it in Finder, a right click offers to copy it. It costs no
   frame and no wakeup in idle (ADR-0018).
+  - **The branch changed by another program** — another tab, an editor, a git client, the agent that runs in the tab —
+    is shown in every tab of that repository within 0.1 s, with no prompt; a worktree has its own. In a series (a rebase)
+    twice a second. A repository made by another program where there was none is seen at the next prompt or when you
+    come to the tab. A repository that keeps its branches in tables (`--ref-format=reftable`) shows none.
 - **FR-WIN-7 (S).** Command palette. Cmd+/ (the `[keys]` action `command_palette`; the "/" key of the US layout, so
   it works in any layout) opens a field and a list of commands over the terminal, like the "/" list of Claude Code:
   name, description and shortcut; Cmd+/ again closes it. Typing filters by name, description and aliases, the match

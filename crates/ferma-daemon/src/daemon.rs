@@ -27,6 +27,8 @@ const LISTENER: Token = Token(0);
 const SIGNALS: Token = Token(1);
 /// The history thread finished a write, or the system is short of memory.
 const WAKER: Token = Token(2);
+/// FR-WIN-6: the HEAD of a repository changed: a tab there is on another branch.
+const HEADS: Token = Token(3);
 
 static MEMORY_PRESSURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const SESSION_BASE: usize = 1 << 20;
@@ -306,6 +308,8 @@ pub struct Daemon {
     signals: Signals,
     worker: Worker,
     waker: std::sync::Arc<mio::Waker>,
+    /// FR-WIN-6: the HEAD files of the repositories the sessions are in.
+    heads: crate::place::Heads,
     /// FR-AG-13: the thread that reads what agents tell of themselves, once one is asked for; and
     /// the limits of the account, as the latest of them told.
     agent_reader: Option<crate::agent_info::Reader>,
@@ -439,6 +443,8 @@ impl Daemon {
         let mut signals = Signals::new([SIGCHLD, SIGTERM, SIGINT, SIGHUP])?;
         poll.registry().register(&mut signals, SIGNALS, Interest::READABLE)?;
         let waker = std::sync::Arc::new(mio::Waker::new(poll.registry(), WAKER)?);
+        let heads = crate::place::Heads::new()?;
+        poll.registry().register(&mut SourceFd(&heads.fd()), HEADS, Interest::READABLE)?;
         let w = std::sync::Arc::clone(&waker);
         let worker = Worker::start(Box::new(move || {
             let _ = w.wake();
@@ -458,6 +464,7 @@ impl Daemon {
             signals,
             worker,
             waker,
+            heads,
             agent_reader: None,
             limits: Limits::default(),
             limits_at: 0,
@@ -538,6 +545,7 @@ impl Daemon {
                         self.enforce_cold_total();
                         self.pins.check_limits = true;
                     }
+                    HEADS => self.heads.changed(Instant::now()),
                     Token(t) if t >= CLIENT_BASE => {
                         let slot = t - CLIENT_BASE;
                         if ev.is_readable() || ev.is_read_closed() {
@@ -688,6 +696,10 @@ impl Daemon {
             if let Some(t) = s.look_again {
                 at(t);
             }
+        }
+        // FR-WIN-6: a branch changed by another program.
+        if let Some(t) = self.heads.due() {
+            at(t);
         }
         if let Some(d) = self.stopping {
             at(d);
@@ -1758,7 +1770,7 @@ impl Daemon {
         self.window_state_dirty |= self.fill_ids(&ids);
     }
 
-    /// True when an agent came or went since the last look (FR-TAB-18).
+    /// True when an agent came or went (FR-TAB-18) or a folder changed since the last look.
     fn fill_ids(&mut self, ids: &[u32]) -> bool {
         let mut news = false;
         self.list.clear();
@@ -1774,7 +1786,8 @@ impl Daemon {
             let dir = s.current_dir();
             // FR-WIN-6: the branch is that of the folder told (a program may have moved).
             if dir != s.line.place.dir {
-                s.line.place = crate::place::Place::at(&dir);
+                // `fermactl list` took the look: the windows hear of the folder too.
+                news |= s.line.place.look(&dir, &mut self.heads, Instant::now());
             }
             let cwd = dir.to_string_lossy().into_owned();
             self.list.push_session(&s.info(&fg, &cwd));
@@ -3130,12 +3143,7 @@ impl Daemon {
                     Some((p, _)) => std::path::PathBuf::from(printable(p, 4096)),
                     None => s.current_dir(),
                 };
-                if dir != s.line.place.dir {
-                    s.line.place = crate::place::Place::at(&dir);
-                    line_changed = true;
-                } else if s.line.place.reread() {
-                    line_changed = true;
-                }
+                line_changed |= s.line.place.look(&dir, &mut self.heads, now);
             }
             self.window_state_dirty |= line_changed;
             let s = self.sessions[slot].as_mut().unwrap();
@@ -3339,6 +3347,7 @@ impl Daemon {
                     let (id, husk) = (s.id, s.husk);
                     s.pty.reap();
                     self.sessions[slot] = None;
+                    self.heads.forget();
                     self.more.retain(|&m| m != slot);
                     // FR-AG-13: what its agent told of itself is of no tab now.
                     let _ = std::fs::remove_file(crate::agent_info::file(&self.settings.socket, &self.run_id, id));
@@ -3381,6 +3390,13 @@ impl Daemon {
                     idle.push(s.id);
                 }
             }
+        }
+        // FR-WIN-6: another program changed the branch: each tab of that repository hears it.
+        while let Some(head) = self.heads.read(now) {
+            for s in self.sessions.iter_mut().flatten().filter(|s| s.kill.is_none()) {
+                named |= s.line.place.hears(&head, &mut self.heads, now);
+            }
+            self.heads.forget();
         }
         for id in idle {
             self.status_changed(id);

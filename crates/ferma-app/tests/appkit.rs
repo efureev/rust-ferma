@@ -3609,6 +3609,20 @@ fn the_session_line_shows_the_folder_the_branch_and_the_commands() -> Vec<Step> 
             let top_from_top = if l.1 < w.frame.1 / 2.0 { w.frame.1 - l.1 - l.3 } else { l.1 };
             top_from_top >= grid_bottom && l.0 < w.grid.0 + 1.0
         }),
+        // Another program does a checkout: nothing is typed and no prompt comes. Only the line's
+        // layer changes.
+        act("the branch changed by another program", || {
+            FRAMES_AT.with(|f| f.set(shown()[0].frames));
+            let git = home().join("proj-line/.git");
+            std::fs::write(git.join("HEAD.lock"), "ref: refs/heads/elsewhere\n").unwrap();
+            std::fs::rename(git.join("HEAD.lock"), git.join("HEAD")).unwrap();
+        }),
+        Step::Until(
+            "the line tells it by itself".into(),
+            Box::new(|| line().0 == " ~/proj-line/sub   ⎇ elsewhere"),
+            Duration::from_secs(2),
+        ),
+        check("it drew no frame", || FRAMES_AT.with(|f| f.get()) == shown()[0].frames),
         act("a command that runs 6 s, then fails with 3", || {
             type_text("printf '\\033]133;C\\007'; sleep 6; printf '\\033]133;D;3\\007\\033]133;A\\007'\n");
         }),

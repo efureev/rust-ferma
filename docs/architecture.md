@@ -82,7 +82,7 @@ Platform crates (`objc2-*`, `rustix`) do not get into `ferma-core`, `ferma-histo
 
 | Thread | Work | When it wakes up |
 |---|---|---|
-| I/O (main) | `mio::Poll`: PTYs of all sessions, listening socket, client sockets, SIGCHLD, `Waker` | Data, connection, signal, nearest deadline |
+| I/O (main) | `mio::Poll`: PTYs of all sessions, listening socket, client sockets, SIGCHLD, `Waker`, the HEAD files of the tabs' repositories (`FileWatch`, ADR-0018) | Data, connection, signal, a changed branch, nearest deadline |
 | History | Recompressing blocks into zstd and appending to segment files, deleting files | A job in the bounded queue (32); reports completion via `mio::Waker` |
 | Search (FR-HIS-6) | One per open search of a window: reads the history from the newest rows, hands matches over in batches (ADR-0017) | Lives from `Search` to its end or the next query; wakes the loop via `mio::Waker` at most every 50 ms |
 | Agent info (FR-AG-13, ADR-0022) | Reads `agent-<run>-<tab>.json` that the status line of Claude Code writes beside the socket: a plain file of the user of at most 64 KB | Started at the first read; a read asked a second after a hook of a tab with an agent (a deadline), or while it prints, at most once in 10 s; wakes the loop via `mio::Waker` with what it read |

@@ -9,6 +9,13 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Fixed
+
+- The branch in the session line stayed the old one when another tab, an editor, a git client or the agent in the tab itself
+  switched it: it changed only at the next prompt. Now it changes at once in every tab of the repository (FR-WIN-6).
+- The folder in the session line could stay the old one when `fermactl list` had asked just before (FR-WIN-6).
+- A repository made with `git init --ref-format=reftable` showed the branch ".invalid": it shows none now (FR-WIN-6).
+
 ## [0.1.41] — 2026-12-24
 
 ### Added
