@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.43] — 2026-12-24
+
 ### Изменено
 
 - Лимит аккаунта, о котором агенты молчат 15 минут, показан со временем, когда его узнали, и не красным: «7d 91% as of 15:02». Claude
@@ -768,7 +770,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.42...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.43...HEAD
+[0.1.43]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.43
 [0.1.42]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.42
 [0.1.41]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.41
 [0.1.40]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.40
