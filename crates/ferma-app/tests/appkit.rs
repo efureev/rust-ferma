@@ -1094,9 +1094,9 @@ fn a_busy_tab_asks_before_it_closes() -> Vec<Step> {
         act("Cmd+T", || press("cmd+t")),
         until("two tabs", || tabs().len() == 2 && active() == tabs()[1]),
         act("start sleep in the new tab", || {
-            app::with(|a| a.insert_text("sleep 100\r"));
+            app::with(|a| a.insert_text(&format!("{WORK_RUNS}\r")));
         }),
-        pause(800),
+        until("it runs", work_runs),
         act("Cmd+W", || press("cmd+w")),
         until("the question", modal_open),
         // Close, Keep in Background, Cancel.
@@ -1120,9 +1120,9 @@ fn a_busy_tab_can_go_on_in_the_background() -> Vec<Step> {
         act("Cmd+T", || press("cmd+t")),
         until("two tabs", || tabs().len() == 2 && active() == tabs()[1]),
         act("start sleep in the new tab", || {
-            app::with(|a| a.insert_text("sleep 100\r"));
+            app::with(|a| a.insert_text(&format!("{WORK_RUNS}\r")));
         }),
-        pause(800),
+        until("it runs", work_runs),
         act("Cmd+W", || press("cmd+w")),
         until("the question", modal_open),
         act("Keep in Background", || answer_modal_button(1)),
@@ -1894,6 +1894,14 @@ fn an_import_wins_over_an_edit_of_the_file_made_meanwhile() -> Vec<Step> {
 
 fn home_file(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").expect("HOME")).join(name)
+}
+
+/// A command that gives its tab work and tells by a file that it runs. A tab closed before the
+/// shell had started it is a free one and asks nothing: a pause was too short on a busy Mac.
+const WORK_RUNS: &str = "sh -c 'touch ~/runs; exec sleep 100'";
+
+fn work_runs() -> bool {
+    home_file("runs").exists()
 }
 
 fn updater_calls() -> String {
@@ -5187,8 +5195,8 @@ fn a_window_with_work_asks_and_can_keep_it_running() -> Vec<Step> {
     // ends it, and with no session left Ferma quits.
     vec![
         until("the prompt", prompt),
-        act("start sleep", || type_text("sleep 100\n")),
-        pause(800),
+        act("start sleep", || type_text(&format!("{WORK_RUNS}\n"))),
+        until("it runs", work_runs),
         act("close the window, two clicks", || {
             app::request_close(wid());
             app::request_close(wid());
@@ -5282,8 +5290,8 @@ fn cmd_q_with_a_job_in_the_background_asks() -> Vec<Step> {
         act("Cmd+T", || press("cmd+t")),
         until("two tabs", || tabs().len() == 2),
         until("the prompt in the new tab", prompt),
-        act("a job in the background", || type_text("sleep 100 &\n")),
-        pause(800),
+        act("a job in the background", || type_text(&format!("{WORK_RUNS} &\n"))),
+        until("it runs", work_runs),
         act("Cmd+Q", quit),
         until("the question", modal_open),
         act("Keep in Background", || answer_modal_button(1)),
@@ -6376,8 +6384,8 @@ fn other_tabs_close_after_a_question() -> Vec<Step> {
     let (k1, k2) = (kept.clone(), kept.clone());
     vec![
         until("the prompt", prompt),
-        act("work in the first tab", || type_text("sleep 60\n")),
-        pause(800),
+        act("work in the first tab", || type_text(&format!("{WORK_RUNS}\n"))),
+        until("it runs", work_runs),
         act("two more tabs", || {
             app::later(|a| a.new_tab());
             app::later(|a| a.new_tab());
