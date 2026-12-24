@@ -4527,6 +4527,8 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
     // the list of tabs, which a click on the limit opens.
     thread_local! {
         static TAB: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        /// When the last was told, and when its seven days reset.
+        static AT: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
     }
     fn program() -> PathBuf {
         config_file().with_file_name("claude")
@@ -4539,11 +4541,17 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
     /// The turn of the agent of the first tab ended, and its status line told this after it, as
     /// Claude Code runs it: 300 ms after its message.
     fn told(context: u32, five_hours: u32) -> impl Fn() {
+        told_of_the_week(context, five_hours, 31, 0)
+    }
+    /// The same with the share of the seven days, told `ago` seconds ago.
+    fn told_of_the_week(context: u32, five_hours: u32, week: u32, ago: u64) -> impl Fn() {
         move || {
             use std::io::Write as _;
-            let soon = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + 3600;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let soon = now + 3600;
+            AT.set((now - ago, soon + 86_400));
             let json = format!(
-                r#"{{"session_id":"x","model":{{"display_name":"Opus 5.5"}},"effort":{{"level":"xhigh"}},"context_window":{{"used_percentage":{context}}},"rate_limits":{{"five_hour":{{"used_percentage":{five_hours},"resets_at":{soon}}},"seven_day":{{"used_percentage":31,"resets_at":{}}}}}}}"#,
+                r#"{{"session_id":"x","model":{{"display_name":"Opus 5.5"}},"effort":{{"level":"xhigh"}},"context_window":{{"used_percentage":{context}}},"rate_limits":{{"five_hour":{{"used_percentage":{five_hours},"resets_at":{soon}}},"seven_day":{{"used_percentage":{week},"resets_at":{}}}}}}}"#,
                 soon + 86_400
             );
             let run = std::fs::read_to_string(run_file()).unwrap();
@@ -4558,8 +4566,15 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
             assert!(c.wait().unwrap().success());
             std::thread::sleep(std::time::Duration::from_millis(300));
             let socket = PathBuf::from(std::env::var_os("FERMA_SOCKET").unwrap());
-            std::fs::write(socket.with_file_name(format!("agent-{run}-{}.json", TAB.get())), json + "\n").unwrap();
+            let file = socket.with_file_name(format!("agent-{run}-{}.json", TAB.get()));
+            std::fs::write(&file, json + "\n").unwrap();
+            let written = std::time::SystemTime::now() - std::time::Duration::from_secs(ago);
+            std::fs::File::options().write(true).open(file).unwrap().set_modified(written).unwrap();
         }
+    }
+    /// A time as the bar (`ferma_pty::when_short`) or the session line (`when`) says it now.
+    fn says(when: fn(u64, u64) -> String, at: u64) -> String {
+        when(at, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs())
     }
     let line = || front().line.unwrap_or_default();
     let meters = || front().bar_meters;
@@ -4582,6 +4597,24 @@ fn an_agent_tells_its_model_context_and_limits() -> Vec<Step> {
         until("its sign", || front().bar_agents.first() == Some(&Some(ferma_render::tabbar::AgentSign::Claude))),
         until("its run told", || std::fs::read_to_string(run_file()).is_ok_and(|r| !r.is_empty())),
         act("the tab", || TAB.set(active())),
+        // The owner: at 15:00 the week was at 91% and was reset early; a session begun at 16:30 said "7d 91%
+        // until 15:00" in red, and that 15:00 was another day's.
+        act("91% of the week, told 90 minutes ago", told_of_the_week(40, 38, 91, 5400)),
+        until("the bar says when", move || {
+            limit() == Some(format!("7d 91% as of {}", says(ferma_pty::when_short, AT.get().0)))
+        }),
+        until("the session line too, for both limits", move || {
+            line().1.trim_end().ends_with(&format!("7d 91% as of {}", says(ferma_pty::when, AT.get().0)))
+                && line().1.contains("5h 38%")
+                && !line().1.contains("until")
+        }),
+        act("the first answer, 92%", told_of_the_week(41, 38, 92, 0)),
+        until("the bar says the day it resets", move || {
+            limit() == Some(format!("7d 92% \u{b7} {}", says(ferma_pty::when_short, AT.get().1)))
+        }),
+        until("the session line the day and the time", move || {
+            line().1.trim_end().ends_with(&format!("7d 92% until {}", says(ferma_pty::when, AT.get().1)))
+        }),
         act("43% of its context, 38% of the five hours", told(43, 38)),
         until("the session line tells it", move || line().0.contains("Opus 5.5 · xhigh · context 43%")),
         check("no share on the tab, no limit in the bar", move || meters() == [""] && limit().is_none()),

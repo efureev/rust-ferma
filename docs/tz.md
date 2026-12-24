@@ -645,12 +645,12 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     a plain file of the user, of another run of Ferma, or of another conversation than the tab's is not read. What a
     conversation told goes when it ends (`/clear`) or another agent takes the tab, and comes back with a prompt in the
     same one (`--resume`, `/resume`, `fg`); a hook of it late after its end does not bring it back. A window that opens
-    later gets the limits at once. The limits stand in the files of all tabs: those of the file written last count. They stay over
+    later gets the limits at once. The limits stand in the files of all tabs: those of the file written last count, if its agent has had an answer of the API since the time before (`cost.total_api_duration_ms`): without one, when its mode changes, it repeats the old ones. Before its own first answer Claude Code knows no limits, and nothing else tells fresh ones: when nobody has told them for 15 minutes, they are shown with the time they were told and in no colour of alarm (the account may have been used elsewhere, or its limit reset early). They stay over
     an update of Ferma (FR-SES-10); the model and the context come again with the next hook. `fermad` takes away the files of runs whose `fermad` has gone when it starts.
     `fermactl stats`: `agents.files_read`.
   - **Where it shows.** The tab: the share of context from 70% on, in place of its number (from 90% red). The tab bar:
-    one mark of the account's limit at its right end, from 50% on (70% yellow, 90% red, with the time it resets). The
-    session line of the tab in front: model, effort, context, limits. The list of tabs (Cmd+P): model and context of each
+    one mark of the account's limit at its right end, from 50% on (70% yellow, 90% red, with the time it resets, or the day when that is not today: "7d 92% · 27 Dec"; an old figure: "7d 91% as of 15:02"). The
+    session line of the tab in front: model, effort, context, limits ("7d 92% until 27 Dec 15:00"). The list of tabs (Cmd+P): model and context of each
     agent, the limits below; a click on the mark of the limit opens it too. `fermactl list --json`: `model`, `context`; `fermactl stats`: the limits.
   - **Cost:** the status line adds one `sh` an agent's message (0.6–0.75 a second in a busy turn), nothing else
     (`scripts/bench-agents`).

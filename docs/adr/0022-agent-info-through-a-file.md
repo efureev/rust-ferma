@@ -32,6 +32,11 @@ socket; a call costs `sh` and `fermactl` (4 ms of CPU back to back, 8–17 ms on
   the number of the run): a `fermad` of another socket in the same folder lives on, and so do its files.
 - **The windows** get an event when what is shown changes: the agent's to the window of its tab, the account's limits to
   every window, and to a window as it connects.
+- **The limits have an age** (2026-12-24, protocol 36). Claude Code knows them only after its first answer of the API, so a new
+  agent tells none, and the figure stays the one told before. The owner saw 91% in red an hour and a half after the limit had
+  been reset early. After 15 minutes with no new limits `fermad` tells the windows once when they were told (`as_of`), and the
+  window shows that time in place of the alarm. The figure is not hidden: within a week it mostly only grows. New are limits
+  the agent had an answer before (`cost.total_api_duration_ms` grew): it runs its status line when its mode changes too.
 
 ## Consequences
 A status line run costs one `sh`, nothing else; `fermad` reads a 1–3 KB file at most every 10 s a working agent. The data
@@ -43,3 +48,6 @@ keeps it and does not get these data (Install says so). The reader of JSON is sh
   for each.
 - Polling the agents' files on a timer: work at rest (invariant 2).
 - Reading Claude Code's transcript: no limits in it, and its format is not documented.
+- The limits before the first answer from Claude Code's own store (`~/.claude.json`): its format is not documented, data of the
+  account lie beside them, and it is not refreshed as an agent starts (on the owner's Mac it was two days old).
+- Asking the server for the limits: it takes the key of the account, and Ferma goes to the network for updates only (NFR-SEC-5).

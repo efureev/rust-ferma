@@ -55,6 +55,9 @@ pub struct Told {
     pub effort: String,
     pub context: Option<u8>,
     pub limits: Limits,
+    /// The time it has spent on answers of the API, in milliseconds (0: not told): it grows with each, and
+    /// only an answer brings new limits.
+    pub answers: u64,
 }
 
 pub struct Found {
@@ -101,7 +104,8 @@ pub fn read(path: &Path) -> Option<Told> {
 }
 
 /// What Claude Code's status line JSON says (2.1.353): `session_id`, `model.display_name`,
-/// `effort.level`, `context_window.used_percentage`, `rate_limits.{five_hour,seven_day}`.
+/// `effort.level`, `context_window.used_percentage`, `rate_limits.{five_hour,seven_day}`,
+/// `cost.total_api_duration_ms`.
 pub fn parse(text: &str) -> Option<Told> {
     let Ok(Value::Object(top)) = json::parse(text.trim_end()) else { return None };
     let at = |path: &[&str]| -> Option<&Value> {
@@ -136,6 +140,7 @@ pub fn parse(text: &str) -> Option<Told> {
         effort: short(text(&["effort", "level"])),
         context: share(&["context_window", "used_percentage"]),
         limits: Limits { five_hours: limit("five_hour"), seven_days: limit("seven_day") },
+        answers: number(&["cost", "total_api_duration_ms"]).map_or(0, |n| n as u64),
     })
 }
 
@@ -150,9 +155,10 @@ mod tests {
         let told = parse(start).unwrap();
         assert_eq!((told.model.as_str(), told.effort.as_str(), told.context), ("Haiku 5.5", "medium", None));
         assert_eq!(told.limits, Limits::default());
-        let turn = r#"{"session_id":"7c4a","model":{"display_name":"Opus 5.5"},"context_window":{"used_percentage":42.6},"rate_limits":{"seven_day":{"used_percentage":10,"resets_at":1798376400}}}"#;
+        assert_eq!(told.answers, 0);
+        let turn = r#"{"session_id":"7c4a","cost":{"total_duration_ms":98000,"total_api_duration_ms":2301},"model":{"display_name":"Opus 5.5"},"context_window":{"used_percentage":42.6},"rate_limits":{"seven_day":{"used_percentage":10,"resets_at":1798376400}}}"#;
         let told = parse(turn).unwrap();
-        assert_eq!((told.conversation.as_str(), told.context), ("7c4a", Some(43)));
+        assert_eq!((told.conversation.as_str(), told.context, told.answers), ("7c4a", Some(43), 2301));
         assert_eq!(told.limits, Limits { five_hours: None, seven_days: Some((10, 1798376400)) });
         // Milliseconds, and a time that no clock adds to.
         for far in ["1798376400000", "18000000000000000000", "1e300"] {

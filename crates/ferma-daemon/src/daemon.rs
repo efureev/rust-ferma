@@ -59,6 +59,9 @@ const AGENT_INFO_EVERY: Duration = Duration::from_secs(10);
 const AGENT_INFO_AFTER: Duration = Duration::from_secs(1);
 /// Hooks a moment apart put that read off, but not past this after the first of them.
 const AGENT_INFO_LATEST: Duration = Duration::from_secs(3);
+/// FR-AG-13: limits no agent has told again for so long are said with their time: the account may have
+/// been used elsewhere since, or its limits reset early.
+const LIMITS_OLD: Duration = Duration::from_secs(15 * 60);
 /// Synchronized output (mode 2026) holds frames at most this long.
 const SYNC_LIMIT: Duration = Duration::from_millis(150);
 /// Output right after input is treated as echo, not as work (status heuristic).
@@ -316,6 +319,8 @@ pub struct Daemon {
     limits: Limits,
     /// When the file was written that told them, in Unix milliseconds.
     limits_at: u64,
+    /// What the windows know of their age (`limits_known_since`).
+    limits_as_of: u64,
     /// FR-AG-19: what the command of the user's is to be told of all agents.
     mac: Mac,
     /// The tab the user came to last, in any window.
@@ -468,6 +473,7 @@ impl Daemon {
             agent_reader: None,
             limits: Limits::default(),
             limits_at: 0,
+            limits_as_of: 0,
             mac: Mac::default(),
             came_to: 0,
             sessions: Vec::new(),
@@ -572,6 +578,10 @@ impl Daemon {
             test_hold();
             self.maintenance(Instant::now());
             self.agent_due(Instant::now());
+            // Once they are old, only an agent makes them new.
+            if self.limits != Limits::default() && self.limits_as_of == 0 {
+                self.limits_news(0, false, away::wall_clock_ms());
+            }
             self.away_due(Instant::now());
             self.look_again(Instant::now());
             self.mac_due(Instant::now());
@@ -685,6 +695,9 @@ impl Daemon {
             }
         }
         if let Some(t) = self.mac.due(now).filter(|_| !self.stops()) {
+            at(t);
+        }
+        if let Some(t) = self.limits_due(now) {
             at(t);
         }
         // FR-HIS-9: a pinned tab to save.
@@ -1012,14 +1025,14 @@ impl Daemon {
                 }
                 let build = std::mem::take(&mut self.build);
                 let run = self.run_id.clone();
-                let limits = self.limits;
+                let (limits, as_of) = (self.limits, self.limits_as_of);
                 if let Some(c) = self.client(slot) {
                     c.kind = Some(kind);
                     let daemon = ferma_client::release();
                     c.send(&Msg::Welcome { version: VERSION, daemon: &daemon, build: &build, run: &run });
                     // FR-AG-13: a window that comes later knows the account's limits too (review).
                     if kind == ClientKind::Window && limits != Limits::default() {
-                        c.send(&Msg::SessionEvent { session: 0, event: Event::Limits(limits) });
+                        c.send(&Msg::SessionEvent { session: 0, event: Event::Limits { limits, as_of } });
                     }
                 }
                 self.build = build;
@@ -2005,8 +2018,17 @@ impl Daemon {
             }
             // The file of a tab where nothing happens is read again too, and tells what was. The clock may
             // have been set back. An agent that has just begun knows no limits yet.
-            let old = f.written < self.limits_at && self.limits_at <= away::wall_clock_ms();
-            if old || told.limits == Limits::default() {
+            let wall = away::wall_clock_ms();
+            let old = f.written < self.limits_at && self.limits_at <= wall;
+            // The agent runs its status line without an answer too (another mode): with the limits of its
+            // last one, however long ago. A count that began again has no answer yet either.
+            let i = &mut self.sessions[slot].as_mut().unwrap().agent_info;
+            let again = i.answers != 0 && (told.answers == i.answers || told.answers == 0);
+            if told.limits == Limits::default() || again {
+                continue;
+            }
+            i.answers = told.answers;
+            if old {
                 continue;
             }
             self.limits_at = f.written;
@@ -2015,11 +2037,38 @@ impl Daemon {
                 five_hours: told.limits.five_hours.or(self.limits.five_hours),
                 seven_days: told.limits.seven_days.or(self.limits.seven_days),
             };
-            if limits != self.limits {
-                self.limits = limits;
-                self.broadcast_event(f.session, Event::Limits(limits));
-            }
+            let changed = limits != self.limits;
+            self.limits = limits;
+            self.limits_news(f.session, changed, wall);
         }
+    }
+
+    /// FR-AG-13: since when the limits are known (Unix seconds), once no agent has told any for
+    /// `LIMITS_OLD`; 0: they are as of now.
+    fn limits_known_since(&self, wall: u64) -> u64 {
+        let old = self.limits != Limits::default()
+            && self.limits_at != 0
+            && wall >= self.limits_at.saturating_add(LIMITS_OLD.as_millis() as u64);
+        if old { (self.limits_at / 1000).max(1) } else { 0 }
+    }
+
+    /// Tells the windows of the limits when they changed or grew old. `wall`: Unix milliseconds.
+    fn limits_news(&mut self, session: u32, changed: bool, wall: u64) {
+        let as_of = self.limits_known_since(wall);
+        if changed || as_of != self.limits_as_of {
+            self.limits_as_of = as_of;
+            self.broadcast_event(session, Event::Limits { limits: self.limits, as_of });
+        }
+    }
+
+    /// When the limits grow old: once, and nothing after it (NFR-IDLE-1). The clock on the wall goes on
+    /// while the Mac sleeps: then the next event finds it.
+    fn limits_due(&self, now: Instant) -> Option<Instant> {
+        if self.limits == Limits::default() || self.limits_at == 0 || self.limits_as_of != 0 {
+            return None;
+        }
+        let at = self.limits_at.saturating_add(LIMITS_OLD.as_millis() as u64);
+        now.checked_add(Duration::from_millis(at.saturating_sub(away::wall_clock_ms()).max(20)))
     }
 
     /// Keys go to the program of the session in slot `sl`, or a piece of a paste, with the client

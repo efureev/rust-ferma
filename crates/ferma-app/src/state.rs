@@ -153,6 +153,8 @@ pub struct Shared {
     pub agent_changed: bool,
     /// FR-AG-13: the limits of the account the agents run on, as the latest of them told.
     pub limits: ferma_proto::Limits,
+    /// When they were told (Unix seconds), once that is a while ago; 0: they are as of now.
+    pub limits_as_of: u64,
     pub notes: Vec<Note>,
     /// The tab group of this window in fermad and windows no one shows (FR-WIN-4).
     pub window: u32,
@@ -259,9 +261,9 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
                 s.agent_changed = true;
             }
         }
-        Msg::SessionEvent { event: Event::Limits(l), .. } => {
-            if s.limits != l {
-                s.limits = l;
+        Msg::SessionEvent { event: Event::Limits { limits, as_of }, .. } => {
+            if (s.limits, s.limits_as_of) != (limits, as_of) {
+                (s.limits, s.limits_as_of) = (limits, as_of);
                 s.agent_changed = true;
             }
         }
@@ -856,10 +858,10 @@ mod tests {
         assert!(s.agent_changed && s.tabs[0].context == Some(81) && s.notes.is_empty());
         s.agent_changed = false;
         let limits = ferma_proto::Limits { five_hours: Some((74, 1_798_376_400)), seven_days: None };
-        apply(&mut s, Msg::SessionEvent { session: 9, event: Event::Limits(limits) });
+        apply(&mut s, Msg::SessionEvent { session: 9, event: Event::Limits { limits, as_of: 0 } });
         assert!(s.agent_changed && s.limits == limits, "of the account, whichever tab told it");
         s.agent_changed = false;
-        apply(&mut s, Msg::SessionEvent { session: 3, event: Event::Limits(limits) });
+        apply(&mut s, Msg::SessionEvent { session: 3, event: Event::Limits { limits, as_of: 0 } });
         assert!(!s.agent_changed);
     }
 

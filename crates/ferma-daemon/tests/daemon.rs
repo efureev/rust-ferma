@@ -6128,8 +6128,8 @@ fn a_window_that_comes_later_is_told_the_limits() {
     w.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     loop {
         match w.recv() {
-            Ok(Msg::SessionEvent { event: Event::Limits(l), .. }) => {
-                assert_eq!(l.five_hours, Some((74, 4102444800)));
+            Ok(Msg::SessionEvent { event: Event::Limits { limits, .. }, .. }) => {
+                assert_eq!(limits.five_hours, Some((74, 4102444800)));
                 break;
             }
             Ok(_) => {}
@@ -8673,6 +8673,19 @@ fn of_kind(d: &Daemon, event: &str) -> Vec<String> {
 /// What Claude Code in tab `id` gives its status line: its context, and the limits of the account, each
 /// its share and when it resets. Read by fermad a little after the next hook of the tab.
 fn status_line(d: &Daemon, id: u32, context: u8, five_hours: Option<(u8, u64)>, seven_days: Option<(u8, u64)>) {
+    status_line_at(d, id, context, five_hours, seven_days, 0);
+}
+
+/// The same with the time the agent has spent on answers of the API (0: not told), which grows with each;
+/// the file it wrote.
+fn status_line_at(
+    d: &Daemon,
+    id: u32,
+    context: u8,
+    five_hours: Option<(u8, u64)>,
+    seven_days: Option<(u8, u64)>,
+    api_ms: u64,
+) -> PathBuf {
     let mut c = Conn::connect(&d.socket).unwrap();
     let run = c.hello_run(ClientKind::Ctl).unwrap();
     let limit = |name: &str, l: Option<(u8, u64)>| {
@@ -8680,11 +8693,120 @@ fn status_line(d: &Daemon, id: u32, context: u8, five_hours: Option<(u8, u64)>, 
     };
     let limits: Vec<String> =
         [limit("five_hour", five_hours), limit("seven_day", seven_days)].into_iter().flatten().collect();
+    let cost = if api_ms == 0 { String::new() } else { format!(r#""cost":{{"total_api_duration_ms":{api_ms}}},"#) };
     let json = format!(
-        r#"{{"model":{{"display_name":"Opus"}},"context_window":{{"used_percentage":{context}}},"rate_limits":{{{}}}}}"#,
+        r#"{{"model":{{"display_name":"Opus"}},{cost}"context_window":{{"used_percentage":{context}}},"rate_limits":{{{}}}}}"#,
         limits.join(",")
     );
-    std::fs::write(d.socket.with_file_name(format!("agent-{run}-{id}.json")), json + "\n").unwrap();
+    let file = d.socket.with_file_name(format!("agent-{run}-{id}.json"));
+    std::fs::write(&file, json + "\n").unwrap();
+    file
+}
+
+/// As if `file` had been written `ago`; that time in Unix seconds.
+fn written(file: &Path, ago: Duration) -> u64 {
+    let at = std::time::SystemTime::now() - ago;
+    std::fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+    at.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// The limits a window hears of next: the share of the seven days, and since when they are known (0: now).
+fn hears_limits(w: &mut Conn, what: &str) -> (u8, u64) {
+    w.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    loop {
+        let msg = w.recv().unwrap_or_else(|e| panic!("{what}: no limits for the window: {e}"));
+        if let Msg::SessionEvent { event: Event::Limits { limits, as_of }, .. } = msg {
+            return (limits.seven_days.unwrap().0, as_of);
+        }
+    }
+}
+
+#[test]
+fn a_limit_told_long_ago_says_when() {
+    // FR-AG-13, the owner: at 15:00 the week was at 91%, its limit was reset early, and a session begun at
+    // 16:30 showed 91% as if it were so. Claude Code tells its limits only after its first answer.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    let file = status_line_at(&d, id, 40, None, Some((91, FAR)), 1000);
+    let told = written(&file, Duration::from_secs(90 * 60));
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    assert_eq!(hears_limits(&mut w, "an old one"), (91, told));
+    // A window that comes later hears the same.
+    let mut later = d.conn(ClientKind::Window);
+    assert_eq!(hears_limits(&mut later, "a window that comes later"), (91, told));
+    drop(later);
+    // An answer that tells the same share: it is as of now again. Then one that tells the reset.
+    for (week, api_ms) in [(91, 2000), (1, 3000)] {
+        hook(&d, id, Status::Working, "", 1, "");
+        status_line_at(&d, id, 41, None, Some((week, FAR)), api_ms);
+        hook(&d, id, Status::TurnDone, "", 1, "");
+        assert_eq!(hears_limits(&mut w, "an answer"), (week, 0));
+    }
+}
+
+#[test]
+fn an_old_limit_is_old_after_an_update_at_once() {
+    // FR-AG-13, FR-SES-10: the window that comes back never shows it as of now, in red.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    let file = status_line_at(&d, id, 40, None, Some((91, FAR)), 1000);
+    let told = written(&file, Duration::from_secs(90 * 60));
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    assert_eq!(hears_limits(&mut w, "an old one"), (91, told));
+    let mut c = d.conn(ClientKind::Ctl);
+    c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
+    assert!(matches!(c.recv().unwrap(), Msg::Done));
+    drop((c, w));
+    let mut back = d.conn(ClientKind::Window);
+    assert_eq!(hears_limits(&mut back, "after the update"), (91, told));
+}
+
+#[test]
+fn a_limit_grows_old_by_itself_and_once() {
+    // FR-AG-13, NFR-IDLE-1: nothing happens in any tab meanwhile, and nothing wakes fermad after it.
+    let d = Daemon::start(&["--idle-after", "0.2"]);
+    let (mut w, id, _) = agent_that_reads(&d, PASTES);
+    let file = status_line_at(&d, id, 40, None, Some((91, FAR)), 1000);
+    let told = written(&file, Duration::from_secs(15 * 60 - 4));
+    hook(&d, id, Status::TurnDone, "", 1, "");
+    assert_eq!(hears_limits(&mut w, "told"), (91, 0));
+    assert_eq!(hears_limits(&mut w, "15 minutes later"), (91, told));
+    std::thread::sleep(Duration::from_millis(500));
+    let mut c = d.conn(ClientKind::Ctl);
+    let mut wakeups = || {
+        c.send(&Msg::Stats).unwrap();
+        let Msg::Counters(l) = c.recv().unwrap() else { panic!("counters") };
+        l.counters().map(Result::unwrap).find(|(k, _)| *k == "daemon.wakeups").unwrap().1
+    };
+    let before = wakeups();
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(wakeups() - before <= 2, "the question itself, and no more");
+}
+
+#[test]
+fn a_status_line_run_again_without_an_answer_tells_no_limit() {
+    // FR-AG-13: Claude Code runs it when the mode changes too, with the limits of its last answer: a tab
+    // left yesterday took the fresh ones of another away.
+    let d = Daemon::start(&["--idle-after", "60"]);
+    let (_a, old, _) = agent_that_reads(&d, PASTES);
+    let (mut w, new, _) = agent_that_reads(&d, PASTES);
+    let turn = |id: u32, week: u8, api_ms: u64| {
+        hook(&d, id, Status::Working, "", 1, "");
+        status_line_at(&d, id, 40, None, Some((week, FAR)), api_ms);
+        hook(&d, id, Status::TurnDone, "", 1, "");
+    };
+    turn(old, 50, 1000);
+    assert_eq!(hears_limits(&mut w, "the first tab"), (50, 0));
+    turn(new, 3, 700);
+    assert_eq!(hears_limits(&mut w, "the second tab"), (3, 0));
+    // Nor does one whose count began again, with no answer yet.
+    for api_ms in [1000, 0] {
+        turn(old, 50, api_ms);
+        std::thread::sleep(Duration::from_millis(1800));
+    }
+    // An answer that tells the same share is news of it.
+    turn(old, 4, 1500);
+    assert_eq!(hears_limits(&mut w, "the first tab answered"), (4, 0));
 }
 
 /// A time far from now, in Unix seconds, and now.

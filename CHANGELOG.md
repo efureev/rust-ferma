@@ -9,8 +9,16 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Changed
+
+- A limit of the account that agents have not told for 15 minutes is shown with the time it was told and not in red: "7d 91% as of
+  15:02". Claude Code tells its limits only after its first answer, so a new session showed the figure of before, even when the
+  limit had been reset (FR-AG-13).
+
 ### Fixed
 
+- A limit that resets on another day says which: "until 27 Dec 15:00", not "until 15:00" (FR-AG-13).
+- An agent's tab left open for long, whose mode was changed, does not bring an old limit back over a new one (FR-AG-13).
 - A program stopped by a signal (`kill -STOP`, `suspend` in bash) is no longer taken for one that ended: its terminal was
   closed, and the program was lost (FR-SES-1).
 

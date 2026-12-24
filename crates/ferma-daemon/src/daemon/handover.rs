@@ -554,6 +554,8 @@ impl Daemon {
         let told = |l: (u8, u64)| (l.0 <= 100).then_some(l);
         self.limits = Limits { five_hours: told(five), seven_days: told(seven) };
         self.limits_at = r.u64()?;
+        // The windows come back to what they knew: old ones are not shown as of now for a moment.
+        self.limits_as_of = self.limits_known_since(super::away::wall_clock_ms());
         Some(())
     }
 

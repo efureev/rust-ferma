@@ -261,6 +261,9 @@ pub struct AgentInfo {
     /// The conversation it is of: before the first hook of one (after `/clear`) the tab knows
     /// none of its own.
     pub of: String,
+    /// `Told::answers` when it last told the limits: with no answer since, it repeats them. It is the
+    /// program's, not the conversation's.
+    pub answers: u64,
     pub asked: Option<Instant>,
     /// A read asked for a little after a hook: the agent runs its status line 300 ms after its
     /// message, so a read at the hook itself saw what was before it (review).
@@ -1174,10 +1177,10 @@ impl Session {
     /// showed any of it.
     pub fn forget_agent(&mut self) -> bool {
         let i = &self.agent_info;
-        let (asked, due, due_first) = (i.asked, i.due, i.due_first);
+        let (answers, asked, due, due_first) = (i.answers, i.asked, i.due, i.due_first);
         let shown = !i.model.is_empty() || !i.effort.is_empty() || i.context.is_some();
-        let of =
-            std::mem::replace(&mut self.agent_info, AgentInfo { asked, due, due_first, ..AgentInfo::default() }).of;
+        let left = AgentInfo { answers, asked, due, due_first, ..AgentInfo::default() };
+        let of = std::mem::replace(&mut self.agent_info, left).of;
         let ended = if self.conversation.is_empty() { of } else { std::mem::take(&mut self.conversation) };
         if !ended.is_empty() {
             self.ended_conversation = ended;

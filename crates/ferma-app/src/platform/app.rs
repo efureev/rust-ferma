@@ -4783,8 +4783,9 @@ impl App {
         let now = Instant::now();
         let doing: Vec<String> = s.tabs.iter().map(|t| crate::tabbar::second_line(t, now)).collect();
         // FR-AG-13: the account's limit at the end of the bar.
-        let now_unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let limit = crate::tabbar::limit_mark(&s.limits, now_unix, clock);
+        let now_unix = unix_now();
+        let limit =
+            crate::tabbar::limit_mark(&s.limits, s.limits_as_of, now_unix, |t| ferma_pty::when_short(t, now_unix));
         // Its next change by itself, while the window can be seen (a time, a limit that resets); one
         // timer for all tabs.
         let ticks = s.tabs.iter().filter(|t| !t.pinned).filter_map(|t| crate::tabbar::agent_tick(t, now));
@@ -5615,8 +5616,11 @@ impl App {
 
     /// FR-AG-13: the account's limits in a line, for the list of tabs; empty when none is told.
     fn limits_told(&self) -> String {
-        let limits = self.shared.lock().unwrap().limits;
-        limit_texts(&limits).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" · ")
+        let (limits, as_of) = {
+            let s = self.shared.lock().unwrap();
+            (s.limits, s.limits_as_of)
+        };
+        limit_texts(&limits, as_of).into_iter().map(|(t, _)| t).collect::<Vec<_>>().join(" · ")
     }
 
     /// FERMA_DEBUG and the tests: the rows of the list of tabs, while it is open.
@@ -6407,11 +6411,11 @@ impl App {
     fn place_line(&mut self) {
         let (Some(ll), Some(rl)) = (self.line_left.clone(), self.line_right.clone()) else { return };
         let l = self.layout;
-        let (tab, limits) = if l.line_h > 0.0 && self.window_shown {
+        let (tab, limits, as_of) = if l.line_h > 0.0 && self.window_shown {
             let s = self.shared.lock().unwrap();
-            (s.tabs.iter().find(|t| t.id == s.active).cloned(), s.limits)
+            (s.tabs.iter().find(|t| t.id == s.active).cloned(), s.limits, s.limits_as_of)
         } else {
-            (None, ferma_proto::Limits::default())
+            (None, ferma_proto::Limits::default(), 0)
         };
         // Names as the window shows them in the grid: Finder makes folders in decomposed form
         // (й as и and a breve), which the line would draw without its marks.
@@ -6451,7 +6455,7 @@ impl App {
         let now = Instant::now();
         let mut line = crate::status::line(&tab, &home, cols, now, &colors, self.line_hover);
         // FR-AG-13: what its agent tells of itself, and the account's limits.
-        crate::status::agent(&mut line, &tab, &limit_texts(&limits), cols, &colors);
+        crate::status::agent(&mut line, &tab, &limit_texts(&limits, as_of), cols, &colors);
         self.line_limits = limits_shown(&limits);
         // NFR-SEC-3: a copy of the user's own, told for a moment in place of the right side.
         if let Some((session, word, until)) = self.copied.clone() {
@@ -8019,38 +8023,25 @@ fn bar_colors(t: &Theme) -> super::tabbar::Colors {
     }
 }
 
-/// FR-AG-13: the account's limits that still hold, as the session line and the overview say them:
-/// "5h 74% until 16:40" from 70% on, the rest bare.
-/// FR-AG-13: how many of the account's limits are still to show (not reset).
-fn limits_shown(l: &ferma_proto::Limits) -> usize {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    crate::tabbar::limits_now(l, now).len()
+/// Unix seconds.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn limit_texts(l: &ferma_proto::Limits) -> Vec<(String, crate::tabbar::Level)> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    crate::tabbar::limits_now(l, now)
-        .into_iter()
-        .map(|(name, share, resets)| {
-            let lv = crate::tabbar::level(share, 70);
-            let until = if lv != crate::tabbar::Level::Calm && resets > 0 {
-                format!(" until {}", clock(resets))
-            } else {
-                String::new()
-            };
-            (format!("{name} {share}%{until}"), lv)
-        })
-        .collect()
+/// FR-AG-13: how many of the account's limits are still to show (not reset).
+fn limits_shown(l: &ferma_proto::Limits) -> usize {
+    crate::tabbar::limits_now(l, unix_now()).len()
+}
+
+/// `tabbar::limit_texts` by the clock on the wall here.
+fn limit_texts(l: &ferma_proto::Limits, as_of: u64) -> Vec<(String, crate::tabbar::Level)> {
+    let now = unix_now();
+    crate::tabbar::limit_texts(l, as_of, now, |t| ferma_pty::when(t, now))
 }
 
 /// FR-AG-13: the model and the effort of the agent of `t`, as the list of tabs says them.
 fn model_told(t: &draw::Tab) -> String {
     [t.model.as_str(), t.effort.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
-}
-
-/// FR-AG-13: a time of the clock on the wall here, as "16:40".
-fn clock(unix: u64) -> String {
-    ferma_pty::local_time(unix).map_or_else(String::new, |t| format!("{:02}:{:02}", t.hour, t.minute))
 }
 
 /// The chip's text in runs of the theme's colours: its mark, the count, the part about waiting

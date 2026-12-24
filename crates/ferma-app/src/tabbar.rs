@@ -430,15 +430,48 @@ pub fn limits_now(l: &ferma_proto::Limits, now: u64) -> Vec<(&'static str, u8, u
 }
 
 /// FR-AG-13: the mark of the account's limit at the end of the bar: the fuller one, from 50% on;
-/// from 90% on with the time it resets (`clock`).
-pub fn limit_mark(l: &ferma_proto::Limits, now: u64, clock: impl Fn(u64) -> String) -> Option<(String, Level)> {
+/// from 90% on with the time it resets (`clock`). One told a while ago (`as_of`, 0: it is as of now)
+/// says when, and alarms nobody: it may have been reset since.
+pub fn limit_mark(
+    l: &ferma_proto::Limits,
+    as_of: u64,
+    now: u64,
+    clock: impl Fn(u64) -> String,
+) -> Option<(String, Level)> {
     let (name, share, resets) = limits_now(l, now).into_iter().max_by_key(|l| l.1).filter(|l| l.1 >= LIMIT_SHOWN)?;
+    if as_of > 0 {
+        return Some((format!("{name} {share}% as of {}", clock(as_of)), Level::Calm));
+    }
     let lv = level(share, 70);
     let mut text = format!("{name} {share}%");
     if lv == Level::Bad && resets > 0 {
         text.push_str(&format!(" · {}", clock(resets)));
     }
     Some((text, lv))
+}
+
+/// FR-AG-13: the account's limits that still hold, as the session line and the list of tabs say them:
+/// "5h 74% until 16:40" from 70% on, the rest bare; those told a while ago (`as_of`) with that time.
+pub fn limit_texts(
+    l: &ferma_proto::Limits,
+    as_of: u64,
+    now: u64,
+    clock: impl Fn(u64) -> String,
+) -> Vec<(String, Level)> {
+    let mut all: Vec<(String, Level)> = limits_now(l, now)
+        .into_iter()
+        .map(|(name, share, resets)| {
+            let lv = if as_of > 0 { Level::Calm } else { level(share, 70) };
+            let until =
+                if lv != Level::Calm && resets > 0 { format!(" until {}", clock(resets)) } else { String::new() };
+            (format!("{name} {share}%{until}"), lv)
+        })
+        .collect();
+    // Once for all of them: they were told together.
+    if let Some((text, _)) = all.last_mut().filter(|_| as_of > 0) {
+        text.push_str(&format!(" as of {}", clock(as_of)));
+    }
+    all
 }
 
 /// FR-AG-13: when what the account's limits show changes by themselves: the next reset, in seconds
@@ -765,15 +798,26 @@ mod tests {
             seven_days: Some((seven, now + 86_400)),
         };
         let clock = |t: u64| format!("@{}", t - now);
-        assert_eq!(limit_mark(&l(38, 31), now, clock), None);
-        assert_eq!(limit_mark(&l(74, 31), now, clock), Some(("5h 74%".into(), Level::Warn)));
-        assert_eq!(limit_mark(&l(40, 55), now, clock), Some(("7d 55%".into(), Level::Calm)));
-        assert_eq!(limit_mark(&l(94, 31), now, clock), Some(("5h 94% · @3600".into(), Level::Bad)));
-        assert_eq!(limit_mark(&l(94, 31), now + 3600, clock), None, "the five hours reset, the week is low");
+        assert_eq!(limit_mark(&l(38, 31), 0, now, clock), None);
+        assert_eq!(limit_mark(&l(74, 31), 0, now, clock), Some(("5h 74%".into(), Level::Warn)));
+        assert_eq!(limit_mark(&l(40, 55), 0, now, clock), Some(("7d 55%".into(), Level::Calm)));
+        assert_eq!(limit_mark(&l(94, 31), 0, now, clock), Some(("5h 94% · @3600".into(), Level::Bad)));
+        assert_eq!(limit_mark(&l(94, 31), 0, now + 3600, clock), None, "the five hours reset, the week is low");
         let week = |seven: u8| ferma_proto::Limits { five_hours: None, seven_days: Some((seven, now + 86_400)) };
         assert_eq!(limits_now(&week(12), now), [("7d", 12, now + 86_400)], "a plan without five hours");
-        assert_eq!(limit_mark(&week(74), now, clock), Some(("7d 74%".into(), Level::Warn)));
-        assert_eq!(limit_mark(&week(94), now, clock), Some(("7d 94% · @86400".into(), Level::Bad)));
+        assert_eq!(limit_mark(&week(74), 0, now, clock), Some(("7d 74%".into(), Level::Warn)));
+        assert_eq!(limit_mark(&week(94), 0, now, clock), Some(("7d 94% · @86400".into(), Level::Bad)));
+        // Told a while ago, the owner: 91% stood in red though the limit had been reset early.
+        let clock = |t: u64| format!("@{t}");
+        assert_eq!(limit_mark(&week(91), 900, now, clock), Some(("7d 91% as of @900".into(), Level::Calm)));
+        assert_eq!(limit_mark(&week(31), 900, now, clock), None);
+        assert_eq!(limit_mark(&week(91), 900, now + 86_400, clock), None, "it reset");
+        let texts = |l: &ferma_proto::Limits, as_of| -> Vec<(String, Level)> { limit_texts(l, as_of, now, clock) };
+        let now_texts = [("5h 74% until @1003600".to_string(), Level::Warn), ("7d 31%".to_string(), Level::Calm)];
+        assert_eq!(texts(&l(74, 31), 0), now_texts);
+        let old_texts = [("5h 74%".to_string(), Level::Calm), ("7d 31% as of @900".to_string(), Level::Calm)];
+        assert_eq!(texts(&l(74, 31), 900), old_texts);
+        assert_eq!(texts(&ferma_proto::Limits::default(), 900), []);
         assert_eq!(limit_tick(&l(94, 31), now), Some(std::time::Duration::from_secs(3600)));
         assert_eq!(limit_tick(&ferma_proto::Limits::default(), now), None);
     }

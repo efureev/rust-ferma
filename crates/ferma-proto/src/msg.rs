@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 35;
+pub const VERSION: u16 = 36;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -673,7 +673,12 @@ pub enum Event<'a> {
     },
     /// FR-AG-13: the limits of the account, to every window, when they change; the session is
     /// the one whose agent told them.
-    Limits(Limits),
+    Limits {
+        limits: Limits,
+        /// When they were told (Unix seconds), once no agent has told any for a while: the account may
+        /// have been used, or its limits reset, elsewhere since. 0: they are as of now.
+        as_of: u64,
+    },
 }
 
 /// What a `Notice` is about; the window words it and offers what to do.
@@ -770,9 +775,10 @@ impl<'a> Event<'a> {
                 put_str(out, effort);
                 put_u8(out, context.map_or(u8::MAX, |c| c.min(100)));
             }
-            Event::Limits(l) => {
+            Event::Limits { limits, as_of } => {
                 put_u8(out, 15);
-                l.encode(out);
+                limits.encode(out);
+                put_u64(out, as_of);
             }
         }
     }
@@ -805,7 +811,7 @@ impl<'a> Event<'a> {
                 let (model, effort) = (d.str()?, d.str()?);
                 Event::Agent { model, effort, context: Some(d.u8()?).filter(|&c| c != u8::MAX) }
             }
-            15 => Event::Limits(Limits::decode(d)?),
+            15 => Event::Limits { limits: Limits::decode(d)?, as_of: d.u64()? },
             _ => return Err(ProtoError::BadValue),
         })
     }

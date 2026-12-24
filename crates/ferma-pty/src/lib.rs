@@ -759,13 +759,25 @@ pub fn local_time(unix: u64) -> Option<LocalTime> {
 
 /// `unix` seconds as a message says them at `now`: "19:00" today, "27 Dec 15:00" on another day.
 pub fn when(unix: u64, now: u64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let Some(t) = local_time(unix) else { return String::new() };
-    let clock = format!("{:02}:{:02}", t.hour, t.minute);
-    if local_time(now).is_some_and(|n| (n.year, n.month, n.day) == (t.year, t.month, t.day)) {
-        return clock;
+    match day_and_clock(unix, now) {
+        (day, clock) if day.is_empty() => clock,
+        (day, clock) => format!("{day} {clock}"),
     }
-    format!("{} {} {clock}", t.day, MONTHS[(t.month as usize - 1) % 12])
+}
+
+/// The same where there is little room: "19:00" today, "27 Dec" on another day.
+pub fn when_short(unix: u64, now: u64) -> String {
+    let (day, clock) = day_and_clock(unix, now);
+    if day.is_empty() { clock } else { day }
+}
+
+/// The day, "" for today, and the time.
+fn day_and_clock(unix: u64, now: u64) -> (String, String) {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let Some(t) = local_time(unix) else { return Default::default() };
+    let today = local_time(now).is_some_and(|n| (n.year, n.month, n.day) == (t.year, t.month, t.day));
+    let day = if today { String::new() } else { format!("{} {}", t.day, MONTHS[(t.month as usize - 1) % 12]) };
+    (day, format!("{:02}:{:02}", t.hour, t.minute))
 }
 
 /// Keeps `path` (a folder with all in it) out of Time Machine: the mark
@@ -1213,6 +1225,8 @@ mod tests {
         let clock = local_time(noon).map(|t| format!("12:{:02}", t.minute)).unwrap();
         assert_eq!(when(noon, noon - 3600), clock);
         let tomorrow = when(noon, noon - 24 * 3600);
+        let day = tomorrow.strip_suffix(&format!(" {clock}")).unwrap();
+        assert_eq!((when_short(noon, noon - 3600), when_short(noon, noon - 24 * 3600)), (clock.clone(), day.into()));
         assert!(tomorrow.ends_with(&format!(" Dec {clock}")), "{tomorrow}");
     }
 
