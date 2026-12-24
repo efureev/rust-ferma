@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.42] — 2026-12-24
+
 ### Исправлено
 
 - Ветка в строке сессии оставалась прежней, когда её переключали в другой вкладке, в редакторе, в клиенте git или это делал агент
@@ -753,7 +755,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.41...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.42...HEAD
+[0.1.42]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.42
 [0.1.41]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.41
 [0.1.40]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.40
 [0.1.39]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.39
