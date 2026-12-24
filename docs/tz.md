@@ -735,7 +735,8 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     command of the agent and its question are not in `text`, as in the notification (FR-AG-1). Nor, unlike there, are the question
     in the form of a server and the text of a signal of the terminal (OSC 9): Codex writes the command there. `title` is a name
     of yours or the title the program in front set itself; otherwise the folder (`~` for the home folder) and the agent. A
-    shell's title is not used: it may have the name of the user or the line that was typed.
+    shell's title is not used: it may have the name of the user or the line that was typed. Nor is one that came as the program
+    started, when it is not known which of the two wrote it.
   - **What runs in the background.** `background` in the line: how many tasks (commands, monitors) the agent left running when its turn
     ended; they do not hold the tab (FR-AG-15), but the agent goes on by itself when one ends. Of the hook Stop; 0 when it does not tell,
     and in the middle of a turn.

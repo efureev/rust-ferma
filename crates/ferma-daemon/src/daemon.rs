@@ -2767,6 +2767,7 @@ impl Daemon {
             }
             let mut budget = READ_BUDGET;
             let mut again = false;
+            s.seen.reading();
             while budget > 0 {
                 let want = budget.min(self.buf.len());
                 match s.pty.read(&mut self.buf[..want]) {
@@ -2795,7 +2796,10 @@ impl Daemon {
                             again = true;
                         }
                     }
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                        s.seen.read_all();
+                        break;
+                    }
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(_) => {
                         // EIO: every slave descriptor is closed.
@@ -3156,8 +3160,9 @@ impl Daemon {
                 self.window_state_dirty = true;
             }
             if title.is_some() {
-                // The same title too: after an update of Ferma it was not known whose it is.
-                s.seen.titled = s.seen.group;
+                // The same title too: after an update of Ferma it was not known whose it is. Nor is it
+                // right after a program came in front: a shell writes the line that was typed first.
+                s.seen.titled = s.seen.group.filter(|_| s.seen.wrote);
             }
             if let Some(t) = title.map(|t| s.title_of(printable(&t, 256))).filter(|t| *t != s.title) {
                 s.title.clone_from(&t);

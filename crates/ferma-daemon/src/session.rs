@@ -762,7 +762,7 @@ impl Session {
     /// system for each pass of output.
     pub fn front_changed(&mut self) -> bool {
         let group = if self.exit_code.is_none() { self.pty.foreground_group() } else { None };
-        group.is_some() && std::mem::replace(&mut self.seen.group, group) != group
+        group.is_some_and(|g| self.seen.in_front(g, self.pty.pid(), || !self.pty.has_output()))
     }
 
     /// `foreground_name` for a list of tabs, and the agent looked at with it (FR-TAB-18): the

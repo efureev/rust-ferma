@@ -115,6 +115,11 @@ pub struct Seen {
     /// has; None when not known (after an update of Ferma).
     pub group: Option<i32>,
     pub titled: Option<i32>,
+    /// Whether the terminal had nothing left to read at some time since `group` was first seen in
+    /// front, and whether what was read last was written after that: by the group, not by the shell
+    /// that started it.
+    emptied: bool,
+    pub wrote: bool,
     /// The next of `LOOKS`, and how many there were.
     pub due: Option<Instant>,
     looks: usize,
@@ -135,6 +140,26 @@ impl Seen {
         let was = std::mem::replace(&mut self.agent, of_process(pid, name));
         self.again(Instant::now());
         was != self.agent
+    }
+
+    /// The process group in front now. True when it is another one. `first`: the one the tab began
+    /// with, and nobody wrote before it. `empty`, asked after `group`: nothing is left to read.
+    pub fn in_front(&mut self, group: i32, first: i32, empty: impl FnOnce() -> bool) -> bool {
+        let before = self.group.replace(group);
+        if before == Some(group) {
+            return false;
+        }
+        self.wrote = before.is_none() && group == first;
+        self.emptied = self.wrote || empty();
+        true
+    }
+
+    /// The terminal is about to be read, and was read to its end.
+    pub fn reading(&mut self) {
+        self.wrote = self.emptied;
+    }
+    pub fn read_all(&mut self) {
+        self.emptied = true;
     }
 
     /// Its time has come (`due`): the same process by the same name is asked about again. It may
@@ -166,6 +191,38 @@ impl Seen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_program_wrote_is_told_from_what_the_shell_wrote_before_it() {
+        // FR-AG-17 (security review): the shell is 1, the agent it starts is 2.
+        let (more, empty) = (|| false, || true);
+        let read = |s: &mut Seen, all| {
+            s.reading();
+            if all {
+                s.read_all();
+            }
+        };
+        let mut s = Seen::default();
+        read(&mut s, true);
+        assert!(s.in_front(1, 1, more) && s.wrote, "nobody wrote before the first");
+        read(&mut s, true);
+        assert!(s.in_front(2, 1, more) && !s.wrote, "the shell may have written it");
+        // Written after that reading, but maybe before the look: still the shell.
+        read(&mut s, false);
+        assert!(!s.in_front(2, 1, more) && !s.wrote);
+        // The reading before did not come to the end: this may be the rest of it.
+        read(&mut s, true);
+        assert!(!s.in_front(2, 1, more) && !s.wrote);
+        read(&mut s, true);
+        assert!(!s.in_front(2, 1, more) && s.wrote);
+        // Ctrl+Z and `fg`. Nothing was left to read: what comes next is of the agent.
+        assert!(s.in_front(1, 1, more) && !s.wrote && s.in_front(2, 1, empty) && !s.wrote);
+        read(&mut s, true);
+        assert!(s.wrote);
+        // After an update of Ferma, an agent that is not the first.
+        let mut s = Seen::default();
+        assert!(s.in_front(2, 1, empty) && !s.wrote);
+    }
 
     fn start(words: &[&str]) -> Option<Agent> {
         let args: Vec<String> = words.iter().map(|w| w.to_string()).collect();

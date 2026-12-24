@@ -8563,6 +8563,32 @@ fn the_name_of_the_user_is_not_in_a_title() {
     assert_eq!(in_call(&line, "title"), "tmp \u{2014} codex");
 }
 
+#[test]
+fn the_line_that_was_typed_is_not_in_a_title() {
+    // FR-AG-17 (security review): a shell writes the line into the title right before it starts the
+    // agent. fermad was busy, saw the agent in front already, and took that title for the agent's.
+    let hold = [("FERMA_TEST_HOLD_MS", "150")];
+    let d = Daemon::start_env(&["--idle-after", "60"], &calls_after(0.5), &hold);
+    drop(agent_that_reads(&d, PASTES));
+    let mut c = d.conn(ClientKind::Ctl);
+    let (codex, got) = (d.dir.join("codex"), d.dir.join("got-codex"));
+    std::fs::copy(d.dir.join("claude"), &codex).unwrap();
+    let (codex, got) = (codex.display(), got.display());
+    // The dot makes fermad busy.
+    let script = format!(
+        "set -m; sleep 0.5; printf .; sleep 0.05; printf '\\033]0;codex --key secret\\007'; {codex} {got} \"$(printf '\\033]9;done\\007')\"; :"
+    );
+    let id = new_session(&mut c, &["/bin/sh", "-c", &script]);
+    let line = until_calls(&d, 1, "codex").remove(0);
+    assert!(!line.contains("secret"), "{line}");
+    assert_eq!(in_call(&line, "title"), "tmp \u{2014} codex");
+    // Its own title is.
+    writes(&d, id, "\x1b]2;Its own\x07");
+    std::thread::sleep(Duration::from_millis(400));
+    writes(&d, id, "\x1b]9;more is done\x07");
+    assert_eq!(in_call(&until_calls(&d, 2, "its next turn")[1], "title"), "Its own");
+}
+
 /// FR-AG-19: the lines of one kind of those the command got.
 fn of_kind(d: &Daemon, event: &str) -> Vec<String> {
     calls(d).into_iter().filter(|l| in_call(l, "event") == event).collect()
