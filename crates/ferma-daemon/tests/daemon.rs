@@ -8767,20 +8767,27 @@ fn week(d: &Daemon) -> Option<u64> {
 fn an_old_file_read_in_the_second_of_the_new_one_tells_nothing() {
     // FR-AG-13 (review): a time in whole seconds took the newer file for one from the future.
     let d = Daemon::start_with(&["--idle-after", "60"], "");
-    let (_a, old, _) = agent_that_reads(&d, PASTES);
     let (_b, new, _) = agent_that_reads(&d, PASTES);
-    status_line(&d, old, 10, None, Some((40, FAR)));
+    let (_a, old, _) = agent_that_reads(&d, PASTES);
     let run = Conn::connect(&d.socket).unwrap().hello_run(ClientKind::Ctl).unwrap().to_string();
-    let file = std::fs::File::options().write(true).open(d.socket.with_file_name(format!("agent-{run}-{old}.json")));
-    file.unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
-    // At the beginning of a second.
-    let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().subsec_millis();
-    std::thread::sleep(Duration::from_millis(1020 - u64::from(ms)));
+    let written = |id: u32, at: SystemTime| {
+        let file = d.socket.with_file_name(format!("agent-{run}-{id}.json"));
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(at).unwrap();
+    };
+    status_line(&d, old, 10, None, Some((40, FAR)));
     status_line(&d, new, 10, None, Some((92, FAR)));
-    step(&d, new, DoingStep::Start, "ls");
-    wait_for("the new file", Duration::from_secs(5), || week(&d) == Some(92));
-    step(&d, old, DoingStep::Start, "ls");
-    std::thread::sleep(Duration::from_millis(300));
+    // At the beginning of a second: both are read, one after the other, a second after the hooks, and
+    // the new one was written in that second too.
+    let ms = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().subsec_millis();
+    std::thread::sleep(Duration::from_millis(1100 - u64::from(ms)));
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    written(new, SystemTime::UNIX_EPOCH + Duration::from_millis(now * 1000 + 1050));
+    written(old, SystemTime::now() - Duration::from_secs(3600));
+    for id in [new, old] {
+        hook(&d, id, Status::Working, "", 1, "");
+    }
+    wait_for("the new file", Duration::from_secs(10), || week(&d) == Some(92));
+    std::thread::sleep(Duration::from_millis(500));
     assert_eq!(week(&d), Some(92));
 }
 
@@ -8793,10 +8800,11 @@ fn a_file_that_tells_no_limits_does_not_hide_those_of_another() {
     status_line(&d, one, 10, None, Some((92, FAR)));
     std::thread::sleep(Duration::from_millis(50));
     status_line(&d, two, 0, None, None);
-    step(&d, two, DoingStep::Start, "ls");
+    // Each file is read a second after its hook.
+    hook(&d, two, Status::Working, "", 1, "");
     std::thread::sleep(Duration::from_millis(500));
-    step(&d, one, DoingStep::Start, "ls");
-    wait_for("the limits", Duration::from_secs(5), || week(&d) == Some(92));
+    hook(&d, one, Status::Working, "", 1, "");
+    wait_for("the limits", Duration::from_secs(10), || week(&d) == Some(92));
 }
 
 #[test]
