@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 36;
+pub const VERSION: u16 = 37;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -1078,6 +1078,12 @@ pub enum Msg<'a> {
     TabActivate {
         session: u32,
     },
+    /// FR-TAB-4: said right after a request that brings another tab in front (`TabActivate`,
+    /// `TabNew`, `TabNewWith`, `TabReopen`, `TabClose`), the `n`-th of this connection: a
+    /// `WindowState` that has it done says so in `asked`, and always comes.
+    TabsAsked {
+        n: u32,
+    },
     TabClose {
         session: u32,
         force: bool,
@@ -1176,11 +1182,13 @@ pub enum Msg<'a> {
         total: u64,
     },
     /// Tabs of this window in order and the active one; `unclaimed` windows with
-    /// tabs that no client shows (to open on start, FR-WIN-4).
+    /// tabs that no client shows (to open on start, FR-WIN-4). `asked`: the last `TabsAsked` of
+    /// this window, done by now; 0 before the first.
     WindowState {
         window: u32,
         active: u32,
         unclaimed: u16,
+        asked: u32,
         tabs: List<'a>,
     },
     /// After `WindowAttach`, when a place is known: where this window was, and the windows no
@@ -1308,6 +1316,7 @@ mod ty {
     pub const ANSWER_AGENT: u16 = 53;
     pub const QUICK: u16 = 54;
     pub const QUICK_ATTACH: u16 = 55;
+    pub const TABS_ASKED: u16 = 56;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -1386,6 +1395,7 @@ impl<'a> Msg<'a> {
             Msg::TabContinue { .. } => TAB_CONTINUE,
             Msg::Doing { .. } => DOING,
             Msg::TabActivate { .. } => TAB_ACTIVATE,
+            Msg::TabsAsked { .. } => TABS_ASKED,
             Msg::TabClose { .. } => TAB_CLOSE,
             Msg::TabMove { .. } => TAB_MOVE,
             Msg::Shutdown => SHUTDOWN,
@@ -1683,10 +1693,12 @@ impl<'a> Msg<'a> {
                 put_u64(out, index);
                 put_u64(out, total);
             }
-            Msg::WindowState { window, active, unclaimed, tabs } => {
+            Msg::TabsAsked { n } => put_u32(out, n),
+            Msg::WindowState { window, active, unclaimed, asked, tabs } => {
                 put_u32(out, window);
                 put_u32(out, active);
                 put_u16(out, unclaimed);
+                put_u32(out, asked);
                 tabs.encode(out);
             }
             Msg::ConfirmClose { session, what, pinned, lines } => {
@@ -1740,6 +1752,7 @@ impl<'a> Msg<'a> {
             FOCUS => Msg::Focus { session: d.u32()? },
             CLEAR_HISTORY => Msg::ClearHistory { session: d.u32()? },
             TAB_ACTIVATE => Msg::TabActivate { session: d.u32()? },
+            TABS_ASKED => Msg::TabsAsked { n: d.u32()? },
             WINDOW_BIND => Msg::WindowBind { window: d.u32()? },
             QUICK => Msg::Quick { on: d.bool()? },
             QUICK_ATTACH => Msg::QuickAttach { adopt: d.u32()?, cols: d.u16()?, rows: d.u16()?, hidden: d.bool()? },
@@ -1835,9 +1848,13 @@ impl<'a> Msg<'a> {
                 index: d.u64()?,
                 total: d.u64()?,
             },
-            WINDOW_STATE => {
-                Msg::WindowState { window: d.u32()?, active: d.u32()?, unclaimed: d.u16()?, tabs: List::decode(d)? }
-            }
+            WINDOW_STATE => Msg::WindowState {
+                window: d.u32()?,
+                active: d.u32()?,
+                unclaimed: d.u16()?,
+                asked: d.u32()?,
+                tabs: List::decode(d)?,
+            },
             WINDOW_PLACES => Msg::WindowPlaces { own: Frame::decode(d)?, others: List::decode(d)?, quick: d.bool()? },
             CONFIRM_CLOSE => {
                 Msg::ConfirmClose { session: d.u32()?, what: d.str()?, pinned: d.bool()?, lines: d.u64()? }

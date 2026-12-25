@@ -3121,7 +3121,7 @@ type WinState = (u32, u32, u16, Vec<u32>);
 /// The next WindowState: window id, active tab, unclaimed windows, tabs.
 fn win_state(c: &mut Conn) -> WinState {
     loop {
-        if let Msg::WindowState { window, active, unclaimed, tabs } = c.recv().unwrap() {
+        if let Msg::WindowState { window, active, unclaimed, tabs, .. } = c.recv().unwrap() {
             return (window, active, unclaimed, tabs.sessions().map(|s| s.unwrap().id).collect());
         }
     }
@@ -3246,6 +3246,55 @@ fn a_window_switches_only_among_its_own_tabs() {
             assert_eq!((ids, active), (tb.clone(), tb[0]), "window B keeps its tab");
         }
     }
+}
+
+#[test]
+fn a_window_hears_which_of_its_requests_the_tab_list_has_done() {
+    // FR-TAB-4: it asks for tabs faster than it is answered; also when a request changed nothing.
+    // No tab turns idle meanwhile: the list told for that would pass for an answer.
+    let d = Daemon::start_with(&[], "[session]\nidle_after = 3600\n");
+    let (mut w, (_, _, _, first)) = attach(&d, 0);
+    let (mut other, _) = attach(&d, 0);
+    // The tab lists until the one that has done `n`: nothing but `active` of each.
+    fn until(w: &mut Conn, n: u32) -> Vec<(u32, u32)> {
+        let mut got = Vec::new();
+        loop {
+            if let Msg::WindowState { active, asked, .. } = w.recv().unwrap() {
+                got.push((asked, active));
+                assert!(asked <= n, "{got:?}");
+                if asked == n {
+                    return got;
+                }
+            }
+        }
+    }
+    w.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    w.send(&Msg::TabsAsked { n: 1 }).unwrap();
+    let new = until(&mut w, 1).last().unwrap().1;
+    assert_ne!(new, first[0]);
+    for n in 2..=41 {
+        w.send(&Msg::TabActivate { session: if n % 2 == 0 { first[0] } else { new } }).unwrap();
+        w.send(&Msg::TabsAsked { n }).unwrap();
+    }
+    for (asked, active) in until(&mut w, 41) {
+        // A list may come between a request and its number: it is ahead of it then, never behind.
+        let (at, next) = if asked % 2 == 0 { (first[0], new) } else { (new, first[0]) };
+        assert!(active == at || active == next && asked < 41, "{asked}: {active}");
+    }
+    // Nothing to reopen, no such tab: an answer all the same, when nothing else is told any more.
+    w.set_read_timeout(Some(Duration::from_millis(1500))).unwrap();
+    while w.recv().is_ok() {}
+    w.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    w.send(&Msg::TabReopen { cols: 40, rows: 10 }).unwrap();
+    w.send(&Msg::TabsAsked { n: 42 }).unwrap();
+    assert_eq!(until(&mut w, 42), [(42, new)]);
+    w.send(&Msg::TabActivate { session: 999 }).unwrap();
+    w.send(&Msg::TabsAsked { n: 43 }).unwrap();
+    assert_eq!(until(&mut w, 43), [(43, new)]);
+    // Another window has its own count.
+    other.send(&Msg::TabNew { cols: 40, rows: 10 }).unwrap();
+    other.send(&Msg::TabsAsked { n: 1 }).unwrap();
+    until(&mut other, 1);
 }
 
 #[test]

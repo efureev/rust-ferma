@@ -185,6 +185,8 @@ struct Client {
     closing: bool,
     /// The tab list changed since the last `WindowState` this window got.
     state_pending: bool,
+    /// The last `TabsAsked` of this window (FR-TAB-4).
+    asked: u32,
     /// The tab group this window client shows (FR-WIN-4).
     window: Option<u32>,
     /// The window attached: after its tab list it hears what the histories of its tabs still
@@ -238,6 +240,7 @@ impl Client {
             deep: false,
             closing: false,
             state_pending: false,
+            asked: 0,
             window: None,
             notices_pending: false,
             hidden: false,
@@ -1663,6 +1666,12 @@ impl Daemon {
                     self.activate(session);
                 }
             }
+            Msg::TabsAsked { n } => {
+                if let Some(c) = self.clients[slot].as_mut() {
+                    // Told also when the request changed nothing: the window waits for it.
+                    (c.asked, c.state_pending) = (n, true);
+                }
+            }
             Msg::TabClose { session, force } => {
                 let busy = self.session(session).and_then(|s| s.busy_with());
                 // FR-TAB-15: its history goes with a pinned tab: asked about always.
@@ -2374,7 +2383,8 @@ impl Daemon {
             }
             let c = self.clients[slot].as_mut().unwrap();
             c.state_pending = false;
-            c.send(&Msg::WindowState { window: id, active, unclaimed, tabs: self.list.as_list() });
+            let asked = c.asked;
+            c.send(&Msg::WindowState { window: id, active, unclaimed, asked, tabs: self.list.as_list() });
             // NFR-REL-5: a disk failure no window heard (Ferma was closed) is told now.
             if std::mem::take(&mut c.notices_pending) {
                 for s in self.sessions.iter().flatten().filter(|s| tabs.contains(&s.id)) {

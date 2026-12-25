@@ -260,8 +260,9 @@ pub const PANES: [(&str, &str, &str); 6] = [
     ("Notifications", "notifications, bell, clipboard", "bell clipboard"),
 ];
 
-/// The shortcuts the menus give, before `[keys]` changes them.
-const DEFAULTS: [(&str, &str); 22] = [
+/// The shortcuts the menus give, before `[keys]` changes them. An action with two: the one told
+/// first, then the other.
+const DEFAULTS: [(&str, &str); 24] = [
     ("new_window", "cmd+n"),
     ("new_tab", "cmd+t"),
     ("close_tab", "cmd+w"),
@@ -269,6 +270,8 @@ const DEFAULTS: [(&str, &str); 22] = [
     ("pin_tab", "cmd+ctrl+p"),
     ("next_tab", "cmd+}"),
     ("previous_tab", "cmd+{"),
+    ("next_tab", "cmd+alt+right"),
+    ("previous_tab", "cmd+alt+left"),
     ("next_waiting", "cmd+j"),
     ("clear_history", "cmd+k"),
     ("copy", "cmd+c"),
@@ -286,18 +289,17 @@ const DEFAULTS: [(&str, &str); 22] = [
     ("quick_open", "cmd+p"),
 ];
 
-/// The shortcut of `action` now: the last one `[keys]` binds to it, else the menu's, unless
-/// `[keys]` gives that one to something else (or to nothing).
+/// The shortcut of `action` now: the last one `[keys]` binds to it, else the menu's first that
+/// `[keys]` does not give to something else (or to nothing).
 pub fn shortcut_for(action: &KeyAction, keys: &[(Shortcut, KeyAction)]) -> Option<Shortcut> {
     if let Some((s, _)) = keys.iter().rev().find(|(_, a)| a == action) {
         return Some(s.clone());
     }
-    let default = DEFAULTS
+    DEFAULTS
         .iter()
-        .find(|(name, _)| KeyAction::parse(name).as_ref() == Some(action))
-        .and_then(|(_, s)| Shortcut::parse(s))?;
-    let taken = keys.iter().rev().find(|(s, _)| *s == default).is_some_and(|(_, a)| a != action);
-    (!taken).then_some(default)
+        .filter(|(name, _)| KeyAction::parse(name).as_ref() == Some(action))
+        .filter_map(|(_, s)| Shortcut::parse(s))
+        .find(|d| !keys.iter().rev().find(|(s, _)| s == d).is_some_and(|(_, a)| a != action))
 }
 
 /// What a `[keys]` action is called in the menus (FR-WIN-11: the shortcut of the quick terminal
@@ -1686,6 +1688,13 @@ mod tests {
         assert_eq!(shortcut_for(&KeyAction::CommandPalette, &keys).map(|s| shortcut_text(&s)).as_deref(), Some("⇧⌘P"));
         let keys = [(Shortcut::parse("cmd+p").unwrap(), KeyAction::Nothing)];
         assert_eq!(shortcut_for(&KeyAction::QuickOpen, &keys), None, "taken by none");
+        // FR-TAB-4: a tab beside has two, the arrows are told when the first is taken.
+        let next = |keys: &[_]| shortcut_for(&KeyAction::NextTab, keys).map(|s| shortcut_text(&s));
+        assert_eq!(next(&[]).as_deref(), Some("⌘}"));
+        let keys = [("cmd+}", KeyAction::Nothing), ("cmd+alt+right", KeyAction::NewTab)]
+            .map(|(s, a)| (Shortcut::parse(s).unwrap(), a));
+        assert_eq!(next(&keys[..1]).as_deref(), Some("⌥⌘→"));
+        assert_eq!(next(&keys), None, "both taken");
     }
 
     #[test]

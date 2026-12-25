@@ -39,6 +39,13 @@ fn item(
     i
 }
 
+/// An item that is only one more shortcut of another one: not shown, its key works.
+fn second_key(i: Retained<NSMenuItem>) -> Retained<NSMenuItem> {
+    i.setHidden(true);
+    i.setAllowsKeyEquivalentWhenHidden(true);
+    i
+}
+
 fn submenu(
     mtm: MainThreadMarker,
     bar: &NSMenu,
@@ -135,6 +142,9 @@ fn build_menu(mtm: MainThreadMarker, app: &NSApplication) {
         sep(),
         item(mtm, "Next Tab", Some(sel!(nextTab:)), "}", cmd),
         item(mtm, "Previous Tab", Some(sel!(previousTab:)), "{", cmd),
+        // FR-TAB-4: the arrows of Chrome and Firefox. An item has one shortcut: these two are hidden.
+        second_key(item(mtm, "Next Tab", Some(sel!(nextTab:)), "\u{F703}", cmd | NSEventModifierFlags::Option)),
+        second_key(item(mtm, "Previous Tab", Some(sel!(previousTab:)), "\u{F702}", cmd | NSEventModifierFlags::Option)),
         item(mtm, "Next Session Waiting for Input", Some(sel!(nextWaiting:)), "j", cmd),
         sep(),
         item(mtm, "Move Tab to New Window", Some(sel!(moveTabToNewWindow:)), "", NSEventModifierFlags::empty()),
@@ -184,6 +194,19 @@ pub fn hide_item(quick: bool) {
     }
 }
 
+/// Keys that type no character of their own: the code and what AppKit reports.
+const NAMED: [(&str, u16, &str); 9] = [
+    ("enter", 36, "\r"),
+    ("tab", 48, "\t"),
+    ("space", 49, " "),
+    ("backspace", 51, "\u{7f}"),
+    ("escape", 53, "\u{1b}"),
+    ("left", 123, "\u{F702}"),
+    ("right", 124, "\u{F703}"),
+    ("down", 125, "\u{F701}"),
+    ("up", 126, "\u{F700}"),
+];
+
 /// The shortcuts of the menus with the names of their items, for one that must not take them from
 /// all of Ferma (FR-WIN-11). An item that does nothing now counts too.
 pub fn menu_shortcuts(mtm: MainThreadMarker) -> Vec<(ferma_config::Shortcut, String)> {
@@ -209,7 +232,9 @@ pub fn menu_shortcuts(mtm: MainThreadMarker) -> Vec<(ferma_config::Shortcut, Str
                     name.push_str(m);
                 }
             }
-            if let Some(s) = ferma_config::Shortcut::parse(&(name + &key)) {
+            // An arrow is a character of AppKit's own there, a name in a shortcut.
+            let key = NAMED.iter().find(|n| n.2 == key).map_or(key.as_str(), |n| n.0);
+            if let Some(s) = ferma_config::Shortcut::parse(&(name + key)) {
                 out.push((s, item.title().to_string()));
             }
         }
@@ -229,18 +254,6 @@ pub fn press(press: &str) {
         eprintln!("ferma: FERMA_DEBUG_KEYS: cannot read {press}");
         return;
     };
-    // Keys that type no character of their own: the code and what AppKit reports.
-    const NAMED: [(&str, u16, &str); 9] = [
-        ("enter", 36, "\r"),
-        ("tab", 48, "\t"),
-        ("space", 49, " "),
-        ("backspace", 51, "\u{7f}"),
-        ("escape", 53, "\u{1b}"),
-        ("left", 123, "\u{F702}"),
-        ("right", 124, "\u{F703}"),
-        ("down", 125, "\u{F701}"),
-        ("up", 126, "\u{F700}"),
-    ];
     let named = NAMED.iter().find(|n| n.0 == s.key);
     let code = named
         .map(|n| n.1)
@@ -259,6 +272,10 @@ pub fn press(press: &str) {
         if on {
             flags |= f;
         }
+    }
+    // As on a real press of an arrow: the menu must know its shortcut with them.
+    if named.is_some_and(|n| ("\u{F700}"..="\u{F703}").contains(&n.2)) {
+        flags |= NSEventModifierFlags::NumericPad | NSEventModifierFlags::Function;
     }
     let app = NSApplication::sharedApplication(mtm);
     // The first window, key or not: AppKit drops key events while another app has the focus.

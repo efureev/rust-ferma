@@ -1060,6 +1060,8 @@ fn a_new_shortcut_is_taken_as_it_is_pressed() -> Vec<Step> {
             act("Cmd+T", || press_in_settings(17, "t", Flags::Command)),
             until("taken, and said by what", || told()[2] == "⌘T is New Tab in Ferma."),
             check("no tab was opened, it waits on", || tabs().len() == 1 && told()[0] == "Press keys…"),
+            act("Cmd+Option+→", || press_in_settings(124, "\u{F703}", Flags::Command | Flags::Option)),
+            until("taken as well (FR-TAB-4)", || told()[2] == "⌥⌘→ is Next Tab in Ferma."),
             act("a plain letter", || press_in_settings(17, "t", Flags::empty())),
             until("not without Cmd, Ctrl or Option", || told()[2].starts_with("Add ⌘")),
             act("Esc", || press_in_settings(53, "\u{1b}", Flags::empty())),

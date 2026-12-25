@@ -15,8 +15,8 @@ layout. A shortcut with an action in the "`[keys]` action" column can be reassig
 | Cmd+W | Close the tab; asks first when something runs in it, and always for a pinned one: its history is deleted with it | `close_tab` |
 | Shift+Cmd+T | Reopen the last tab closed in this window: its command in its folder, in its place (Shell → Reopen Closed Tab) | `reopen_closed_tab` |
 | Ctrl+Cmd+P | Pin the tab, or unpin it: a pinned one comes back with its history after a quit (Shell → Pin Tab) | `pin_tab` |
-| Cmd+Shift+] (Cmd+}) | Next tab | `next_tab` |
-| Cmd+Shift+[ (Cmd+{) | Previous tab | `previous_tab` |
+| Cmd+Option+→, Cmd+Shift+] (Cmd+}) | Next tab, to the right; after the last one the first | `next_tab` |
+| Cmd+Option+←, Cmd+Shift+[ (Cmd+{) | Previous tab, to the left; before the first one the last | `previous_tab` |
 | Cmd+1 … Cmd+8 | The tab with this number | `tab_1` … `tab_8` |
 | Cmd+9 | The last tab | `tab_9` |
 | Cmd+J | The next session that needs an answer, then one waiting for input | `next_waiting` |

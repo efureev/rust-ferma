@@ -130,6 +130,16 @@ const SCENARIOS: &[Scenario] = &[
         steps: a_busy_tab_can_go_on_in_the_background,
     },
     Scenario { name: "tabs_open_switch_and_close", config: "", steps: tabs_open_switch_and_close },
+    Scenario {
+        name: "cmd_option_arrows_go_to_the_tab_beside",
+        config: "",
+        steps: cmd_option_arrows_go_to_the_tab_beside,
+    },
+    Scenario {
+        name: "commands_pressed_right_after_a_switch_are_about_that_tab",
+        config: "",
+        steps: commands_pressed_right_after_a_switch_are_about_that_tab,
+    },
     Scenario { name: "a_busy_tab_asks_before_it_closes", config: "", steps: a_busy_tab_asks_before_it_closes },
     Scenario { name: "a_question_does_not_stop_the_window", config: "", steps: a_question_does_not_stop_the_window },
     Scenario {
@@ -735,6 +745,76 @@ fn tabs_open_switch_and_close() -> Vec<Step> {
         act("Cmd+W on an idle shell", || press("cmd+w")),
         until("the tab is gone without a question", || tabs() == [1, 2] && !modal_open()),
     ]
+}
+
+fn cmd_option_arrows_go_to_the_tab_beside() -> Vec<Step> {
+    // FR-TAB-4: Cmd+Option+← and Cmd+Option+→, as in Chrome and Firefox: the tab to the left and to
+    // the right, in a circle. The program gets nothing of them, and they work from the palette.
+    let runs = || screen().iter().any(|r| r.ends_with("$ cat -v"));
+    let mut steps = three_tabs();
+    steps.extend([
+        act("a program that shows every key", || type_text("cat -v\n")),
+        until("it runs", runs),
+        act("Cmd+Option+→", || press("cmd+alt+right")),
+        until("the second tab", || active() == tabs()[1]),
+        act("Cmd+Option+→ twice", || {
+            press("cmd+alt+right");
+            press("cmd+alt+right");
+        }),
+        until("around to the first", || active() == tabs()[0]),
+        act("Cmd+Option+←", || press("cmd+alt+left")),
+        until("around to the last", || active() == tabs()[2]),
+        act("Cmd+Option+← twice", || {
+            press("cmd+alt+left");
+            press("cmd+alt+left");
+        }),
+        until("the first tab", move || active() == tabs()[0] && runs()),
+        act("a line to the program", || type_text("nothing else came\n")),
+        until("it got the line alone", || {
+            screen().iter().filter(|r| *r == "nothing else came").count() == 2
+                && !screen().iter().any(|r| r.contains("^["))
+        }),
+        act("the palette", || press("cmd+/")),
+        until("it is open", || front().palette.is_some()),
+        act("Cmd+Option+→", || press("cmd+alt+right")),
+        until("closed, the second tab", || front().palette.is_none() && active() == tabs()[1]),
+    ]);
+    steps
+}
+
+fn commands_pressed_right_after_a_switch_are_about_that_tab() -> Vec<Step> {
+    // FR-TAB-3, FR-TAB-4, review: keys come before fermad has answered the first of them: both
+    // steps went to the same tab, and Cmd+W closed the tab just left.
+    fn at_once(keys: &'static [&'static str]) -> impl Fn() {
+        move || {
+            let fermad = |signal: &str| {
+                let socket = ferma_client::socket_path();
+                let sent = Command::new("/usr/bin/pkill").arg(signal).arg("-f").arg(socket.as_os_str()).status();
+                assert!(sent.unwrap().success(), "fermad was not sent {signal}");
+            };
+            fermad("-STOP");
+            keys.iter().for_each(|k| press(k));
+            fermad("-CONT");
+        }
+    }
+    let mut steps = three_tabs();
+    steps.extend([
+        act("Cmd+Option+→ twice", at_once(&["cmd+alt+right", "cmd+alt+right"])),
+        until("two steps, the last tab", || active() == 3),
+        act("Cmd+Option+← and Cmd+W", at_once(&["cmd+alt+left", "cmd+w"])),
+        until("the second tab is gone, not the last", || tabs() == [1, 3] && !modal_open()),
+        act("Cmd+T", || press("cmd+t")),
+        until("three again", || tabs() == [1, 3, 4] && active() == 4),
+        act("Cmd+1, Cmd+W and Cmd+Option+→", at_once(&["cmd+1", "cmd+w", "cmd+alt+right"])),
+        until("one to the right of the tab that came in front", || tabs() == [3, 4] && active() == 4),
+        act("Cmd+T and Cmd+W", at_once(&["cmd+t", "cmd+w"])),
+        until("the new tab in front", || tabs().len() == 3 && active() == tabs()[2]),
+        pause(300),
+        check("nothing was closed in its stead", || tabs().len() == 3 && tabs()[..2] == [3, 4]),
+        act("Cmd+T and Cmd+Option+← twice", at_once(&["cmd+t", "cmd+alt+left", "cmd+alt+left"])),
+        until("two to the left of the new one", || tabs().len() == 4 && active() == 4),
+    ]);
+    steps
 }
 
 /// The first shown window.

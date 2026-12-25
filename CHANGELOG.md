@@ -9,6 +9,17 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 
 ## [Unreleased]
 
+### Added
+
+- Cmd+Option+← and Cmd+Option+→ go to the tab beside, as in Chrome and Firefox. Cmd+Shift+[ and Cmd+Shift+] work as before
+  (FR-TAB-4).
+
+### Fixed
+
+- Fast presses of the next and the previous tab are not lost on a busy Mac: each one is a step (FR-TAB-4).
+- Cmd+W and Cmd+K pressed right after a switch or Cmd+T closed and cleared the tab just left. Now they are about the one
+  switched to, and while a new tab opens they touch no other (FR-TAB-4).
+
 ## [0.1.43] — 2026-12-24
 
 ### Changed

@@ -143,6 +143,8 @@ pub struct Shared {
     pub screen_news: bool,
     pub tabs: Vec<Tab>,
     pub active: u32,
+    /// FR-TAB-4: the last request for another tab in front that `active` has done (`TabsAsked`).
+    pub asked: u32,
     pub tabs_changed: bool,
     /// FR-TAB-17: only the progress of a tab changed: its strip, nothing else.
     pub progress_changed: bool,
@@ -192,10 +194,10 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
             // An update for a tab that is no longer shown still owes a credit.
             (s.screen_pending, s.screen_news) = (true, true);
         }
-        Msg::WindowState { window, active, unclaimed, tabs } => {
+        Msg::WindowState { window, active, unclaimed, asked, tabs } => {
             s.window = window;
             s.unclaimed = unclaimed;
-            s.active = active;
+            (s.active, s.asked) = (active, asked);
             s.tabs = tabs
                 .sessions()
                 .filter_map(Result::ok)
@@ -501,7 +503,7 @@ pub fn text_menu(selected: bool, link: Option<LinkKind>, find: &str) -> Vec<Text
 
 // ---- tabs (FR-TAB-4, FR-AG-7) ----
 
-/// Cmd+Shift+] and Cmd+Shift+[: the tab `dir` steps from the active one, in a circle.
+/// Cmd+Option+→ and Cmd+Option+← (Cmd+Shift+] and [): the tab `dir` steps from the active one, in a circle.
 pub fn cycle(ids: &[u32], active: u32, dir: i64) -> Option<u32> {
     if ids.is_empty() {
         return None;
@@ -779,7 +781,7 @@ mod tests {
             ..Default::default()
         });
         let mut s = Shared { tabs: vec![tab(9, Status::Working)], ..Default::default() };
-        apply(&mut s, Msg::WindowState { window: 2, active: 5, unclaimed: 1, tabs: list.as_list() });
+        apply(&mut s, Msg::WindowState { window: 2, active: 5, unclaimed: 1, asked: 0, tabs: list.as_list() });
         assert_eq!((s.window, s.active, s.unclaimed, s.tabs_changed), (2, 5, 1, true));
         let got: Vec<_> = s.tabs.iter().map(|t| (t.id, t.title.as_str(), t.status, t.activity, t.attention)).collect();
         assert_eq!(got, [(3, "agent", Status::Waiting, false, true), (5, "vim", Status::Working, true, false)]);
@@ -793,7 +795,7 @@ mod tests {
             let mut list = ListBuf::default();
             list.push_session(&SessionInfo { id: 3, name, title, agent, ..Default::default() });
             let mut s = Shared::default();
-            apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, tabs: list.as_list() });
+            apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, asked: 0, tabs: list.as_list() });
             (s.tabs[0].title.clone(), s.tabs[0].topic.clone())
         };
         let both = |a: &str, b: &str| (a.to_string(), b.to_string());
@@ -812,7 +814,7 @@ mod tests {
         let mut list = ListBuf::default();
         list.push_session(&SessionInfo { id: 3, doing: "cargo test", doing_ms: Some(65_000), ..Default::default() });
         let mut s = Shared::default();
-        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, tabs: list.as_list() });
+        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, asked: 0, tabs: list.as_list() });
         let t = &s.tabs[0];
         assert_eq!(t.doing, "cargo test");
         let ran = t.doing_since.unwrap().elapsed().as_secs();
@@ -845,7 +847,7 @@ mod tests {
             ..Default::default()
         });
         let mut s = Shared::default();
-        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, tabs: list.as_list() });
+        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, asked: 0, tabs: list.as_list() });
         let t = &s.tabs[0];
         assert_eq!((t.model.as_str(), t.effort.as_str(), t.context), ("Opus 5.5", "xhigh", Some(43)));
         let agent = |context| Msg::SessionEvent {
@@ -871,7 +873,7 @@ mod tests {
         let mut list = ListBuf::default();
         list.push_session(&SessionInfo { id: 3, doing: "cargo test", doing_ms: Some(600_000), ..Default::default() });
         let mut s = Shared::default();
-        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, tabs: list.as_list() });
+        apply(&mut s, Msg::WindowState { window: 2, active: 3, unclaimed: 0, asked: 0, tabs: list.as_list() });
         s.doing_changed = false;
         apply(
             &mut s,
@@ -889,7 +891,7 @@ mod tests {
         list.push_session(&SessionInfo { id: 3, progress: Progress::Share(10), ..Default::default() });
         list.push_session(&SessionInfo { id: 5, ..Default::default() });
         let mut s = Shared::default();
-        apply(&mut s, Msg::WindowState { window: 2, active: 5, unclaimed: 0, tabs: list.as_list() });
+        apply(&mut s, Msg::WindowState { window: 2, active: 5, unclaimed: 0, asked: 0, tabs: list.as_list() });
         let of = |s: &Shared| s.tabs.iter().map(|t| t.progress).collect::<Vec<_>>();
         assert_eq!(of(&s), [Progress::Share(10), Progress::None]);
         (s.tabs_changed, s.progress_changed) = (false, false);
@@ -1221,7 +1223,7 @@ mod tests {
         assert_eq!(s.places, Some((place, vec![(7, place)])));
         let mut tabs = ferma_proto::ListBuf::default();
         tabs.push_session(&ferma_proto::SessionInfo { id: 1, pinned: true, asleep: true, ..Default::default() });
-        apply(&mut s, Msg::WindowState { window: 1, active: 1, unclaimed: 0, tabs: tabs.as_list() });
+        apply(&mut s, Msg::WindowState { window: 1, active: 1, unclaimed: 0, asked: 0, tabs: tabs.as_list() });
         assert!(s.tabs[0].pinned && s.tabs[0].asleep);
     }
 

@@ -307,6 +307,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `Quick { on }` | Whether the quick terminal is on (FR-WIN-11), as an ordinary window says. On: the last session closed does not quit Ferma; off: the tabs of its group go to the group of this window (protocol 35) |
 | `QuickAttach { adopt, cols, rows, hidden }` | The window of the quick terminal shows its group, the only marked one (FR-TAB-19): with the tab `adopt` in it; `hidden` only binds it, with no screen and no new shell. Who asked last has the group (protocol 35) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
+| `TabsAsked { n }` | FR-TAB-4: right after a request that brings another tab in front (`TabActivate`, `TabNew`, `TabNewWith`, `TabReopen`, `TabClose`): the `n`-th of the connection. Answered by a `WindowState`, also when nothing changed (protocol 37) |
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: the rows of the last command's output (from its OSC 133;C to its D, kept by `Terminal::last_output`, also when the prompt went to the warm tier) as text from every tier, through `copy_text`; answered by `Text` or by `Error` saying why there is none |
 | `TurnText { session, text }` | FR-HIS-8: the agent's last answer, from its Stop hook (`fermactl status turn-done --hook` reads `last_assistant_message`); fermad keeps the last one a session (256 KB at most, control characters out, with `Terminal::command_starts` then) for `CopyLastOutput`, which gives it while no command started after it (a count, not a row: a reflow renumbers rows) |
@@ -344,7 +345,7 @@ is sent instead, so that the receiver does not drop the connection.
 | fermad → client | Purpose |
 |---|---|
 | `Welcome` | Protocol and `fermad` versions |
-| `WindowState { window, active, unclaimed, tabs }` | Tabs of this window: id, title, status, activity and attention marks; for the session line their folder, git branch, the command running and the last one ended (FR-WIN-6, ADR-0018; protocol 15); the agent in the foreground (FR-TAB-18, `agent.rs`; protocol 30); how many windows wait to be opened |
+| `WindowState { window, active, unclaimed, asked, tabs }` | Tabs of this window: id, title, status, activity and attention marks; for the session line their folder, git branch, the command running and the last one ended (FR-WIN-6, ADR-0018; protocol 15); the agent in the foreground (FR-TAB-18, `agent.rs`; protocol 30); how many windows wait to be opened; `asked`: the last request of the window that is done (`TabsAsked`, protocol 37) |
 | `SessionEvent { session, event }` | Title, directory, status, BEL, notification, clipboard, exit, close, focus, notice (history could not go to disk, the disk is full, the oldest history was dropped, a disk failure was answered), the progress of a program (FR-TAB-17: only to the window of its tab, at most once in 100 ms, the last value always comes), what the agent is doing (FR-AG-12: `Doing { text, running_ms }`, the same way), what it tells of itself (FR-AG-13: `Agent { model, effort, context }` to the window of its tab, `Limits { limits, as_of }` of the account to every window, when they change or grow old; `as_of`: when they were told, if that is a while ago, protocol 36) |
 | `Screen` | Screen update: whole screen or changed rows, new table entries, cursor, modes, scroll position |
 | `Text { request, utf8 }` | Reply to `Copy` |
@@ -437,7 +438,10 @@ Window
 ```
 
 Switching tabs: the client discards `SessionView`, sends `TabActivate` and receives a full
-`Screen` update of the new session (NFR-PERF-9).
+`Screen` update of the new session (NFR-PERF-9). Presses may come faster than the answer: the step to the tab beside,
+Cmd+W, Cmd+K, Cmd+J, pinning and Copy Last Command Output take the tab from `App::front`, the one the window asked for
+last until `WindowState::asked` has come to that request (FR-TAB-4). Typing, Cmd+V, Cmd+F and the command palette go by
+`App::active`, the tab fermad has named.
 
 **Several windows** (FR-WIN-4, ADR-0013). Every window is a `Window` above with its own `fermad` connection, network
 thread, renderer and Metal layer; the main thread keeps them in a list by window number, and AppKit callbacks name

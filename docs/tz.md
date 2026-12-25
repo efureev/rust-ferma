@@ -171,8 +171,11 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     again, as Restart Tab Command does); a tab closed by its own `exit`, the tabs of a window closed whole, and tabs
     killed by `fermactl` are not. The last tab of a window that went comes back in another window, at the end. One
     whose command is bigger than the budget is not kept. Nothing to reopen, or its folder gone: a message says so, nothing opens.
-- **FR-TAB-4 (M).** Switching: Cmd+1…Cmd+8 — by number, Cmd+9 — the last one, Cmd+Shift+[ and Cmd+Shift+] —
-  the adjacent one, mouse click.
+- **FR-TAB-4 (M).** Switching: Cmd+1…Cmd+8 — by number, Cmd+9 — the last one, Cmd+Option+← and
+  Cmd+Option+→ (as in Chrome and Firefox), Cmd+Shift+[ and Cmd+Shift+] — the adjacent one, in a circle, mouse click.
+  Each press is a step, however fast they come, and Cmd+W, Cmd+K, Cmd+J, pinning and Copy Last Command Output right after
+  a switch are about the tab switched to. While a new tab opens or one closes the steps wait for the tab that comes in
+  front, and Cmd+W and Cmd+K touch no other one.
 - **FR-TAB-5 (M).** Tab title: name set by the user; otherwise title from the program (OSC 0/2);
   otherwise the name of the folder and of the foreground command. A name from the user does not hide the
   title of the agent: in a tab with an agent (FR-TAB-18) it is the second line while there is nothing the agent does or

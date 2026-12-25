@@ -292,7 +292,7 @@ impl Window {
                 self.m.apply(&u).unwrap();
                 Got::Screen
             }
-            Msg::WindowState { window, active, tabs, unclaimed } => {
+            Msg::WindowState { window, active, tabs, unclaimed, .. } => {
                 (self.id, self.unclaimed) = (window, unclaimed);
                 self.active = active;
                 self.tabs = tabs.sessions().map(|s| row(s.unwrap())).collect();
