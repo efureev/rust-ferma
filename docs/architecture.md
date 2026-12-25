@@ -307,7 +307,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `Quick { on }` | Whether the quick terminal is on (FR-WIN-11), as an ordinary window says. On: the last session closed does not quit Ferma; off: the tabs of its group go to the group of this window (protocol 35) |
 | `QuickAttach { adopt, cols, rows, hidden }` | The window of the quick terminal shows its group, the only marked one (FR-TAB-19): with the tab `adopt` in it; `hidden` only binds it, with no screen and no new shell. Who asked last has the group (protocol 35) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
-| `TabsAsked { n }` | FR-TAB-4: right after a request that brings another tab in front (`TabActivate`, `TabNew`, `TabNewWith`, `TabReopen`, `TabClose`): the `n`-th of the connection. Answered by a `WindowState`, also when nothing changed (protocol 37) |
+| `TabsAsked { n }` | FR-TAB-4: right after a request that may change the tabs of the window or the one in front (`TabActivate`, `TabNew`, `TabNewWith`, `TabReopen`, `TabClose`, `CloseOthers`, `TabRestart`, `TabContinue`, `TabToWindow`, `TabMove`, `SetPinned`, `QuickAttach` with a tab): the `n`-th of the connection. Answered by a `WindowState`, also when nothing changed (protocol 37) |
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: the rows of the last command's output (from its OSC 133;C to its D, kept by `Terminal::last_output`, also when the prompt went to the warm tier) as text from every tier, through `copy_text`; answered by `Text` or by `Error` saying why there is none |
 | `TurnText { session, text }` | FR-HIS-8: the agent's last answer, from its Stop hook (`fermactl status turn-done --hook` reads `last_assistant_message`); fermad keeps the last one a session (256 KB at most, control characters out, with `Terminal::command_starts` then) for `CopyLastOutput`, which gives it while no command started after it (a count, not a row: a reflow renumbers rows) |
@@ -438,10 +438,15 @@ Window
 ```
 
 Switching tabs: the client discards `SessionView`, sends `TabActivate` and receives a full
-`Screen` update of the new session (NFR-PERF-9). Presses may come faster than the answer: the step to the tab beside,
-Cmd+W, Cmd+K, Cmd+J, pinning and Copy Last Command Output take the tab from `App::front`, the one the window asked for
-last until `WindowState::asked` has come to that request (FR-TAB-4). Typing, Cmd+V, Cmd+F and the command palette go by
-`App::active`, the tab fermad has named.
+`Screen` update of the new session (NFR-PERF-9). Presses may come faster than the answer (FR-TAB-4).
+`App::send` numbers the requests that may change the tabs or the one in front, whoever sends them. The commands about the tab in
+front, from the keyboard, the menu and the command palette, take it from `App::front`: the one the window asked for last, until
+`WindowState::asked` has come to that request. While only fermad knows it (a new tab, the one after a tab that closes), the step,
+the number and Cmd+J wait in `App::later`, and the others do nothing. The window a tab comes to asks for it itself
+(`tab_comes`), and a tab that a window not yet there will take is no longer the one in front (`tab_leaves`): the answer to the
+other window says nothing here. What one key puts off is done before the next (`before_a_key`): AppKit hands on the presses that
+wait before it runs the main queue. Typing, Cmd+V, Cmd+F and the folder of the session line go by `App::active`, the tab fermad
+has named.
 
 **Several windows** (FR-WIN-4, ADR-0013). Every window is a `Window` above with its own `fermad` connection, network
 thread, renderer and Metal layer; the main thread keeps them in a list by window number, and AppKit callbacks name

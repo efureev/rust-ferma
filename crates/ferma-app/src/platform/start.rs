@@ -249,6 +249,15 @@ pub fn menu_shortcuts(mtm: MainThreadMarker) -> Vec<(ferma_config::Shortcut, Str
 /// One key press made inside the app, as FERMA_DEBUG_KEYS and tests do: "cmd+shift+d" →
 /// a key down to the first window, through the path AppKit takes.
 pub fn press(press: &str) {
+    key(press, false);
+}
+
+/// The same in the queue of AppKit, after what waits there: a press made while the app was busy.
+pub fn press_later(press: &str) {
+    key(press, true);
+}
+
+fn key(press: &str, later: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some(s) = ferma_config::Shortcut::parse(press) else {
         eprintln!("ferma: FERMA_DEBUG_KEYS: cannot read {press}");
@@ -303,6 +312,9 @@ pub fn press(press: &str) {
         code,
     );
     let Some(e) = event else { return };
+    if later {
+        return app.postEvent_atStart(&e, false);
+    }
     // Key as if the user had clicked it, so a binding sees a key window as with a real press.
     target.makeKeyWindow();
     if target.isKeyWindow() {

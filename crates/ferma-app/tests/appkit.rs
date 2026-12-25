@@ -140,6 +140,11 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: commands_pressed_right_after_a_switch_are_about_that_tab,
     },
+    Scenario {
+        name: "a_tab_that_comes_or_goes_leaves_the_others_alone",
+        config: "",
+        steps: a_tab_that_comes_or_goes_leaves_the_others_alone,
+    },
     Scenario { name: "a_busy_tab_asks_before_it_closes", config: "", steps: a_busy_tab_asks_before_it_closes },
     Scenario { name: "a_question_does_not_stop_the_window", config: "", steps: a_question_does_not_stop_the_window },
     Scenario {
@@ -782,20 +787,23 @@ fn cmd_option_arrows_go_to_the_tab_beside() -> Vec<Step> {
     steps
 }
 
+/// `f` while fermad stands still: it answers after all of it.
+fn before_fermad_answers(f: impl FnOnce()) {
+    let fermad = |signal: &str| {
+        let socket = ferma_client::socket_path();
+        let sent = Command::new("/usr/bin/pkill").arg(signal).arg("-f").arg(socket.as_os_str()).status();
+        assert!(sent.unwrap().success(), "fermad was not sent {signal}");
+    };
+    fermad("-STOP");
+    f();
+    fermad("-CONT");
+}
+
 fn commands_pressed_right_after_a_switch_are_about_that_tab() -> Vec<Step> {
     // FR-TAB-3, FR-TAB-4, review: keys come before fermad has answered the first of them: both
     // steps went to the same tab, and Cmd+W closed the tab just left.
     fn at_once(keys: &'static [&'static str]) -> impl Fn() {
-        move || {
-            let fermad = |signal: &str| {
-                let socket = ferma_client::socket_path();
-                let sent = Command::new("/usr/bin/pkill").arg(signal).arg("-f").arg(socket.as_os_str()).status();
-                assert!(sent.unwrap().success(), "fermad was not sent {signal}");
-            };
-            fermad("-STOP");
-            keys.iter().for_each(|k| press(k));
-            fermad("-CONT");
-        }
+        move || before_fermad_answers(|| keys.iter().for_each(|k| press(k)))
     }
     let mut steps = three_tabs();
     steps.extend([
@@ -813,6 +821,54 @@ fn commands_pressed_right_after_a_switch_are_about_that_tab() -> Vec<Step> {
         check("nothing was closed in its stead", || tabs().len() == 3 && tabs()[..2] == [3, 4]),
         act("Cmd+T and Cmd+Option+← twice", at_once(&["cmd+t", "cmd+alt+left", "cmd+alt+left"])),
         until("two to the left of the new one", || tabs().len() == 4 && active() == 4),
+    ]);
+    steps
+}
+
+fn a_tab_that_comes_or_goes_leaves_the_others_alone() -> Vec<Step> {
+    // FR-TAB-3, FR-TAB-4, FR-TAB-10, review: a tab leaves or comes through the connection of the
+    // other window. Cmd+W right after closed the tab to be kept, or the one just left.
+    let palette = |row: &'static str| {
+        let chosen =
+            move || shown().first().and_then(|w| w.palette.clone()).is_some_and(|p| p.1.as_deref() == Some(row));
+        [
+            act("the palette", move || {
+                app::later(|a| a.perform(ferma_config::KeyAction::CommandPalette));
+                type_text(row);
+            }),
+            until(row, chosen),
+            act("Enter and Cmd+W, one after the other in the queue", || {
+                start::press_later("enter");
+                start::press_later("cmd+w");
+            }),
+        ]
+    };
+    let mut steps = three_tabs();
+    steps.extend(palette("Keep Tab in Background"));
+    steps.extend([
+        until("it is in the background", || tabs() == [2, 3] && hidden_session() == 1),
+        pause(500),
+        check("no tab was closed", || tabs() == [2, 3] && hidden_session() == 1 && !modal_open()),
+        act("it is chosen in the list of sessions, and Cmd+W", || {
+            before_fermad_answers(|| {
+                app::bring_or_focus(wid(), 1);
+                press("cmd+w");
+            });
+        }),
+        until("it is closed", || app::seen().iter().all(|w| !w.tabs.contains(&1))),
+        pause(500),
+        check("and the tab just left is not", || tabs() == [2, 3] && !modal_open()),
+        act("a name for tab 2, and tab 3 in front", || {
+            let ctl = std::env::var_os("FERMA_FERMACTL").unwrap();
+            assert!(Command::new(ctl).args(["rename", "2", "zebra"]).status().unwrap().success());
+            press("cmd+2");
+        }),
+        until("so it is", || front().titles.iter().any(|t| t == "zebra") && active() == 3),
+    ]);
+    steps.extend(palette("zebra"));
+    steps.extend([
+        until("one is closed", || tabs().len() == 1),
+        check("the one chosen", || tabs() == [3] && !modal_open()),
     ]);
     steps
 }

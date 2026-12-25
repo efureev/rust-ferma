@@ -496,6 +496,19 @@ fn run_deferred() {
     }
 }
 
+/// Before a key: what was put off by the one before it (FR-TAB-4). AppKit hands on the presses that
+/// wait before it runs the main queue, and Cmd+W right after Enter in the palette closed the tab in
+/// front, not the one chosen there. What is put off may put off more, a time or two.
+pub fn before_a_key() {
+    for _ in 0..8 {
+        let idle = APPS.with(|c| c.try_borrow_mut().is_ok());
+        if !idle || DEFERRED.with(|d| d.borrow().is_empty()) {
+            return;
+        }
+        run_deferred();
+    }
+}
+
 /// Runs `f` on the main thread from the run loop, not from a block of the main queue. A question
 /// (`runModal`) and a menu turn a run loop of their own until the user answers; inside a block of
 /// the main queue that loop runs no other block of it (review): no window drew, no news of fermad
@@ -1226,17 +1239,11 @@ pub fn live_tabs() -> Vec<super::overview::Item> {
 /// shown there (fermad activates it).
 pub fn open_here(wid: usize, session: u32) {
     later_global(move |apps| {
-        let Some((window, index)) = apps.get(wid).and_then(Option::as_ref).map(|a| (a.window_id, a.tab_count() as u32))
-        else {
-            return;
-        };
-        if window == 0 {
-            return;
-        }
-        if let Some(owner) = apps.iter_mut().flatten().find(|a| a.wid != wid && a.has_tab(session)) {
-            owner.send(&Msg::TabToWindow { session, window, index });
-        }
-        if let Some(a) = apps.get_mut(wid).and_then(Option::as_mut) {
+        let elsewhere = apps.iter().flatten().any(|a| a.wid != wid && a.has_tab(session));
+        if let Some(a) = apps.get_mut(wid).and_then(Option::as_mut).filter(|a| a.window_id != 0) {
+            if elsewhere {
+                a.tab_comes(session);
+            }
             a.make_key();
         }
     });
@@ -1463,7 +1470,10 @@ pub fn keep_in_background(wid: usize, session: u32) {
         }
         match hidden {
             Some((window, index)) => me.send(&Msg::TabToWindow { session, window, index }),
-            None => open_window_with(session, true, String::new(), None),
+            None => {
+                me.tab_leaves(session);
+                open_window_with(session, true, String::new(), None);
+            }
         }
     });
 }
@@ -1662,13 +1672,17 @@ pub struct App {
     ghost: Option<(Retained<NSWindow>, Retained<objc2_quartz_core::CALayer>)>,
     scroll_accum: f64,
     next_request: u32,
-    /// FR-TAB-4: how many times this window asked for another tab in front, on this connection
-    /// (`TabsAsked`), and which one the last time; None: one only fermad knows (a new one, or the
-    /// one after a tab that closes).
+    /// FR-TAB-4: how many times this window asked for a change of its tabs, on this connection
+    /// (`TabsAsked`), the last time for other ones or another order, and the tab in front after the
+    /// last; None: one only fermad knows (a new one, or the one after a tab that closes).
     asks: u32,
+    listed: u32,
     going: Option<u32>,
-    /// Steps pressed while it is not known, taken when it is there.
-    steps: i64,
+    /// Pressed while the tabs or the one in front are not known, done when they are.
+    later: Vec<Go>,
+    /// A tab that a window not yet there takes, by its own request: no command here is about it,
+    /// until it has gone, or this time is over and it stayed.
+    leaving: Option<(u32, Instant)>,
     copy_request: Option<u32>,
     /// FR-HIS-8: the request of Copy Last Command Output under way.
     output_request: Option<u32>,
@@ -1766,6 +1780,17 @@ pub struct App {
 
 fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
     e.modifierFlags()
+}
+
+/// To another tab, from the one in front.
+#[derive(Clone, Copy)]
+enum Go {
+    /// The tab beside, in a circle.
+    Step(i64),
+    /// Cmd+1…9.
+    Number(usize),
+    /// Cmd+J: the next one that waits.
+    Waiting,
 }
 
 /// A connection to the fermad at `socket`, tried for `limit`; each try waits for an answer for `least`
@@ -1911,8 +1936,10 @@ impl App {
             scroll_accum: 0.0,
             next_request: 1,
             asks: 0,
+            listed: 0,
             going: None,
-            steps: 0,
+            later: Vec::new(),
+            leaving: None,
             copy_request: None,
             output_request: None,
             tip_row: None,
@@ -2068,7 +2095,9 @@ impl App {
         let same_run = conn.run() == self.run;
         self.run = conn.run().to_string();
         // What was asked of the last one is not asked of this one.
-        (self.asks, self.steps) = (0, 0);
+        (self.asks, self.listed) = (0, 0);
+        self.later.clear();
+        self.leaving = None;
         self.shared.lock().unwrap().asked = 0;
         super::net::spawn(conn, std::sync::Arc::clone(&self.shared), self.wid);
         self.connected = true;
@@ -2131,7 +2160,43 @@ impl App {
         later_global(quick::tell);
     }
 
+    /// FR-TAB-4: a message that may change the tabs or the one in front is numbered here, whoever
+    /// sends it: fermad says which of them it has done (`WindowState::asked`).
     pub fn send(&mut self, m: &Msg<'_>) {
+        if !self.connected {
+            return;
+        }
+        let (going, listed) = match *m {
+            Msg::TabActivate { session } => (Some(session), false),
+            Msg::QuickAttach { adopt, .. } if adopt != 0 => (Some(adopt), true),
+            Msg::TabToWindow { session, window, .. } if window == self.window_id => (Some(session), true),
+            Msg::TabNew { .. } | Msg::TabNewWith { .. } | Msg::TabReopen { .. } => (None, true),
+            // It goes, or another takes its place: one in front stays there when it is not that one.
+            Msg::TabClose { session, .. }
+            | Msg::TabToWindow { session, .. }
+            | Msg::TabRestart { session, .. }
+            | Msg::TabContinue { session, .. } => (self.front().filter(|&f| f != session), true),
+            Msg::CloseOthers { session, .. } => (self.front().filter(|&f| f == session), true),
+            Msg::SetPinned { .. } | Msg::TabMove { .. } => (self.front(), true),
+            _ => return self.put(m),
+        };
+        self.put(m);
+        // A tab chosen, brought here or opened now, not the one that earlier moves would lead to.
+        match *m {
+            Msg::TabActivate { .. } | Msg::TabNew { .. } | Msg::TabNewWith { .. } | Msg::TabReopen { .. } => {
+                self.later.clear()
+            }
+            Msg::TabToWindow { window, .. } if window == self.window_id => self.later.clear(),
+            _ => {}
+        }
+        (self.asks, self.going) = (self.asks + 1, going);
+        if listed {
+            self.listed = self.asks;
+        }
+        self.put(&Msg::TabsAsked { n: self.asks });
+    }
+
+    fn put(&mut self, m: &Msg<'_>) {
         if self.connected && self.writer.send(m).is_err() {
             self.connected = false;
             self.end_pending = false;
@@ -2143,18 +2208,60 @@ impl App {
         self.shared.lock().unwrap().active
     }
 
-    /// FR-TAB-4: another tab was asked for: `going`, or one only fermad knows (None).
-    fn asked_for(&mut self, going: Option<u32>) {
-        (self.asks, self.going, self.steps) = (self.asks + 1, going, 0);
-        self.send(&Msg::TabsAsked { n: self.asks });
-    }
-
-    /// The tab that commands from the keyboard are about: the one in front, or the one asked for
-    /// while fermad has not answered, for presses come faster. None: not known yet (a new one, or the
-    /// one after a tab that closes).
+    /// The tab that commands are about, 0: the window has none. While fermad has not answered, for
+    /// presses come faster, it is the one asked for. None: not known yet (a new one, the one after a
+    /// tab that closes, or where the moves that wait lead).
     fn front(&self) -> Option<u32> {
+        if !self.later.is_empty() {
+            return None;
+        }
         let s = self.shared.lock().unwrap();
         if s.asked == self.asks { Some(s.active) } else { self.going }
+    }
+
+    /// The same, when there is such a tab and it stays here.
+    fn front_tab(&self) -> Option<u32> {
+        let leaves = self.leaving.filter(|l| Instant::now() < l.1).map(|l| l.0);
+        self.front().filter(|&id| id != 0 && Some(id) != leaves)
+    }
+
+    /// A tab of another window comes into this one, in front. The window it comes to asks for it:
+    /// the user goes on here, and what is pressed next is about this tab.
+    fn tab_comes(&mut self, session: u32) {
+        let (window, index) = (self.window_id, self.tab_count() as u32);
+        self.send(&Msg::TabToWindow { session, window, index });
+    }
+
+    /// A window that opens now will take `session`: it has 3 s to reach fermad.
+    fn tab_leaves(&mut self, session: u32) {
+        self.leaving = Some((session, Instant::now() + Duration::from_secs(5)));
+    }
+
+    /// FR-TAB-4, FR-AG-7: to another tab from the one in front, once that and the tabs are known.
+    fn go(&mut self, to: Go) {
+        let id = {
+            let front = self.front();
+            let s = self.shared.lock().unwrap();
+            let Some(front) = front.filter(|_| s.asked >= self.listed) else {
+                drop(s);
+                return match (self.later.last_mut(), to) {
+                    // One move, however long the key is held.
+                    (Some(Go::Step(all)), Go::Step(by)) => *all += by,
+                    _ => self.later.push(to),
+                };
+            };
+            let ids: Vec<u32> = s.tabs.iter().map(|t| t.id).collect();
+            // The one asked for may have ended on the way there: fermad stays where it was.
+            let from = if ids.contains(&front) { front } else { s.active };
+            match to {
+                Go::Step(by) => state::cycle(&ids, from, by),
+                Go::Number(n) => state::by_number(&ids, n),
+                Go::Waiting => state::next_waiting(&s.tabs, from),
+            }
+        };
+        if let Some(id) = id {
+            self.activate(id);
+        }
     }
 
     // ---- window ----
@@ -2944,10 +3051,12 @@ impl App {
         if news || tabs_changed {
             self.focus_follow();
         }
-        // FR-TAB-4: it is known which tab is in front: the steps from it pressed meanwhile.
-        if self.steps != 0 && self.front().is_some() {
-            let steps = std::mem::take(&mut self.steps);
-            self.cycle_tab(steps);
+        if self.leaving.is_some_and(|(id, _)| !self.has_tab(id)) {
+            self.leaving = None;
+        }
+        // FR-TAB-4: pressed meanwhile, in their order; those too early still wait again.
+        for to in std::mem::take(&mut self.later) {
+            self.go(to);
         }
         // FR-WIN-11: before the frame, for the program may answer what was typed with the next.
         // Whether or not the screen is pending still: another reason for a frame may have drawn it.
@@ -3480,7 +3589,7 @@ impl App {
             A::MoveTabToNewWindow => self.move_tab_to_new_window(),
             A::MergeWindows => merge_all(),
             A::CopyLastOutput => {
-                let Some(session) = self.front() else { return };
+                let Some(session) = self.front_tab() else { return };
                 let request = self.next_request;
                 self.next_request += 1;
                 self.output_request = Some(request);
@@ -3489,10 +3598,9 @@ impl App {
             A::ReopenClosedTab => {
                 let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
                 self.send(&Msg::TabReopen { cols, rows });
-                self.asked_for(None);
             }
             A::PinTab => {
-                if let Some(t) = self.front().and_then(|id| self.tab(id)) {
+                if let Some(t) = self.front_tab().and_then(|id| self.tab(id)) {
                     self.set_pinned(t.id, !t.pinned);
                 }
             }
@@ -4058,20 +4166,17 @@ impl App {
         let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
         self.selection = None;
         self.send(&Msg::TabNew { cols, rows });
-        self.asked_for(None);
     }
 
     pub fn close_tab(&mut self, force: bool) {
-        if let Some(session) = self.front().filter(|&id| id != 0) {
+        if let Some(session) = self.front_tab() {
             self.send(&Msg::TabClose { session, force });
-            // fermad brings the one beside it in front.
-            self.asked_for(None);
         }
     }
 
     pub fn clear_history(&mut self) {
         self.selection = None;
-        if let Some(session) = self.front() {
+        if let Some(session) = self.front_tab() {
             self.send(&Msg::ClearHistory { session });
         }
     }
@@ -4628,7 +4733,7 @@ impl App {
     }
 
     pub fn front_is_pinned(&self) -> bool {
-        self.tab(self.active()).is_some_and(|t| t.pinned)
+        self.front_tab().and_then(|id| self.tab(id)).is_some_and(|t| t.pinned)
     }
 
     /// FR-TAB-15: pins a tab, or makes it an ordinary one again. What that means is said once
@@ -5447,7 +5552,6 @@ impl App {
             crate::palette::Open::Tab => {}
         }
         self.send(&Msg::TabNewWith { cols, rows, cwd: &path, argv: argv.as_list() });
-        self.asked_for(None);
     }
 
     /// FR-HIS-7: Save History to File…: a file picked on a save sheet of the window; fermad
@@ -6039,10 +6143,19 @@ impl App {
             return;
         }
         self.palette_close();
+        self.palette_act(act, how);
+    }
+
+    fn palette_act(&mut self, act: crate::palette::Act, how: crate::palette::Open) {
+        use crate::palette::Act;
         match act {
             Act::Key(a) => self.perform(a),
             Act::QuickTerminal => quick::toggle(),
-            Act::MoveToQuick => quick::take_tab(self.active()),
+            Act::MoveToQuick => {
+                if let Some(session) = self.front_tab() {
+                    quick::take_tab(session);
+                }
+            }
             Act::FullScreen => {
                 if let Some(w) = self.window.as_ref().filter(|_| self.ordinary()) {
                     w.toggleFullScreen(None);
@@ -6053,16 +6166,17 @@ impl App {
                 let mut argv = ferma_proto::ListBuf::default();
                 argv.push_str(&agent_program());
                 self.send(&Msg::TabNewWith { cols, rows, cwd: "", argv: argv.as_list() });
-                self.asked_for(None);
             }
-            Act::RenameTab => self.rename_tab(self.active()),
+            Act::RenameTab => {
+                if let Some(session) = self.front_tab() {
+                    self.rename_tab(session);
+                }
+            }
             Act::InstallHooks => self.hooks_install(false),
             Act::CheckUpdates => super::update::check_now(),
             Act::MuteTab => {
-                let session = self.active();
-                let muted = self.shared.lock().unwrap().tabs.iter().any(|t| t.id == session && t.muted);
-                if session != 0 {
-                    self.send(&Msg::SetMuted { session, muted: !muted });
+                if let Some(t) = self.front_tab().and_then(|id| self.tab(id)) {
+                    self.send(&Msg::SetMuted { session: t.id, muted: !t.muted });
                 }
             }
             Act::ShowFolder => self.show_line_folder(),
@@ -6073,32 +6187,32 @@ impl App {
             // where it is.
             Act::Tab(id) => bring_or_focus(self.wid, id),
             Act::KeepInBackground => {
-                let session = self.active();
-                if session != 0 {
+                if let Some(session) = self.front_tab() {
                     keep_in_background(self.wid, session);
                 }
             }
             Act::Folder(path) => self.open_in_folder(path, how),
             Act::ChooseFolder => self.choose_folder(how),
-            Act::SaveHistory => self.save_history(self.active()),
+            Act::SaveHistory => {
+                if let Some(session) = self.front_tab() {
+                    self.save_history(session);
+                }
+            }
             Act::CloseOthers => {
-                let session = self.active();
-                if session != 0 {
+                if let Some(session) = self.front_tab() {
                     let none = ferma_proto::ListBuf::default();
                     self.send(&Msg::CloseOthers { session, force: false, asked: none.as_list() });
                 }
             }
             Act::RestartTab => {
-                let session = self.active();
                 let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
-                if session != 0 {
+                if let Some(session) = self.front_tab() {
                     self.send(&Msg::TabRestart { session, cols, rows });
                 }
             }
             Act::ContinueTab => {
-                let session = self.active();
                 let (cols, rows) = (self.layout.cols as u16, self.layout.rows as u16);
-                if session != 0 {
+                if let Some(session) = self.front_tab() {
                     self.send(&Msg::TabContinue { session, cols, rows });
                 }
             }
@@ -6720,11 +6834,14 @@ impl App {
 
     /// Window → Move Tab to New Window.
     pub fn move_tab_to_new_window(&mut self) {
-        if self.tab_count() > 1 || !self.ordinary() && self.active() != 0 {
-            open_new_window(self.active());
-        } else {
-            NSBeep();
+        match self.tab_to_move() {
+            Some(session) => open_new_window(session),
+            None => NSBeep(),
         }
+    }
+
+    fn tab_to_move(&self) -> Option<u32> {
+        self.front_tab().filter(|_| self.tab_count() > 1 || !self.ordinary())
     }
 
     /// This window goes for good: its tabs move to window `into` in fermad, the
@@ -6759,7 +6876,6 @@ impl App {
         self.mouse_cell = None;
         self.sent_size = None;
         self.send(&Msg::TabActivate { session: id });
-        self.asked_for(Some(id));
     }
 
     /// Shows a session: from a notification click or `fermactl focus`.
@@ -6783,39 +6899,17 @@ impl App {
 
     /// The tab `dir` steps away, in a circle (FR-TAB-4).
     pub fn cycle_tab(&mut self, dir: i64) {
-        let Some(from) = self.front() else {
-            self.steps += dir;
-            return;
-        };
-        let (ids, active) = {
-            let s = self.shared.lock().unwrap();
-            (s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(), s.active)
-        };
-        // The one asked for may have ended on the way there: fermad stays where it was.
-        let from = if ids.contains(&from) { from } else { active };
-        if let Some(id) = state::cycle(&ids, from, dir) {
-            self.activate(id);
-        }
+        self.go(Go::Step(dir));
     }
 
     /// Cmd+1..8 by number, Cmd+9 the last one (FR-TAB-4).
     pub fn select_tab_number(&mut self, n: usize) {
-        let ids: Vec<u32> = self.shared.lock().unwrap().tabs.iter().map(|t| t.id).collect();
-        if let Some(id) = state::by_number(&ids, n) {
-            self.activate(id);
-        }
+        self.go(Go::Number(n));
     }
 
     /// Cmd+J: the next session waiting for input, in a circle (FR-AG-7).
     pub fn next_waiting(&mut self) {
-        let front = self.front().unwrap_or_else(|| self.active());
-        let next = {
-            let s = self.shared.lock().unwrap();
-            state::next_waiting(&s.tabs, front)
-        };
-        if let Some(id) = next {
-            self.activate(id);
-        }
+        self.go(Go::Waiting);
     }
 
     // ---- the menu of a tab (FR-TAB-16) ----
@@ -8525,15 +8619,72 @@ mod windowless_tests {
         a.new_tab();
         a.cycle_tab(1);
         assert_eq!(asked(&mut far), ["2", "3"]);
+        let mut far = another_fermad(&mut a);
+        told(&mut a, 1, &[1, 2, 3, 4], 0);
+        a.cycle_tab(1);
+        assert_eq!(asked(&mut far), ["2"]);
+        // Nor does a step that waited for a new tab.
+        a.new_tab();
+        a.cycle_tab(1);
+        assert_eq!(asked(&mut far), ["new"]);
+        a.connected = false;
+        let mut far = another_fermad(&mut a);
+        told(&mut a, 1, &[1, 2, 3, 4], 0);
+        assert_eq!(asked(&mut far), [] as [&str; 0]);
+    }
+
+    fn another_fermad(a: &mut App) -> Far {
         let (mut conn, mut far) = pair();
         let mut out = Vec::new();
         Msg::Welcome { version: ferma_proto::VERSION, daemon: "", build: "", run: "" }.encode(&mut out);
         std::io::Write::write_all(&mut far.stream, &out).unwrap();
         conn.hello(ferma_proto::ClientKind::Window).unwrap();
         a.reconnected(Ok(conn));
-        told(&mut a, 1, &[1, 2, 3, 4], 0);
-        a.cycle_tab(1);
-        assert_eq!(asked(&mut far), ["2"]);
+        far
+    }
+
+    #[test]
+    fn each_message_that_changes_the_tabs_is_counted_by_send() {
+        // FR-TAB-4, review: a close from the question or the menu of a tab was not, and the commands
+        // after it went by the tabs of before.
+        let none = ferma_proto::ListBuf::default();
+        let (cols, rows) = (80, 24);
+        let on = |session| {
+            [
+                Msg::TabClose { session, force: true },
+                Msg::TabToWindow { session, window: 7, index: 0 },
+                Msg::TabRestart { session, cols, rows },
+                Msg::TabContinue { session, cols, rows },
+            ]
+        };
+        let others = |session| Msg::CloseOthers { session, force: false, asked: none.as_list() };
+        let mut cases = vec![
+            (Msg::TabNew { cols, rows }, None),
+            (Msg::TabNewWith { cols, rows, cwd: "/", argv: none.as_list() }, None),
+            (Msg::TabReopen { cols, rows }, None),
+            (others(1), Some(1)),
+            (others(3), None),
+            (Msg::SetPinned { session: 3, pinned: true }, Some(1)),
+            (Msg::TabMove { session: 3, index: 0 }, Some(1)),
+            (Msg::QuickAttach { adopt: 3, cols, rows, hidden: false }, Some(3)),
+            (Msg::TabToWindow { session: 9, window: 0, index: 4 }, Some(9)),
+        ];
+        cases.extend(on(1).map(|m| (m, None)));
+        cases.extend(on(3).map(|m| (m, Some(1))));
+        for (m, front) in cases {
+            let (mut a, _far) = four();
+            a.send(&m);
+            assert_eq!((a.asks, a.listed, a.front()), (1, 1, front), "{m:?}");
+        }
+        // The tabs stay as they are: a number needs not wait.
+        let (mut a, _far) = four();
+        a.send(&Msg::TabActivate { session: 3 });
+        assert_eq!((a.asks, a.listed, a.front()), (1, 0, Some(3)));
+        for m in [Msg::SetMuted { session: 1, muted: true }, Msg::QuickAttach { adopt: 0, cols, rows, hidden: true }] {
+            let (mut a, _far) = four();
+            a.send(&m);
+            assert_eq!((a.asks, a.front()), (0, Some(1)), "{m:?}");
+        }
     }
 
     #[test]
@@ -8583,6 +8734,295 @@ mod windowless_tests {
         told(&mut a, 1, &[1, 3, 5], 12);
         a.close_tab(false);
         assert_eq!(asked(&mut far), ["close 1"]);
+    }
+
+    #[test]
+    fn the_menu_is_about_the_tab_switched_to() {
+        // FR-TAB-10, FR-TAB-15, review: Move Tab to New Window took the tab just left, and Pin Tab
+        // said what it would do to that one.
+        let (mut a, _far) = four();
+        a.shared.lock().unwrap().tabs[1].pinned = true;
+        assert_eq!((a.front_is_pinned(), a.tab_to_move()), (false, Some(1)));
+        a.cycle_tab(1);
+        assert_eq!((a.front_is_pinned(), a.tab_to_move()), (true, Some(2)));
+        a.new_tab();
+        assert_eq!((a.front_is_pinned(), a.tab_to_move()), (false, None), "not there yet");
+        told(&mut a, 5, &[5], 2);
+        assert_eq!(a.tab_to_move(), None, "the only one stays");
+    }
+
+    #[test]
+    fn a_tab_kept_in_the_background_is_not_the_one_in_front() {
+        // FR-TAB-3, FR-TAB-4, review: it leaves through the connection of a new window, and Cmd+W
+        // meanwhile closed the tab that was to go on.
+        let (mut a, mut far) = four();
+        a.tab_leaves(1);
+        a.close_tab(false);
+        a.clear_history();
+        a.perform(ferma_config::KeyAction::PinTab);
+        a.perform(ferma_config::KeyAction::CopyLastOutput);
+        assert_eq!(asked(&mut far), [] as [&str; 0]);
+        // It has gone; brought back later, it is a tab as any other.
+        told(&mut a, 2, &[2, 3, 4], 0);
+        told(&mut a, 1, &[1, 2, 3, 4], 0);
+        a.close_tab(false);
+        assert_eq!(asked(&mut far), ["close 1"]);
+        // It did not go after all: the new window did not come about.
+        let (mut a, mut far) = four();
+        a.tab_leaves(1);
+        a.leaving.as_mut().unwrap().1 = Instant::now();
+        a.close_tab(false);
+        assert_eq!(asked(&mut far), ["close 1"]);
+    }
+
+    /// What the user may press or click, one after another, faster than fermad answers.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum Press {
+        Step(i64),
+        Number(usize),
+        Waiting,
+        CmdT,
+        Reopen,
+        CmdW,
+        CmdK,
+        Pin,
+        Mute,
+        Others,
+        Restart,
+        /// Tab 3, wherever it is: its close button or menu, the question about it, its drag.
+        Close3,
+        Closed3AfterAll,
+        Others3,
+        Move3,
+        /// Tab 9 of a hidden window is chosen in the list of sessions: it comes here.
+        Comes9,
+    }
+
+    /// fermad as far as the order of tabs and the one in front go (`daemon.rs`: `take_tab`, `activate`).
+    struct Fermad {
+        tabs: Vec<u32>,
+        active: u32,
+        asked: u32,
+        next: u32,
+        /// Not done yet, in the order they came.
+        came: std::collections::VecDeque<String>,
+        /// What was done to which tab.
+        done: Vec<String>,
+    }
+
+    impl Fermad {
+        fn hears(&mut self, a: &mut App, far: &Far) {
+            // The answer to the last message: all before it have come.
+            a.send(&Msg::Stats);
+            self.came.extend(std::iter::from_fn(|| Some(far.came.recv().unwrap()).filter(|m| m != "Stats")));
+        }
+
+        /// Up to the next `TabsAsked`, or all there is; false: there was nothing.
+        fn does(&mut self, all: bool) -> bool {
+            let some = !self.came.is_empty();
+            while let Some(m) = self.came.pop_front() {
+                let of = |key: &str| {
+                    let at = m.split(key).nth(1).expect("the field");
+                    at.split([' ', ',', '}']).next().unwrap().parse::<u32>().unwrap()
+                };
+                match m.split(' ').next().unwrap() {
+                    "TabsAsked" => {
+                        self.asked = of("n: ");
+                        if !all {
+                            break;
+                        }
+                    }
+                    "TabActivate" if self.tabs.contains(&of("session: ")) => self.active = of("session: "),
+                    "TabNew" | "TabReopen" => {
+                        self.next += 1;
+                        self.tabs.push(self.next);
+                        self.active = self.next;
+                    }
+                    "TabClose" => self.take(of("session: ")),
+                    "TabToWindow" => {
+                        self.take(9);
+                        self.tabs.push(9);
+                        self.active = 9;
+                    }
+                    "CloseOthers" if self.tabs.contains(&of("session: ")) => {
+                        self.tabs = vec![of("session: ")];
+                        self.active = self.tabs[0];
+                    }
+                    "TabRestart" => {
+                        if let Some(t) = self.tabs.iter_mut().find(|t| **t == of("session: ")) {
+                            self.next += 1;
+                            self.active = if self.active == *t { self.next } else { self.active };
+                            *t = self.next;
+                        }
+                    }
+                    // The pinned ones go first; a drag to the start does the same.
+                    "SetPinned" | "TabMove" => {
+                        let id = of("session: ");
+                        if self.tabs.contains(&id) {
+                            self.tabs.retain(|&t| t != id);
+                            self.tabs.insert(0, id);
+                        }
+                        self.done.push(m.split(',').next().unwrap().into());
+                    }
+                    "ClearHistory" | "SetMuted" => self.done.push(m.split([',', '}']).next().unwrap().into()),
+                    _ => {}
+                }
+            }
+            some
+        }
+
+        fn take(&mut self, id: u32) {
+            let Some(i) = self.tabs.iter().position(|&t| t == id) else { return };
+            self.tabs.remove(i);
+            if self.active == id {
+                let next = self.tabs.get(i).or_else(|| self.tabs.get(i.wrapping_sub(1)));
+                self.active = next.copied().unwrap_or(0);
+            }
+        }
+
+        fn tells(&self, a: &mut App) {
+            let mut list = ferma_proto::ListBuf::default();
+            for &id in &self.tabs {
+                let status = if [1, 4].contains(&id) { Status::Waiting } else { Status::Idle };
+                list.push_session(&ferma_proto::SessionInfo { id, status, ..Default::default() });
+            }
+            let (active, asked) = (self.active, self.asked);
+            let m = Msg::WindowState { window: 0, active, unclaimed: 0, asked, tabs: list.as_list() };
+            crate::state::apply(&mut a.shared.lock().unwrap(), m);
+            a.on_network();
+        }
+    }
+
+    fn press(a: &mut App, p: Press) {
+        use crate::palette::{Act, Open};
+        match p {
+            Press::Step(d) => a.cycle_tab(d),
+            Press::Number(n) => a.select_tab_number(n),
+            Press::Waiting => a.next_waiting(),
+            Press::CmdT => a.new_tab(),
+            Press::Reopen => a.perform(ferma_config::KeyAction::ReopenClosedTab),
+            Press::CmdW => a.close_tab(false),
+            Press::CmdK => a.clear_history(),
+            Press::Pin => a.perform(ferma_config::KeyAction::PinTab),
+            Press::Mute => a.palette_act(Act::MuteTab, Open::Tab),
+            Press::Others => a.palette_act(Act::CloseOthers, Open::Tab),
+            Press::Restart => a.palette_act(Act::RestartTab, Open::Tab),
+            Press::Close3 => a.tab_act(3, state::TabAct::Close),
+            Press::Closed3AfterAll => a.send(&Msg::TabClose { session: 3, force: true }),
+            Press::Others3 => a.tab_act(3, state::TabAct::CloseOthers),
+            Press::Move3 => a.send(&Msg::TabMove { session: 3, index: 0 }),
+            Press::Comes9 => a.tab_comes(9),
+        }
+    }
+
+    /// What fermad did, the tabs, the one in front, and which presses were let go because the tab in
+    /// front was not known.
+    type Played = (Vec<String>, Vec<u32>, u32, Vec<bool>);
+
+    /// Presses `keys`; after each fermad does nothing (0), one request (1) or all of them (2), and says
+    /// so. Then it does the rest. None: a tab was closed by the mouse while a move from the keyboard
+    /// waited; that one is then from the tab which stays, not in the order of the two.
+    fn play(a: &mut App, far: &Far, keys: &[Press], after: &[u8]) -> Option<Played> {
+        const ABOUT_FRONT: [Press; 6] =
+            [Press::CmdW, Press::CmdK, Press::Pin, Press::Mute, Press::Others, Press::Restart];
+        let mut f =
+            Fermad { tabs: vec![1, 2, 3, 4], active: 2, asked: 0, next: 4, came: Default::default(), done: Vec::new() };
+        (a.asks, a.listed, a.going) = (0, 0, None);
+        f.tells(a);
+        let mut let_go = Vec::new();
+        for (i, &k) in keys.iter().enumerate() {
+            let unknown = a.front().is_none();
+            assert!(!unknown || !f.came.is_empty(), "{keys:?} {after:?}: nothing is asked, and the front is not known");
+            // Whether a tab on its way here is pinned or muted is not known yet: these turn it over.
+            let to_come = a.front_tab().is_some_and(|id| !a.has_tab(id));
+            let_go.push(unknown && ABOUT_FRONT.contains(&k) || to_come && [Press::Pin, Press::Mute].contains(&k));
+            if !a.later.is_empty() && [Press::Close3, Press::Closed3AfterAll, Press::Others3].contains(&k) {
+                a.later.clear();
+                return None;
+            }
+            press(a, k);
+            f.hears(a, far);
+            match after.get(i) {
+                Some(0) => {}
+                Some(1) if !f.does(false) => {}
+                Some(n) => {
+                    f.does(*n == 2);
+                    f.tells(a);
+                }
+                None => {}
+            }
+        }
+        loop {
+            f.hears(a, far);
+            if !f.does(true) {
+                break;
+            }
+            f.tells(a);
+        }
+        assert_eq!(a.front(), Some(f.active), "{keys:?} {after:?}");
+        Some((f.done, f.tabs, f.active, let_go))
+    }
+
+    /// FR-TAB-3, FR-TAB-4, review: three rounds each found one more command that took the tab just left.
+    /// However late fermad answers, what is pressed comes to the same as with an answer after each press.
+    #[test]
+    fn presses_come_to_the_same_however_late_fermad_answers() {
+        use Press::*;
+        const ALL: [Press; 18] = [
+            Step(1),
+            Step(-1),
+            Number(1),
+            Number(3),
+            Number(9),
+            Waiting,
+            CmdT,
+            Reopen,
+            CmdW,
+            CmdK,
+            Pin,
+            Mute,
+            Others,
+            Restart,
+            Close3,
+            Closed3AfterAll,
+            Others3,
+            Comes9,
+        ];
+        const LATE: [[u8; 2]; 6] = [[0, 0], [0, 1], [1, 0], [1, 1], [0, 2], [2, 0]];
+        // Those that begin with `x`: how many there were, and the wrong ones.
+        let from = |x: Press| {
+            let (mut a, far) = app();
+            let mut at_once = std::collections::HashMap::<Vec<Press>, Played>::new();
+            let (mut n, mut wrong) = (0, Vec::new());
+            for y in ALL.into_iter().chain([Move3]) {
+                for (z, after) in ALL.into_iter().flat_map(|z| LATE.map(|l| (z, l))) {
+                    let keys = [x, y, z];
+                    let Some((done, tabs, front, let_go)) = play(&mut a, &far, &keys, &after) else { continue };
+                    let kept: Vec<_> = keys.iter().zip(&let_go).filter(|k| !k.1).map(|k| *k.0).collect();
+                    let want = at_once
+                        .entry(kept)
+                        .or_insert_with_key(|kept| play(&mut a, &far, kept, &[2, 2, 2]).expect("nothing waits"));
+                    n += 1;
+                    if (&done, &tabs, front) != (&want.0, &want.1, want.2) {
+                        wrong.push(format!("{keys:?} {after:?}: {done:?} {tabs:?} {front}, not {want:?}"));
+                    }
+                }
+            }
+            (n, wrong)
+        };
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mine = || ALL.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).map(|&x| from(x));
+            std::iter::from_fn(mine).collect::<Vec<_>>()
+        };
+        let all: Vec<_> = std::thread::scope(|s| {
+            let four = [(); 4].map(|()| s.spawn(work));
+            four.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        let n: usize = all.iter().map(|a| a.0).sum();
+        let wrong: Vec<_> = all.into_iter().flat_map(|a| a.1).collect();
+        assert!(wrong.is_empty(), "{} of {n}:\n{:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
+        assert!(n > 30_000, "only {n} were looked at");
     }
 
     #[test]

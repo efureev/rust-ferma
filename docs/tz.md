@@ -173,9 +173,10 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
     whose command is bigger than the budget is not kept. Nothing to reopen, or its folder gone: a message says so, nothing opens.
 - **FR-TAB-4 (M).** Switching: Cmd+1…Cmd+8 — by number, Cmd+9 — the last one, Cmd+Option+← and
   Cmd+Option+→ (as in Chrome and Firefox), Cmd+Shift+[ and Cmd+Shift+] — the adjacent one, in a circle, mouse click.
-  Each press is a step, however fast they come, and Cmd+W, Cmd+K, Cmd+J, pinning and Copy Last Command Output right after
-  a switch are about the tab switched to. While a new tab opens or one closes the steps wait for the tab that comes in
-  front, and Cmd+W and Cmd+K touch no other one.
+  Each press is a step, however fast they come, and a command about the tab in front (Cmd+W, Cmd+K, Cmd+J, pinning, Copy Last
+  Command Output, Move Tab to New Window, those of the palette) right after a switch is about the tab switched to. While a new
+  tab opens or one closes the steps, the numbers and Cmd+J wait for the tabs as they will be, and Cmd+W and Cmd+K touch no
+  other tab. The same goes for a tab chosen in the palette, brought from another window or kept in the background.
 - **FR-TAB-5 (M).** Tab title: name set by the user; otherwise title from the program (OSC 0/2);
   otherwise the name of the folder and of the foreground command. A name from the user does not hide the
   title of the agent: in a tab with an agent (FR-TAB-18) it is the second line while there is nothing the agent does or

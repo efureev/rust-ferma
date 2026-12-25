@@ -14,11 +14,20 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - Cmd+Option+← and Cmd+Option+→ go to the tab beside, as in Chrome and Firefox. Cmd+Shift+[ and Cmd+Shift+] work as before
   (FR-TAB-4).
 
+### Changed
+
+- ⌥⌘← and ⌥⌘→ are keys of Ferma's menu now: a quick terminal set to one of them says so and needs another shortcut (FR-TAB-4,
+  FR-WIN-11).
+
 ### Fixed
 
 - Fast presses of the next and the previous tab are not lost on a busy Mac: each one is a step (FR-TAB-4).
 - Cmd+W and Cmd+K pressed right after a switch or Cmd+T closed and cleared the tab just left. Now they are about the one
   switched to, and while a new tab opens they touch no other (FR-TAB-4).
+- Move Tab to New Window and the commands of the palette right after a switch took the tab just left, and Cmd+1…9 right after
+  Cmd+T or Cmd+W counted the tabs of before (FR-TAB-4).
+- Cmd+W right after Enter in the palette closed the tab in front instead of the one chosen, and right after Keep Tab in Background
+  the very tab to be kept (FR-TAB-4, FR-TAB-10).
 - A `fermad` of another version is no longer said to have stopped on a busy Mac: its sessions are alive, and the message says so
   (NFR-REL-7).
 

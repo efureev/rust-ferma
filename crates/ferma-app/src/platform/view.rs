@@ -80,11 +80,13 @@ define_class!(
         #[unsafe(method(performKeyEquivalent:))]
         fn perform_key_equivalent(&self, event: &NSEvent) -> bool {
             let key_window = self.window().is_some_and(|w| w.isKeyWindow());
+            app::before_a_key();
             key_window && app::with_window(*self.ivars(), |a| a.key_binding(event)).unwrap_or(false)
         }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
+            app::before_a_key();
             if app::with_window(*self.ivars(), |a| a.key_down(event)) == Some(KeyOutcome::Interpret) {
                 let events = NSArray::from_retained_slice(&[event.retain()]);
                 self.interpretKeyEvents(&events);

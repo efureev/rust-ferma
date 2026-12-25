@@ -1078,9 +1078,9 @@ pub enum Msg<'a> {
     TabActivate {
         session: u32,
     },
-    /// FR-TAB-4: said right after a request that brings another tab in front (`TabActivate`,
-    /// `TabNew`, `TabNewWith`, `TabReopen`, `TabClose`), the `n`-th of this connection: a
-    /// `WindowState` that has it done says so in `asked`, and always comes.
+    /// FR-TAB-4: said right after a request that may change the tabs of the window or the one in
+    /// front (`TabActivate`, `TabNew`, `TabClose`, `TabMove`, `CloseOthers` and the like), the `n`-th
+    /// of this connection: a `WindowState` that has it done says so in `asked`, and always comes.
     TabsAsked {
         n: u32,
     },
