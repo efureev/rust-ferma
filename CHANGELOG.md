@@ -19,6 +19,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
 - Fast presses of the next and the previous tab are not lost on a busy Mac: each one is a step (FR-TAB-4).
 - Cmd+W and Cmd+K pressed right after a switch or Cmd+T closed and cleared the tab just left. Now they are about the one
   switched to, and while a new tab opens they touch no other (FR-TAB-4).
+- A `fermad` of another version is no longer said to have stopped on a busy Mac: its sessions are alive, and the message says so
+  (NFR-REL-7).
 
 ## [0.1.43] — 2026-12-24
 

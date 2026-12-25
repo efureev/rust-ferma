@@ -1768,6 +1768,29 @@ fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
     e.modifierFlags()
 }
 
+/// A connection to the fermad at `socket`, tried for `limit`; each try waits for an answer for `least`
+/// at least, the last one too. Err: what fermad says when it answers and refuses this window (another
+/// version), else None: nobody runs there, or it is silent.
+fn reach(socket: &Path, limit: Duration, least: Duration) -> Result<ferma_client::Conn, Option<String>> {
+    let end = Instant::now() + limit;
+    loop {
+        let mut refused = None;
+        if let Ok(mut c) = ferma_client::Conn::connect(socket) {
+            let left = end.saturating_duration_since(Instant::now()).max(least);
+            match c.hello_within(ferma_proto::ClientKind::Window, left) {
+                Ok(_) => return Ok(c),
+                // A refusal is fermad's own answer (Error); a closed connection is not.
+                Err(e) if e.kind() == std::io::ErrorKind::Other => refused = Some(e.to_string()),
+                Err(_) => {}
+            }
+        }
+        if Instant::now() >= end {
+            return Err(refused);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 /// Lines of a turn of a wheel with notches. macOS makes a slow turn smaller than a line (0.1):
 /// still a notch, so at least one.
 fn wheel_lines(dy: f64) -> i64 {
@@ -1984,29 +2007,7 @@ impl App {
         self.reconnecting = true;
         let wid = self.wid;
         let _ = std::thread::Builder::new().name("ferma-reconnect".into()).spawn(move || {
-            let socket = ferma_client::socket_path();
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            // What fermad said when it answered and refused this window (another version).
-            let mut refused: Option<String>;
-            let conn = loop {
-                match ferma_client::Conn::connect(&socket) {
-                    // Within the ten seconds, a fermad that takes the connection and says nothing too.
-                    Ok(mut c) => match c.hello_within(
-                        ferma_proto::ClientKind::Window,
-                        end.saturating_duration_since(std::time::Instant::now()),
-                    ) {
-                        Ok(_) => break Ok(c),
-                        // A refusal is fermad's own answer (Error); a closed connection is not.
-                        Err(e) if e.kind() == std::io::ErrorKind::Other => refused = Some(e.to_string()),
-                        Err(_) => refused = None,
-                    },
-                    Err(_) => refused = None,
-                }
-                if std::time::Instant::now() >= end {
-                    break Err(refused);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            };
+            let conn = reach(&ferma_client::socket_path(), Duration::from_secs(10), Duration::from_secs(1));
             dispatch2::DispatchQueue::main().exec_async(move || {
                 with_window(wid, |a| a.reconnected(conn));
             });
@@ -8582,6 +8583,42 @@ mod windowless_tests {
         told(&mut a, 1, &[1, 3, 5], 12);
         a.close_tab(false);
         assert_eq!(asked(&mut far), ["close 1"]);
+    }
+
+    #[test]
+    fn a_refusal_holds_as_long_as_fermad_gives_it() {
+        // NFR-REL-7. The last try began when the time was over, and an answer that took 5 ms came
+        // too late: a fermad of another version was said to have stopped. Review: one that refused
+        // and gave way to a silent one was said to run on.
+        let dir = std::env::temp_dir().join(format!("ferma-reach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fermad = |name: &str, refusals: usize| {
+            let path = dir.join(name);
+            let listener = UnixListener::bind(&path).unwrap();
+            std::thread::spawn(move || {
+                let mut silent = Vec::new();
+                for (i, mut s) in listener.incoming().flatten().enumerate() {
+                    if i >= refusals {
+                        silent.push(s);
+                        continue;
+                    }
+                    let _ = std::io::Read::read(&mut s, &mut [0; 64]);
+                    std::thread::sleep(Duration::from_millis(5));
+                    let mut out = Vec::new();
+                    Msg::Error { text: "version 99" }.encode(&mut out);
+                    let _ = std::io::Write::write_all(&mut s, &out);
+                }
+            });
+            path
+        };
+        let ms = Duration::from_millis;
+        let refuses = reach(&fermad("refuses", usize::MAX), ms(200), ms(5000));
+        let gave_way = reach(&fermad("gave-way", 1), ms(200), ms(300));
+        let nobody = reach(&dir.join("nobody"), ms(100), ms(300));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(refuses.err(), Some(Some("version 99".into())));
+        assert_eq!(gave_way.err(), Some(None));
+        assert_eq!(nobody.err(), Some(None));
     }
 
     /// The new screen of a tab was drawn for another reason (the window came in sight) before the
