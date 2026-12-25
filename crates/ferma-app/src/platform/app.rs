@@ -8697,41 +8697,46 @@ mod windowless_tests {
         a.perform(ferma_config::KeyAction::PinTab);
         a.perform(ferma_config::KeyAction::CopyLastOutput);
         a.close_tab(false);
+        // A number is that of the tabs which stay: 4 is the third of them.
         a.select_tab_number(3);
         a.next_waiting();
-        a.select_tab_number(4);
+        assert_eq!(asked(&mut far), ["2", "clear 2", "pin 2", "copy 2", "close 2"]);
+        let n = a.asks;
+        told(&mut a, 3, &[1, 3, 4], n);
         a.close_tab(false);
-        let want = ["2", "clear 2", "pin 2", "copy 2", "close 2", "3", "3", "4", "close 4"];
-        assert_eq!(asked(&mut far), want);
+        assert_eq!(asked(&mut far), ["4", "close 4"]);
         // Cmd+J goes on from the tab switched to: of two that wait, the one after it.
-        told(&mut a, 1, &[1, 2, 3, 4], 6);
+        let n = a.asks;
+        told(&mut a, 1, &[1, 2, 3, 4], n);
         a.shared.lock().unwrap().tabs.iter_mut().for_each(|t| t.status = Status::Waiting);
         a.select_tab_number(3);
         a.next_waiting();
         assert_eq!(asked(&mut far), ["3", "4"]);
         // The tab after one that closes is fermad's choice: the step is from there, and a second
         // Cmd+W or Cmd+K does nothing to it unseen.
-        told(&mut a, 2, &[1, 2, 3, 4], 8);
+        let n = a.asks;
+        told(&mut a, 2, &[1, 2, 3, 4], n);
         a.close_tab(false);
         a.close_tab(false);
         a.clear_history();
         a.cycle_tab(1);
         assert_eq!(asked(&mut far), ["close 2"]);
-        told(&mut a, 3, &[1, 3, 4], 9);
+        let n = a.asks;
+        told(&mut a, 3, &[1, 3, 4], n);
         assert_eq!(asked(&mut far), ["4"], "one to the right of 3");
         // A new tab has no number yet: nothing closes in its stead, and the steps wait for it.
-        told(&mut a, 1, &[1, 3], 10);
+        told(&mut a, 1, &[1, 3], n + 1);
         a.new_tab();
         a.close_tab(false);
         a.clear_history();
         a.cycle_tab(-1);
         a.cycle_tab(-1);
         assert_eq!(asked(&mut far), ["new"]);
-        told(&mut a, 1, &[1, 3], 10);
+        told(&mut a, 1, &[1, 3], n + 1);
         assert_eq!(asked(&mut far), Vec::<String>::new(), "not the answer yet");
-        told(&mut a, 5, &[1, 3, 5], 11);
+        told(&mut a, 5, &[1, 3, 5], n + 2);
         assert_eq!(asked(&mut far), ["1"], "two to the left of 5");
-        told(&mut a, 1, &[1, 3, 5], 12);
+        told(&mut a, 1, &[1, 3, 5], n + 3);
         a.close_tab(false);
         assert_eq!(asked(&mut far), ["close 1"]);
     }

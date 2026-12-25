@@ -32,7 +32,7 @@ scenarios! {
     ten_presses_leave_it_hidden_with_one_tab: ON,
     it_hides_without_the_keyboard_unless_kept_open: ON,
     a_late_word_of_macos_does_not_hide_it: ON,
-    it_stays_within_its_part_of_the_screen: ON,
+    it_stays_within_its_part_of_the_screen: HERE,
     over_a_full_screen_app_it_begins_at_the_edge_of_the_screen: HERE,
     kept_open_it_gives_way_to_the_menu_bar_of_another_space: HERE,
     called_as_a_full_screen_app_leaves_it_finds_its_place: HERE,
@@ -52,7 +52,7 @@ scenarios! {
     a_shell_that_does_not_start_leaves_its_card: ON,
     a_new_shortcut_is_taken_as_it_is_pressed: ON,
     the_first_call_says_how_it_goes_away: ON,
-    its_settings_apply_at_once: ON,
+    its_settings_apply_at_once: HERE,
     a_tab_asked_for_comes_over_the_settings: "",
     turned_off_in_settings_leaves_the_keyboard_there: ON,
     cmd_h_hides_it_alone: ON,
@@ -418,8 +418,8 @@ fn it_stays_within_its_part_of_the_screen() -> Vec<Step> {
             steps.push(act(&format!("{edge}, {percent} %"), move || {
                 write(|_| {
                     format!(
-                        "quick_terminal.enabled = true\nquick_terminal.edge = \"{edge}\"\nquick_terminal.length = \
-                         {percent}\nquick_terminal.depth = {percent}\n{BASE}"
+                        "{HERE}quick_terminal.edge = \"{edge}\"\nquick_terminal.length = {percent}\n\
+                         quick_terminal.depth = {percent}\n{BASE}"
                     )
                 });
             }));
@@ -447,7 +447,7 @@ fn it_stays_within_its_part_of_the_screen() -> Vec<Step> {
         steps,
         [
             act("back to the top edge", || {
-                write(|_| format!("# mine\nquick_terminal.enabled = true\n{BASE}"));
+                write(|_| format!("# mine\n{HERE}{BASE}"));
             }),
             until("80 % wide", || (frame().2 - free().2 * 0.8).abs() <= 1.0),
             check("its free edges take the mouse, the rest is the terminal's", || {

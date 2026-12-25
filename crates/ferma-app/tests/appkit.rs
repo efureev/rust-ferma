@@ -6014,8 +6014,8 @@ fn a_fermad_of_another_version_is_named() -> Vec<Step> {
                 use std::io::{Read, Write};
                 let mut b = [0u8; 64];
                 let _ = s.read(&mut b);
-                // As on a busy Mac: the last try of the window, at the end of its ten seconds, has
-                // no time for an answer, and what fermad said before must hold.
+                // Not at once, as on a busy Mac: the last try, begun when the ten seconds are over,
+                // must wait for it too.
                 std::thread::sleep(Duration::from_millis(5));
                 let mut out = Vec::new();
                 ferma_proto::Msg::Error {
