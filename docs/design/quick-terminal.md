@@ -79,7 +79,8 @@ first step of the work (section 13): if it does not hold, the specification chan
   stays in the middle. Let go, and the size is written to the settings. It is kept nowhere else: `fermad` is not told the frame of
   this window.
 - The window neither covers nor hides the menu bar and the Dock. In a full-screen program, which has neither, it starts at the edge
-  of the screen, and on a MacBook with a notch below the notch.
+  of the screen, and on a MacBook with a notch below the notch. Kept open, it takes the place anew when the user goes from such a
+  program to the desktop or back.
 - The corners at the wall are square, the others round (12 pt); at a length of 100% all are square.
 - Dragging the tab bar does not move the window, it does not go into the Dock or to full screen; there are no window buttons. Nor is
   there room for them at the left: the tabs start at the edge.

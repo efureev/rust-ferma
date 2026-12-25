@@ -30,6 +30,8 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   the very tab to be kept (FR-TAB-4, FR-TAB-10).
 - A `fermad` of another version is no longer said to have stopped on a busy Mac: its sessions are alive, and the message says so
   (NFR-REL-7).
+- The quick terminal at the top edge no longer hangs 30 points below it over a full-screen app of the other screen. Kept open, it
+  no longer stays under the Dock when you go from such an app to the desktop (FR-WIN-11).
 
 ## [0.1.43] — 2026-12-24
 

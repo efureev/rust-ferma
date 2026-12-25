@@ -18,6 +18,9 @@ pub const FRESH: std::time::Duration = std::time::Duration::from_millis(100);
 pub const SETTLES: std::time::Duration = std::time::Duration::from_millis(240);
 /// The same after a click on a notification: macOS brings Ferma forward, to another Space too.
 pub const CLICKED: std::time::Duration = std::time::Duration::from_secs(1);
+/// macOS tells of another Space while the app that leaves full screen is still on the list of
+/// windows, for 10 to 150 ms as measured: after this long the room is looked at once more.
+pub const LEAVES: std::time::Duration = std::time::Duration::from_millis(500);
 /// What is typed before the first tab opens waits, up to this many bytes.
 pub const TYPED: usize = 4096;
 

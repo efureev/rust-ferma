@@ -32,6 +32,13 @@ define_class!(
             true
         }
 
+        /// It stands where `quick_place` put it: over a full-screen app AppKit would move it below the
+        /// menu bar, which is not there.
+        #[unsafe(method(constrainFrameRect:toScreen:))]
+        fn constrain(&self, frame: NSRect, _screen: Option<&NSScreen>) -> NSRect {
+            frame
+        }
+
         /// The ordinary window used last stays the main one.
         #[unsafe(method(canBecomeMainWindow))]
         fn can_become_main(&self) -> bool {
@@ -158,8 +165,9 @@ pub struct Quick {
     clicked: bool,
     /// What its place was worked out from.
     placed: Option<(Edge, u8, u8, OnScreen)>,
-    /// The screen it is on.
+    /// The screen it is on, and the part of it that was free then.
     screen: isize,
+    free: Rect,
     /// Too much was typed before the screen came: the rest of it goes nowhere.
     full: bool,
     /// The mouse changes its size: the room, the frame and the pointer at the start.
@@ -179,6 +187,7 @@ impl Quick {
             clicked: false,
             placed: None,
             screen: 0,
+            free: Rect::new(0.0, 0.0, 0.0, 0.0),
             full: false,
             sizing: None,
             body: None,
@@ -510,11 +519,21 @@ fn drop_sheet(w: &NSWindow) {
 /// Another Space, or a screen that came or went.
 pub fn moved(screens: bool) {
     later_global(move |apps| {
-        let Some(a) = apps.iter_mut().flatten().find(|a| a.quick.is_some() && a.window_shown) else { return };
+        let Some(a) = apps.iter_mut().flatten().find(|a| a.quick.is_some()) else { return };
+        // Once more in a moment, for one called meanwhile too: the last app may be on the list still.
+        if !screens && let Ok(t) = dispatch2::DispatchTime::try_from(rules::LEAVES) {
+            let wid = a.wid;
+            let _ = dispatch2::DispatchQueue::main().after(t, move || later_window(wid, App::quick_room));
+        }
+        if !a.window_shown {
+            return;
+        }
         if screens {
             a.quick_screens();
         } else if !a.config.quick.keep_open && !a.quick_brought() {
             a.quick_hide(false);
+        } else {
+            a.quick_room();
         }
     });
 }
@@ -836,7 +855,7 @@ impl App {
         self.quick_corners(free, r);
         if let Some(q) = self.quick.as_mut() {
             q.placed = Some(placing(&self.config.quick));
-            q.screen = number(screen);
+            (q.screen, q.free) = (number(screen), free);
             q.sizing = None;
         }
         if rect(w.frame()) != r {
@@ -1164,6 +1183,17 @@ impl App {
         match NSScreen::screens(self.mtm).iter().find(|s| number(s) == own) {
             Some(s) => self.quick_place(&s),
             None => self.quick_hide(true),
+        }
+    }
+
+    /// Another Space: it may have a menu bar and a Dock where the last one had none. With the same
+    /// room the window stays as the mouse left it.
+    fn quick_room(&mut self) {
+        let shown = self.quick.as_ref().filter(|_| self.window_shown);
+        let Some((own, was)) = shown.map(|q| (q.screen, q.free)) else { return };
+        let own = NSScreen::screens(self.mtm).iter().find(|s| number(s) == own);
+        if let Some(s) = own.filter(|s| room(self.mtm, s) != was) {
+            self.quick_place(&s);
         }
     }
 

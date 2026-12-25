@@ -4,12 +4,17 @@
 
 use ferma_app::platform::app::quick::{self as qt, Phase};
 use ferma_app::platform::overview;
-use ferma_app::platform::testing::{answer_sheet, finder_front, front_app, press_in_settings};
+use ferma_app::platform::testing::{
+    answer_sheet, cover_screen, finder_front, front_app, press_in_settings, screen_covered,
+};
 use objc2_app_kit::{NSEventModifierFlags as Flags, NSScreen, NSWindow};
 
 use super::*;
 
 const ON: &str = "quick_terminal.enabled = true\n";
+/// On the screen of Ferma's ordinary window: never one that a full-screen app has, where there is no
+/// menu bar. With the pointer it would come on any, as the user of this Mac left them.
+const HERE: &str = "quick_terminal.enabled = true\nquick_terminal.screen = \"keyboard\"\n";
 const FINDER: &str = "com.apple.finder";
 
 macro_rules! scenarios {
@@ -28,6 +33,9 @@ scenarios! {
     it_hides_without_the_keyboard_unless_kept_open: ON,
     a_late_word_of_macos_does_not_hide_it: ON,
     it_stays_within_its_part_of_the_screen: ON,
+    over_a_full_screen_app_it_begins_at_the_edge_of_the_screen: HERE,
+    kept_open_it_gives_way_to_the_menu_bar_of_another_space: HERE,
+    called_as_a_full_screen_app_leaves_it_finds_its_place: HERE,
     ferma_goes_on_without_ordinary_windows: ON,
     turned_off_ferma_quits_as_before: "",
     it_is_never_taken_for_an_ordinary_window: ON,
@@ -481,6 +489,139 @@ fn it_stays_within_its_part_of_the_screen() -> Vec<Step> {
             }),
             pause(300),
             check("the window stays as the mouse left it", || (frame().3 - kept(1) as f64 - 100.0).abs() <= 1.0),
+        ],
+    )
+}
+
+fn over_a_full_screen_app_it_begins_at_the_edge_of_the_screen() -> Vec<Step> {
+    // Design, 4.1: there is no menu bar and no Dock there. macOS moved the window below the menu bar
+    // all the same: over a full-screen app of the other screen it hung 30 points under the edge.
+    fn whole() -> objc2_foundation::NSRect {
+        quick_window().screen().expect("a screen").frame()
+    }
+    let mut steps = called();
+    steps.extend([
+        act("a window over the whole screen, as a full-screen app has", || cover_screen(quick().unwrap().wid)),
+        until("it is there", screen_covered),
+    ]);
+    for edge in ["bottom", "left", "right", "top"] {
+        steps.push(act(edge, move || {
+            write(|_| {
+                format!(
+                    "{HERE}quick_terminal.edge = \"{edge}\"\nquick_terminal.length = 100\n\
+                     quick_terminal.depth = 45\n{BASE}"
+                )
+            });
+        }));
+        steps.push(until("from edge to edge of the screen", move || {
+            let (w, all) = (quick_window(), whole());
+            let (f, s) = (w.frame(), w.screen().unwrap());
+            // Nothing stands beside a notch.
+            let notch = if s.safeAreaInsets().top > 0.0 { s.visibleFrame() } else { all };
+            let top = notch.origin.y + notch.size.height;
+            let near = |a: f64, b: f64| (a - b).abs() <= 1.0;
+            let ends = |low: bool, high: bool, left: bool, right: bool| {
+                (!low || near(f.origin.y, all.origin.y))
+                    && (!high || near(f.origin.y + f.size.height, top))
+                    && (!left || near(f.origin.x, all.origin.x))
+                    && (!right || near(f.origin.x + f.size.width, all.origin.x + all.size.width))
+            };
+            match edge {
+                "bottom" => ends(true, false, true, true),
+                "left" => ends(true, true, true, false),
+                "right" => ends(true, true, false, true),
+                _ => ends(false, true, true, true),
+            }
+        }));
+    }
+    // Beside a notch the edge is below the menu bar already: there too macOS must not move it.
+    steps.extend([
+        act("put under the menu bar and shown again", || {
+            let (w, all) = (quick_window(), whole());
+            let mut f = w.frame();
+            f.origin.y = all.origin.y + all.size.height - f.size.height;
+            w.setFrame_display(f, true);
+            w.orderFrontRegardless();
+        }),
+        pause(300),
+        check("it stays where Ferma put it", || {
+            let (f, all) = (quick_window().frame(), whole());
+            (f.origin.y + f.size.height - all.origin.y - all.size.height).abs() <= 1.0
+        }),
+    ]);
+    steps
+}
+
+/// As high as the screen (`whole`), or between the menu bar and the Dock.
+fn stands(whole: bool) -> impl Fn() -> bool {
+    move || {
+        let w = quick_window();
+        let (f, s) = (w.frame(), w.screen().unwrap());
+        let (all, free) = (s.frame(), s.visibleFrame());
+        let top = |r: objc2_foundation::NSRect| r.origin.y + r.size.height;
+        let (low, high) = match whole {
+            true if s.safeAreaInsets().top > 0.0 => (all.origin.y, top(free)),
+            true => (all.origin.y, top(all)),
+            false => (free.origin.y, top(free)),
+        };
+        (f.origin.y - low).abs() <= 1.0 && (top(f) - high).abs() <= 1.0
+    }
+}
+
+fn kept_open_it_gives_way_to_the_menu_bar_of_another_space() -> Vec<Step> {
+    // Design, 4.1, review: called over a full-screen app and kept open, it went with the user to a
+    // desktop as it was, its tabs under the menu bar.
+    then(
+        called(),
+        [
+            act("at the left, as high as the screen, kept open", || {
+                write(|_| {
+                    format!(
+                        "{HERE}quick_terminal.keep_open = true\nquick_terminal.edge = \"left\"\n\
+                         quick_terminal.length = 100\n{BASE}"
+                    )
+                });
+            }),
+            until("between the menu bar and the Dock", stands(false)),
+            act("a full-screen app", || cover_screen(quick().unwrap().wid)),
+            until("it is there", screen_covered),
+            act("the word of macOS about its Space", || qt::moved(false)),
+            until("from edge to edge of the screen", stands(true)),
+            // One word, and it comes first: an app that leaves full screen was still on the list of
+            // windows then, for up to 150 ms.
+            act("the word about the desktop", || qt::moved(false)),
+            pause(100),
+            check("nothing to do yet", stands(true)),
+            act("the app leaves the screen", ferma_app::platform::testing::close_other_window),
+            until("between the menu bar and the Dock again", stands(false)),
+            check("still there", || is(Phase::Shown)),
+        ],
+    )
+}
+
+fn called_as_a_full_screen_app_leaves_it_finds_its_place() -> Vec<Step> {
+    // Design, 4.1, review: the word about the desktop comes while it is hidden, and the app is still
+    // on the list of windows as it is called.
+    then(
+        called(),
+        [
+            act("at the left, as high as the screen", || {
+                write(|_| format!("{HERE}quick_terminal.edge = \"left\"\nquick_terminal.length = 100\n{BASE}"));
+            }),
+            until("between the menu bar and the Dock", stands(false)),
+            act("hidden, under a full-screen app", || {
+                cover_screen(quick().unwrap().wid);
+                call();
+            }),
+            until("so it is", || screen_covered() && is(Phase::Hidden)),
+            act("the word about the desktop, and it is called", || {
+                qt::moved(false);
+                call();
+                assert!(stands(true)(), "the app is there still");
+            }),
+            act("the app leaves the screen", ferma_app::platform::testing::close_other_window),
+            until("between the menu bar and the Dock", stands(false)),
+            check("shown", || is(Phase::Shown)),
         ],
     )
 }

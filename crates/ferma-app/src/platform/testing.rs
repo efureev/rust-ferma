@@ -517,13 +517,34 @@ pub fn other_window_key() {
 /// A window over all of window `wid`: macOS says it is not seen any more, while it keeps the
 /// keyboard (a borderless window never takes it); `close_other_window` takes it away.
 pub fn cover(wid: usize) {
-    let Some(mtm) = MainThreadMarker::new() else { return };
     let Some((window, _)) = app::window_point(wid, 0.0, 0.0) else { return };
     let mut rect = window.frame();
     rect.origin.x -= 20.0;
     rect.origin.y -= 20.0;
     rect.size.width += 40.0;
     rect.size.height += 40.0;
+    cover_rect(rect);
+}
+
+/// A window over the whole screen of window `wid`, as a full-screen app has.
+pub fn cover_screen(wid: usize) {
+    if let Some(screen) = app::window_point(wid, 0.0, 0.0).and_then(|(w, _)| w.screen()) {
+        cover_rect(screen.frame());
+    }
+}
+
+/// The other window is on the screen, and over the whole of it.
+pub fn screen_covered() -> bool {
+    OTHER.with_borrow(|w| {
+        w.as_ref().is_some_and(|w| {
+            w.occlusionState().contains(objc2_app_kit::NSWindowOcclusionState::Visible)
+                && w.screen().is_some_and(|s| s.frame() == w.frame())
+        })
+    })
+}
+
+fn cover_rect(rect: objc2_foundation::NSRect) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
     // SAFETY: the standard initializer; the window is kept in OTHER, not released on close.
     let w = unsafe {
         let w = objc2_app_kit::NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -536,6 +557,8 @@ pub fn cover(wid: usize) {
         w.setReleasedWhenClosed(false);
         w
     };
+    // At its full size at once: macOS grows a new window for a moment.
+    w.setAnimationBehavior(objc2_app_kit::NSWindowAnimationBehavior::None);
     w.orderFront(None);
     OTHER.with(|o| *o.borrow_mut() = Some(w));
 }
