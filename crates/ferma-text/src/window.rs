@@ -161,6 +161,12 @@ define_class!(
     }
 );
 
+/// How long the button takes no press yet (`HAND`); None: it is not there.
+fn too_new(id: &str) -> Option<Duration> {
+    let since = PLACES.with(|p| p.borrow().iter().find(|p| p.0 == id).map(|p| p.2));
+    since.map(|t| HAND.saturating_sub(t.elapsed()))
+}
+
 define_class!(
     // SAFETY: NSObject has no requirements for subclasses; no Drop.
     #[unsafe(super(NSObject))]
@@ -173,10 +179,7 @@ define_class!(
         fn pressed(&self, sender: &NSButton) {
             let at = sender.tag();
             let id = SHOWN.with(|s| s.borrow().buttons.get(at as usize).map(|b| b.id.clone()));
-            let there = |id: &String| {
-                PLACES.with(|p| p.borrow().iter().any(|(i, _, since)| i == id && since.elapsed() >= HAND))
-            };
-            let id = id.filter(there);
+            let id = id.filter(|id| too_new(id) == Some(Duration::ZERO));
             if let Some(id) = id {
                 crate::tell(&Told::Pressed(id));
             }
@@ -707,10 +710,13 @@ mod debug {
     };
     use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-    /// The link or the button of this name, as a click presses it; "esc" and "return": the key, in
-    /// the window; "keyboard": who has it; "narrow": its edge is dragged; "tall": it opens taller
-    /// than the screen.
+    /// The link or the button of this name, as a click presses it; "once A, B": A as soon as it
+    /// takes a press, and B right after it; "esc" and "return": the key, in the window; "keyboard":
+    /// who has it; "narrow": its edge is dragged; "tall": it opens taller than the screen.
     pub fn press(name: &str) {
+        if let Some(names) = name.strip_prefix("once ") {
+            return once(names.to_string());
+        }
         let mark = name.strip_prefix("mark ");
         let name = mark.unwrap_or(name);
         let found = views().map(|v| {
@@ -762,6 +768,20 @@ mod debug {
                 }
             }
             _ => eprintln!("no button {name}"),
+        }
+    }
+
+    fn once(names: String) {
+        let first = names.split(", ").next().unwrap_or_default();
+        let id = super::SHOWN.with(|s| s.borrow().buttons.iter().find(|b| b.label == first).map(|b| b.id.clone()));
+        match id.and_then(|id| super::too_new(&id)) {
+            None => eprintln!("no button {first}"),
+            Some(super::Duration::ZERO) => names.split(", ").for_each(press),
+            Some(left) => {
+                if let Ok(t) = dispatch2::DispatchTime::try_from(left) {
+                    let _ = dispatch2::DispatchQueue::main().after(t, move || once(names));
+                }
+            }
         }
     }
 

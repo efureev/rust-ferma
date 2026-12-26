@@ -2994,10 +2994,9 @@ fn whats_new_shows_the_changes_and_updates() -> Vec<Step> {
         until("it is gone", || !text_open() && text_programs() == 0),
         act("What's New once more", card("What's New")),
         until("a new one", || text_said().matches("title What's New").count() == 2 && text_programs() == 1),
-        pause(600),
         act("no signature in time, then Update in it", || {
             updater_mode("broken");
-            text_press("Update");
+            text_press("once Update");
         }),
         until("installed as from the card", || updater_calls().contains("install --version 9.9.9")),
         until("the window is gone", || !text_open() && text_programs() == 0),
@@ -3108,13 +3107,10 @@ fn whats_new_without_an_answer_says_so() -> Vec<Step> {
             text_said().contains("status Could not load the changes: could not resolve the host.\n")
         }),
         check("with Try Again", || text_said().contains("button close Close\nbutton again! Try Again\n")),
-        pause(600),
         act("nothing about these versions; a double click on Try Again", || {
             std::fs::remove_file(home_file("no-network")).unwrap();
             std::fs::write(home_file("no-notes"), "").unwrap();
-            text_press("Try Again");
-            text_press("Try Again");
-            text_press("Update");
+            text_press("once Try Again, Try Again, Update");
         }),
         until("it names the release page", || {
             let said = text_said();
