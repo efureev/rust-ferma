@@ -9,6 +9,8 @@
 
 ## [Unreleased]
 
+## [0.1.44] — 2026-12-26
+
 ### Добавлено
 
 - Cmd+Option+← и Cmd+Option+→ переключают на соседнюю вкладку, как в Chrome и Firefox. Cmd+Shift+[ и Cmd+Shift+] работают как
@@ -797,7 +799,8 @@
 - История в трёх уровнях с бюджетами в байтах: строки в памяти, блоки lz4 в памяти, сегменты zstd на диске.
 - Окно настроек (Cmd+,) поверх `~/.config/ferma/config.toml`, изменения без перезапуска.
 
-[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.43...HEAD
+[Unreleased]: https://github.com/efureev/rust-ferma/compare/v0.1.44...HEAD
+[0.1.44]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.44
 [0.1.43]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.43
 [0.1.42]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.42
 [0.1.41]: https://github.com/efureev/rust-ferma/releases/tag/v0.1.41

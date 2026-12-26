@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "ferma-app"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "block2",
  "dispatch2",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "ferma-client"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "ferma-proto",
  "ferma-pty",
@@ -184,11 +184,11 @@ dependencies = [
 
 [[package]]
 name = "ferma-config"
-version = "0.1.43"
+version = "0.1.44"
 
 [[package]]
 name = "ferma-core"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "dhat",
  "memchr",
@@ -199,7 +199,7 @@ dependencies = [
 
 [[package]]
 name = "ferma-daemon"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "ferma-client",
  "ferma-config",
@@ -214,7 +214,7 @@ dependencies = [
 
 [[package]]
 name = "ferma-history"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "crc32fast",
  "ferma-core",
@@ -225,21 +225,21 @@ dependencies = [
 
 [[package]]
 name = "ferma-proto"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "ferma-core",
 ]
 
 [[package]]
 name = "ferma-pty"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "ferma-render"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "dispatch2",
  "objc2",
@@ -254,7 +254,7 @@ dependencies = [
 
 [[package]]
 name = "ferma-telegram"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "ferma-client",
  "ferma-config",
@@ -263,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "ferma-text"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "dispatch2",
  "objc2",
@@ -273,11 +273,11 @@ dependencies = [
 
 [[package]]
 name = "ferma-update"
-version = "0.1.43"
+version = "0.1.44"
 
 [[package]]
 name = "fermactl"
-version = "0.1.43"
+version = "0.1.44"
 dependencies = [
  "ferma-client",
  "ferma-core",
