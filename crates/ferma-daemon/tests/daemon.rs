@@ -5870,6 +5870,9 @@ fn a_flood_of_progress_is_told_ten_times_a_second_with_the_last_word() {
     let t0 = Instant::now();
     c.send(&Msg::Input { session: id, bytes: b"\r" }).unwrap();
     let (mut told, mut lists, mut last, mut until) = (0u32, 0u32, Progress::None, t0);
+    // Silence is the end only once fermad knows the last word: on a busy machine the program itself
+    // stood still for longer.
+    let mut all_said = false;
     loop {
         match w.recv() {
             Ok(Msg::SessionEvent { session, event: Event::Progress(p) }) => {
@@ -5879,7 +5882,11 @@ fn a_flood_of_progress_is_told_ten_times_a_second_with_the_last_word() {
             Ok(Msg::WindowState { .. }) => lists += 1,
             Ok(Msg::Screen(_)) => w.send(&Msg::FrameReady).unwrap(),
             Ok(_) => {}
-            Err(_) => break,
+            Err(_) if all_said => break,
+            Err(_) => {
+                assert!(t0.elapsed() < Duration::from_secs(60), "the program never came to its last word");
+                all_said = progress(&mut c, id) == Progress::Share(99);
+            }
         }
     }
     let secs = (until - t0).as_secs_f64();
@@ -6451,10 +6458,13 @@ fn an_update_marks_no_tab_as_new() {
     let d = Daemon::start(&["--idle-after", "1"]);
     let (mut w, _) = attach(&d, 0);
     let mut c = d.conn(ClientKind::Ctl);
-    let ids = [(); 2].map(|()| new_session(&mut c, &["sh", "-c", "echo hi; sleep 60"]));
-    for id in ids {
+    let words = ["one", "two"];
+    let ids = words.map(|word| new_session(&mut c, &["sh", "-c", &format!("echo {word}; sleep 60")]));
+    let mut m = Mirror::default();
+    for (id, word) in ids.into_iter().zip(words) {
         w.send(&Msg::TabActivate { session: id }).unwrap();
-        std::thread::sleep(Duration::from_millis(100));
+        // Read by the user: what a busy machine prints after the tab has left the front is not.
+        screen_until(&mut w, &mut m, word);
     }
     let marks = |c: &mut Conn| -> Vec<(Status, bool)> {
         c.send(&Msg::List).unwrap();
@@ -9423,22 +9433,23 @@ fn a_command_that_fails_is_felt_by_no_tab() {
 
 #[test]
 fn an_update_keeps_the_time_of_the_command() {
-    // FR-AG-17, FR-SES-10: a wait told before the update is not told again, one that was not is.
-    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(3.0));
+    // FR-AG-17, FR-SES-10: a wait told before the update is not told again, one that was not is. The
+    // count goes on with 2 s to go; begun anew it takes 5, and a busy machine has the time between.
+    let d = Daemon::start_with(&["--idle-after", "60"], &calls_after(5.0));
     let (w, told, _) = agent_that_reads(&d, PASTES);
     hook(&d, told, Status::Asking, "Allow Bash: ls", ALLOW, "");
     until_calls(&d, 1, "the first");
     let (w2, later, _) = agent_that_reads(&d, PASTES);
     hook(&d, later, Status::TurnDone, "", 1, "");
-    std::thread::sleep(Duration::from_millis(1000));
+    std::thread::sleep(Duration::from_millis(3000));
     let mut c = d.conn(ClientKind::Ctl);
     c.send(&Msg::Upgrade { path: env!("CARGO_BIN_EXE_fermad") }).unwrap();
     assert!(matches!(c.recv().unwrap(), Msg::Done));
     let updated = Instant::now();
     drop((c, w, w2));
     let lines = until_calls(&d, 2, "the other");
-    assert!(updated.elapsed() < Duration::from_millis(2900), "the count went on: {:?}", updated.elapsed());
+    assert!(updated.elapsed() < Duration::from_millis(4900), "the count went on: {:?}", updated.elapsed());
     assert_eq!(in_call(&lines[1], "session"), later.to_string());
-    std::thread::sleep(Duration::from_millis(3500));
+    std::thread::sleep(Duration::from_millis(5500));
     assert_eq!(calls(&d).len(), 2, "nothing is told twice");
 }

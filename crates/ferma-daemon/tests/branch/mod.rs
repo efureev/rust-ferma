@@ -61,6 +61,14 @@ fn silent_tab(d: &Daemon, dir: &Path) -> u32 {
     }
 }
 
+/// A window whose own shell has said all it will: on a busy machine its prompt came a second and
+/// more later, among the turns of the loop that were counted.
+fn quiet_window(d: &Daemon) -> Conn {
+    let (mut w, _) = attach(d, 0);
+    screen_until(&mut w, &mut Mirror::default(), "$");
+    w
+}
+
 /// The window hears, asking nothing, that the tabs are on these branches.
 fn hears(w: &mut Conn, what: &str, want: &[(u32, &str)]) {
     w.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -126,7 +134,7 @@ fn a_branch_changed_by_another_program_is_heard_in_every_tab_of_the_repository()
 fn a_repository_removed_and_made_again_by_another_program_is_heard() {
     let repo = Repo::new();
     let d = Daemon::start(&[]);
-    let (mut w, _) = attach(&d, 0);
+    let mut w = quiet_window(&d);
     let id = silent_tab(&d, &repo.main());
     hears(&mut w, "at the start", &[(id, "main")]);
     std::fs::remove_dir_all(repo.main().join(".git")).unwrap();
@@ -154,7 +162,7 @@ fn git_at_work_on_the_same_branch_wakes_nothing() {
     // NFR-IDLE-1: an agent runs `git status` all day long; each touches .git a dozen times.
     let repo = Repo::new();
     let d = Daemon::start(&["--idle-after", "0.2"]);
-    let (mut w, _) = attach(&d, 0);
+    let mut w = quiet_window(&d);
     let id = silent_tab(&d, &repo.main());
     hears(&mut w, "at the start", &[(id, "main")]);
     std::thread::sleep(Duration::from_secs(1));
@@ -224,7 +232,7 @@ fn the_tabs_of_a_repository_share_one_file_and_one_look() {
     // read the branch for itself, twice a second in a rebase.
     let repo = Repo::new();
     let d = Daemon::start(&["--idle-after", "0.2"]);
-    let (mut w, _) = attach(&d, 0);
+    let mut w = quiet_window(&d);
     let tabs: Vec<u32> = (0..12).map(|_| silent_tab(&d, &repo.main().join("sub"))).collect();
     let on = |b| tabs.iter().map(|&id| (id, b)).collect::<Vec<_>>();
     hears(&mut w, "at the start", &on("main"));

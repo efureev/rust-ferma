@@ -1721,7 +1721,9 @@ fn what_is_printed_while_ferma_quits_is_kept() {
     // Between the save and the end of the program: the rows up to its end are there.
     let mut h = Home::new("");
     let mut c = h.conn(ClientKind::Ctl);
-    let id = new_session(&mut c, &["sh", "-c", "i=0; while :; do echo tick $i; i=$((i+1)); sleep 0.002; done"]);
+    // The first at once: 50 pauses of 2 ms take a program in the background up to 10 s.
+    let ticks = "i=0; while :; do echo tick $i; i=$((i+1)); [ $i -le 50 ] || sleep 0.002; done";
+    let id = new_session(&mut c, &["sh", "-c", ticks]);
     pin(&mut c, id, true).unwrap();
     let mut w = Window::open(&h);
     w.shows("tick 50");
