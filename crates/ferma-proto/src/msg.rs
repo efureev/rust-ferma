@@ -5,7 +5,7 @@ use crate::screen::ScreenUpdate;
 use crate::wire::*;
 
 /// Protocol version. Any change of a message layout raises it (CLAUDE.md, invariant 8).
-pub const VERSION: u16 = 37;
+pub const VERSION: u16 = 38;
 
 /// The text of `Error` from a fermad that stops: it starts nothing more, and whoever wants a new
 /// window goes to the next one.
@@ -1102,6 +1102,11 @@ pub enum Msg<'a> {
     WindowClose {
         into: u32,
     },
+    /// The tabs of window `window`, which closes, come into this one (FR-WIN-4, FR-TAB-4): asked
+    /// here too, for `TabsAsked` after it answers once they have.
+    TabsFrom {
+        window: u32,
+    },
     /// The user ends sessions (FR-WIN-3): `all` every session (Cmd+Q), otherwise the tabs
     /// of this window (its close button).
     End {
@@ -1241,6 +1246,11 @@ pub enum Msg<'a> {
     },
     /// No session is left (the user closed the last one): the window app quits (FR-WIN-3).
     NoSessions,
+    /// FR-TAB-4: the request before `TabsAsked { n }` was not done: an error or a question has said
+    /// why. What was typed for the tab that it would have brought is for no other.
+    TabsRefused {
+        n: u32,
+    },
     /// FR-TAB-3: `CloseOthers` found work in the other tabs: what runs, one string a session.
     ConfirmOthers {
         session: u32,
@@ -1317,6 +1327,7 @@ mod ty {
     pub const QUICK: u16 = 54;
     pub const QUICK_ATTACH: u16 = 55;
     pub const TABS_ASKED: u16 = 56;
+    pub const TABS_FROM: u16 = 57;
     pub const WELCOME: u16 = 100;
     pub const ERROR: u16 = 101;
     pub const DONE: u16 = 102;
@@ -1339,6 +1350,7 @@ mod ty {
     pub const CONFIRM_UNSAVED: u16 = 119;
     pub const AGENT_ANSWERED: u16 = 120;
     pub const QUICK_GONE: u16 = 121;
+    pub const TABS_REFUSED: u16 = 122;
 }
 
 pub(crate) const SCREEN_TYPE: u16 = ty::SCREEN;
@@ -1406,6 +1418,7 @@ impl<'a> Msg<'a> {
             Msg::Appearance { .. } => APPEARANCE,
             Msg::TabToWindow { .. } => TAB_TO_WINDOW,
             Msg::WindowClose { .. } => WINDOW_CLOSE,
+            Msg::TabsFrom { .. } => TABS_FROM,
             Msg::End { .. } => END,
             Msg::Welcome { .. } => WELCOME,
             Msg::Error { .. } => ERROR,
@@ -1426,6 +1439,7 @@ impl<'a> Msg<'a> {
             Msg::ConfirmEnd { .. } => CONFIRM_END,
             Msg::Ended { .. } => ENDED,
             Msg::NoSessions => NO_SESSIONS,
+            Msg::TabsRefused { .. } => TABS_REFUSED,
         };
         let start = begin_frame(out, t);
         match *self {
@@ -1624,6 +1638,8 @@ impl<'a> Msg<'a> {
                 put_u32(out, index);
             }
             Msg::WindowClose { into } => put_u32(out, into),
+            Msg::TabsFrom { window } => put_u32(out, window),
+            Msg::TabsRefused { n } => put_u32(out, n),
             Msg::End { all, how } => {
                 put_u8(out, all as u8);
                 put_u8(out, how as u8);
@@ -1742,6 +1758,7 @@ impl<'a> Msg<'a> {
             RETRY_DISK => Msg::RetryDisk,
             WINDOW_FRONT => Msg::WindowFront,
             NO_SESSIONS => Msg::NoSessions,
+            TABS_REFUSED => Msg::TabsRefused { n: d.u32()? },
             END => Msg::End { all: d.bool()?, how: EndHow::from_u8(d.u8()?)? },
             CONFIRM_END => Msg::ConfirmEnd { all: d.bool()?, what: List::decode(d)?, pinned: d.u32()? },
             CONFIRM_UNSAVED => Msg::ConfirmUnsaved { all: d.bool()?, tabs: d.u32()?, error: d.str()? },
@@ -1788,6 +1805,7 @@ impl<'a> Msg<'a> {
             WINDOW_ATTACH => Msg::WindowAttach { window: d.u32()?, adopt: d.u32()?, cols: d.u16()?, rows: d.u16()? },
             TAB_TO_WINDOW => Msg::TabToWindow { session: d.u32()?, window: d.u32()?, index: d.u32()? },
             WINDOW_CLOSE => Msg::WindowClose { into: d.u32()? },
+            TABS_FROM => Msg::TabsFrom { window: d.u32()? },
             TAB_NEW => Msg::TabNew { cols: d.u16()?, rows: d.u16()? },
             TAB_NEW_WITH => Msg::TabNewWith { cols: d.u16()?, rows: d.u16()?, cwd: d.str()?, argv: List::decode(d)? },
             SAVE_HISTORY => Msg::SaveHistory { session: d.u32()?, path: d.str()? },

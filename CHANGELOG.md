@@ -28,6 +28,10 @@ Each release on GitHub has the full notes with measurements; IDs like FR-IN-11 a
   Cmd+T or Cmd+W counted the tabs of before (FR-TAB-4).
 - Cmd+W right after Enter in the palette closed the tab in front instead of the one chosen, and right after Keep Tab in Background
   the very tab to be kept (FR-TAB-4, FR-TAB-10).
+- What was typed or pasted right after a switch or Cmd+T went to the tab just left, and Cmd+F opened over it. Now it waits for the
+  tab switched to and goes there in the order it was pressed (FR-TAB-4).
+- Cmd+9 right after Merge All Windows could go to the last tab the window had before (FR-TAB-4).
+- A switch to another tab right after a long output was copied could leave the old picture on the screen (FR-TAB-4).
 - A `fermad` of another version is no longer said to have stopped on a busy Mac: its sessions are alive, and the message says so
   (NFR-REL-7).
 - The quick terminal at the top edge no longer hangs 30 points below it over a full-screen app of the other screen. Kept open, it

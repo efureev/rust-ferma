@@ -87,6 +87,8 @@ pub enum Note {
     },
     /// No session is left: the app quits.
     NoSessions,
+    /// FR-TAB-4: the request of this number for a change of the tabs was not done.
+    TabsRefused(u32),
     /// FR-TAB-19: the group of the quick terminal is not this window's any more: it closes.
     QuickGone,
     Focus(u32),
@@ -329,6 +331,7 @@ pub fn apply(s: &mut Shared, msg: Msg<'_>) {
         }
         Msg::Ended { all, kept } => s.notes.push(Note::Ended { all, kept }),
         Msg::NoSessions => s.notes.push(Note::NoSessions),
+        Msg::TabsRefused { n } => s.notes.push(Note::TabsRefused(n)),
         Msg::QuickGone => s.notes.push(Note::QuickGone),
         Msg::Error { text } => s.notes.push(Note::Error(text.into())),
         Msg::HistorySaved { lines, lost, path, error, .. } => {

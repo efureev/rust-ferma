@@ -38,7 +38,10 @@ use super::settings::SettingsWindow;
 use super::timing::{self, Timing};
 use super::view::{FermaView, WindowDelegate};
 
+mod later;
 pub mod quick;
+
+use later::{Go, Later};
 
 /// The windows of the app (FR-WIN-4), by window number; a closed window leaves None
 /// so that a late call for it finds nothing instead of another window.
@@ -100,6 +103,8 @@ pub struct Seen {
     pub on_screen: bool,
     pub titles: Vec<String>,
     pub active: u32,
+    /// Something pressed waits for its tab (FR-TAB-4).
+    pub waits: bool,
     pub font_size: f32,
     pub background: [u8; 4],
     /// The cursor layer is hidden (the off phase of blinking); None without the layer.
@@ -277,6 +282,7 @@ pub fn seen() -> Vec<Seen> {
                     tabs: s.tabs.iter().map(|t| t.id).collect(),
                     titles: s.tabs.iter().map(|t| t.title.clone()).collect(),
                     active: s.active,
+                    waits: a.later.waits(),
                     font_size: a.font_size,
                     background: a.theme.background.0,
                     cursor_hidden: a.cursor_layer.as_ref().map(|l| l.isHidden()),
@@ -535,21 +541,36 @@ thread_local! {
     static ASKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Called on the main thread when the network thread of window `wid` has news.
+/// Called on the main thread when the network thread of window `wid` has news. When the windows are
+/// busy, a moment later: what is typed may wait for the news (FR-TAB-4), and fermad has told them.
 pub fn wake(wid: usize) {
-    let asks = with_window(wid, |a| a.on_network()).unwrap_or_default();
-    if asks.is_empty() {
+    thread_local! {
+        /// The windows that will look a moment later anyway.
+        static WILL: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+    let busy = APPS.with(|c| c.try_borrow_mut().is_err());
+    if busy && WILL.with(|w| w.borrow().contains(&wid)) {
         return;
     }
-    ASKS.with(|q| q.borrow_mut().extend(asks.into_iter().map(|a| (wid, a))));
-    if !ASKING.replace(true) {
-        from_run_loop(|| {
-            while let Some((wid, ask)) = ASKS.with(|q| q.borrow_mut().pop_front()) {
-                put(wid, ask);
-            }
-            ASKING.set(false);
-        });
+    if busy {
+        WILL.with(|w| w.borrow_mut().push(wid));
     }
+    later_global(move |apps| {
+        WILL.with(|w| w.borrow_mut().retain(|&w| w != wid));
+        let asks = pick(apps, To::Window(wid)).map(App::on_network).unwrap_or_default();
+        if asks.is_empty() {
+            return;
+        }
+        ASKS.with(|q| q.borrow_mut().extend(asks.into_iter().map(|a| (wid, a))));
+        if !ASKING.replace(true) {
+            from_run_loop(|| {
+                while let Some((wid, ask)) = ASKS.with(|q| q.borrow_mut().pop_front()) {
+                    put(wid, ask);
+                }
+                ASKING.set(false);
+            });
+        }
+    });
 }
 
 /// Asks the user and tells fermad: with a dialog that stops every window of Ferma, or on the quick
@@ -1028,9 +1049,12 @@ pub fn merge_all() {
             }
             if let Some(a) = apps[i].as_mut() {
                 let settings = a.settings.take();
+                let from = a.window_id;
                 a.close_for_good(front.1);
                 apps[i] = None;
                 if let Some(f) = apps[front.0].as_mut() {
+                    // FR-TAB-4: this window asks for them too: what is pressed next is about all.
+                    f.send(&Msg::TabsFrom { window: from });
                     f.settings = f.settings.take().or(settings);
                 }
             }
@@ -1678,8 +1702,10 @@ pub struct App {
     asks: u32,
     listed: u32,
     going: Option<u32>,
+    /// The answer this window has acted on: the last request fermad had done, and the tab in front.
+    heard: (u32, u32),
     /// Pressed while the tabs or the one in front are not known, done when they are.
-    later: Vec<Go>,
+    later: later::Queue,
     /// A tab that a window not yet there takes, by its own request: no command here is about it,
     /// until it has gone, or this time is over and it stayed.
     leaving: Option<(u32, Instant)>,
@@ -1782,15 +1808,25 @@ fn modifier_flags(e: &NSEvent) -> NSEventModifierFlags {
     e.modifierFlags()
 }
 
-/// To another tab, from the one in front.
-#[derive(Clone, Copy)]
-enum Go {
-    /// The tab beside, in a circle.
-    Step(i64),
-    /// Cmd+1…9.
-    Number(usize),
-    /// Cmd+J: the next one that waits.
-    Waiting,
+/// FR-TAB-4: a request after which the window may have other tabs, another order of them or another
+/// one in front.
+fn changes_tabs(m: &Msg<'_>) -> bool {
+    match m {
+        Msg::QuickAttach { adopt, .. } => *adopt != 0,
+        Msg::TabActivate { .. }
+        | Msg::TabNew { .. }
+        | Msg::TabNewWith { .. }
+        | Msg::TabReopen { .. }
+        | Msg::TabClose { .. }
+        | Msg::CloseOthers { .. }
+        | Msg::TabRestart { .. }
+        | Msg::TabContinue { .. }
+        | Msg::TabToWindow { .. }
+        | Msg::TabMove { .. }
+        | Msg::SetPinned { .. }
+        | Msg::TabsFrom { .. } => true,
+        _ => false,
+    }
 }
 
 /// A connection to the fermad at `socket`, tried for `limit`; each try waits for an answer for `least`
@@ -1938,7 +1974,8 @@ impl App {
             asks: 0,
             listed: 0,
             going: None,
-            later: Vec::new(),
+            heard: (0, 0),
+            later: later::Queue::default(),
             leaving: None,
             copy_request: None,
             output_request: None,
@@ -2167,8 +2204,10 @@ impl App {
             return;
         }
         let (going, listed) = match *m {
+            _ if !changes_tabs(m) => return self.put(m),
+            _ if self.ask_waits(m) => return,
             Msg::TabActivate { session } => (Some(session), false),
-            Msg::QuickAttach { adopt, .. } if adopt != 0 => (Some(adopt), true),
+            Msg::QuickAttach { adopt, .. } => (Some(adopt), true),
             Msg::TabToWindow { session, window, .. } if window == self.window_id => (Some(session), true),
             Msg::TabNew { .. } | Msg::TabNewWith { .. } | Msg::TabReopen { .. } => (None, true),
             // It goes, or another takes its place: one in front stays there when it is not that one.
@@ -2177,19 +2216,13 @@ impl App {
             | Msg::TabRestart { session, .. }
             | Msg::TabContinue { session, .. } => (self.front().filter(|&f| f != session), true),
             Msg::CloseOthers { session, .. } => (self.front().filter(|&f| f == session), true),
-            Msg::SetPinned { .. } | Msg::TabMove { .. } => (self.front(), true),
-            _ => return self.put(m),
+            // The order changes, or tabs of another window come behind these.
+            _ => (self.front().filter(|&f| f != 0), true),
         };
+        let before = self.front();
         self.put(m);
-        // A tab chosen, brought here or opened now, not the one that earlier moves would lead to.
-        match *m {
-            Msg::TabActivate { .. } | Msg::TabNew { .. } | Msg::TabNewWith { .. } | Msg::TabReopen { .. } => {
-                self.later.clear()
-            }
-            Msg::TabToWindow { window, .. } if window == self.window_id => self.later.clear(),
-            _ => {}
-        }
         (self.asks, self.going) = (self.asks + 1, going);
+        self.awaits(m, before);
         if listed {
             self.listed = self.asks;
         }
@@ -2212,7 +2245,7 @@ impl App {
     /// presses come faster, it is the one asked for. None: not known yet (a new one, the one after a
     /// tab that closes, or where the moves that wait lead).
     fn front(&self) -> Option<u32> {
-        if !self.later.is_empty() {
+        if self.later.waits() {
             return None;
         }
         let s = self.shared.lock().unwrap();
@@ -2221,8 +2254,11 @@ impl App {
 
     /// The same, when there is such a tab and it stays here.
     fn front_tab(&self) -> Option<u32> {
-        let leaves = self.leaving.filter(|l| Instant::now() < l.1).map(|l| l.0);
-        self.front().filter(|&id| id != 0 && Some(id) != leaves)
+        self.front().filter(|&id| id != 0 && !self.leaves(id))
+    }
+
+    fn leaves(&self, session: u32) -> bool {
+        self.leaving.is_some_and(|(id, until)| id == session && Instant::now() < until)
     }
 
     /// A tab of another window comes into this one, in front. The window it comes to asks for it:
@@ -2244,11 +2280,7 @@ impl App {
             let s = self.shared.lock().unwrap();
             let Some(front) = front.filter(|_| s.asked >= self.listed) else {
                 drop(s);
-                return match (self.later.last_mut(), to) {
-                    // One move, however long the key is held.
-                    (Some(Go::Step(all)), Go::Step(by)) => *all += by,
-                    _ => self.later.push(to),
-                };
+                return self.hold(Later::Go(to));
             };
             let ids: Vec<u32> = s.tabs.iter().map(|t| t.id).collect();
             // The one asked for may have ended on the way there: fermad stays where it was.
@@ -2416,6 +2448,7 @@ impl App {
         if !self.ordinary() {
             return self.quick_hide(true);
         }
+        self.later.clear();
         self.ghost_hide();
         if let Some(w) = &self.window {
             w.orderOut(None);
@@ -2749,16 +2782,8 @@ impl App {
         let mut guard = shared.lock().unwrap();
         let owed = std::mem::take(&mut guard.screen_pending);
         let s = &*guard;
-        // FR-HIS-6: the bar goes with the tab it searched; its marks are worked out here, only
-        // while it is open.
-        if self.find.as_ref().is_some_and(|f| f.session != s.active)
-            && let Some(f) = self.find.take()
-        {
-            // fermad moved the tab (closed, to another window): the query is kept for Cmd+F, and
-            // the cursor blinks again (after this frame: blink_restart draws the cursor).
-            self.find_last = f.text;
-            later_window(self.wid, |a| a.blink_restart());
-        }
+        // FR-HIS-6: the marks of the bar are worked out here, only while it is open.
+        self.find_left(s.active);
         self.find_spans.clear();
         if let Some(f) = &self.find
             && let Some(n) = &f.needle
@@ -2823,6 +2848,7 @@ impl App {
             let doing = std::mem::take(&mut s.doing_changed);
             let agent = std::mem::take(&mut s.agent_changed);
             let news = std::mem::take(&mut s.screen_news);
+            self.heard = (s.asked, s.active);
             (notes, tabs, progress, doing, agent, news, s.screen_pending)
         };
         // Output, scrolling or another tab may have put another row under the pointer.
@@ -2846,6 +2872,7 @@ impl App {
             | Note::SearchFound { .. }
             | Note::SearchHit { .. }
             | Note::Bell(_)
+            | Note::TabsRefused(_)
             | Note::Closed(_) => true,
             Note::Notice { session, kind, .. } => {
                 *kind != ferma_proto::Notice::HistoryDiskRetried && !self.has_tab(*session)
@@ -2934,6 +2961,7 @@ impl App {
                 }
                 Note::ConfirmOthers { session, what, asked } => confirms.push(Ask::Others { session, what, asked }),
                 Note::NoSessions => quit_app(),
+                Note::TabsRefused(n) => self.refused(n),
                 Note::Ended { all, kept } => {
                     self.end_pending = false;
                     match (all, kept) {
@@ -2967,6 +2995,7 @@ impl App {
                 Note::Notice { session, kind, detail } => self.history_notice(session, kind, &detail),
                 Note::Disconnected => {
                     self.connected = false;
+                    self.later.clear();
                     // It will not answer for an end asked of it: Cmd+Q and the red button ask again.
                     self.end_pending = false;
                     // Nor whether a reply went to its agent.
@@ -3054,10 +3083,12 @@ impl App {
         if self.leaving.is_some_and(|(id, _)| !self.has_tab(id)) {
             self.leaving = None;
         }
-        // FR-TAB-4: pressed meanwhile, in their order; those too early still wait again.
-        for to in std::mem::take(&mut self.later) {
-            self.go(to);
-        }
+        // FR-TAB-4: pressed meanwhile, in their order; those too early still wait on. Not what was
+        // typed after a tab that asks before it closes, or that did not open; nor is it for the find
+        // bar over the tab before.
+        self.answered();
+        self.find_left(self.heard.1);
+        self.go_on();
         // FR-WIN-11: before the frame, for the program may answer what was typed with the next.
         // Whether or not the screen is pending still: another reason for a frame may have drawn it.
         if self.quick_blind() {
@@ -3075,6 +3106,7 @@ impl App {
         if self.quick_waiting() && !self.quick_blind() {
             self.quick_ready();
         }
+        self.want_screen();
         confirms
     }
 
@@ -3497,6 +3529,9 @@ impl App {
     /// A shortcut of [keys] runs its action; true when the key is taken (FR-CFG-5).
     /// Called before the menu sees the key, so a binding can replace a menu shortcut.
     pub fn key_binding(&mut self, e: &NSEvent) -> bool {
+        if self.press_waits(e) {
+            return true;
+        }
         // ADR-0019: Cmd+. closes the message in front, before AppKit makes it Cancel.
         let mods = modifier_flags(e);
         let only_cmd = mods.contains(NSEventModifierFlags::Command)
@@ -3610,18 +3645,30 @@ impl App {
             A::CommandPalette => self.palette_toggle(crate::palette::Mode::Commands),
             A::QuickOpen => self.palette_toggle(crate::palette::Mode::Tabs),
             A::Nothing => {}
+            A::Text(t) if self.must_wait() => self.hold(Later::Do(Box::new(move |a| a.input(t.as_bytes())))),
             A::Text(t) => self.input(t.as_bytes()),
         }
     }
 
     pub fn key_down(&mut self, e: &NSEvent) -> KeyOutcome {
-        self.user_acted();
+        if self.press_waits(e) {
+            return KeyOutcome::Handled;
+        }
+        let early = self.early();
+        if !early {
+            self.user_acted();
+        }
         // FR-WIN-7: the palette's field has the keys while it is open.
         if self.palette.is_some() {
             return self.palette_key(e);
         }
         // Shortcuts without Cmd come here rather than to performKeyEquivalent.
         if self.key_binding(e) {
+            return KeyOutcome::Handled;
+        }
+        // FR-TAB-4: for a tab that is not here yet, whose screen says how its program takes a key.
+        if early {
+            self.hold(Later::Press(e.retain()));
             return KeyOutcome::Handled;
         }
         let flags = modifier_flags(e);
@@ -3816,6 +3863,10 @@ impl App {
     }
 
     pub fn insert_text(&mut self, text: &str) {
+        if self.must_wait() {
+            let text = text.to_string();
+            return self.hold(Later::Do(Box::new(move |a| a.insert_text(&text))));
+        }
         self.user_acted();
         if self.palette.is_some() {
             self.palette_type(text);
@@ -3978,7 +4029,7 @@ impl App {
             return self.quick_type(bytes);
         }
         let active = self.active();
-        if active == 0 {
+        if active == 0 || self.typed_for_a_sleeper() {
             return;
         }
         if self.blink_off || self.blinking() {
@@ -4083,6 +4134,9 @@ impl App {
     }
 
     pub fn paste(&mut self) {
+        if self.put_off(App::paste) {
+            return;
+        }
         let pb = NSPasteboard::generalPasteboard();
         // SAFETY: a standard pasteboard type constant.
         let Some(text) = pb.stringForType(unsafe { NSPasteboardTypeString }) else { return };
@@ -4109,7 +4163,7 @@ impl App {
             return self.quick_type(bytes);
         }
         let active = self.active();
-        if active == 0 {
+        if active == 0 || self.typed_for_a_sleeper() {
             return;
         }
         self.user_acted();
@@ -4134,6 +4188,9 @@ impl App {
     }
 
     pub fn select_all(&mut self) {
+        if self.put_off(App::select_all) {
+            return;
+        }
         let s = self.shared.lock().unwrap();
         let m = &s.mirror;
         if m.rows == 0 {
@@ -4148,6 +4205,10 @@ impl App {
     }
 
     pub fn drop_paths(&mut self, paths: &[String]) {
+        if self.must_wait() {
+            let paths = paths.to_vec();
+            return self.hold(Later::Do(Box::new(move |a| a.drop_paths(&paths))));
+        }
         let text: Vec<String> = paths.iter().map(|p| keys::shell_quote(p)).collect();
         if !text.is_empty() {
             let joined = text.join(" ") + " ";
@@ -7668,10 +7729,12 @@ impl App {
         self.scroll_by(lines);
     }
 
-    /// Cmd+↑ / Cmd+↓ (FR-HIS-8).
     /// FR-HIS-6: Cmd+F opens the find bar over the tab in front, with the last query, or
     /// gives it the focus again.
     pub fn find_open(&mut self) {
+        if self.put_off(App::find_open) {
+            return;
+        }
         let session = self.active();
         if session == 0 {
             return;
@@ -7722,6 +7785,9 @@ impl App {
 
     /// Enter and Cmd+G go to the next match, older (`up`); Shift to the newer one.
     pub fn find_step(&mut self, up: bool) {
+        if self.put_off(move |a| a.find_step(up)) {
+            return;
+        }
         match &self.find {
             None => self.find_open(),
             // Nothing found yet: the first matches step there by themselves (Enter typed at once
@@ -7751,7 +7817,23 @@ impl App {
         self.redraw(false);
     }
 
+    /// FR-HIS-6: the bar goes with the tab it searched when fermad brings another (it closed, went to
+    /// another window, a new one came): the query is kept for Cmd+F.
+    fn find_left(&mut self, active: u32) {
+        if self.find.as_ref().is_some_and(|f| f.session != active)
+            && let Some(f) = self.find.take()
+        {
+            self.find_last = f.text;
+            // After the frame: it draws the cursor.
+            later_window(self.wid, |a| a.blink_restart());
+        }
+    }
+
+    /// Cmd+↑ / Cmd+↓ (FR-HIS-8).
     pub fn prompt_jump(&mut self, up: bool) {
+        if self.put_off(move |a| a.prompt_jump(up)) {
+            return;
+        }
         let session = self.active();
         self.send(&Msg::PromptJump { session, up });
     }
@@ -8424,7 +8506,7 @@ mod windowless_tests {
             (s.active, s.mirror.session) = (1, 1);
         }
         let mut a = App::new(mtm, Config::default(), Vec::new(), shared, conn.writer().unwrap(), 0);
-        (a.restore, a.focused) = (false, true);
+        (a.restore, a.focused, a.heard) = (false, true, (0, 1));
         (a, far)
     }
 
@@ -8526,15 +8608,83 @@ mod windowless_tests {
         (a, far)
     }
 
+    /// fermad does not do request `n`: `why`, an error or a question, and then that.
+    fn refuses(a: &App, why: Msg<'_>, n: u32) {
+        let mut s = a.shared.lock().unwrap();
+        crate::state::apply(&mut s, why);
+        crate::state::apply(&mut s, Msg::TabsRefused { n });
+    }
+
     /// The tabs as fermad tells them once it has done `asked` requests for another tab in front.
     fn told(a: &mut App, active: u32, ids: &[u32], asked: u32) {
+        comes(a, active, ids, asked);
+        a.on_network();
+    }
+
+    /// The same, but the window has not heard of it yet: only the network thread was here.
+    fn comes(a: &App, active: u32, ids: &[u32], asked: u32) {
         let mut list = ferma_proto::ListBuf::default();
         for &id in ids {
             list.push_session(&ferma_proto::SessionInfo { id, ..Default::default() });
         }
         let m = Msg::WindowState { window: 0, active, unclaimed: 0, asked, tabs: list.as_list() };
         crate::state::apply(&mut a.shared.lock().unwrap(), m);
+    }
+
+    /// The screen of the tab in front comes, after the word of which it is.
+    fn seen(a: &mut App) {
+        {
+            let mut s = a.shared.lock().unwrap();
+            s.mirror.session = s.active;
+        }
         a.on_network();
+        keys_go(a);
+    }
+
+    /// The keys that waited and can go now, as the run loop hands them on.
+    fn keys_go(a: &mut App) {
+        while a.resume() {
+            let e = a.take_key().unwrap();
+            strike(a, &e);
+            a.key_done();
+        }
+    }
+
+    /// A key as AppKit gives it, to the shortcuts first when Cmd is held.
+    fn strike(a: &mut App, e: &NSEvent) {
+        let cmd = e.modifierFlags().contains(NSEventModifierFlags::Command);
+        if (cmd && a.key_binding(e)) || a.key_down(e) != KeyOutcome::Interpret {
+            return;
+        }
+        a.insert_text(&e.characters().unwrap().to_string());
+    }
+
+    fn event(code: u16, typed: &str, flags: NSEventModifierFlags) -> Retained<NSEvent> {
+        event_at(objc2_foundation::NSProcessInfo::processInfo().systemUptime(), code, typed, flags)
+    }
+
+    /// The same, pressed at `t`: seconds since the Mac started.
+    fn event_at(t: f64, code: u16, typed: &str, flags: NSEventModifierFlags) -> Retained<NSEvent> {
+        let typed = NSString::from_str(typed);
+        NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+            NSEventType::KeyDown, NSPoint::new(0.0, 0.0), flags, t, 0, None, &typed, &typed, false, code,
+        )
+        .unwrap()
+    }
+
+    fn types(a: &mut App, text: &str) {
+        for c in text.chars() {
+            strike(a, &event(if c == '\r' { 36 } else { 7 }, &c.to_string(), NSEventModifierFlags::empty()));
+        }
+    }
+
+    fn up(a: &mut App) {
+        strike(a, &event(126, "\u{F700}", NSEventModifierFlags::empty()));
+    }
+
+    /// What the programs of the tabs were sent since the last look.
+    fn sent(far: &mut Far) -> Vec<String> {
+        far.got().into_iter().filter(|m| m.contains('<')).collect()
     }
 
     /// What was asked about tabs since the last look: "2" activates it, "close 2" and so on.
@@ -8668,6 +8818,7 @@ mod windowless_tests {
             (Msg::TabMove { session: 3, index: 0 }, Some(1)),
             (Msg::QuickAttach { adopt: 3, cols, rows, hidden: false }, Some(3)),
             (Msg::TabToWindow { session: 9, window: 0, index: 4 }, Some(9)),
+            (Msg::TabsFrom { window: 7 }, Some(1)),
         ];
         cases.extend(on(1).map(|m| (m, None)));
         cases.extend(on(3).map(|m| (m, Some(1))));
@@ -8685,6 +8836,528 @@ mod windowless_tests {
             a.send(&m);
             assert_eq!((a.asks, a.front()), (0, Some(1)), "{m:?}");
         }
+        // A window without tabs: which of those that come is in front, fermad says.
+        let (mut a, _far) = four();
+        told(&mut a, 0, &[], 0);
+        a.send(&Msg::TabsFrom { window: 7 });
+        assert_eq!((a.asks, a.front()), (1, None));
+    }
+
+    #[test]
+    fn typing_right_after_a_switch_waits_for_the_tab_switched_to() {
+        // FR-TAB-4: what was typed went to the tab just left, its arrows by the modes of that one.
+        const ALL: [u32; 4] = [1, 2, 3, 4];
+        let (mut a, mut far) = four();
+        types(&mut a, "a");
+        assert_eq!(sent(&mut far), ["1<a"], "at once when no other tab comes");
+        a.cycle_tab(1);
+        types(&mut a, "ls\r");
+        up(&mut a);
+        a.insert_text("dictated");
+        told(&mut a, 2, &ALL, 1);
+        keys_go(&mut a);
+        types(&mut a, "z");
+        assert_eq!(sent(&mut far), [] as [&str; 0], "how its program takes a key is not known yet");
+        modes(&a, Modes::APP_CURSOR);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), ["2<l", "2<s", "2<\\r", "2<\\x1bOA", "2<dictated", "2<z"]);
+        types(&mut a, "a");
+        assert_eq!(sent(&mut far), ["2<a"]);
+        // Between two steps: each in its tab, though all came before the first answer.
+        a.cycle_tab(1);
+        types(&mut a, "x");
+        strike(&mut a, &event(17, "t", NSEventModifierFlags::Command));
+        assert_eq!(asked(&mut far), ["3"], "Cmd+T waits behind what was typed");
+        told(&mut a, 3, &ALL, 2);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), ["3<x"]);
+        // A request that leaves the tab in front there holds nothing up.
+        a.tab_act(4, state::TabAct::Close);
+        types(&mut a, "y");
+        assert_eq!(sent(&mut far), ["3<y"]);
+    }
+
+    #[test]
+    fn the_find_bar_opens_over_the_tab_switched_to() {
+        // FR-TAB-4, FR-HIS-6: Cmd+F right after a switch opened over the tab just left, and closed.
+        let (mut a, mut far) = four();
+        a.cycle_tab(1);
+        a.find_open();
+        types(&mut a, "word");
+        assert!(a.find.is_none());
+        told(&mut a, 2, &[1, 2, 3, 4], 1);
+        seen(&mut a);
+        let f = a.find.as_ref().unwrap();
+        assert_eq!((f.session, f.text.as_str(), f.focused), (2, "word", true));
+        assert_eq!(sent(&mut far), [] as [&str; 0], "none of it to the program");
+        // Typing goes on in the bar with no wait.
+        types(&mut a, "s");
+        a.on_network();
+        assert_eq!(a.find.as_ref().unwrap().text, "words");
+        // The bar goes with its tab: neither the next step nor what is dictated is for it.
+        far.got();
+        a.new_tab();
+        a.insert_text("dictated");
+        a.find_step(true);
+        told(&mut a, 5, &[1, 2, 3, 4, 5], 2);
+        seen(&mut a);
+        let mut got = far.got();
+        got.retain(|m| m.contains("Search") || m.contains('<'));
+        assert_eq!(got, ["5<dictated", "Search { session: 5, id: 7, query: \"words\" }"]);
+    }
+
+    #[test]
+    fn what_reads_the_screen_or_writes_to_it_waits_for_the_tab_switched_to() {
+        // FR-TAB-4: by the palette, the mouse or [keys], not only by a key typed.
+        let ids = [1, 2, 3, 4];
+        type Way = (&'static str, fn(&mut App));
+        let ways: [Way; 5] = [
+            ("PromptJump { session: 2, up: true }", |a| a.prompt_jump(true)),
+            ("2<</ab ", |a| a.drop_paths(&["/ab".into()])),
+            ("2<t", |a| a.perform(ferma_config::KeyAction::Text("t".into()))),
+            ("Search { session: 2, id: 1, query: \"w\" }", |a| {
+                a.find_last = "w".into();
+                a.find_step(true);
+            }),
+            ("selected", App::select_all),
+        ];
+        for (told_of, way) in ways {
+            let (mut a, mut far) = four();
+            {
+                let m = &mut a.shared.lock().unwrap().mirror;
+                (m.rows, m.cols) = (3, 10);
+            }
+            a.cycle_tab(1);
+            assert_eq!(asked(&mut far), ["2"]);
+            way(&mut a);
+            told(&mut a, 2, &ids, 1);
+            let got = |a: &App, far: &mut Far| {
+                let mut got = far.got();
+                got.retain(|m| m == told_of);
+                got.extend(a.selection.map(|_| "selected".to_string()));
+                got
+            };
+            assert_eq!(got(&a, &mut far), [] as [&str; 0], "{told_of}");
+            seen(&mut a);
+            assert_eq!(got(&a, &mut far), [told_of]);
+        }
+        // FR-SES-12: nor does a file let go over a tab before it was seen start its command.
+        let (mut a, mut far) = four();
+        a.cycle_tab(1);
+        a.drop_paths(&["/a".into()]);
+        told(&mut a, 2, &ids, 1);
+        a.shared.lock().unwrap().tabs[1].asleep = true;
+        seen(&mut a);
+        assert_eq!(sent(&mut far), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn what_is_pressed_behind_what_waits_keeps_its_place() {
+        // FR-TAB-4: Cmd+V right after a switch waits too; the clipboard is read when its tab is here.
+        let (mut a, mut far) = four();
+        a.cycle_tab(1);
+        a.paste();
+        assert!(a.later.waits());
+        a.later.clear();
+        // The palette opened by a click takes the keys, in the order they came.
+        types(&mut a, "a");
+        let empty = crate::palette::Palette::new(crate::palette::Mode::Commands, Vec::new(), Vec::new());
+        a.palette = Some(super::super::palette::Shown::new(empty, &objc2_quartz_core::CALayer::new()));
+        types(&mut a, "bx");
+        strike(&mut a, &event(51, "\u{7f}", NSEventModifierFlags::empty()));
+        told(&mut a, 2, &[1, 2, 3, 4], 1);
+        seen(&mut a);
+        let query = |a: &App| a.palette.as_ref().unwrap().model.query.clone();
+        assert_eq!(query(&a), "ab");
+        // It takes text whatever tab comes: with nothing before it, at once.
+        a.cycle_tab(1);
+        types(&mut a, "c");
+        assert_eq!(query(&a), "abc");
+        assert_eq!(sent(&mut far), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn what_was_typed_for_a_tab_that_does_not_come_is_let_go() {
+        // FR-TAB-4: Enter in it would run in another tab.
+        let ids = [1, 2, 3, 4];
+        for refusal in
+            [Msg::Error { text: "no shell" }, Msg::ConfirmClose { session: 1, what: "make", pinned: false, lines: 0 }]
+        {
+            let (mut a, mut far) = four();
+            if matches!(refusal, Msg::Error { .. }) {
+                a.new_tab()
+            } else {
+                a.close_tab(false)
+            }
+            types(&mut a, "ls\r");
+            refuses(&a, refusal, 1);
+            told(&mut a, 1, &ids, 1);
+            seen(&mut a);
+            assert_eq!(sent(&mut far), [] as [&str; 0], "{refusal:?}");
+            types(&mut a, "a");
+            assert_eq!(sent(&mut far), ["1<a"], "{refusal:?}");
+            // A step after it is not typing: it goes on from the tab that stayed.
+            a.new_tab();
+            a.cycle_tab(1);
+            asked(&mut far);
+            refuses(&a, refusal, 2);
+            told(&mut a, 1, &ids, 2);
+            assert_eq!(asked(&mut far), ["2"], "{refusal:?}");
+        }
+        // FR-SES-12: nor does Enter typed before the tab was seen start the command of one asleep;
+        // the step after it goes on.
+        let (mut a, mut far) = four();
+        a.cycle_tab(1);
+        types(&mut a, "ls\r");
+        a.put_off(|a| a.cycle_tab(1));
+        types(&mut a, "x");
+        told(&mut a, 2, &ids, 1);
+        a.shared.lock().unwrap().tabs[1].asleep = true;
+        seen(&mut a);
+        told(&mut a, 3, &ids, 2);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), ["3<x"]);
+        // With the connection, or with the window, goes what waited.
+        for hides in [false, true] {
+            let (mut a, _far) = four();
+            a.cycle_tab(1);
+            types(&mut a, "ls\r");
+            if hides {
+                a.hide_window();
+                told(&mut a, 2, &ids, 1);
+                seen(&mut a);
+                assert_eq!(sent(&mut { _far }), [] as [&str; 0]);
+            } else {
+                a.connected = false;
+                let mut far = another_fermad(&mut a);
+                told(&mut a, 1, &ids, 0);
+                seen(&mut a);
+                assert_eq!(sent(&mut far), [] as [&str; 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_counts_once_the_window_has_heard_it() {
+        // FR-TAB-4, review: the network thread puts the news down, and a key that AppKit had ready
+        // came before the window looked at them: "ls" and Enter ran in the tab that asked first.
+        let ids = [1, 2, 3, 4];
+        let screen = |a: &App| {
+            let mut s = a.shared.lock().unwrap();
+            s.mirror.session = s.active;
+        };
+        let (mut a, mut far) = four();
+        a.close_tab(false);
+        types(&mut a, "ls");
+        let asks = Msg::ConfirmClose { session: 1, what: "make", pinned: false, lines: 0 };
+        refuses(&a, asks, 1);
+        comes(&a, 1, &ids, 1);
+        types(&mut a, "\r");
+        a.insert_text("dictated");
+        keys_go(&mut a);
+        a.on_network();
+        keys_go(&mut a);
+        assert_eq!(sent(&mut far), [] as [&str; 0]);
+        // Into the find bar of the tab before.
+        let (mut a, mut far) = four();
+        a.find_open();
+        types(&mut a, "word");
+        a.new_tab();
+        types(&mut a, "l");
+        comes(&a, 5, &[1, 2, 3, 4, 5], 1);
+        screen(&a);
+        types(&mut a, "s");
+        keys_go(&mut a);
+        a.on_network();
+        keys_go(&mut a);
+        assert_eq!(sent(&mut far), ["5<l", "5<s"]);
+        // Also when nothing was asked: the tab ended.
+        a.find_open();
+        types(&mut a, "word");
+        comes(&a, 2, &[1, 2, 3, 4], 1);
+        screen(&a);
+        types(&mut a, "s");
+        a.on_network();
+        keys_go(&mut a);
+        assert_eq!(sent(&mut far), ["2<s"]);
+    }
+
+    #[test]
+    fn a_line_is_let_go_whole_and_only_for_its_own_tab() {
+        // FR-TAB-4, review: the beginning of a line went with a refusal and its end ran.
+        let ids = [1, 2, 3, 4];
+        let (mut a, mut far) = four();
+        let pressed = |a: &mut App, t: f64, text: &str| {
+            for c in text.chars() {
+                strike(a, &event_at(t, if c == '\r' { 36 } else { 7 }, &c.to_string(), NSEventModifierFlags::empty()));
+            }
+        };
+        let now = || objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+        let before = now();
+        a.new_tab();
+        a.on_network();
+        pressed(&mut a, before, "cd x; ");
+        refuses(&a, Msg::Error { text: "no shell" }, 1);
+        told(&mut a, 1, &ids, 1);
+        seen(&mut a);
+        // The window was busy: pressed before anyone could see that no tab came.
+        pressed(&mut a, before, "rm *\r");
+        assert_eq!(sent(&mut far), [] as [&str; 0]);
+        // A press made up by a program may carry no time; one with a clock of its own is taken again
+        // after the first real one.
+        pressed(&mut a, 0.0, "b");
+        pressed(&mut a, now(), "a");
+        pressed(&mut a, before, "c");
+        assert_eq!(sent(&mut far), ["1<b", "1<a", "1<c"]);
+        // An answer to something else says nothing about the tab that comes, nor does a question about
+        // another tab.
+        for (n, other) in [
+            (0, Msg::Error { text: "No command output to copy" }),
+            (1, Msg::ConfirmClose { session: 4, what: "make", pinned: false, lines: 0 }),
+        ] {
+            let (mut a, mut far) = four();
+            a.tab_act(4, state::TabAct::Close);
+            a.activate(2);
+            types(&mut a, "x");
+            refuses(&a, other, n);
+            told(&mut a, 1, &ids, 1);
+            types(&mut a, "y");
+            told(&mut a, 2, &ids, 2);
+            seen(&mut a);
+            assert_eq!(sent(&mut far), ["2<x", "2<y"], "{other:?}");
+        }
+        // The tab ended on the way there, and fermad stayed where it was; or right after it came.
+        for (after, then) in [(1, 1), (2, 3)] {
+            let (mut a, mut far) = four();
+            a.cycle_tab(1);
+            types(&mut a, "ls\r");
+            told(&mut a, after, if after == 1 { &[1, 3, 4] } else { &ids }, 1);
+            told(&mut a, then, &[1, 3, 4], 1);
+            seen(&mut a);
+            assert_eq!(sent(&mut far), [] as [&str; 0], "{after} {then}");
+        }
+        // What came behind a move to another tab is for that one, also what is still on its way.
+        for by_mouse in [false, true] {
+            let (mut a, mut far) = four();
+            let before = now();
+            a.new_tab();
+            pressed(&mut a, before, "ls\r");
+            if by_mouse {
+                a.activate(2)
+            } else {
+                a.select_tab_number(2)
+            }
+            pressed(&mut a, before, "x");
+            refuses(&a, Msg::Error { text: "no shell" }, 1);
+            told(&mut a, 1, &ids, 1);
+            pressed(&mut a, before, "y");
+            told(&mut a, 2, &ids, 2);
+            seen(&mut a);
+            assert_eq!(sent(&mut far), ["2<x", "2<y"], "{by_mouse}");
+        }
+        // A tab closed, and the next one did not open: not for the one that came in between. One that
+        // stays in front (pinned, the others closed) keeps what was typed.
+        for (refused, want) in [(true, [].as_slice()), (false, ["2<x"].as_slice())] {
+            let (mut a, mut far) = four();
+            a.close_tab(false);
+            a.new_tab();
+            types(&mut a, "x");
+            if refused {
+                refuses(&a, Msg::Error { text: "no shell" }, 2);
+            }
+            told(&mut a, 2, &[2, 3, 4], 2);
+            seen(&mut a);
+            assert_eq!(sent(&mut far), want);
+        }
+        // A request made meanwhile that leaves the tab in front there: that one is still awaited, and
+        // has ended. One about that very tab: the next one is.
+        let (cols, rows) = (80, 24);
+        let none = ferma_proto::ListBuf::default();
+        let others = |session| Msg::CloseOthers { session, force: false, asked: none.as_list() };
+        for (m, front, want) in [
+            (Msg::TabClose { session: 4, force: false }, 1, [].as_slice()),
+            (Msg::TabToWindow { session: 4, window: 7, index: 0 }, 1, &[]),
+            (Msg::TabMove { session: 3, index: 0 }, 1, &[]),
+            (Msg::SetPinned { session: 3, pinned: true }, 1, &[]),
+            (Msg::TabsFrom { window: 7 }, 1, &[]),
+            (others(2), 1, &[]),
+            (Msg::TabClose { session: 2, force: false }, 3, &["3<x"]),
+            (Msg::TabToWindow { session: 2, window: 7, index: 0 }, 3, &["3<x"]),
+            (others(3), 3, &["3<x"]),
+            (Msg::TabRestart { session: 2, cols, rows }, 3, &["3<x"]),
+        ] {
+            let (mut a, mut far) = four();
+            a.cycle_tab(1);
+            a.send(&m);
+            types(&mut a, "x");
+            told(&mut a, front, &[1, 3], 2);
+            seen(&mut a);
+            assert_eq!(sent(&mut far), want, "{m:?}");
+        }
+        // The same with a tab that opens: whether it did, only the answer to its own request says.
+        for m in [
+            Msg::TabClose { session: 4, force: false },
+            Msg::TabToWindow { session: 4, window: 7, index: 0 },
+            Msg::TabMove { session: 3, index: 0 },
+            Msg::SetPinned { session: 3, pinned: true },
+            Msg::TabsFrom { window: 7 },
+        ] {
+            for (n, front, want) in [(1, 1, [].as_slice()), (2, 5, &["5<x"])] {
+                let (mut a, mut far) = four();
+                a.new_tab();
+                a.send(&m);
+                types(&mut a, "x");
+                refuses(&a, Msg::Error { text: "no" }, n);
+                told(&mut a, front, &[1, 2, 3, 4, 5], 2);
+                seen(&mut a);
+                assert_eq!(sent(&mut far), want, "{n} {m:?}");
+            }
+        }
+        let (mut a, mut far) = four();
+        a.cycle_tab(1);
+        a.send(&others(2));
+        types(&mut a, "x");
+        refuses(&a, Msg::ConfirmOthers { session: 2, what: none.as_list(), asked: none.as_list() }, 2);
+        told(&mut a, 2, &ids, 2);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), ["2<x"], "the question is about the others");
+        // The tab came and was typed into; it ends later, and the next one is typed into as ever.
+        let (mut a, mut far) = four();
+        a.cycle_tab(1);
+        told(&mut a, 2, &ids, 1);
+        seen(&mut a);
+        comes(&a, 3, &[1, 3, 4], 1);
+        types(&mut a, "x");
+        a.on_network();
+        seen(&mut a);
+        assert_eq!(sent(&mut far), ["3<x"]);
+        // A lost connection takes what was awaited with it: the numbers begin anew.
+        let (mut a, _far) = four();
+        a.cycle_tab(1);
+        a.shared.lock().unwrap().notes.push(Note::Disconnected);
+        a.on_network();
+        let mut far = another_fermad(&mut a);
+        told(&mut a, 1, &ids, 0);
+        seen(&mut a);
+        let before = now();
+        a.send(&Msg::SetPinned { session: 1, pinned: true });
+        told(&mut a, 1, &ids, 1);
+        pressed(&mut a, before, "x");
+        assert_eq!(sent(&mut far), ["1<x"]);
+        // It closed and the one beside it came, which had been in front before.
+        let (mut a, mut far) = four();
+        a.cycle_tab(1);
+        a.close_tab(false);
+        types(&mut a, "x");
+        told(&mut a, 1, &[1, 3, 4], 2);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), ["1<x"]);
+    }
+
+    #[test]
+    fn what_waits_for_a_silent_fermad_is_bounded() {
+        // FR-TAB-4: in number, and in the time a shortcut waits behind it.
+        let ids = [1, 2, 3, 4];
+        let (mut a, mut far) = four();
+        a.cycle_tab(1);
+        types(&mut a, &"x".repeat(300));
+        types(&mut a, "\r");
+        told(&mut a, 2, &ids, 1);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), vec!["2<x"; 256], "no Enter after a line cut short");
+        types(&mut a, "y");
+        assert_eq!(sent(&mut far), ["2<y"], "and all is as before");
+        // Some of it went on, and there is room again: still no Enter.
+        a.cycle_tab(1);
+        types(&mut a, "x");
+        a.put_off(|a| a.cycle_tab(1));
+        types(&mut a, &"y".repeat(300));
+        told(&mut a, 3, &ids, 2);
+        seen(&mut a);
+        types(&mut a, "\r");
+        told(&mut a, 4, &ids, 3);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), [vec!["3<x"], vec!["4<y"; 254]].concat());
+        a.cycle_tab(-1);
+        a.cycle_tab(-1);
+        told(&mut a, 2, &ids, 5);
+        seen(&mut a);
+        far.got();
+        let quit = event(12, "q", NSEventModifierFlags::Command);
+        a.cycle_tab(1);
+        a.put_off(|a| a.cycle_tab(1));
+        types(&mut a, "x");
+        a.later.long_ago();
+        // It answers, if late: a shortcut keeps its turn again.
+        told(&mut a, 3, &ids, 6);
+        seen(&mut a);
+        assert_eq!(asked(&mut far), ["3", "4"]);
+        assert!(a.key_binding(&quit), "in its turn");
+        a.later.clear();
+        told(&mut a, 4, &ids, 7);
+        seen(&mut a);
+        // The same when what moved was a key: a shortcut that brings another tab.
+        a.cycle_tab(-1);
+        types(&mut a, "xx");
+        a.later.long_ago();
+        told(&mut a, 3, &ids, 8);
+        a.shared.lock().unwrap().mirror.session = 3;
+        assert!(a.resume() && a.take_key().is_some());
+        a.cycle_tab(-1);
+        a.key_done();
+        assert!(!a.resume() && a.key_binding(&quit), "in its turn");
+        a.later.long_ago();
+        assert!(!a.key_binding(&quit), "it waited long enough: the menu gets it");
+        types(&mut a, "y");
+        // A click is not held up either, and what was typed is not for the tab it brings.
+        far.got();
+        a.activate(4);
+        assert_eq!(asked(&mut far), ["4"]);
+        told(&mut a, 4, &ids, 10);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), [] as [&str; 0]);
+        // Nothing comes to a window without tabs, nor from a fermad that has gone: nothing waits.
+        told(&mut a, 0, &[], 10);
+        types(&mut a, "x");
+        assert!(!a.later.waits());
+        let (mut a, _far) = four();
+        a.cycle_tab(1);
+        a.shared.lock().unwrap().notes.push(Note::Disconnected);
+        a.on_network();
+        types(&mut a, "x");
+        assert!(!a.later.waits());
+    }
+
+    #[test]
+    fn a_covered_window_asks_for_the_screen_that_keys_wait_for() {
+        // FR-TAB-4, NFR-IDLE-3: it draws nothing, so it owes fermad for the last screen, and fermad
+        // sends no other until that is paid.
+        let ready = |far: &mut Far| far.got().iter().filter(|m| *m == "FrameReady").count();
+        let owes = |a: &App| a.shared.lock().unwrap().screen_pending = true;
+        let (mut a, mut far) = four();
+        a.visible = false;
+        owes(&a);
+        a.cycle_tab(1);
+        assert_eq!(ready(&mut far), 0, "nobody waits for it");
+        types(&mut a, "l");
+        assert_eq!(ready(&mut far), 1);
+        types(&mut a, "s");
+        assert_eq!(ready(&mut far), 0, "once for each screen");
+        // One of the tab just left was on its way.
+        owes(&a);
+        a.on_network();
+        assert_eq!(ready(&mut far), 1);
+        told(&mut a, 2, &[1, 2, 3, 4], 1);
+        seen(&mut a);
+        owes(&a);
+        a.on_network();
+        types(&mut a, "x");
+        assert_eq!(ready(&mut far), 0);
+        // One that is seen draws, and pays then.
+        a.visible = true;
+        a.cycle_tab(1);
+        types(&mut a, "x");
+        assert_eq!(ready(&mut far), 0);
     }
 
     #[test]
@@ -8767,15 +9440,29 @@ mod windowless_tests {
         a.perform(ferma_config::KeyAction::PinTab);
         a.perform(ferma_config::KeyAction::CopyLastOutput);
         assert_eq!(asked(&mut far), [] as [&str; 0]);
+        // What is typed is for the one that comes in front.
+        types(&mut a, "x");
+        assert_eq!(sent(&mut far), [] as [&str; 0]);
         // It has gone; brought back later, it is a tab as any other.
         told(&mut a, 2, &[2, 3, 4], 0);
+        seen(&mut a);
+        assert_eq!(sent(&mut far), ["2<x"]);
         told(&mut a, 1, &[1, 2, 3, 4], 0);
         a.close_tab(false);
         assert_eq!(asked(&mut far), ["close 1"]);
         // It did not go after all: the new window did not come about.
         let (mut a, mut far) = four();
         a.tab_leaves(1);
+        types(&mut a, "x");
         a.leaving.as_mut().unwrap().1 = Instant::now();
+        types(&mut a, "y");
+        keys_go(&mut a);
+        assert_eq!(sent(&mut far), ["1<x", "1<y"], "fermad has nothing to say of it: the next key looks");
+        a.tab_leaves(1);
+        a.insert_text("x");
+        a.leaving.as_mut().unwrap().1 = Instant::now();
+        a.insert_text("y");
+        assert_eq!(sent(&mut far), ["1<x", "1<y"]);
         a.close_tab(false);
         assert_eq!(asked(&mut far), ["close 1"]);
     }
@@ -8801,6 +9488,11 @@ mod windowless_tests {
         Move3,
         /// Tab 9 of a hidden window is chosen in the list of sessions: it comes here.
         Comes9,
+        /// Tab 8 of another window comes with all of its tabs: Merge All Windows.
+        Merge8,
+        X,
+        Up,
+        Dictate,
     }
 
     /// fermad as far as the order of tabs and the one in front go (`daemon.rs`: `take_tab`, `activate`).
@@ -8811,8 +9503,12 @@ mod windowless_tests {
         next: u32,
         /// Not done yet, in the order they came.
         came: std::collections::VecDeque<String>,
-        /// What was done to which tab.
+        /// What was done to which tab, what was typed into it too.
         done: Vec<String>,
+        /// The tabs are told, the screen of the one in front is not here yet.
+        owes: bool,
+        /// Both are here, and the window has not looked yet.
+        unseen: bool,
     }
 
     impl Fermad {
@@ -8844,6 +9540,10 @@ mod windowless_tests {
                         self.active = self.next;
                     }
                     "TabClose" => self.take(of("session: ")),
+                    "TabsFrom" => {
+                        self.tabs.retain(|&t| t != 8);
+                        self.tabs.push(8);
+                    }
                     "TabToWindow" => {
                         self.take(9);
                         self.tabs.push(9);
@@ -8870,6 +9570,9 @@ mod windowless_tests {
                         self.done.push(m.split(',').next().unwrap().into());
                     }
                     "ClearHistory" | "SetMuted" => self.done.push(m.split([',', '}']).next().unwrap().into()),
+                    _ if m.contains('<') && self.tabs.contains(&m.split('<').next().unwrap().parse().unwrap()) => {
+                        self.done.push(m);
+                    }
                     _ => {}
                 }
             }
@@ -8885,7 +9588,30 @@ mod windowless_tests {
             }
         }
 
-        fn tells(&self, a: &mut App) {
+        /// The arrows of every other tab are those of an application.
+        fn shows(&mut self, a: &mut App) {
+            self.screen(a);
+            seen(a);
+            self.unseen = false;
+        }
+
+        fn screen(&mut self, a: &App) {
+            let app = self.active.is_multiple_of(2);
+            modes(a, if app { Modes::APP_CURSOR } else { Modes::default() });
+            let mut s = a.shared.lock().unwrap();
+            s.mirror.session = s.active;
+            self.owes = false;
+        }
+
+        fn tells(&mut self, a: &mut App) {
+            self.puts_down(a);
+            a.on_network();
+            keys_go(a);
+            self.unseen = false;
+        }
+
+        fn puts_down(&mut self, a: &App) {
+            (self.owes, self.unseen) = (true, true);
             let mut list = ferma_proto::ListBuf::default();
             for &id in &self.tabs {
                 let status = if [1, 4].contains(&id) { Status::Waiting } else { Status::Idle };
@@ -8894,12 +9620,22 @@ mod windowless_tests {
             let (active, asked) = (self.active, self.asked);
             let m = Msg::WindowState { window: 0, active, unclaimed: 0, asked, tabs: list.as_list() };
             crate::state::apply(&mut a.shared.lock().unwrap(), m);
-            a.on_network();
+        }
+    }
+
+    impl Press {
+        fn by_mouse(self) -> bool {
+            use Press::*;
+            matches!(self, Close3 | Closed3AfterAll | Others3 | Move3 | Comes9 | Merge8)
         }
     }
 
     fn press(a: &mut App, p: Press) {
         use crate::palette::{Act, Open};
+        // A shortcut waits behind what waits, as `key_binding` has it.
+        if a.later.waits() && !p.by_mouse() {
+            return a.hold(Later::Do(Box::new(move |a| press(a, p))));
+        }
         match p {
             Press::Step(d) => a.cycle_tab(d),
             Press::Number(n) => a.select_tab_number(n),
@@ -8917,6 +9653,10 @@ mod windowless_tests {
             Press::Others3 => a.tab_act(3, state::TabAct::CloseOthers),
             Press::Move3 => a.send(&Msg::TabMove { session: 3, index: 0 }),
             Press::Comes9 => a.tab_comes(9),
+            Press::Merge8 => a.send(&Msg::TabsFrom { window: 7 }),
+            Press::X => types(a, "x"),
+            Press::Up => up(a),
+            Press::Dictate => a.insert_text("d"),
         }
     }
 
@@ -8924,48 +9664,60 @@ mod windowless_tests {
     /// front was not known.
     type Played = (Vec<String>, Vec<u32>, u32, Vec<bool>);
 
-    /// Presses `keys`; after each fermad does nothing (0), one request (1) or all of them (2), and says
-    /// so. Then it does the rest. None: a tab was closed by the mouse while a move from the keyboard
-    /// waited; that one is then from the tab which stays, not in the order of the two.
-    fn play(a: &mut App, far: &Far, keys: &[Press], after: &[u8]) -> Option<Played> {
+    /// Presses `keys`; after each fermad does nothing (0), one request (1) or all of them (2, 3), and
+    /// says so; the screen of the tab in front comes with that, but for 3; and for 4 the next key is
+    /// there before the window looks at either. Then it does the rest.
+    fn play(a: &mut App, far: &Far, keys: &[Press], after: &[u8]) -> Played {
         const ABOUT_FRONT: [Press; 6] =
             [Press::CmdW, Press::CmdK, Press::Pin, Press::Mute, Press::Others, Press::Restart];
+        let (came, done) = (Default::default(), Vec::new());
+        // Tab 9 and those after it: 9 and 8 come from other windows.
         let mut f =
-            Fermad { tabs: vec![1, 2, 3, 4], active: 2, asked: 0, next: 4, came: Default::default(), done: Vec::new() };
+            Fermad { tabs: vec![1, 2, 3, 4], active: 2, asked: 0, next: 9, came, done, owes: false, unseen: false };
         (a.asks, a.listed, a.going) = (0, 0, None);
+        a.later.clear();
         f.tells(a);
+        f.shows(a);
         let mut let_go = Vec::new();
         for (i, &k) in keys.iter().enumerate() {
-            let unknown = a.front().is_none();
+            let unknown = a.front().is_none() && !a.later.waits();
             assert!(!unknown || !f.came.is_empty(), "{keys:?} {after:?}: nothing is asked, and the front is not known");
             // Whether a tab on its way here is pinned or muted is not known yet: these turn it over.
             let to_come = a.front_tab().is_some_and(|id| !a.has_tab(id));
             let_go.push(unknown && ABOUT_FRONT.contains(&k) || to_come && [Press::Pin, Press::Mute].contains(&k));
-            if !a.later.is_empty() && [Press::Close3, Press::Closed3AfterAll, Press::Others3].contains(&k) {
-                a.later.clear();
-                return None;
-            }
             press(a, k);
+            // The run loop hands on keys before it lets the window look at the news.
+            keys_go(a);
             f.hears(a, far);
             match after.get(i) {
                 Some(0) => {}
                 Some(1) if !f.does(false) => {}
+                Some(4) => {
+                    f.does(true);
+                    f.puts_down(a);
+                    f.screen(a);
+                }
                 Some(n) => {
-                    f.does(*n == 2);
+                    f.does(*n >= 2);
                     f.tells(a);
+                    if *n < 3 {
+                        f.shows(a);
+                    }
                 }
                 None => {}
             }
         }
         loop {
             f.hears(a, far);
-            if !f.does(true) {
+            if f.does(true) {
+                f.tells(a);
+            } else if !f.owes && !f.unseen {
                 break;
             }
-            f.tells(a);
+            f.shows(a);
         }
-        assert_eq!(a.front(), Some(f.active), "{keys:?} {after:?}");
-        Some((f.done, f.tabs, f.active, let_go))
+        assert_eq!((a.front(), a.later.waits()), (Some(f.active), false), "{keys:?} {after:?}");
+        (f.done, f.tabs, f.active, let_go)
     }
 
     /// FR-TAB-3, FR-TAB-4, review: three rounds each found one more command that took the tab just left.
@@ -8973,7 +9725,7 @@ mod windowless_tests {
     #[test]
     fn presses_come_to_the_same_however_late_fermad_answers() {
         use Press::*;
-        const ALL: [Press; 18] = [
+        const ALL: [Press; 22] = [
             Step(1),
             Step(-1),
             Number(1),
@@ -8992,8 +9744,13 @@ mod windowless_tests {
             Closed3AfterAll,
             Others3,
             Comes9,
+            Merge8,
+            X,
+            Up,
+            Dictate,
         ];
-        const LATE: [[u8; 2]; 6] = [[0, 0], [0, 1], [1, 0], [1, 1], [0, 2], [2, 0]];
+        const LATE: [[u8; 2]; 12] =
+            [[0, 0], [0, 1], [1, 0], [1, 1], [0, 2], [2, 0], [0, 3], [3, 0], [3, 3], [0, 4], [4, 0], [4, 4]];
         // Those that begin with `x`: how many there were, and the wrong ones.
         let from = |x: Press| {
             let (mut a, far) = app();
@@ -9002,11 +9759,9 @@ mod windowless_tests {
             for y in ALL.into_iter().chain([Move3]) {
                 for (z, after) in ALL.into_iter().flat_map(|z| LATE.map(|l| (z, l))) {
                     let keys = [x, y, z];
-                    let Some((done, tabs, front, let_go)) = play(&mut a, &far, &keys, &after) else { continue };
+                    let (done, tabs, front, let_go) = play(&mut a, &far, &keys, &after);
                     let kept: Vec<_> = keys.iter().zip(&let_go).filter(|k| !k.1).map(|k| *k.0).collect();
-                    let want = at_once
-                        .entry(kept)
-                        .or_insert_with_key(|kept| play(&mut a, &far, kept, &[2, 2, 2]).expect("nothing waits"));
+                    let want = at_once.entry(kept).or_insert_with_key(|kept| play(&mut a, &far, kept, &[2, 2, 2]));
                     n += 1;
                     if (&done, &tabs, front) != (&want.0, &want.1, want.2) {
                         wrong.push(format!("{keys:?} {after:?}: {done:?} {tabs:?} {front}, not {want:?}"));
@@ -9027,7 +9782,7 @@ mod windowless_tests {
         let n: usize = all.iter().map(|a| a.0).sum();
         let wrong: Vec<_> = all.into_iter().flat_map(|a| a.1).collect();
         assert!(wrong.is_empty(), "{} of {n}:\n{:#?}", wrong.len(), &wrong[..wrong.len().min(12)]);
-        assert!(n > 30_000, "only {n} were looked at");
+        assert_eq!(n, 22 * 23 * 22 * 12, "all were looked at");
     }
 
     #[test]

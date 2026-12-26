@@ -176,7 +176,13 @@ Priority: **M** — mandatory in the first version, **S** — next stage, **C** 
   Each press is a step, however fast they come, and a command about the tab in front (Cmd+W, Cmd+K, Cmd+J, pinning, Copy Last
   Command Output, Move Tab to New Window, those of the palette) right after a switch is about the tab switched to. While a new
   tab opens or one closes the steps, the numbers and Cmd+J wait for the tabs as they will be, and Cmd+W and Cmd+K touch no
-  other tab. The same goes for a tab chosen in the palette, brought from another window or kept in the background.
+  other tab. The same goes for a tab chosen in the palette, brought from another window or kept in the background, and for
+  Cmd+1…Cmd+9 right after Merge All Windows. What is typed or pasted and Cmd+F right after a switch wait for the screen of the
+  tab switched to, and everything pressed after them waits behind them, in its order. Once `fermad` has not answered for 1 s, a
+  shortcut pressed then no longer waits (Cmd+Q works; Cmd+W and Cmd+K touch no tab until the answer), and a new tab or a click on
+  one lets go of what was typed before it. Up to 256 presses wait; what follows the one let go is let go too. So is all that was
+  pressed for a tab that did not come (it did not open, asks before it closes, has ended) before the window heard of it, and what
+  was typed for a tab that waits for Enter to start its command (FR-SES-12).
 - **FR-TAB-5 (M).** Tab title: name set by the user; otherwise title from the program (OSC 0/2);
   otherwise the name of the folder and of the foreground command. A name from the user does not hide the
   title of the agent: in a tab with an agent (FR-TAB-18) it is the second line while there is nothing the agent does or

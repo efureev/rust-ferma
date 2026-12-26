@@ -609,7 +609,7 @@ fn placing(q: &QuickTerminal) -> (Edge, u8, u8, OnScreen) {
 
 /// For `long` the keyboard may leave the quick terminal without the user.
 fn settle(long: std::time::Duration) {
-    let now = objc2_foundation::NSProcessInfo::processInfo().systemUptime();
+    let now = later::uptime();
     SETTLES.set(Some((now, Instant::now() + long)));
 }
 
@@ -926,9 +926,7 @@ impl App {
             if s.active == 0 || s.mirror.session != s.active {
                 return;
             }
-            let tab = s.tabs.iter().find(|t| t.id == s.active);
-            let bracketed = s.mirror.modes.contains(Modes::BRACKETED_PASTE);
-            (s.active, tab.is_none_or(|t| t.asleep || t.status == Status::Exited), bracketed)
+            (s.active, later::rests(&s), s.mirror.modes.contains(Modes::BRACKETED_PASTE))
         };
         let Some(q) = self.quick.as_mut() else { return };
         q.blind = false;
@@ -1050,6 +1048,7 @@ impl App {
         }
         self.window_shown = false;
         self.visible = false;
+        self.later.clear();
         self.focused = false;
         // FR-VT-4: while the modes of its program are known.
         if self.focus_told.is_some() {

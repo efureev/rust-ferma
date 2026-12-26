@@ -185,8 +185,10 @@ struct Client {
     closing: bool,
     /// The tab list changed since the last `WindowState` this window got.
     state_pending: bool,
-    /// The last `TabsAsked` of this window (FR-TAB-4).
+    /// The last `TabsAsked` of this window (FR-TAB-4), and whether the message before it was answered
+    /// with an error or a question.
     asked: u32,
+    refused: bool,
     /// The tab group this window client shows (FR-WIN-4).
     window: Option<u32>,
     /// The window attached: after its tab list it hears what the histories of its tabs still
@@ -241,6 +243,7 @@ impl Client {
             closing: false,
             state_pending: false,
             asked: 0,
+            refused: false,
             window: None,
             notices_pending: false,
             hidden: false,
@@ -981,6 +984,7 @@ impl Daemon {
 
     fn reply(&mut self, slot: usize, m: &Msg<'_>) {
         if let Some(c) = self.client(slot) {
+            c.refused |= matches!(m, Msg::Error { .. } | Msg::ConfirmClose { .. } | Msg::ConfirmOthers { .. });
             c.send(m);
         }
     }
@@ -1012,6 +1016,9 @@ impl Daemon {
         if kind.is_none() && !matches!(m, Msg::Hello { .. } | Msg::Upgrade { .. }) {
             self.reply_error(slot, "expected Hello");
             return;
+        }
+        if let Some(c) = self.clients[slot].as_mut().filter(|_| !matches!(m, Msg::TabsAsked { .. })) {
+            c.refused = false;
         }
         match m {
             // FR-SES-7: the window would get a tab that ends with this fermad. Told at once: New
@@ -1670,6 +1677,9 @@ impl Daemon {
                 if let Some(c) = self.clients[slot].as_mut() {
                     // Told also when the request changed nothing: the window waits for it.
                     (c.asked, c.state_pending) = (n, true);
+                    if c.refused {
+                        c.send(&Msg::TabsRefused { n });
+                    }
                 }
             }
             Msg::TabClose { session, force } => {
@@ -1724,6 +1734,16 @@ impl Daemon {
                 }
             }
             Msg::WindowClose { into } => self.close_window(slot, into),
+            // Its own `WindowClose` may have come first: then there is nothing left to do. The quick
+            // terminal keeps its tabs and takes none (FR-TAB-19).
+            Msg::TabsFrom { window } => {
+                let ordinary = |w: &usize| !self.windows[*w].quick;
+                let into = self.client_window(slot).filter(ordinary).map(|w| self.windows[w].id);
+                let from = self.win(window).filter(ordinary).and_then(|w| self.windows[w].client);
+                if let (Some(into), Some(from)) = (into.filter(|&id| id != window), from) {
+                    self.close_window(from, into);
+                }
+            }
             Msg::End { all, how } => self.end(slot, all, how),
             Msg::ReloadSettings => self.reload_settings(),
             // FR-TAB-14: the window in front is the one a new window takes its folder from, and
@@ -3489,6 +3509,11 @@ impl Daemon {
         for c in clients.iter_mut().flatten() {
             let Some(id) = c.view else { continue };
             if !c.credit || !(c.need_full || c.changed) {
+                continue;
+            }
+            // Far behind, it gets the list later (`send_window_state`), and the screen of a tab that it
+            // does not know to be in front it would throw away.
+            if c.state_pending && c.out.len() - c.sent > LOSSY_BACKLOG {
                 continue;
             }
             let Some(s) = sessions.iter_mut().flatten().find(|s| s.id == id) else {

@@ -145,6 +145,26 @@ const SCENARIOS: &[Scenario] = &[
         config: "",
         steps: a_tab_that_comes_or_goes_leaves_the_others_alone,
     },
+    Scenario {
+        name: "typing_right_after_a_switch_goes_to_the_tab_switched_to",
+        config: "",
+        steps: typing_right_after_a_switch_goes_to_the_tab_switched_to,
+    },
+    Scenario {
+        name: "what_waits_goes_on_when_another_window_has_the_keyboard",
+        config: "",
+        steps: what_waits_goes_on_when_another_window_has_the_keyboard,
+    },
+    Scenario {
+        name: "news_that_came_to_busy_windows_are_heard",
+        config: "",
+        steps: news_that_came_to_busy_windows_are_heard,
+    },
+    Scenario {
+        name: "cmd_9_right_after_merge_all_is_the_last_of_all_tabs",
+        config: "",
+        steps: cmd_9_right_after_merge_all_is_the_last_of_all_tabs,
+    },
     Scenario { name: "a_busy_tab_asks_before_it_closes", config: "", steps: a_busy_tab_asks_before_it_closes },
     Scenario { name: "a_question_does_not_stop_the_window", config: "", steps: a_question_does_not_stop_the_window },
     Scenario {
@@ -802,9 +822,6 @@ fn before_fermad_answers(f: impl FnOnce()) {
 fn commands_pressed_right_after_a_switch_are_about_that_tab() -> Vec<Step> {
     // FR-TAB-3, FR-TAB-4, review: keys come before fermad has answered the first of them: both
     // steps went to the same tab, and Cmd+W closed the tab just left.
-    fn at_once(keys: &'static [&'static str]) -> impl Fn() {
-        move || before_fermad_answers(|| keys.iter().for_each(|k| press(k)))
-    }
     let mut steps = three_tabs();
     steps.extend([
         act("Cmd+Option+→ twice", at_once(&["cmd+alt+right", "cmd+alt+right"])),
@@ -823,6 +840,136 @@ fn commands_pressed_right_after_a_switch_are_about_that_tab() -> Vec<Step> {
         until("two to the left of the new one", || tabs().len() == 4 && active() == 4),
     ]);
     steps
+}
+
+/// Pressed one after another before fermad has answered the first.
+fn at_once(keys: &'static [&'static str]) -> impl Fn() {
+    move || before_fermad_answers(|| keys.iter().for_each(|k| press(k)))
+}
+
+fn typing_right_after_a_switch_goes_to_the_tab_switched_to() -> Vec<Step> {
+    // FR-TAB-4: what was typed, Cmd+V and Cmd+F went to the tab just left. Digits: a made-up press of
+    // a letter is read by the layout the Mac has now.
+    let says = |text: &'static str| move || screen().iter().any(|l| l.contains(text));
+    let find = || shown().first().and_then(|w| w.find.clone());
+    let mut steps = three_tabs();
+    steps.extend([
+        act("Cmd+Option+→ and typing", at_once(&["cmd+alt+right", "4", "2"])),
+        until("typed into the second tab", move || active() == 2 && says("$ 42")()),
+        act("back, and Cmd+V", || {
+            set_clipboard("pasted");
+            at_once(&["cmd+1", "1", "cmd+2", "cmd+v", "2"])();
+        }),
+        until("the paste in its place among the keys", move || active() == 2 && says("$ 42pasted2")()),
+        act("the first tab", || press("cmd+1")),
+        until("only what was typed for it", move || active() == 1 && says("$ 1")()),
+        check("nothing else", move || !says("42")() && !says("pasted")() && !says("$ 12")()),
+        act("Cmd+2 and Cmd+V", at_once(&["cmd+2", "cmd+v"])),
+        until("the paste with nothing typed before it", move || active() == 2 && says("$ 42pasted2pasted")()),
+        act("Cmd+3, Cmd+F and typing", at_once(&["cmd+3", "cmd+f", "7", "8"])),
+        until("into the find bar of the third tab", move || active() == 3 && find().is_some_and(|f| f.0 == "78")),
+        act("Esc, and a program with its own arrows", || {
+            press("esc");
+            type_text("printf '\\033[?1h'; cat -v\n");
+        }),
+        until("it runs", || screen().iter().any(|l| l.contains("cat -v")) && !prompt()),
+        act("the second tab", || press("cmd+2")),
+        until("in front", move || active() == 2 && says("$ 42pasted2")()),
+        act("Cmd+3 and an arrow", at_once(&["cmd+3", "up", "9"])),
+        until("as the program of the third tab asked for it", says("^[OA9")),
+        act("Cmd+T and typing", at_once(&["cmd+t", "5", "6"])),
+        until("into the new tab", move || tabs().len() == 4 && active() == tabs()[3] && says("56")()),
+        act("Cmd+W and typing", at_once(&["cmd+w", "3"])),
+        until("into the one that came in front", move || tabs().len() == 3 && active() == 3 && says("^[OA93")()),
+        act("Cmd+T, typing, a step and typing", at_once(&["cmd+t", "8", "cmd+1", "0"])),
+        until("each in its tab", move || tabs().len() == 4 && active() == 1 && says("$ 10")()),
+        act("the new one", || press("cmd+4")),
+        until("has its own", move || active() == tabs()[3] && says("$ 8")()),
+        check("and no more", move || !says("80")()),
+    ]);
+    steps
+}
+
+fn what_waits_goes_on_when_another_window_has_the_keyboard() -> Vec<Step> {
+    // FR-TAB-4, review: Cmd+T that waited was dropped, and what was typed after it, for the new tab, ran
+    // in the one before.
+    let says = |text: &'static str| move || screen().iter().any(|l| l.contains(text));
+    let has_keys = || {
+        let mtm = objc2::MainThreadMarker::new().unwrap();
+        let key = objc2_app_kit::NSApplication::sharedApplication(mtm).keyWindow();
+        key.is_some_and(|w| w.title().to_string() != "Settings")
+    };
+    let mut steps = three_tabs();
+    steps.extend([
+        act("Cmd+Option+→, typing, Cmd+T, typing, and Settings comes in front", move || {
+            before_fermad_answers(|| {
+                ["cmd+alt+right", "4", "cmd+t", "5"].iter().for_each(|k| press(k));
+                app::with(|a| a.show_settings(None));
+                assert!(!has_keys(), "the keyboard is not the terminal's");
+            });
+        }),
+        until("the new tab has its own", move || tabs().len() == 4 && active() == tabs()[3] && says("$ 5")()),
+        act("the second tab", || press("cmd+2")),
+        until("has its own", move || active() == 2 && says("$ 4")()),
+        check("and no more", move || !says("$ 45")()),
+        act("a name for tab 3", || {
+            let ctl = std::env::var_os("FERMA_FERMACTL").unwrap();
+            assert!(Command::new(ctl).args(["rename", "3", "zebra"]).status().unwrap().success());
+        }),
+        until("so it is", || front().titles.iter().any(|t| t == "zebra")),
+        act("Cmd+1, typing, it is chosen in Quick Open, Cmd+W, and Settings comes in front", || {
+            before_fermad_answers(|| {
+                ["cmd+1", "7", "cmd+p"].iter().for_each(|k| press(k));
+                type_text("zebra\n");
+                press("cmd+w");
+                app::with(|a| a.show_settings(None));
+            });
+        }),
+        until("the one chosen is closed", || tabs().len() == 3 && tabs()[..2] == [1, 2] && !modal_open()),
+        act("Cmd+1, typing and New Window, and Settings comes in front", move || {
+            before_fermad_answers(|| {
+                ["cmd+1", "6", "cmd+n"].iter().for_each(|k| press(k));
+                app::with(|a| a.show_settings(None));
+            });
+        }),
+        until("a shortcut of the app, not of the tab, goes on too", || shown().len() == 2),
+    ]);
+    steps
+}
+
+fn news_that_came_to_busy_windows_are_heard() -> Vec<Step> {
+    // FR-TAB-4, review: the news of the tab came while the windows were busy, and nobody looked at them
+    // later: what was typed waited for the next ones, 5 s and more.
+    use ferma_app::platform::testing::turn_the_loop;
+    let mut steps = three_tabs();
+    steps.extend([
+        act("Cmd+Option+→, the windows busy as fermad answers, and typing", || {
+            press("cmd+alt+right");
+            app::with(|a| turn_the_loop(|| a.told_while_busy()));
+            press("4");
+            assert!(!front().waits, "the key waits for news that have come");
+        }),
+        until("typed into the second tab", || active() == 2 && screen().iter().any(|l| l.contains("$ 4"))),
+    ]);
+    steps
+}
+
+fn cmd_9_right_after_merge_all_is_the_last_of_all_tabs() -> Vec<Step> {
+    // FR-TAB-4, FR-WIN-4: the tabs came through the connections of the windows that went, and Cmd+9
+    // counted those the window had before.
+    vec![
+        until("the first window", || shown().len() == 1 && tabs().len() == 1),
+        act("New Window", || app::open_new_window(0)),
+        until("two windows with a tab each", || shown().len() == 2 && shown().iter().all(|w| w.tabs.len() == 1)),
+        act("Merge All Windows and Cmd+9", || {
+            before_fermad_answers(|| {
+                app::merge_all();
+                press("cmd+9");
+            });
+        }),
+        until("one window with both tabs", || shown().len() == 1 && tabs().len() == 2),
+        until("the last of them in front", || active() == tabs()[1]),
+    ]
 }
 
 fn a_tab_that_comes_or_goes_leaves_the_others_alone() -> Vec<Step> {

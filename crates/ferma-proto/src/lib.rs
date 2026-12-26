@@ -162,6 +162,7 @@ mod tests {
             Msg::SearchHit { session: 2, id: 7, row: 0, col: 0, len: 0, index: 0, total: 0 },
             Msg::TabToWindow { session: 7, window: 2, index: 1 },
             Msg::WindowClose { into: 1 },
+            Msg::TabsFrom { window: 7 },
             Msg::End { all: false, how: EndHow::Ask },
             Msg::End { all: true, how: EndHow::KeepBusy },
             Msg::End { all: true, how: EndHow::Force },
@@ -176,6 +177,7 @@ mod tests {
             Msg::WindowPlaces { own: Frame::default(), others: frames.as_list(), quick: true },
             Msg::Ended { all: false, kept: true },
             Msg::NoSessions,
+            Msg::TabsRefused { n: 7 },
             Msg::Error { text: "нет такой сессии" },
         ];
         for m in &msgs {

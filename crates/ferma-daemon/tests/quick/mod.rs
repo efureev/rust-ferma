@@ -126,6 +126,26 @@ fn no_other_window_takes_its_group() {
 }
 
 #[test]
+fn merge_all_windows_neither_takes_its_tabs_nor_gives_it_any() {
+    // FR-TAB-19, review: `TabsFrom` with the quick terminal on either side emptied its group, or left
+    // the window the tabs were taken from without a connection.
+    let h = Home::new("");
+    let mut w = Window::open(&h);
+    let mut q = quick(&h);
+    let (mine, its) = (w.ids(), q.ids());
+    w.send(&Msg::TabsFrom { window: q.id });
+    q.send(&Msg::TabsFrom { window: w.id });
+    w.settle();
+    q.settle();
+    assert_eq!((w.ids(), q.ids()), (mine, its));
+    // Both windows still hear of their tabs.
+    w.send(&Msg::TabNew { cols: 60, rows: 10 });
+    while w.ids().len() < 2 {
+        w.next();
+    }
+}
+
+#[test]
 fn a_new_session_goes_there_only_while_it_is_shown_and_was_used_last() {
     // 8: `new_session`, `current_tab`, `window_hides`, `WindowFront`, a lost connection.
     let h = Home::new("[general]\nnew_window_dir = \"current\"\n");

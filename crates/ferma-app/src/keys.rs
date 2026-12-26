@@ -268,6 +268,21 @@ pub fn shortcut(
     Some(ferma_config::Shortcut { cmd, ctrl, alt, shift, key })
 }
 
+/// What the menu looks for among its shortcuts: `typed` as the event has it, but the letter of the
+/// US keyboard for a key that types another alphabet, as AppKit does with Cmd held.
+pub fn menu_text(code: u16, typed: &str, shift: bool) -> String {
+    match qwerty(code) {
+        Some(k) if typed.chars().all(|c| c.is_alphabetic() && !c.is_ascii()) => {
+            if shift {
+                ferma_config::with_shift(&k.to_string())
+            } else {
+                k.to_string()
+            }
+        }
+        _ => typed.to_string(),
+    }
+}
+
 /// The C0 byte Ctrl produces with a key, as in xterm.
 fn ctrl_byte(c: char) -> Option<u8> {
     Some(match c.to_ascii_lowercase() {
@@ -560,5 +575,17 @@ mod tests {
         assert_eq!(shortcut(17, Some('е'), true, false, false, false), p("cmd+t"));
         assert_eq!(shortcut(36, None, false, true, true, false), p("ctrl+alt+enter"));
         assert_eq!(shortcut(122, None, false, false, true, false), p("alt+f1"));
+    }
+
+    #[test]
+    fn the_menu_knows_its_shortcuts_in_any_layout() {
+        // FR-TAB-4, review: Cmd+T that waited while another window took the keyboard was "е" in a Russian
+        // layout: no tab opened, and what was typed for it ran in the one before.
+        assert_eq!(menu_text(17, "е", false), "t");
+        assert_eq!(menu_text(5, "П", true), "G");
+        assert_eq!(menu_text(30, "Ъ", true), "}");
+        // A Latin layout has its own places for the letters, and an arrow types none.
+        assert_eq!(menu_text(12, "a", false), "a");
+        assert_eq!(menu_text(124, "\u{F703}", false), "\u{F703}");
     }
 }

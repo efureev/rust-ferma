@@ -6,7 +6,10 @@ use std::sync::{Arc, Mutex};
 use objc2::rc::Retained;
 use objc2::runtime::{ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
-use objc2_app_kit::{NSAlert, NSApplication, NSApplicationActivationPolicy, NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{
+    NSAlert, NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem,
+    NSResponder, NSWindow,
+};
 use objc2_foundation::NSString;
 
 use ferma_client::Conn;
@@ -299,7 +302,7 @@ fn key(press: &str, later: bool) {
         None => s.key.clone(),
     };
     let chars = NSString::from_str(&typed);
-    let event = objc2_app_kit::NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+    let event = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
         objc2_app_kit::NSEventType::KeyDown,
         objc2_foundation::NSPoint::new(0.0, 0.0),
         flags,
@@ -329,37 +332,47 @@ fn key(press: &str, later: bool) {
             && let Some(item) = menu_item_for(&menu, &typed, flags)
             && let Some(action) = item.action()
         {
-            // SAFETY: the action of one of our menu items, sent to the responder chain of our
-            // key window as the menu would send it; the sender is that item.
-            unsafe { app.sendAction_to_from(action, Some(&responder), Some(&item)) };
-            return;
+            return act(&app, &responder, action, &item);
         }
         target.sendEvent(&e);
         return;
     }
-    // Another app is in front, and since macOS 14 an app does not take the focus on its own:
-    // the window cannot become key, and the menu finds no target for its actions. The
-    // press goes as AppKit takes it to a key window: the views' key equivalents, the action
-    // of the menu item with this shortcut to the window's first responder, keyDown.
-    // The view takes [keys] shortcuts only in the key window (every window is asked); here
-    // it is the window the user would have clicked.
+    press_behind(mtm, &target, &e);
+}
+
+/// A key for a window that does not have the keyboard: another one has it, or another app is in front
+/// (since macOS 14 an app does not take the focus on its own), and the menu finds no target for its
+/// actions. The press goes as AppKit takes it to a key window: the views' key equivalents, the
+/// action of the menu item with this shortcut to the window's first responder, keyDown.
+/// The view takes [keys] shortcuts only in the key window (every window is asked); here it is the
+/// window the user would have clicked.
+pub fn press_behind(mtm: MainThreadMarker, target: &NSWindow, e: &NSEvent) {
+    let app = NSApplication::sharedApplication(mtm);
     let wid = target
         .contentView()
         .and_then(|v| v.downcast::<view::FermaView>().ok())
         .map(|v| *objc2::DefinedClass::ivars(&*v));
-    if wid.and_then(|w| app::with_window(w, |a| a.key_binding(&e))).unwrap_or(false) {
+    app::before_a_key();
+    if wid.and_then(|w| app::with_window(w, |a| a.key_binding(e))).unwrap_or(false) {
         return;
     }
+    let typed = e.charactersIgnoringModifiers().map(|c| c.to_string()).unwrap_or_default();
+    let typed = crate::keys::menu_text(e.keyCode(), &typed, e.modifierFlags().contains(NSEventModifierFlags::Shift));
     if let (Some(menu), Some(responder)) = (app.mainMenu(), target.firstResponder())
-        && let Some(item) = menu_item_for(&menu, &typed, flags)
+        && let Some(item) = menu_item_for(&menu, &typed, e.modifierFlags())
         && let Some(action) = item.action()
     {
-        // SAFETY: the action of one of our menu items, sent to the responder chain of our
-        // window as the menu would send it; the sender is that item.
-        unsafe { app.sendAction_to_from(action, Some(&responder), Some(&item)) };
-        return;
+        return act(&app, &responder, action, &item);
     }
-    target.sendEvent(&e);
+    target.sendEvent(e);
+}
+
+/// The action of a menu item goes the way the menu sends it for the window of `responder`: to it,
+/// its views, the window, and then to the app and its delegate, whose New Window, Settings… and
+/// Quit are.
+fn act(app: &NSApplication, responder: &NSResponder, action: Sel, item: &NSMenuItem) {
+    // SAFETY: the action of one of our menu items, which takes its sender; the sender is that item.
+    let _done = unsafe { responder.tryToPerform_with(action, Some(item)) || app.tryToPerform_with(action, Some(item)) };
 }
 
 /// The menu item whose shortcut is `typed` with `flags`, as NSMenu matches it: a letter

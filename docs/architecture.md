@@ -307,7 +307,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `Quick { on }` | Whether the quick terminal is on (FR-WIN-11), as an ordinary window says. On: the last session closed does not quit Ferma; off: the tabs of its group go to the group of this window (protocol 35) |
 | `QuickAttach { adopt, cols, rows, hidden }` | The window of the quick terminal shows its group, the only marked one (FR-TAB-19): with the tab `adopt` in it; `hidden` only binds it, with no screen and no new shell. Who asked last has the group (protocol 35) |
 | `TabNew`, `TabClose { force }`, `TabActivate`, `TabMove` | Tab management within the window; the name is set by `Rename` |
-| `TabsAsked { n }` | FR-TAB-4: right after a request that may change the tabs of the window or the one in front (`TabActivate`, `TabNew`, `TabNewWith`, `TabReopen`, `TabClose`, `CloseOthers`, `TabRestart`, `TabContinue`, `TabToWindow`, `TabMove`, `SetPinned`, `QuickAttach` with a tab): the `n`-th of the connection. Answered by a `WindowState`, also when nothing changed (protocol 37) |
+| `TabsAsked { n }` | FR-TAB-4: right after a request that may change the tabs of the window or the one in front (`TabActivate`, `TabNew`, `TabNewWith`, `TabReopen`, `TabClose`, `CloseOthers`, `TabRestart`, `TabContinue`, `TabToWindow`, `TabsFrom`, `TabMove`, `SetPinned`, `QuickAttach` with a tab): the `n`-th of the connection. Answered by a `WindowState`, also when nothing changed (protocol 37) |
 | `TabNewWith { cols, rows, cwd, argv }` | A new tab running `argv` (through the login shell; empty: the shell) in `cwd` (empty: the folder of the tab in front), made active: the palette's New Claude Code Tab Here and New Tab in Folder… (FR-WIN-7). A `cwd` that is not a usable folder (looked at as in FR-TAB-14) opens nothing and is answered by `Error` |
 | `CopyLastOutput { request, session }` | FR-HIS-8, Copy Last Command Output: the rows of the last command's output (from its OSC 133;C to its D, kept by `Terminal::last_output`, also when the prompt went to the warm tier) as text from every tier, through `copy_text`; answered by `Text` or by `Error` saying why there is none |
 | `TurnText { session, text }` | FR-HIS-8: the agent's last answer, from its Stop hook (`fermactl status turn-done --hook` reads `last_assistant_message`); fermad keeps the last one a session (256 KB at most, control characters out, with `Terminal::command_starts` then) for `CopyLastOutput`, which gives it while no command started after it (a count, not a row: a reflow renumbers rows) |
@@ -323,7 +323,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `Conversation { session, agent, id, pid, started }` | The agent named its conversation in a hook (FR-AG-11); an empty `id` ends it. Answered by `Done`; anything but a UUID of an agent we know is dropped. One tab has a conversation: the last one that named it (protocol 27) |
 | `TabContinue { session, cols, rows }` | FR-AG-11, Continue Conversation: a shell gets the command on its line, a command of the tab's own runs with `--resume`; `Error` says why not. `SessionInfo` has the number, and bit 5 of its flags when it can go on now |
 | `WindowFrame { frame }` | Where the window is on the screen, once it has come to rest: one with pinned tabs opens there again |
-| `TabToWindow { session, window, index }`, `WindowClose { into }` | Move a tab into another window; close this window, its tabs going to window `into` |
+| `TabToWindow { session, window, index }`, `WindowClose { into }`, `TabsFrom { window }` | Move a tab into another window; close this window, its tabs going to window `into`; the same asked by the window they go to: all tabs of `window` come into this one, unless they have already (FR-TAB-4; protocol 38) |
 | `End { all, how }` | End the tabs of this window (close button) or every session (Cmd+Q): `Ask` only when none has work, `Force` all, `KeepBusy` all but those with work (FR-WIN-3), `Unsaved` all, even when pinned ones could not be saved |
 | `Input { session, bytes }` | Keyboard input |
 | `Paste { session, bytes }` | Paste chunk of up to 64 KiB; the next one — after `PasteTaken` (FR-IN-6) |
@@ -356,6 +356,7 @@ is sent instead, so that the receiver does not drop the connection.
 | `ConfirmEnd { all, what, pinned }`, `Ended { all, kept }` | Answers to `End`: where work runs (nothing ended; `pinned` of them are pinned), or done (`kept`: work went on in the background) |
 | `ConfirmUnsaved { all, tabs, error }` | Answer to `End`: so many pinned tabs could not be saved and nothing ended; `End` with `Unsaved` goes on (FR-HIS-9) |
 | `NoSessions` | The user closed the last session: the window quits the application (FR-WIN-3) |
+| `TabsRefused { n }` | FR-TAB-4: the request before `TabsAsked { n }` was not done: the `Error` or the question sent before this says why. What was typed for the tab it would have brought is let go (protocol 38) |
 | `QuickGone` | The group of the quick terminal is not this window's any more: another connection asked for it, or the quick terminal is off. The window closes, the tabs go on (protocol 35) |
 | `SearchFound { session, id, total, done }` | Matches of the window's search so far (at most every 100 ms), and whether it reached the oldest row |
 | `SearchHit { session, id, row, col, len, index, total }` | The match a step went to: row, cells, its number from the newest (0: none that way) |
@@ -443,10 +444,21 @@ Switching tabs: the client discards `SessionView`, sends `TabActivate` and recei
 front, from the keyboard, the menu and the command palette, take it from `App::front`: the one the window asked for last, until
 `WindowState::asked` has come to that request. While only fermad knows it (a new tab, the one after a tab that closes), the step,
 the number and Cmd+J wait in `App::later`, and the others do nothing. The window a tab comes to asks for it itself
-(`tab_comes`), and a tab that a window not yet there will take is no longer the one in front (`tab_leaves`): the answer to the
-other window says nothing here. What one key puts off is done before the next (`before_a_key`): AppKit hands on the presses that
-wait before it runs the main queue. Typing, Cmd+V, Cmd+F and the folder of the session line go by `App::active`, the tab fermad
-has named.
+(`tab_comes`, for all tabs of a window `TabsFrom`), and a tab that a window not yet there will take is no longer the one in front
+(`tab_leaves`): the answer to the other window says nothing here. What one key puts off is done before the next (`before_a_key`):
+AppKit hands on the presses that wait before it runs the main queue.
+
+Typing, Cmd+V, Cmd+F, Cmd+A and the jumps between prompts need the screen of the tab too: its modes say how its program takes a
+key. Until it is here they wait in the same queue (`app/later.rs`), and while anything waits, every key and every message that
+changes the tabs waits behind it. A key waits as the `NSEvent` it came as, and `replay` hands it to AppKit from the run loop,
+outside the borrow of the windows: menu, `[keys]`, input method and find bar take it as if it had come then. A covered window
+draws nothing and so owes `fermad` a `FrameReady`; when keys wait it pays at once (`want_screen`), or their screen would not come.
+For the same reason `fermad` keeps back the screen of a tab as long as the list that names it (a window more than 1 MiB behind).
+An answer counts once `on_network` has acted on it (`App::heard`): the network thread puts it down earlier, and the run loop hands
+on keys before the main queue. Whether the tab has come, `fermad` says (`TabsRefused`) and the tab in front (`answered`); an `Error`
+or a question alone does not, for it may be about something else. If it has not come, keys pressed before that moment go too, by
+`NSEvent.timestamp`, or the end of a line would run without its beginning.
+The folder of the session line goes by `App::active`, the tab `fermad` has named and the line shows.
 
 **Several windows** (FR-WIN-4, ADR-0013). Every window is a `Window` above with its own `fermad` connection, network
 thread, renderer and Metal layer; the main thread keeps them in a list by window number, and AppKit callbacks name

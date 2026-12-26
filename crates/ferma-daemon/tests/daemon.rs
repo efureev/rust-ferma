@@ -3173,6 +3173,113 @@ fn windows_have_their_own_tabs_and_tabs_move_between_them() {
 }
 
 #[test]
+fn a_window_that_takes_the_tabs_of_another_hears_when_it_has_them() {
+    // FR-WIN-4, FR-TAB-4: Merge All Windows. The window that closes says so on its own connection, the
+    // one that stays asks for its tabs too: whichever comes first, the answer has them all.
+    let d = Daemon::start(&[]);
+    for closes_first in [true, false] {
+        let (mut a, (wa, front, _, mut all)) = attach(&d, 0);
+        let (mut b, (wb, _, _, tb)) = attach(&d, 0);
+        all.extend(&tb);
+        if closes_first {
+            b.send(&Msg::WindowClose { into: wa }).unwrap();
+            win_state_until(&mut a, |s| s.3 == all);
+        }
+        a.send(&Msg::TabsFrom { window: wb }).unwrap();
+        // Its own, and one that is not there: nothing moves.
+        a.send(&Msg::TabsFrom { window: wa }).unwrap();
+        a.send(&Msg::TabsFrom { window: 999 }).unwrap();
+        a.send(&Msg::TabsAsked { n: 1 }).unwrap();
+        loop {
+            if let Msg::WindowState { active, asked: 1, tabs, .. } = a.recv().unwrap() {
+                let ids: Vec<u32> = tabs.sessions().map(|t| t.unwrap().id).collect();
+                assert_eq!((ids, active), (all.clone(), front), "the tab in front stays there");
+                break;
+            }
+        }
+        if !closes_first {
+            // Its own word comes late: they stay where they are.
+            b.send(&Msg::WindowClose { into: wa }).unwrap();
+            a.send(&Msg::TabsAsked { n: 2 }).unwrap();
+            win_state_until(&mut a, |s| s.3 == all);
+        }
+        // Both windows go, for the next round to begin with none.
+        for id in all {
+            a.send(&Msg::TabClose { session: id, force: true }).unwrap();
+        }
+        win_state_until(&mut a, |s| s.3.is_empty());
+    }
+}
+
+#[test]
+fn a_window_hears_which_request_was_not_done() {
+    // FR-TAB-4, review: an error or a question may be about something else, and what was typed for a tab
+    // that came was let go.
+    let d = Daemon::start(&[]);
+    let (mut w, (_, shell, ..)) = attach(&d, 0);
+    let mut argv = ListBuf::default();
+    ["sleep", "60"].iter().for_each(|a| argv.push_str(a));
+    w.send(&Msg::TabNewWith { cols: 40, rows: 10, cwd: "", argv: argv.as_list() }).unwrap();
+    let (_, busy, ..) = win_state_until(&mut w, |s| s.1 != shell);
+    let none = ListBuf::default();
+    let asks = [
+        (Msg::TabReopen { cols: 40, rows: 10 }, true),
+        (Msg::TabActivate { session: shell }, false),
+        (Msg::TabClose { session: busy, force: false }, true),
+        (Msg::CloseOthers { session: shell, force: false, asked: none.as_list() }, true),
+        (Msg::TabMove { session: busy, index: 0 }, false),
+    ];
+    for (n, (m, refused)) in (1..).zip(asks) {
+        w.send(&Msg::CopyLastOutput { request: 1, session: 999 }).unwrap();
+        w.send(&m).unwrap();
+        w.send(&Msg::TabsAsked { n }).unwrap();
+        let mut heard = Vec::new();
+        loop {
+            match w.recv().unwrap() {
+                Msg::TabsRefused { n } => heard.push(n),
+                Msg::WindowState { asked, .. } if asked == n => break,
+                _ => {}
+            }
+        }
+        assert_eq!(heard, if refused { vec![n] } else { vec![] }, "{m:?}");
+    }
+}
+
+#[test]
+fn the_list_that_names_a_tab_comes_before_its_screen() {
+    // FR-TAB-4, review: a window far behind (a long output copied) gets the list later. The screen of
+    // the tab in front did not wait for it: the window took it for one of a tab no longer shown, and
+    // what was typed for that tab waited for a screen that never came.
+    let d = Daemon::start(&[]);
+    let (mut w, (_, shell, ..)) = attach(&d, 0);
+    let print = "awk 'BEGIN{for(i=0;i<40000;i++) printf \"%060d\\n\", i}'; echo done; sleep 60";
+    let mut argv = ListBuf::default();
+    ["sh", "-c", print].iter().for_each(|a| argv.push_str(a));
+    w.send(&Msg::TabNewWith { cols: 60, rows: 10, cwd: "", argv: argv.as_list() }).unwrap();
+    let mut m = Mirror::default();
+    screen_until(&mut w, &mut m, "done");
+    let id = m.session;
+    let all = ferma_proto::Span { from_row: 0, from_col: 0, to_row: m.abs_row(9), to_col: 59, rect: false };
+    w.send(&Msg::FrameReady).unwrap();
+    w.send(&Msg::Copy { request: 1, session: id, span: all }).unwrap();
+    w.send(&Msg::TabActivate { session: shell }).unwrap();
+    // fermad has done it all before anything is read here.
+    let mut c = d.conn(ClientKind::Ctl);
+    (0..3).for_each(|_| drop(list(&mut c)));
+    let (mut copied, mut named) = (0, false);
+    loop {
+        match w.recv().unwrap() {
+            Msg::Text { utf8, .. } => copied = utf8.len(),
+            Msg::WindowState { active, .. } => named = active == shell,
+            Msg::Screen(u) if u.session == shell => break,
+            _ => {}
+        }
+    }
+    assert!(copied > 2 << 20, "far behind: {copied}");
+    assert!(named, "its screen came first");
+}
+
+#[test]
 fn every_window_comes_back_after_the_app_quits() {
     // FR-WIN-4, FR-TAB-9: the app quits with two windows and finds both again.
     let d = Daemon::start(&[]);
